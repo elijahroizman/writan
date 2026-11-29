@@ -67,7 +67,7 @@ Scanned PDFs work like any other PDF. When a page is a picture of text, Writan r
 
 English is built in. If your scans are in other languages, choose them in **Settings › General › Text in scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
 
-**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures (PNG, JPEG, HEIC and WebP) open in the Images viewer, where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
+**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Plugins](plugins.md#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
 
 ## Tabs
 
@@ -109,7 +109,7 @@ In **Settings › Autosave** you can turn it off, change the delay, or leave som
 
 ## Version history
 
-Each time a file is saved, by you or by autosave, Writan keeps a copy of that version. **File › Version History…** (or right-click a tab and pick **Version history…**) shows a version as the document itself, with a timeline of every version along the bottom. Drag along the timeline, click it, or press ← and → to scrub through them. Word documents show their pages, presentations their slides, workbooks their sheets (switch sheets along the bottom; you can select and copy cells but not change them), PDFs their pages, Markdown as it reads, and text and LaTeX files as they are. HEIC pictures can be opened or restored but not shown.
+Each time a file is saved, by you or by autosave, Writan keeps a copy of that version. **File › Version History…** (or right-click a tab and pick **Version history…**) shows a version as the document itself, with a timeline of every version along the bottom. Drag along the timeline, click it, or press ← and → to scrub through them. Word documents show their pages, presentations their slides, workbooks their sheets (switch sheets along the bottom; you can select and copy cells but not change them), PDFs their pages, Markdown as it reads, and text and LaTeX files as they are. Pictures show as they did, whatever their kind.
 
 - **Restore** puts that version back. What the document was before is kept in the history too, so restoring can be undone.
 - Click a version's name to name it. Named versions are always kept, and show as darker dots on the timeline.

@@ -1,0 +1,171 @@
+// Opening any picture Writan knows, whatever the web view it runs in can show itself. The web
+// view comes first: Safari's engine on a Mac reads HEIC and TIFF, and every engine reads PNG,
+// JPEG, GIF, WebP, BMP, icons and SVG. What it can't read falls back to a decoder of our own,
+// each a chunk that loads the first time it's needed: libheif for HEIC, UTIF.js for TIFF and
+// emf-converter for Windows metafiles (EMF and WMF), which no web view draws.
+
+import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, type PictureFormat } from './formats'
+
+/** The picture as the web view shows it, drawn once it has decoded. */
+async function withImage<T>(bytes: Uint8Array, type: string, use: (img: HTMLImageElement) => T): Promise<T> {
+  const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], type ? { type } : {}))
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    return use(img)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function canvasOf(width: number, height: number) {
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.round(width))
+  c.height = Math.max(1, Math.round(height))
+  return c
+}
+
+function fromImageData(data: ImageData): HTMLCanvasElement {
+  const c = canvasOf(data.width, data.height)
+  c.getContext('2d')!.putImageData(data, 0, 0)
+  return c
+}
+
+/** An SVG without a size of its own (a viewBox only) is drawn at the viewBox's size. */
+function svgSize(img: HTMLImageElement, bytes: Uint8Array): { width: number; height: number } {
+  if (img.naturalWidth && img.naturalHeight) return { width: img.naturalWidth, height: img.naturalHeight }
+  const box = /viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(new TextDecoder().decode(bytes.subarray(0, 4096)))
+  return box ? { width: Number(box[1]) || 300, height: Number(box[2]) || 150 } : { width: 300, height: 150 }
+}
+
+export interface DecodeOptions {
+  /**
+   * Drawings (SVG and metafiles) smaller than this many pixels along their longer side are drawn
+   * bigger, up to 8 times, so a small icon is sharp when it's looked at closely.
+   */
+  vectorSize?: number
+}
+
+/**
+ * The picture's pixels, on a canvas. `hint`, a file name or media type, is used only when the
+ * bytes don't say what they are. Throws when the picture can't be read.
+ */
+export async function decodePicture(bytes: Uint8Array, hint = '', options: DecodeOptions = {}): Promise<HTMLCanvasElement> {
+  return (await drawPicture(bytes, hint, options)).canvas
+}
+
+/** As decodePicture, with how many times its own size a drawing was drawn (1 for anything else). */
+export async function drawPicture(bytes: Uint8Array, hint = '', options: DecodeOptions = {}): Promise<{ canvas: HTMLCanvasElement; scale: number }> {
+  const format = pictureFormat(bytes, hint)
+  let source = bytes
+  let type = format ? PICTURE_MIME[format] : ''
+  if (format === 'emf' || format === 'wmf') {
+    const { metafileToSvg } = await import('./metafile')
+    const drawn = await metafileToSvg(bytes).catch(() => null)
+    if (!drawn) throw new Error('This drawing is damaged, or in a form Writan can’t read.')
+    source = drawn.svg
+    type = PICTURE_MIME.svg
+  }
+  try {
+    return await withImage(source, type, (img) => {
+      const size = isVector(format) ? svgSize(img, source) : { width: img.naturalWidth, height: img.naturalHeight }
+      const longer = Math.max(size.width, size.height)
+      const scale = isVector(format) && options.vectorSize ? Math.min(8, Math.max(1, options.vectorSize / longer)) : 1
+      const canvas = canvasOf(size.width * scale, size.height * scale)
+      canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+      return { canvas, scale }
+    })
+  } catch (err) {
+    if (format === 'tiff') return { canvas: fromImageData((await import('./tiff')).decodeTiff(bytes)), scale: 1 }
+    if (format === 'heic') return { canvas: fromImageData(await (await import('./heic')).decodeHeic(bytes)), scale: 1 }
+    throw new Error(format ? 'This picture is damaged, or in a form Writan can’t read.' : 'Writan couldn’t read this picture.', { cause: err })
+  }
+}
+
+/** Whether every pixel is opaque, so the picture can be a JPEG without losing anything but detail. */
+export function isOpaque(c: HTMLCanvasElement): boolean {
+  const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return false
+  return true
+}
+
+/** The canvas as PNG or JPEG bytes. A JPEG has no transparency, so it's laid on white. */
+export async function encodeCanvas(c: HTMLCanvasElement, type: 'image/png' | 'image/jpeg', quality = 0.92): Promise<Uint8Array> {
+  let out = c
+  if (type === 'image/jpeg') {
+    out = canvasOf(c.width, c.height)
+    const ctx = out.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, out.width, out.height)
+    ctx.drawImage(c, 0, 0)
+  }
+  const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, type, quality))
+  if (out !== c) out.width = out.height = 0
+  if (!blob) throw new Error('Couldn’t encode the picture.')
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
+/** Photos, where JPEG is the sensible way to keep them; anything else becomes PNG. */
+const PHOTO_FORMATS = new Set<PictureFormat>(['jpeg', 'heic', 'avif', 'webp'])
+
+/** The picture as PNG, or as JPEG when it's an opaque photo. */
+export async function toPngOrJpeg(bytes: Uint8Array, hint = ''): Promise<{ bytes: Uint8Array; type: 'image/png' | 'image/jpeg'; width: number; height: number }> {
+  const format = pictureFormat(bytes, hint)
+  const c = await decodePicture(bytes, hint)
+  try {
+    const type = format && PHOTO_FORMATS.has(format) && isOpaque(c) ? 'image/jpeg' : 'image/png'
+    return { bytes: await encodeCanvas(c, type), type, width: c.width, height: c.height }
+  } finally {
+    c.width = c.height = 0
+  }
+}
+
+/** Whether the web view shows these bytes itself. */
+async function webViewShows(bytes: Uint8Array, type: string): Promise<boolean> {
+  return withImage(bytes, type, () => true).catch(() => false)
+}
+
+/**
+ * A picture from a document, in a form the web view shows: a metafile as SVG, a TIFF or HEIC
+ * the web view can't read as PNG or JPEG. Null when the picture is fine as it is, or can't be
+ * read at all.
+ */
+export async function webPicture(bytes: Uint8Array, hint = ''): Promise<{ bytes: Uint8Array; type: string; width: number; height: number } | null> {
+  const format = pictureFormat(bytes, hint)
+  if (!needsWebPicture(format)) return null
+  try {
+    if (format === 'emf' || format === 'wmf') {
+      const { metafileToSvg } = await import('./metafile')
+      const drawn = await metafileToSvg(bytes)
+      return drawn && { bytes: drawn.svg, type: PICTURE_MIME.svg, width: drawn.width, height: drawn.height }
+    }
+    if (await webViewShows(bytes, PICTURE_MIME[format!])) return null
+    return await toPngOrJpeg(bytes, hint)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The picture as an `<img>` the web view can draw, turned into PNG first when it's a kind the web
+ * view can't read. For tools that place a picture once: a PDF's stamp, a signature.
+ */
+export async function openAsImage(bytes: Uint8Array, hint = ''): Promise<{ img: HTMLImageElement; bytes: Uint8Array; type: string }> {
+  const format = pictureFormat(bytes, hint)
+  let shown: { bytes: Uint8Array; type: string } = { bytes, type: format ? PICTURE_MIME[format] : hint.includes('/') ? hint : '' }
+  if (isVector(format) || !(await webViewShows(bytes, shown.type))) {
+    const c = await decodePicture(bytes, hint, { vectorSize: 1024 })
+    shown = { bytes: await encodeCanvas(c, 'image/png'), type: 'image/png' }
+    c.width = c.height = 0
+  }
+  const url = URL.createObjectURL(new Blob([shown.bytes as Uint8Array<ArrayBuffer>], { type: shown.type }))
+  const img = new Image()
+  img.src = url
+  try {
+    await img.decode()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+  return { img, ...shown }
+}

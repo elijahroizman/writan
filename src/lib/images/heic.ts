@@ -2,6 +2,8 @@
 // this decodes them with libheif (LGPL-3.0) compiled to WebAssembly. It's a chunk of its own,
 // loaded the first time a HEIC needs it.
 
+/// <reference path="./libheif.d.ts" />
+
 export async function decodeHeic(bytes: Uint8Array): Promise<ImageData> {
   const { default: factory } = await import('libheif-js/libheif-wasm/libheif-bundle.mjs')
   const libheif = factory()

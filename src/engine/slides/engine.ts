@@ -197,25 +197,24 @@ export class SlidesEngine {
   private disposed = false
 
   private themeChoice = 0
-  /** Goes up when MathJax arrives, so slides drawn without their equations draw again. */
-  latexVersion = 0
+  /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
+  mediaVersion = 0
 
   private constructor(doc: SlidesDoc) {
     this.doc = doc
     this.styles = new StyleSheet(`p${++sheets}s`)
+    const late = () => {
+      if (this.disposed) return
+      this.drawn.clear()
+      this.mediaVersion++
+      this.tick++
+      for (const f of this.listeners) f()
+    }
     this.media = new MediaCache((id) => {
-      if (id.startsWith(LATEX_MATH_PREFIX)) {
-        return renderLazyLatexTag(id, () => {
-          if (this.disposed) return
-          this.drawn.clear()
-          this.latexVersion++
-          this.tick++
-          for (const f of this.listeners) f()
-        })
-      }
+      if (id.startsWith(LATEX_MATH_PREFIX)) return renderLazyLatexTag(id, late)
       const bytes = this.doc.media(id)
       return bytes ? { bytes, type: this.doc.mediaType(id) ?? 'image/png' } : null
-    })
+    }, late)
     const size = JSON.parse(doc.size()) as { width: number; height: number }
     this.width = size.width
     this.height = size.height

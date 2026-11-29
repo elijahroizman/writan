@@ -192,10 +192,18 @@ export class SheetsEngine {
   private constructor(doc: SheetsDoc) {
     this.doc = doc
     this.styles = new StyleSheet(`x${++sheets}s`)
-    this.media = new MediaCache((id) => {
-      const bytes = this.doc.media(id)
-      return bytes ? { bytes, type: this.doc.mediaType(id) ?? '' } : null
-    })
+    this.media = new MediaCache(
+      (id) => {
+        const bytes = this.doc.media(id)
+        return bytes ? { bytes, type: this.doc.mediaType(id) ?? '' } : null
+      },
+      // A converted picture arrived: draw the grid again.
+      () => {
+        if (this.disposed) return
+        this.tick++
+        for (const f of this.listeners) f()
+      },
+    )
     this.stopFonts = onFontsChanged(() => {
       if (this.disposed) return
       this.styles.remeasure()

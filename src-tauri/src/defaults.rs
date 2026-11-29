@@ -43,8 +43,17 @@ const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
     ("jpg", "JPEG Image"),
     ("jpeg", "JPEG Image"),
     ("heic", "HEIC Image"),
-    ("heif", "HEIC Image"),
+    ("heif", "HEIF Image"),
     ("webp", "WebP Image"),
+    ("avif", "AVIF Image"),
+    ("gif", "GIF Image"),
+    ("bmp", "BMP Image"),
+    ("tif", "TIFF Image"),
+    ("tiff", "TIFF Image"),
+    ("ico", "Icon"),
+    ("svg", "SVG Image"),
+    ("emf", "EMF Drawing"),
+    ("wmf", "WMF Drawing"),
 ];
 
 /// The installer's Windows file class (ProgID) for `ext`.

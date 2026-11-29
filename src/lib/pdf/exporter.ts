@@ -2,6 +2,8 @@ import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { loadLatexMath } from '../../math/lazyLatex'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
+import { decodePicture, drawPicture, encodeCanvas } from '../images/decode'
+import { isVector, PICTURE_MIME, pictureFormat } from '../images/formats'
 import { packBlobs } from './blobs'
 import { pdfEngineClient } from './client'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
@@ -91,109 +93,37 @@ function isSvg(bytes: Uint8Array, mime: string): boolean {
   return head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))
 }
 
-function isHeicBytes(bytes: Uint8Array, nameOrMime: string): boolean {
-  const lower = nameOrMime.toLowerCase()
-  if (lower.includes('heic') || lower.includes('heif')) return true
-  if (bytes.length < 12) return false
-  const box = String.fromCharCode(...bytes.slice(4, 12))
-  return box.startsWith('ftyp') && /^(hei[cmsx]|hev[cmsx]|mif1|msf1)$/.test(box.slice(4))
+function guessImageMime(bytes: Uint8Array, hint: string): string {
+  const format = pictureFormat(bytes, hint)
+  return format ? PICTURE_MIME[format] : hint || 'image/png'
 }
 
-function guessImageMime(bytes: Uint8Array, hint: string): string {
-  if (isPng(bytes)) return 'image/png'
-  if (isJpeg(bytes)) return 'image/jpeg'
-  if (isSvg(bytes, hint)) return 'image/svg+xml'
-  if (isHeicBytes(bytes, hint)) return 'image/heic'
-  const lower = hint.toLowerCase()
-  if (lower.includes('webp') || (bytes.length >= 12 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP')) {
-    return 'image/webp'
-  }
-  if (lower.includes('gif')) return 'image/gif'
-  if (lower.includes('bmp')) return 'image/bmp'
-  return hint || 'image/png'
-}
+/** Formats the web view's own decoder is tried on first; the rest go straight to decodePicture. */
+const NATIVE_FIRST = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/x-icon', 'image/avif'])
 
 export async function decodeImageToRgba(bytes: Uint8Array, hint: string): Promise<{ data: Uint8ClampedArray; width: number; height: number }> {
   const mime = guessImageMime(bytes, hint)
-  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime })
-  if (typeof createImageBitmap === 'function' && mime !== 'image/heic') {
+  if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(mime)) {
     try {
-      const bitmap = await createImageBitmap(blob)
+      const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }))
       try {
-        const width = bitmap.width
-        const height = bitmap.height
-        if (typeof OffscreenCanvas !== 'undefined') {
-          const canvas = new OffscreenCanvas(width, height)
-          const ctx = canvas.getContext('2d')!
-          ctx.drawImage(bitmap, 0, 0)
-          const imgData = ctx.getImageData(0, 0, width, height)
-          return { data: imgData.data, width, height }
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width
-        canvas.height = height
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
         const ctx = canvas.getContext('2d')!
         ctx.drawImage(bitmap, 0, 0)
-        const imgData = ctx.getImageData(0, 0, width, height)
-        return { data: imgData.data, width, height }
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height)
       } finally {
         bitmap.close()
       }
     } catch {
-      // Fall through to Image / libheif-js decoding below.
+      // decodePicture below tries the <img> path and Writan's own decoders.
     }
   }
-  if (mime !== 'image/heic') {
-    const url = URL.createObjectURL(blob)
-    try {
-      const img = new Image()
-      img.src = url
-      await img.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = img.naturalWidth
-      canvas.height = img.naturalHeight
-      const ctx = canvas.getContext('2d')!
-      ctx.drawImage(img, 0, 0)
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      return { data: imgData.data, width: canvas.width, height: canvas.height }
-    } catch (err) {
-      if (!isHeicBytes(bytes, hint)) throw err
-    } finally {
-      URL.revokeObjectURL(url)
-    }
-  }
-  // @ts-expect-error -- libheif-js ships no TypeScript declarations (see plugins/images/libheif.d.ts)
-  const mod = (await import('libheif-js/libheif-wasm/libheif-bundle.mjs')) as {
-    default: () => {
-      HeifDecoder: new () => {
-        decode(data: Uint8Array): Array<{
-          is_primary(): boolean
-          get_width(): number
-          get_height(): number
-          display(
-            buf: { data: Uint8ClampedArray; width: number; height: number },
-            cb: (out: { data: Uint8ClampedArray; width: number; height: number } | null) => void,
-          ): void
-          free(): void
-        }>
-      }
-    }
-  }
-  const decoder = new (mod.default().HeifDecoder)()
-  const images = decoder.decode(bytes)
-  if (!images.length) throw new Error('This HEIC file has no picture in it.')
-  const image = images.find((i) => i.is_primary()) ?? images[0]
+  // TIFF, HEIC and metafiles the web view can't read, SVG, and anything createImageBitmap refused.
+  const canvas = await decodePicture(bytes, hint)
   try {
-    const width = image.get_width()
-    const height = image.get_height()
-    return await new Promise<{ data: Uint8ClampedArray; width: number; height: number }>((resolve, reject) => {
-      image.display({ data: new Uint8ClampedArray(width * height * 4), width, height }, (data) => {
-        if (data) resolve({ data: new Uint8ClampedArray(data.data), width: data.width, height: data.height })
-        else reject(new Error('Could not decode this HEIC photo.'))
-      })
-    })
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
   } finally {
-    for (const each of images) each.free()
+    canvas.width = canvas.height = 0
   }
 }
 
@@ -230,12 +160,13 @@ async function encodeRgba(rgba: { data: Uint8ClampedArray; width: number; height
 }
 
 /**
- * A picture PDF can't hold as it is (WebP, GIF, HEIC, TIFF) as PNG or JPEG. Opaque photos (HEIC, WebP)
- * become JPEG, as the canvas export made them: PNG would make a phone photo's PDF many times bigger.
+ * A picture PDF can't hold as it is (WebP, GIF, HEIC, TIFF, AVIF, BMP) as PNG or JPEG. Opaque
+ * photos (HEIC, WebP, AVIF) become JPEG, as the canvas export made them: PNG would make a phone
+ * photo's PDF many times bigger.
  */
 async function convertRasterForPdf(bytes: Uint8Array, hint: string): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
   const rgba = await decodeImageToRgba(bytes, hint)
-  const photo = ['image/heic', 'image/webp'].includes(guessImageMime(bytes, hint))
+  const photo = ['image/heic', 'image/webp', 'image/avif'].includes(guessImageMime(bytes, hint))
   let opaque = true
   for (let i = 3; opaque && i < rgba.data.length; i += 4) opaque = rgba.data[i] === 255
   const mime = photo && opaque ? 'image/jpeg' : 'image/png'
@@ -255,8 +186,10 @@ async function rasterizeSvgToPng(bytes: Uint8Array, scale = 4): Promise<Uint8Arr
     const img = new Image()
     img.src = url
     await img.decode()
-    const w = Math.max(1, Math.round((img.naturalWidth || 128) * scale))
-    const h = Math.max(1, Math.round((img.naturalHeight || 128) * scale))
+    // No bigger than 4096 pixels a side: a browser won't make a canvas much bigger than that.
+    const fit = Math.min(scale, 4096 / Math.max(img.naturalWidth || 128, img.naturalHeight || 128))
+    const w = Math.max(1, Math.round((img.naturalWidth || 128) * fit))
+    const h = Math.max(1, Math.round((img.naturalHeight || 128) * fit))
     canvas.width = w
     canvas.height = h
     const ctx = canvas.getContext('2d')!
@@ -461,8 +394,17 @@ async function resolveMediaPack(
       }
       continue
     }
-    const raw = lookup(id)
-    if (!raw?.bytes?.length) continue
+    const found = lookup(id)
+    if (!found?.bytes?.length) continue
+    let raw = { bytes: found.bytes, type: found.type }
+    // A Windows metafile goes in as the SVG it's drawn as.
+    const format = pictureFormat(raw.bytes, raw.type)
+    if (format === 'emf' || format === 'wmf') {
+      const { metafileToSvg } = await import('../images/metafile')
+      const drawn = await metafileToSvg(raw.bytes).catch(() => null)
+      if (!drawn) continue
+      raw = { bytes: drawn.svg, type: PICTURE_MIME.svg }
+    }
     if (isSvg(raw.bytes, raw.type)) {
       if (svgNeedsRasterFallback(raw.bytes)) {
         try {
@@ -986,6 +928,17 @@ export async function exportImagesToPdf(images: ImagePdfPageSpec[], signal?: Abo
       const dims = await resolveImageDimensions(item.bytes, outMime)
       width = dims.width
       height = dims.height
+    } else if (isVector(pictureFormat(item.bytes, item.nameOrMime))) {
+      // A drawing (SVG, EMF, WMF): a page its own size, with the drawing sharp enough to print.
+      const { canvas, scale } = await drawPicture(item.bytes, item.nameOrMime, { vectorSize: 3000 })
+      try {
+        outBytes = await encodeCanvas(canvas, 'image/png')
+        outMime = 'image/png'
+        width = canvas.width / scale
+        height = canvas.height / scale
+      } finally {
+        canvas.width = canvas.height = 0
+      }
     } else {
       const converted = await convertRasterForPdf(item.bytes, item.nameOrMime)
       outBytes = converted.bytes

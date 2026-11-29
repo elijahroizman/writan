@@ -5,7 +5,7 @@ import * as platform from '../lib/platform'
 import type { PluginInfo } from '../plugins/catalog'
 import { pluginForKind } from '../plugins/catalog'
 import { useFolder } from './folder'
-import { enabledKinds, kindEnabled, usePlugins } from './plugins'
+import { kindEnabled, usePlugins } from './plugins'
 import { useSettings } from './settings'
 import { track } from './analytics'
 import { openClock, openFailed, openRead } from '../lib/analytics/documents'
@@ -637,7 +637,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
         if (!kind) {
           openFailed(path, null, 'unsupported')
-          failures.push(`“${platform.basename(path)}” isn't a file type Writan opens (${openableTypes()}).`)
+          failures.push(`“${platform.basename(path)}” isn't a file type Writan opens.`)
           continue
         }
         if (!kindEnabled(kind)) {
@@ -1077,12 +1077,6 @@ if (typeof matchMedia !== 'undefined') {
     const { themeMode } = useWorkspace.getState()
     if (themeMode === 'system') useWorkspace.setState({ theme: systemTheme() })
   })
-}
-
-/** “Word, PowerPoint, PDF, Markdown or plain text”, from the plugins that are on. */
-function openableTypes() {
-  const names = enabledKinds().map((k) => k.prose)
-  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names.join('')
 }
 
 /** Files whose plugin is off: offer to turn each plugin on. Resolves to the files that can open now. */
