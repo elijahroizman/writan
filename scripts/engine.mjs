@@ -19,7 +19,7 @@ function newest(path) {
     .map(name => newest(join(path, name))))
 }
 
-function build(pkg, output, sources) {
+function build(pkg, output, sources, flags = []) {
   const name = pkg.replaceAll('-', '_')
   const out = join(root, output)
   const built = [name + '_bg.wasm', name + '.js', name + '.d.ts'].map(file => join(out, file))
@@ -29,10 +29,12 @@ function build(pkg, output, sources) {
   execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown', '-p', pkg], { cwd: crates, stdio: 'inherit', env })
   const wasm = join(env.CARGO_TARGET_DIR, 'wasm32-unknown-unknown', 'release', name + '.wasm')
   // Strip debugger-only function names to reduce the amount of code the app loads.
-  execFileSync('wasm-bindgen', ['--target', 'web', '--remove-name-section', '--out-dir', out, wasm], { stdio: 'inherit' })
+  execFileSync('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...flags, '--out-dir', out, wasm], { stdio: 'inherit' })
   console.log(`Built ${pkg} into ${output}`)
 }
 
-build('office-wasm', 'src/engine/wasm', ['office-core', 'office-engine', 'office-sheets', 'office-slides', 'office-wasm', 'office-word'])
+// The reset function lets src/engine/load.ts drop the document engine's memory once no
+// document uses it, and start a fresh instance from the compiled code.
+build('office-wasm', 'src/engine/wasm', ['office-core', 'office-engine', 'office-sheets', 'office-slides', 'office-wasm', 'office-word'], ['--experimental-reset-state-function'])
 build('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'])
 build('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'])
