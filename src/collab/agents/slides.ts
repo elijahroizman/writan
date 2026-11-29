@@ -699,7 +699,7 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
   checkSize(args)
   const got = await pictureBytes(args, local)
   const type = pictureType(got.bytes)
-  if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide. Give a PNG, JPEG, GIF, WebP or SVG.')
+  if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide.')
   const pic = await scaledPicture(got.bytes, type, e.width * 2, e.height * 2)
   // The slide is found once the picture has loaded, as when any edit starts.
   const i = slideIndex(e, int(args, 'slide'))

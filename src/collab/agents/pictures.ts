@@ -1,6 +1,7 @@
 // Pictures an agent puts in a document: from a file, an address or base64, checked to be a
 // picture, and scaled down when far bigger than the document could show.
 
+import { PICTURE_MIME, sniffPicture } from '../../lib/images/formats'
 import { shrinkPicture } from '../../lib/pictures'
 import { fetchBytes, readFile } from '../../lib/platform'
 import { type Args, str, ToolError } from './common'
@@ -53,16 +54,10 @@ export async function pictureBytes(args: Args, local: boolean): Promise<{ bytes:
   throw new ToolError('Give the picture as path, url or data.')
 }
 
-/** The picture's type from its first bytes, for the kinds a document can show; `null` for anything else. */
+/** The picture's type from its first bytes, for the kinds a document can take; `null` for anything else. */
 export function pictureType(b: Uint8Array): string | null {
-  const is = (sig: number[], at = 0) => sig.every((v, i) => b[at + i] === v)
-  if (is([0x89, 0x50, 0x4e, 0x47])) return 'image/png'
-  if (is([0xff, 0xd8, 0xff])) return 'image/jpeg'
-  if (is([0x47, 0x49, 0x46, 0x38])) return 'image/gif'
-  if (is([0x52, 0x49, 0x46, 0x46]) && is([0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp'
-  const text = new TextDecoder().decode(b.subarray(0, 1024)).trimStart()
-  if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(text)) return 'image/svg+xml'
-  return null
+  const format = sniffPicture(b)
+  return format && PICTURE_MIME[format]
 }
 
 /**
@@ -71,6 +66,6 @@ export function pictureType(b: Uint8Array): string | null {
  */
 export async function scaledPicture(bytes: Uint8Array, type: string, maxW: number, maxH: number): Promise<{ bytes: Uint8Array; type: string; width: number; height: number }> {
   const pic = await shrinkPicture(bytes, type, maxW, maxH)
-  if (!pic) throw new ToolError('That picture can’t be opened. Give a PNG, JPEG, GIF, WebP or SVG.')
+  if (!pic) throw new ToolError('That picture can’t be opened.')
   return pic
 }

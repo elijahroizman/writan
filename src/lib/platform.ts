@@ -5,6 +5,7 @@
 import type { DocKind } from './kinds'
 import { KINDS, kindFromPath } from './kinds'
 import { showDialog } from './dialogs'
+import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
@@ -326,15 +327,10 @@ function pickFilesInBrowser(): Promise<OpenedFile[]> {
   })
 }
 
-const IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  heic: 'image/heic',
-  svg: 'image/svg+xml',
-}
+/** The pictures a picker offers, by extension (see lib/images/formats.ts). */
+const IMAGE_TYPES: Record<string, string> = Object.fromEntries(
+  (Object.entries(PICTURE_EXTENSIONS) as [PictureFormat, string[]][]).flatMap(([format, exts]) => exts.map((ext) => [ext, PICTURE_MIME[format]])),
+)
 
 /** Ask for pictures. Resolves to none when cancelled. */
 export async function pickImages({ multiple = false } = {}): Promise<File[]> {
@@ -343,7 +339,8 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
       const input = document.createElement('input')
       input.type = 'file'
       input.multiple = multiple
-      input.accept = Object.values(IMAGE_TYPES).join(',')
+      // Extensions as well as types: a browser doesn't know every picture's type (EMF, HEIC).
+      input.accept = [...Object.keys(IMAGE_TYPES).map((ext) => `.${ext}`), ...new Set(Object.values(IMAGE_TYPES))].join(',')
       input.onchange = () => resolve(Array.from(input.files ?? []))
       input.oncancel = () => resolve([])
       input.click()

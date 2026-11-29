@@ -10,7 +10,7 @@ export type Kind = (typeof KINDS)[number] | 'other'
 /** File extensions Writan opens. Anything else is `other`. */
 export const EXTENSIONS = [
   'docx', 'pptx', 'ppt', 'xlsx', 'xlsm', 'csv', 'tsv', 'pdf', 'md', 'markdown', 'txt', 'tex',
-  'png', 'jpg', 'jpeg', 'heic', 'heif', 'webp',
+  'png', 'jpg', 'jpeg', 'heic', 'heif', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff', 'ico', 'svg', 'emf', 'wmf',
 ] as const
 export type Extension = (typeof EXTENSIONS)[number] | 'other'
 

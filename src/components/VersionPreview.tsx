@@ -17,6 +17,7 @@ import { WordEngine } from '../engine/word/engine'
 import '../engine/word/pages.css'
 import { KindIcon } from './ui'
 import { KINDS } from '../lib/kinds'
+import { needsWebPicture, PICTURE_MIME, pictureFormat, type PictureFormat } from '../lib/images/formats'
 
 interface Props {
   kind: string
@@ -28,7 +29,6 @@ interface Props {
 }
 
 const TEXT = new Set(['txt', 'latex'])
-const PICTURE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' }
 
 export default function VersionPreview({ kind, bytes, name, onShown }: Props) {
   if (kind === 'docx') return <Opened bytes={bytes} open={() => WordEngine.open(bytes)} onShown={onShown} kind={kind} view={(e) => <WordPages engine={e} />} />
@@ -44,12 +44,12 @@ export default function VersionPreview({ kind, bytes, name, onShown }: Props) {
   if (kind === 'pdf') return <Pdf bytes={bytes} onShown={onShown} />
   if (kind === 'md') return <Markdown bytes={bytes} onShown={onShown} />
   if (TEXT.has(kind)) return <Text bytes={bytes} mono={kind === 'latex'} onShown={onShown} />
-  const type = PICTURE_TYPES[name.split('.').pop()?.toLowerCase() ?? '']
-  if (kind === 'image' && type) return <Picture bytes={bytes} type={type} onShown={onShown} />
+  const format = kind === 'image' ? pictureFormat(bytes, name) : null
+  if (format) return <Picture bytes={bytes} format={format} onShown={onShown} />
   return <CantShow kind={kind} bytes={bytes} onShown={onShown} />
 }
 
-/** For files Writan can't draw here (HEIC pictures, a damaged file). */
+/** For files Writan can't draw here (a damaged file, a kind it doesn't show versions of). */
 function CantShow({ kind, bytes, onShown }: { kind: string; bytes: Uint8Array; onShown: (bytes: Uint8Array) => void }) {
   useEffect(() => onShown(bytes), [bytes, onShown])
   return (
@@ -181,8 +181,8 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
     if (!near || !content.current) return
     const p = engine.paint(index, true)
     if (p) content.current.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
-    // latexVersion: equations draw once MathJax has loaded, after the first paint.
-  }, [near, engine, index, engine.latexVersion])
+    // mediaVersion: equations and converted pictures draw once they arrive, after the first paint.
+  }, [near, engine, index, engine.mediaVersion])
   return (
     <div ref={box} className="vp-page" style={{ width: w * scale, height: h * scale }}>
       <div ref={content} className="docx-page-content" style={{ inset: 'auto', left: 0, top: 0, width: w, height: h, zoom: scale }} />
@@ -323,12 +323,29 @@ function Text({ bytes, mono, onShown }: { bytes: Uint8Array; mono: boolean; onSh
   )
 }
 
-function Picture({ bytes, type, onShown }: { bytes: Uint8Array; type: string; onShown: (bytes: Uint8Array) => void }) {
+function Picture({ bytes, format, onShown }: { bytes: Uint8Array; format: PictureFormat; onShown: (bytes: Uint8Array) => void }) {
   const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
-    const u = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type }))
-    setUrl(u)
-    return () => URL.revokeObjectURL(u)
-  }, [bytes, type])
-  return <div className="vp-picture">{url && <img src={url} alt="This version" onLoad={() => onShown(bytes)} onError={() => onShown(bytes)} />}</div>
+    let u: string | null = null
+    let live = true
+    setFailed(false)
+    void (async () => {
+      // A metafile, or a TIFF or HEIC this web view can't read, is shown as what it's converted to.
+      const shown = needsWebPicture(format) ? await import('../lib/images/decode').then((m) => m.webPicture(bytes, PICTURE_MIME[format])).catch(() => null) : null
+      if (!live) return
+      u = URL.createObjectURL(new Blob([(shown?.bytes ?? bytes) as Uint8Array<ArrayBuffer>], { type: shown?.type ?? PICTURE_MIME[format] }))
+      setUrl(u)
+    })()
+    return () => {
+      live = false
+      if (u) URL.revokeObjectURL(u)
+    }
+  }, [bytes, format])
+  if (failed) return <CantShow kind="image" bytes={bytes} onShown={onShown} />
+  return (
+    <div className="vp-picture">
+      {url && <img src={url} alt="This version" onLoad={() => onShown(bytes)} onError={() => setFailed(true)} />}
+    </div>
+  )
 }

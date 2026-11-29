@@ -134,7 +134,8 @@ export class WordEngine {
   markStyles: Record<string, { color: string; activeColor?: string; activeId?: string; squiggle?: boolean }> = { search: { color: 'rgba(255, 210, 63, 0.55)' } }
   /** The 1-based page most visible in the viewport (updated by the page view on scroll). */
   visiblePage = 1
-  latexVersion = 0
+  /** Goes up when a picture arrives after the pages were drawn (an equation, a converted metafile), so they draw again. */
+  mediaVersion = 0
   private listeners = new Set<() => void>()
   private visiblePageListeners = new Set<() => void>()
   private revisionList: { revision: number; list: Revision[] } | null = null
@@ -146,18 +147,17 @@ export class WordEngine {
   private constructor(doc: WordDoc) {
     this.doc = doc
     this.styles = new StyleSheet(`w${++sheets}s`)
+    const late = () => {
+      if (this.disposed) return
+      this.mediaVersion++
+      this.tick++
+      for (const f of this.listeners) f()
+    }
     this.media = new MediaCache((id) => {
-      if (id.startsWith(LATEX_MATH_PREFIX)) {
-        return renderLazyLatexTag(id, () => {
-          if (this.disposed) return
-          this.latexVersion++
-          this.tick++
-          for (const f of this.listeners) f()
-        })
-      }
+      if (id.startsWith(LATEX_MATH_PREFIX)) return renderLazyLatexTag(id, late)
       const bytes = this.doc.media(id)
       return bytes ? { bytes, type: this.doc.mediaType(id) ?? 'image/png' } : null
-    })
+    }, late)
     this.stopFonts = onFontsChanged(() => {
       if (this.disposed) return
       this.finishProgressive()

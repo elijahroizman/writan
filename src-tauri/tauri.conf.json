@@ -167,13 +167,21 @@
       },
       {
         "ext": [
-          "heic",
-          "heif"
+          "heic"
         ],
         "name": "HEIC Image",
         "role": "Viewer",
         "rank": "Alternate",
         "mimeType": "image/heic"
+      },
+      {
+        "ext": [
+          "heif"
+        ],
+        "name": "HEIF Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/heif"
       },
       {
         "ext": [
@@ -183,6 +191,79 @@
         "role": "Viewer",
         "rank": "Alternate",
         "mimeType": "image/webp"
+      },
+      {
+        "ext": [
+          "avif"
+        ],
+        "name": "AVIF Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/avif"
+      },
+      {
+        "ext": [
+          "gif"
+        ],
+        "name": "GIF Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/gif"
+      },
+      {
+        "ext": [
+          "bmp"
+        ],
+        "name": "BMP Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/bmp"
+      },
+      {
+        "ext": [
+          "tif",
+          "tiff"
+        ],
+        "name": "TIFF Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/tiff"
+      },
+      {
+        "ext": [
+          "ico"
+        ],
+        "name": "Icon",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/vnd.microsoft.icon"
+      },
+      {
+        "ext": [
+          "svg"
+        ],
+        "name": "SVG Image",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/svg+xml"
+      },
+      {
+        "ext": [
+          "emf"
+        ],
+        "name": "EMF Drawing",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/emf"
+      },
+      {
+        "ext": [
+          "wmf"
+        ],
+        "name": "WMF Drawing",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "mimeType": "image/wmf"
       },
       {
         "ext": [],
