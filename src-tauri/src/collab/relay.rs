@@ -453,6 +453,14 @@ impl Relay {
         self.sessions.len()
     }
 
+    /// Every session's id and token, for the standalone relay's `--p2p` (examples/collab_relay.rs).
+    pub fn session_tokens(&self) -> Vec<(String, String)> {
+        self.sessions
+            .iter()
+            .map(|(id, s)| (id.clone(), s.token.clone()))
+            .collect()
+    }
+
     /// Ends every session, as `end_session` does each.
     pub fn end_all(&mut self) -> Vec<Outgoing> {
         let mut ids: Vec<String> = self.sessions.keys().cloned().collect();

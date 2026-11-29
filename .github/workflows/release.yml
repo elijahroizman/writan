@@ -89,7 +89,8 @@ jobs:
     # previous feed live. Once the release is public a rerun leaves it alone, so the nightly-feed
     # job after it can be rerun on its own.
     name: Update feed
-    needs: build
+    # After the web build is up too, so the links this release gives open.
+    needs: [build, web]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-24.04
     outputs:
@@ -114,6 +115,19 @@ jobs:
           scripts/update-feed.sh "$tag" "$version" "$RUNNER_TEMP"
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" "$RUNNER_TEMP/latest.json" --clobber
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
+
+  web:
+    # The web build for links to shared documents, at this version's own address and at
+    # https://writan.pages.dev (web.yml). After prepare, which refuses a version that's public
+    # already, but not the desktop builds, so one failing doesn't hold back the Linux
+    # repositories, which wait for this.
+    name: Web
+    needs: prepare
+    if: github.event_name == 'push' || inputs.publish
+    uses: ./.github/workflows/web.yml
+    with:
+      production: true
+    secrets: inherit
 
   nightly-feed:
     # The release's latest.json goes to the nightly feed too when this release is newer than the
@@ -147,8 +161,9 @@ jobs:
     # RPM-GPG-KEY-writan armored). Each puts the packages up first, then the index, then the
     # signature over it, so a client never sees an index pointing at a file that isn't there yet.
     name: Linux repositories
-    needs: build
-    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.publish) }}
+    # And once the web build is up, so the links these copies give open.
+    needs: [build, web]
+    if: ${{ !cancelled() && needs.web.result == 'success' && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
