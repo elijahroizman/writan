@@ -6,8 +6,8 @@
 // back byte for byte. Only PNG and JPEG can be written, so the others open for viewing, with a
 // button that makes a JPEG or PNG copy to mark up.
 
-import { decodePicture } from '../../src/lib/images/decode'
-import { PICTURE_MIME, sniffPicture, type PictureFormat } from '../../src/lib/images/formats'
+import { decodePicture, isOpaque } from '../../src/lib/images/decode'
+import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../src/lib/images/formats'
 import type { ImageOcrResult, PluginEditor, PluginEditorContext, SearchResult } from '../../src/plugins/api'
 import type { IconName } from './icons'
 import { icon } from './icons'
@@ -183,9 +183,13 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   }
 
   const original = context.bytes ?? new Uint8Array()
-  const format = sniffPicture(original)
-  const editable = format === 'png' || format === 'jpeg'
-  const copyAs = format && PHOTOS.has(format) ? 'jpeg' : 'png'
+  // The bytes say what they are; the file's name, when they don't (an SVG after a long comment).
+  const name = context.path ?? context.title
+  const sniffed = sniffPicture(original)
+  const format = sniffed ?? formatFromHint(name)
+  const editable = sniffed === 'png' || sniffed === 'jpeg'
+  /** A photo's copy is a JPEG, unless it has see-through parts (checked once it's decoded). */
+  let copyAs: 'png' | 'jpeg' = format && PHOTOS.has(format) ? 'jpeg' : 'png'
 
   const root = el('div', 'img-viewer')
   root.tabIndex = -1
@@ -798,18 +802,22 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   }
   menuItem('Print…', () => void print())
 
+  const editButton = el('button', 'btn img-text-btn')
   if (editable) {
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
     toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
     toolbar.append(swatches, cropBar, divider())
   } else if (format && context.openDocument) {
-    const kind = copyAs === 'jpeg' ? 'JPEG' : 'PNG'
-    const editButton = el('button', 'btn img-text-btn', `Edit a ${kind} copy`)
     editButton.type = 'button'
-    editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
     editButton.addEventListener('click', () => void editCopy())
+    labelEditButton()
     toolbar.append(editButton, divider())
+  }
+  function labelEditButton() {
+    const kind = copyAs === 'jpeg' ? 'JPEG' : 'PNG'
+    editButton.textContent = `Edit a ${kind} copy`
+    editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
   }
   toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()), button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
@@ -900,8 +908,12 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const ready = (async () => {
     try {
       if (!original.length) throw new Error('This picture is empty.')
-      source = await decodePicture(original, '', { vectorSize: VECTOR_SIZE })
+      source = await decodePicture(original, name, { vectorSize: VECTOR_SIZE })
       if (destroyed) return
+      if (copyAs === 'jpeg' && !isOpaque(source)) {
+        copyAs = 'png'
+        labelEditButton()
+      }
       const first = canvas(source.width, source.height)
       context2d(first).drawImage(source, 0, 0)
       showWork(first)
@@ -918,7 +930,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       await ready
       // Unchanged (or every change undone): the file as it was, not re-encoded.
       if (!edits.length || !work || !editable) return original
-      return encode(work, format)
+      return encode(work, sniffed)
     },
     zoom(direction) {
       if (direction === 'reset') setZoom(null)

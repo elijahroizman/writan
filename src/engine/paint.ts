@@ -221,6 +221,19 @@ export class MediaCache {
     return this.url(id)
   }
 
+  /** Every picture the items show, ready: for printing, which can't draw a picture that arrives later. */
+  loadAll = async (items: readonly PaintItem[]): Promise<void> => {
+    const ids: string[] = []
+    const walk = (list: readonly PaintItem[]) => {
+      for (const it of list) {
+        if (it.t === 'image') ids.push(it.media)
+        else if (it.t === 'group') walk(it.items)
+      }
+    }
+    walk(items)
+    await Promise.all(ids.map(this.load))
+  }
+
   private convert(id: string, m: { bytes: Uint8Array; type: string }) {
     const job = import('../lib/images/decode')
       .then(({ webPicture }) => webPicture(m.bytes, m.type))

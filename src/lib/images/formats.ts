@@ -76,7 +76,8 @@ export function sniffPicture(b: Uint8Array): PictureFormat | null {
 export function formatFromHint(hint: string): PictureFormat | null {
   const lower = hint.toLowerCase().trim()
   if (!lower) return null
-  const ext = lower.includes('/') ? null : lower.split('.').pop()!
+  // A media type, or a file's name or path.
+  const ext = /^(image|application)\/[\w.+-]+$/.test(lower) ? null : lower.split(/[\\/]/).pop()!.split('.').pop()!
   for (const [format, exts] of Object.entries(PICTURE_EXTENSIONS) as [PictureFormat, string[]][]) {
     if (ext ? exts.includes(ext) : PICTURE_MIME[format] === lower) return format
   }

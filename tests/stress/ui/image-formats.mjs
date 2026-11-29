@@ -211,6 +211,8 @@ const files = {
   'avif.avif': AVIF,
   'heic.heic': HEIC,
   'svg.svg': svg,
+  // Too far in for the first bytes to say it's an SVG: the name has to.
+  'comment.svg': Buffer.concat([Buffer.from(`<!-- ${'x'.repeat(2000)} -->\n`), svg]),
   'emf.emf': emf(),
   'wmf.wmf': wmf(),
 }
@@ -275,6 +277,7 @@ try {
     'avif.avif': ['AVIF', 'Edit a JPEG copy'],
     'heic.heic': ['HEIC', 'Edit a JPEG copy'],
     'svg.svg': ['SVG', 'Edit a PNG copy'],
+    'comment.svg': ['SVG', 'Edit a PNG copy'],
     'emf.emf': ['EMF', 'Edit a PNG copy'],
     'wmf.wmf': ['WMF', 'Edit a PNG copy'],
   }
@@ -301,6 +304,15 @@ try {
     return s.tabs.filter((t) => t.kind === 'image').length
   })
   check('every picture opened as an image tab', drawn === Object.keys(expected).length, String(drawn))
+
+  // ── A file Writan doesn't open says so, without listing what it does
+  const other = join(dir, 'notes.xyz')
+  writeFileSync(other, 'hello')
+  await open(page, other)
+  const refused = await page.locator('[role=alertdialog], [role=dialog]').first().textContent({ timeout: 5000 }).catch(() => '')
+  check('a file Writan doesn’t open says just that', refused.includes('“notes.xyz” isn\'t a file type Writan opens.') && !refused.includes('PowerPoint'), refused)
+  await page.keyboard.press('Escape')
+  await page.locator('[role=alertdialog], [role=dialog]').first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
 
   // ── A Word document with EMF, WMF, TIFF and HEIC pictures
   const docx = join(dir, 'pictures.docx')
