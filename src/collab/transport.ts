@@ -39,12 +39,9 @@ export interface Published {
   code: string | null
   /** This computer's addresses on the network, for showing. */
   addresses: string[]
-  /** Whether the code is in the directory, for guests anywhere. */
+  /** Whether the code is in the directory, for guests anywhere, who wait for the sharer to let
+   * them in. It works until sharing stops. */
   internet: boolean
-  /** When the code stops working (Unix ms), when `internet`. */
-  expiresAt: number | null
-  /** Whether guests from the internet wait for the sharer to let them in. */
-  requireApproval: boolean
   /** Why sharing over the internet didn't start, when it didn't. */
   internetError: string | null
 }
@@ -134,7 +131,7 @@ export function resetNative() {
   return reset
 }
 
-type PublishedInfo = { addresses: string[]; inviteUrl: string; code: string; internet: boolean; expiresAt: number | null; requireApproval: boolean; internetError: string | null }
+type PublishedInfo = { addresses: string[]; inviteUrl: string; code: string; internet: boolean; internetError: string | null }
 
 function published(info: PublishedInfo): Published {
   return {
@@ -142,29 +139,27 @@ function published(info: PublishedInfo): Published {
     code: info.code,
     addresses: info.addresses,
     internet: info.internet,
-    expiresAt: info.expiresAt,
-    requireApproval: info.requireApproval,
     internetError: info.internetError,
   }
 }
 
 /** In a browser, how people join through the relay. */
 function browserPublished(local: Invite): Published {
-  return { invite: `${local.url}?token=${local.token}`, code: null, addresses: [], internet: false, expiresAt: null, requireApproval: false, internetError: null }
+  return { invite: `${local.url}?token=${local.token}`, code: null, addresses: [], internet: false, internetError: null }
 }
 
 /**
- * Starts hosting a session for a document. In the app, guests from the internet wait to be let in
- * when `requireApproval`. A `private` session has no code: only this computer's agents join it,
- * until `publish` gives it one.
+ * Starts hosting a session for a document. In the app, guests from the internet wait to be let in.
+ * A `private` session has no code: only this computer's agents join it, until `publish` gives it
+ * one.
  */
-export async function host(name: string, kind: string, requireApproval: boolean, isPrivate = false): Promise<Hosting> {
+export async function host(name: string, kind: string, isPrivate = false): Promise<Hosting> {
   await resetNative()
   if (isTauri) {
     await listenOnce()
     const { invoke } = await import('@tauri-apps/api/core')
     type Info = Partial<PublishedInfo> & { session: string; token: string; hostKey: string; localUrl: string }
-    const info = await invoke<Info>('collab_share', { name, kind, requireApproval, private: isPrivate })
+    const info = await invoke<Info>('collab_share', { name, kind, private: isPrivate })
     return {
       session: info.session,
       local: { url: info.localUrl, token: info.token },
@@ -178,10 +173,10 @@ export async function host(name: string, kind: string, requireApproval: boolean,
 }
 
 /** Gives a private session (`host` with `isPrivate`) a code, so people can join it too. */
-export async function publish(session: string, local: Invite, requireApproval: boolean): Promise<Published> {
+export async function publish(session: string, local: Invite): Promise<Published> {
   if (!isTauri) return browserPublished(local)
   const { invoke } = await import('@tauri-apps/api/core')
-  return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token, requireApproval }))
+  return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token }))
 }
 
 /** Ends hosting: the relay tells everyone and forgets the session. */
@@ -191,16 +186,10 @@ export async function unhost(session: string): Promise<void> {
   await invoke('collab_unshare', { session })
 }
 
-/** Gives an internet-shared session a new code for ten minutes; the old one stops working. */
-export async function rotateCode(session: string): Promise<{ code: string; expiresAt: number }> {
+/** Gives an internet-shared session a new code; the old one stops working. */
+export async function rotateCode(session: string): Promise<{ code: string }> {
   const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<{ code: string; expiresAt: number }>('collab_rotate_code', { session })
-}
-
-/** Whether guests from the internet wait to be let in, from now on. */
-export async function setRequireApproval(session: string, requireApproval: boolean): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('collab_set_require_approval', { session, requireApproval })
+  return invoke<{ code: string }>('collab_rotate_code', { session })
 }
 
 /** Lets someone waiting in, or doesn't. Fails when they've stopped waiting. */

@@ -243,7 +243,6 @@ pub fn run() {
             collab::collab_cancel_joins,
             collab::collab_publish,
             collab::collab_rotate_code,
-            collab::collab_set_require_approval,
             collab::collab_approve_join,
             collab::collab_send,
             collab::collab_close,

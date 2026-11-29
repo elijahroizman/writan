@@ -10,6 +10,7 @@ No document content, edit operations, or encryption keys pass through this Worke
 - `POST /rooms` — Body `{"endpointAddr": ...}` → `201 {"code","expiresAt","ttlSecs","hostSecret"}`
 - `GET /rooms/<code>` — lookup, 5 misses a minute per address (an IPv6 /64 counts as one) → `200 {"endpointAddr","expiresAt"}`
 - `POST /rooms/<code>/rotate` — `Authorization: Bearer <hostSecret>` → allocates a fresh 6-digit code and 10-minute TTL
+- `POST /rooms/<code>/renew` — `Authorization: Bearer <hostSecret>` → the same code for another 10 minutes, also after it ran out while the directory still keeps it (a day) → `200 {"expiresAt","ttlSecs"}`. Writan renews every 2 minutes while it shares, so a code stops working at most 10 minutes after the app does.
 - `DELETE /rooms/<code>` — `Authorization: Bearer <hostSecret>` → removes the code immediately
 
 ## Self-hosting / Redeploying

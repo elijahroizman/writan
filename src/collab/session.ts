@@ -14,7 +14,7 @@ import { create } from 'zustand'
 import { showDialog } from '../lib/dialogs'
 import { stripExtension } from '../lib/kinds'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, setRequireApproval, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
 
 export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
 
@@ -93,11 +93,9 @@ export interface Share {
   peers: Peer[]
   /** Why it ended or what went wrong. */
   message: string | null
-  /** For the host: whether the code works over the internet (else on the network only), and until when (Unix ms). */
+  /** For the host: whether the code works over the internet (else on the network only). */
   internet?: boolean
-  expiresAt?: number | null
-  /** For the host: whether guests from the internet wait to be let in, and who's waiting. */
-  requireApproval?: boolean
+  /** For the host: who from the internet is waiting to be let in. */
   waiting?: JoinRequest[]
   /** For the host: why sharing over the internet didn't start. */
   internetError?: string | null
@@ -719,20 +717,12 @@ onHostEvents({
   },
 })
 
-/** Gives a shared tab's code ten more minutes, as a new code; the old one stops working. */
+/** Gives a shared tab a new code; the old one stops working. */
 export async function newCode(tabId: string): Promise<void> {
   const link = links.get(tabId)
   if (!link || link.role !== 'host' || !link.session) return
-  const { code, expiresAt } = await rotateCode(link.session)
-  update(tabId, { code, expiresAt, message: null })
-}
-
-/** Whether guests from the internet wait for the host to let them in, from now on. */
-export async function requireApproval(tabId: string, on: boolean): Promise<void> {
-  const link = links.get(tabId)
-  if (!link || link.role !== 'host' || !link.session) return
-  await setRequireApproval(link.session, on)
-  update(tabId, { requireApproval: on })
+  const { code } = await rotateCode(link.session)
+  update(tabId, { code, message: null })
 }
 
 /** Lets someone waiting into a shared tab, or doesn't. */
@@ -745,15 +735,15 @@ export async function letIn(tabId: string, request: string, allow: boolean): Pro
 
 /** What the host's panel shows about how people join. */
 function shown(p: Published): Partial<Share> {
-  return { invite: p.invite, code: p.code, addresses: p.addresses, internet: p.internet, expiresAt: p.expiresAt, requireApproval: p.requireApproval, internetError: p.internetError }
+  return { invite: p.invite, code: p.code, addresses: p.addresses, internet: p.internet, internetError: p.internetError }
 }
 
 /**
- * Shares a tab's document: in the app, with anyone who has the code (who wait to be let in when
- * `approval`); in a browser, through the relay. A document this computer's agents are in already
+ * Shares a tab's document: in the app, with anyone who has the code, who waits to be let in;
+ * in a browser, through the relay. A document this computer's agents are in already
  * gets a code, and they stay.
  */
-export async function share(tabId: string, name: string, approval = true): Promise<void> {
+export async function share(tabId: string, name: string): Promise<void> {
   const link = links.get(tabId)
   // Asked again while it gets its code (Enter pressed twice): the same code.
   if (link?.publishing) return link.publishing
@@ -762,7 +752,7 @@ export async function share(tabId: string, name: string, approval = true): Promi
     link.publishing = (async () => {
       try {
         await opened(link)
-        const p = await publish(link.session!, link.invite!, approval)
+        const p = await publish(link.session!, link.invite!)
         if (link.closed) {
           // Stopped meanwhile: the code it just got goes too.
           void unhost(link.session!)
@@ -777,7 +767,7 @@ export async function share(tabId: string, name: string, approval = true): Promi
     })()
     return link.publishing
   }
-  await startHosting(tabId, name, approval, false)
+  await startHosting(tabId, name, false)
 }
 
 /** The host takes the name they typed to share, and their agents become theirs by it. */
@@ -805,7 +795,7 @@ export async function openToAgents(tabId: string): Promise<void> {
   // A tab nobody has looked at yet loads its editor in the background first.
   if (!getEditor(tabId)) wakeTab(tabId)
   while (!getEditor(tabId) && Date.now() < until && useWorkspace.getState().tabs.some((t) => t.id === tabId)) await new Promise((r) => setTimeout(r, 25))
-  if (!links.has(tabId)) await startHosting(tabId, displayName() || 'The person sharing', true, true)
+  if (!links.has(tabId)) await startHosting(tabId, displayName() || 'The person sharing', true)
   const link = links.get(tabId)
   if (!link) throw new Error(getEditor(tabId) ? 'Writan can’t open this document to agents.' : 'The document didn’t open in time.')
   await opened(link, until)
@@ -819,7 +809,7 @@ async function opened(link: Link, until = Date.now() + OPENING) {
 }
 
 /** Starts a tab's session. A `private` one is for this computer's agents only (`openToAgents`). */
-async function startHosting(tabId: string, name: string, approval: boolean, isPrivate: boolean): Promise<void> {
+async function startHosting(tabId: string, name: string, isPrivate: boolean): Promise<void> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab || !getEditor(tabId) || !SHAREABLE.has(tab.kind) || links.has(tabId)) return
   const link: Link = { ...newLink(name), tabId, role: 'host' }
@@ -827,7 +817,7 @@ async function startHosting(tabId: string, name: string, approval: boolean, isPr
   useCollab.setState({ [tabId]: { role: 'host', status: 'connecting', you: null, invite: null, code: null, addresses: [], peers: [], message: null, private: isPrivate } })
   const title = `${tab.title}.${tab.kind}`
   try {
-    const hosting = await host(title, tab.kind, approval, isPrivate)
+    const hosting = await host(title, tab.kind, isPrivate)
     link.session = hosting.session
     link.invite = hosting.local
     update(tabId, { ...(hosting.published ? shown(hosting.published) : {}), waiting: [] })
