@@ -6,10 +6,15 @@
 // Europe, so events go from the first launch, and off in Europe and the UK, where events wait in
 // memory and go only if they turn it on. Turning it off drops them. Rust posts the batches
 // (src-tauri/src/analytics.rs).
+//
+// The web build for guests of a shared document (web/WebApp.tsx) sends too, on its own terms:
+// its choice and ID are cookies (web/cookies.ts), it posts to PostHog itself, and every event it
+// sends says `surface: 'web'`, so web use counts apart from the app's.
 // What may be sent is in lib/analytics/events.ts; docs/internals/analytics.md explains it.
 
 import { create } from 'zustand'
-import { isTauri } from '../lib/platform'
+import { isMac, isTauri, isWeb, isWindows } from '../lib/platform'
+import { ANALYTICS_COOKIE, ANALYTICS_ID_COOKIE, deleteCookie, getCookie, setCookie } from '../web/cookies'
 import type { EventName, Events } from '../lib/analytics/events'
 import { versionOf } from '../lib/analytics/events'
 
@@ -33,7 +38,7 @@ function readConfig(): Config | null {
   // Test builds can stand in a key, to check what would be sent.
   const test = import.meta.env.VITE_TEST_HOOKS ? (globalThis as { __analyticsTest?: { key?: string } }).__analyticsTest : undefined
   const key = (test?.key ?? import.meta.env.VITE_POSTHOG_KEY ?? '').trim()
-  if (!key || !isTauri) return null
+  if (!key || !(isTauri || isWeb)) return null
   if (import.meta.env.DEV && !test) return null
   const host = (import.meta.env.VITE_POSTHOG_HOST ?? '').trim() || 'https://us.i.posthog.com'
   return { key, host }
@@ -47,6 +52,10 @@ export const analyticsAvailable = config !== null
 // ── The choice
 
 function loadChoice(): boolean | null {
+  if (isWeb) {
+    const saved = getCookie(ANALYTICS_COOKIE)
+    return saved === '1' ? true : saved === '0' ? false : null
+  }
   try {
     const saved = localStorage.getItem(CHOICE_KEY)
     return saved === 'true' ? true : saved === 'false' ? false : null
@@ -134,6 +143,16 @@ const sending = () => analyticsShownOn(useAnalytics.getState().choice)
 export function setAnalytics(on: boolean): void {
   // A send that's already under way checks this after each wait, so turning it off stops it.
   consent++
+  if (isWeb) {
+    setCookie(ANALYTICS_COOKIE, on ? '1' : '0')
+    if (!on) {
+      queue.length = 0
+      deleteCookie(ANALYTICS_ID_COOKIE)
+    }
+    useAnalytics.setState({ choice: on })
+    if (on) scheduleFlush()
+    return
+  }
   try {
     localStorage.setItem(CHOICE_KEY, String(on))
   } catch {
@@ -163,6 +182,14 @@ const queue: Queued[] = []
 let timer: ReturnType<typeof setTimeout> | null = null
 
 function installId(): string {
+  if (isWeb) {
+    const saved = getCookie(ANALYTICS_ID_COOKIE)
+    if (saved && /^[0-9a-f-]{36}$/.test(saved)) return saved
+    const id = crypto.randomUUID()
+    setCookie(ANALYTICS_ID_COOKIE, id)
+    // Cookies can be off; then it's a new ID per page, which stays anonymous.
+    return getCookie(ANALYTICS_ID_COOKIE) === id ? id : (sessionId ??= id)
+  }
   try {
     const saved = localStorage.getItem(ID_KEY)
     if (saved && /^[0-9a-f-]{36}$/.test(saved)) return saved
@@ -179,6 +206,7 @@ let sessionId: string | undefined
 /** The person's pick, or else the channel this build came from: a nightly follows nightly until someone picks. */
 function channel(): 'stable' | 'nightly' {
   const built = __APP_VERSION__.includes('-nightly') ? 'nightly' : 'stable'
+  if (isWeb) return built
   try {
     const picked = localStorage.getItem(CHANNEL_KEY)
     return picked === 'nightly' || picked === 'stable' ? picked : built
@@ -230,6 +258,7 @@ const allowed = (at: number) => consent === at && sending()
  * or makes a new ID. Rust posts once and keeps no state of its own.
  */
 async function send(batch: Queued[], retry: boolean): Promise<void> {
+  if (isWeb) return sendFromWeb(batch, retry)
   const at = consent
   const { invoke } = await import('@tauri-apps/api/core')
   for (let attempt = 0; ; attempt++) {
@@ -246,6 +275,37 @@ async function send(batch: Queued[], retry: boolean): Promise<void> {
         })),
       })
       return
+    } catch (err) {
+      if (!retry || attempt > 0) throw err
+    }
+    await new Promise((r) => setTimeout(r, RETRY_MS))
+  }
+}
+
+/** The system, as coarsely as the app's Rust side reports it. */
+const webOs = () => (isMac ? 'macos' : isWindows ? 'windows' : /Linux|X11|CrOS/.test(navigator.userAgent) ? 'linux' : 'other')
+
+/** `send` for the web build, which posts to PostHog itself: there's no Rust to do it. */
+async function sendFromWeb(batch: Queued[], retry: boolean): Promise<void> {
+  const at = consent
+  const url = `${config!.host.replace(/\/+$/, '')}/batch/`
+  for (let attempt = 0; ; attempt++) {
+    if (!allowed(at)) return
+    const id = installId()
+    const body = JSON.stringify({
+      api_key: config!.key,
+      batch: batch.map((e) => ({
+        event: e.event,
+        timestamp: e.timestamp,
+        properties: { ...e.properties, distinct_id: id, $process_person_profile: false, $geoip_disable: true, $lib: 'writan-web', surface: 'web', os: webOs() },
+      })),
+    })
+    try {
+      // keepalive lets the last batch go while the tab closes. PostHog takes a plain-text body
+      // too, which keeps this a simple request with no preflight.
+      const res = await fetch(url, { method: 'POST', body, keepalive: body.length < 60_000, headers: { 'Content-Type': 'text/plain' } })
+      if (res.ok) return
+      throw new Error(`PostHog answered ${res.status}`)
     } catch (err) {
       if (!retry || attempt > 0) throw err
     }

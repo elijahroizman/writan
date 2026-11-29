@@ -131,6 +131,8 @@ Everyone's changes show on everyone's screen as they're made, and so does where 
 
 **Stop sharing** in the same panel ends it for everyone, and so does closing the tab or quitting. The others are told you stopped, and their tab closes, unless they choose **Keep a Copy** to go on with what they had as an unsaved copy. The panel lists who's in the document. Anyone with the code can join or ask to join while it works, so give it only to people you mean to. AI agents don't need the code. They join through Writan's MCP server, described below. An agent on the computer of someone who joined asks to join like a person does, and you let it in the same way.
 
+People who don't have Writan can join in their browser. When a document is shared over the internet, **Copy link** in the panel copies a link to it. Whoever opens the link types their name, says whether Writan may send anonymous usage data, and asks to join like anyone with the code; you let them in the same way. They edit the document in the browser, with nothing to install, and can download a copy. The browser remembers their answers, so they're asked once. The link works for as long as the code does. AI agents can't join through a browser.
+
 A note in the top right corner, under **Share**, says when someone joins or leaves. It stays a few seconds, and clicks go through it.
 
 ## AI agents

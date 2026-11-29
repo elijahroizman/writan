@@ -1,6 +1,6 @@
 // First, so it reads what earlier launches saved before this one saves anything.
 import './lib/analytics/launch'
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { startAppIcon } from './lib/app-icon'
@@ -12,7 +12,7 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './lib/updater'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWindows } from './lib/platform'
+import { isTauri, isWeb, isWindows } from './lib/platform'
 import { stopWindowZoom } from './lib/pinch'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
@@ -64,8 +64,17 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   })
 }
 
+// The web build for guests of a shared document has its own shell (web/WebApp.tsx).
+const WebApp = isWeb ? lazy(() => import('./web/WebApp')) : null
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {WebApp ? (
+      <Suspense fallback={null}>
+        <WebApp />
+      </Suspense>
+    ) : (
+      <App />
+    )}
   </StrictMode>,
 )

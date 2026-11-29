@@ -8,6 +8,8 @@ import { showDialog } from './dialogs'
 import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+/** The web build for guests of a shared document (`npm run build:web`), opened from a link. */
+export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)

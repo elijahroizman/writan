@@ -8,6 +8,8 @@ const { version } = JSON.parse(readFileSync(new URL('./package.json', import.met
 const { version: mathjaxVersion } = JSON.parse(readFileSync(new URL('./node_modules/mathjax-full/package.json', import.meta.url), 'utf8')) as { version: string }
 
 const host = process.env.TAURI_DEV_HOST
+/** The web build for guests of a shared document (`npm run build:web`, docs/internals/web.md). */
+const web = process.env.VITE_WEB === '1'
 
 /**
  * Plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist).
@@ -55,6 +57,12 @@ export default defineConfig({
   plugins: [react(), servePlugins(), bundledPlugins()],
   define: { __APP_VERSION__: JSON.stringify(version), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
   clearScreen: false,
+  resolve: {
+    alias: {
+      // Joining over the internet from a browser: iroh in WebAssembly, built only for the web build.
+      'virtual:collab-wasm': resolve(import.meta.dirname, web ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

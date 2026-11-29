@@ -56,7 +56,21 @@ Writan works out which applies on your computer from its time zone, without look
 
 Turning it off stops sending at once, drops anything not yet sent and deletes the install ID from your computer. Events sent before can't be linked to you after that. If you turn it on again, Writan makes a new ID.
 
-Copies built without Writan's analytics key, such as ones you build yourself, never send usage data. Neither does the version that runs in a web browser.
+Copies built without Writan's analytics key, such as ones you build yourself, never send usage data. Neither does the browser version developers run with `npm run dev`.
+
+### Editing in your browser
+
+Someone who shares a document from Writan can send a link that opens it in a web browser, at writan.pages.dev, with nothing to install. The first time, the page asks for your name and whether to send usage data, with the same default as the app, and keeps both answers in cookies for writan.pages.dev, so it doesn't ask again. Your name goes only to the people in the document, as it does from the app.
+
+If you allow it, the page sends the same kind of anonymous usage data as the app, marked as coming from the browser. It also records:
+
+- opening the page: whether the link had a code, and whether the page asked its first-time questions
+- joining: the document's type, and how long it took to get in, waiting to be let in included
+- not getting in, and why, from a fixed list such as "not let in" or "couldn't reach the person sharing"
+- pressing Download Writan, and where on the page
+- downloading a copy of the document: its type
+
+The install ID is a cookie too. To change your answer, clear writan.pages.dev's cookies in your browser and open the link again.
 
 ## Other connections
 

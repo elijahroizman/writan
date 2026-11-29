@@ -115,6 +115,17 @@ jobs:
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" "$RUNNER_TEMP/latest.json" --clobber
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
 
+  web:
+    # The web build for links to shared documents, at this version's own address and at
+    # https://writan.pages.dev (web.yml).
+    name: Web
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    uses: ./.github/workflows/web.yml
+    with:
+      production: true
+    secrets: inherit
+
   nightly-feed:
     # The release's latest.json goes to the nightly feed too when this release is newer than the
     # version there, so copies on the nightly channel move onto it (scripts/promote-feed.sh). Only

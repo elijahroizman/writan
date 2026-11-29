@@ -67,6 +67,8 @@ The directory knows every code and key, so it's trusted to hand out the right ad
 
 When the host can't reach n0's relays or the directory, the code is for the local network instead (below). The two kinds don't overlap: the directory's codes are 100000 to 999999, and the local network's start with 0. So a guest's `collab_find` asks only the one the code belongs to: an internet code is never broadcast nearby, where anyone could hear it and answer without the host's approval, and a local one never reaches the directory.
 
+A browser joins the same way with the web build: it looks the code up in the directory and dials the host with this same client compiled to WebAssembly, so hosts need nothing new ([the web build](web.md)).
+
 ## Join codes on the network
 
 Without the internet, the session's code is for the local network, and starts with 0 (`src-tauri/src/collab/codes.rs`). The host's relay answers lookups for it two ways:

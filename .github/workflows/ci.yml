@@ -229,11 +229,15 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: crates
+          workspaces: |
+            crates
+            crates/collab-wasm
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.129
       - run: npm ci
+      # The web build for shared documents' links (docs/internals/web.md), with iroh in wasm.
+      - run: npm run build:web
       - run: VITE_TEST_HOOKS=1 npm run build
       - name: Playwright version
         id: playwright
