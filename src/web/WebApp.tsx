@@ -69,9 +69,6 @@ function openReleases(place: WebDownloadPlace) {
   window.open(RELEASES_URL, '_blank', 'noopener')
 }
 
-/** When the last copy was downloaded, so leaving after sharing stopped asks only when it's needed. */
-let downloadedAt = 0
-
 /** Saves the tab's document as it is here, as a file of the person's own. */
 async function downloadCopy(tabId: string) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
@@ -79,7 +76,6 @@ async function downloadCopy(tabId: string) {
   if (!tab || !editor) return
   editor.prepareSave?.()
   download(`${tab.title}.${KINDS[tab.kind].extensions[0]}`, await editor.getBytes())
-  downloadedAt = Date.now()
   track('web_copy_downloaded', { kind: kindOf(tab.kind) })
 }
 
@@ -273,28 +269,20 @@ export default function WebApp() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
   // Closing the page is fine once everyone has what was done here, as closing a guest's tab is in
-  // the app. It asks while a change hasn't reached the person sharing yet, and once sharing has
-  // stopped, while this copy is the only one and hasn't been downloaded since.
+  // the app. It asks while a change hasn't reached the person sharing yet, and always once sharing
+  // has stopped, when this copy is the only one.
   useEffect(() => {
     if (phase.at !== 'open') return
     const tabId = phase.tabId
-    let endedAt = 0
-    const stopWatching = useCollab.subscribe((s) => {
-      if (!endedAt && s[tabId]?.status !== 'live' && s[tabId]?.status !== 'connecting') endedAt = Date.now()
-    })
     const onLeave = (e: BeforeUnloadEvent) => {
       // What's being typed in a cell counts too.
       getEditor(tabId)?.prepareSave?.()
-      const live = useCollab.getState()[tabId]?.status === 'live'
-      const unsent = live && !!engineOf(tabId)?.doc.collabPending()
-      const undownloaded = !live && endedAt > 0 && downloadedAt < endedAt
-      if (unsent || undownloaded) e.preventDefault()
+      const status = useCollab.getState()[tabId]?.status
+      if (status === 'connecting') return
+      if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)
-    return () => {
-      stopWatching()
-      window.removeEventListener('beforeunload', onLeave)
-    }
+    return () => window.removeEventListener('beforeunload', onLeave)
   }, [phase])
 
   const ready = who !== null || !target

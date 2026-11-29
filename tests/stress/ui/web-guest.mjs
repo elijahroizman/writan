@@ -18,6 +18,13 @@ const a = await launch({ tauri: false })
 const b = await launch({ tauri: false, viewport: { width: 1280, height: 900 }, init: () => (window.__analyticsTest = { key: 'phc_test' }) })
 const logs = []
 b.page.on('pageerror', (e) => logs.push(`[pageerror web] ${e.message}`))
+// Leaving asks once sharing has stopped (WebApp's beforeunload); the test leaves anyway.
+const asked = []
+b.page.removeAllListeners('dialog')
+b.page.on('dialog', (d) => {
+  asked.push(d.type())
+  void d.accept()
+})
 const posted = []
 await b.context.route('https://us.i.posthog.com/**', async (route) => {
   posted.push(JSON.parse(route.request().postData() ?? '{}'))
@@ -104,12 +111,15 @@ try {
   check('Download a copy saves a .docx', (await (await downloaded).suggestedFilename()).endsWith('.docx'))
   if (shots) await b.page.screenshot({ path: `${shots}/ended.png`, clip: { x: 0, y: 0, width: 1280, height: 200 } })
 
+  asked.length = 0
+
   // ── PowerPoint
   await a.page.getByRole('tab', { name: 'Home' }).click()
   await a.page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
   await a.page.waitForFunction(() => window.__slides?.slides?.length >= 1)
   const deck = await shareActive(a.page, 'Ada')
   await open(deck)
+  check('leaving after sharing stopped asks first', asked.includes('beforeunload'), asked.join())
   await b.page.waitForFunction(() => window.__slides?.slides?.length >= 1)
   const before = await a.page.evaluate(() => window.__slides.slides.length)
   await b.page.evaluate(() => window.__slides.run({ cmd: 'addSlide', after: 0, layout: null }))
