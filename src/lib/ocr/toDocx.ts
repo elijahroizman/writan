@@ -1,4 +1,4 @@
-import { loadEngine } from '../../engine/load'
+import { withEngine } from '../../engine/load'
 import type { OcrDocumentInput, OcrPageResult } from './types'
 
 function orderedPages(pages: readonly OcrPageResult[]): OcrPageResult[] {
@@ -95,6 +95,5 @@ export function ocrResultsToMarkdown(pages: readonly OcrPageResult[]): string {
 /** `page`: the size in points to set the document on (a scanned PDF's own); Word's default otherwise. */
 export async function ocrResultsToDocx(pages: readonly OcrPageResult[], title?: string, page?: { width: number; height: number }): Promise<Uint8Array> {
   const input: OcrDocumentInput = { title, pages: [...pages], page }
-  const engine = await loadEngine()
-  return engine.ocrToDocx(JSON.stringify(input))
+  return withEngine((engine) => engine.ocrToDocx(JSON.stringify(input)))
 }
