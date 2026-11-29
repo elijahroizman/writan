@@ -6,8 +6,8 @@
 //                                             next patch release, with the UTC date and time.
 //   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the NOTES
 //                                             environment variable, then each feat PR merged since
-//                                             the previous stable or nightly tag as a highlight,
-//                                             and a count of the rest.
+//                                             the previous nightly as a highlight, and a count of
+//                                             the rest.
 //   node scripts/nightly.mjs newer <a> <b>    Exits 0 when version a is newer than b.
 //
 // A nightly sorts after the stable release it follows and before the next one, and nightlies
@@ -16,7 +16,7 @@
 
 import { execFileSync } from 'node:child_process'
 
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 /** SemVer order: negative, zero or positive as `a` is older, equal or newer. */
 export function compareVersions(a, b) {
@@ -108,13 +108,21 @@ export function summarise(subjects) {
 }
 
 function notes() {
-  // The newest stable or nightly tag this commit has. A failed nightly stays a draft, and a draft
-  // has no tag, so its changes show up in the next one.
+  // The previous nightly's tag, even when a stable release came out after it. A failed nightly
+  // stays a draft, and a draft has no tag, so its changes show up in the next one. Before the
+  // first nightly, the latest stable tag.
   let since = ''
+  let label = ''
   try {
-    since = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', 'HEAD')
+    since = git('describe', '--tags', '--abbrev=0', '--match', 'v*-nightly.*', 'HEAD')
+    label = 'the previous nightly'
   } catch {
-    // No tag yet: every commit is new.
+    try {
+      since = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', '--exclude', 'v*-*', 'HEAD')
+      label = since
+    } catch {
+      // No tag yet: every commit is new.
+    }
   }
   const range = since ? [`${since}..HEAD`] : ['HEAD']
   const subjects = git('log', '--no-merges', '--format=%s', ...range)
@@ -124,13 +132,13 @@ function notes() {
   const repo = process.env.GITHUB_REPOSITORY || 'elijahroizman/writan'
   const count = `${subjects.length} ${subjects.length === 1 ? 'change' : 'changes'}`
   const out = [
-    `Nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}) · ${count}${since ? ` since [${since}](https://github.com/${repo}/releases/tag/${since})` : ''}.`,
+    `Nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}) · ${count}${since ? ` since [${label}](https://github.com/${repo}/releases/tag/${since})` : ''}.`,
   ]
   const extra = (process.env.NOTES || '').trim()
   if (extra) out.push(extra)
   if (subjects.length) out.push(...summarise(subjects))
   else out.push('No changes since the previous build.')
-  if (since && subjects.length) out.push(`[All changes since ${since}](https://github.com/${repo}/compare/${since}...${sha})`)
+  if (since && subjects.length) out.push(`[All changes since ${label}](https://github.com/${repo}/compare/${since}...${sha})`)
   return out.join('\n\n') + '\n'
 }
 
