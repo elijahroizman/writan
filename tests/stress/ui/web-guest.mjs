@@ -103,11 +103,11 @@ try {
   // The host stops: the page says so and offers a copy, and keeps the document.
   await a.page.getByRole('button', { name: 'Shared on your network' }).click()
   await a.page.getByRole('button', { name: 'Stop sharing' }).click()
-  await b.page.locator('.web-banner').waitFor()
-  check('the page says sharing stopped', /shared|stopped/i.test(await b.page.locator('.web-banner').innerText()), await b.page.locator('.web-banner').innerText())
+  await b.page.locator('.collab-banner').waitFor()
+  check('the page says sharing stopped', /shared|stopped/i.test(await b.page.locator('.collab-banner').innerText()), await b.page.locator('.collab-banner').innerText())
   check('the document stays on screen', (await docText(b.page)).includes('Ada again.'))
   const downloaded = b.page.waitForEvent('download')
-  await b.page.locator('.web-banner').getByRole('button', { name: 'Download a copy' }).click()
+  await b.page.locator('.web-bar').getByRole('button', { name: 'Download a copy' }).click()
   check('Download a copy saves a .docx', (await (await downloaded).suggestedFilename()).endsWith('.docx'))
   if (shots) await b.page.screenshot({ path: `${shots}/ended.png`, clip: { x: 0, y: 0, width: 1280, height: 200 } })
 
