@@ -60,7 +60,7 @@ Copies built without Writan's analytics key, such as ones you build yourself, ne
 
 ### Editing in your browser
 
-Someone who shares a document from Writan can send a link that opens it in a web browser, at writan.pages.dev, with nothing to install. The first time, the page asks for your name and whether to send usage data, with the same default as the app, and keeps both answers in cookies for writan.pages.dev, so it doesn't ask again. Your name goes only to the people in the document, as it does from the app.
+Someone who shares a document from Writan can send a link that opens it in a web browser, at writan.pages.dev, with nothing to install. The first time, the page asks for your name and whether to send usage data, with the same default as the app, and keeps both answers in cookies for writan.pages.dev, so it doesn't ask again. In the document, your name goes only to the people in it, as it does from the app, and usage data never includes it. Like any cookie, your browser also sends these with each request for the page to writan.pages.dev, which Cloudflare Pages serves; Writan's pages there don't read or keep them. Clearing the site's cookies makes the page ask again.
 
 If you allow it, the page sends the same kind of anonymous usage data as the app, marked as coming from the browser. It also records:
 

@@ -89,7 +89,8 @@ jobs:
     # previous feed live. Once the release is public a rerun leaves it alone, so the nightly-feed
     # job after it can be rerun on its own.
     name: Update feed
-    needs: build
+    # After the web build is up too, so the links this release gives open.
+    needs: [build, web]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-24.04
     outputs:

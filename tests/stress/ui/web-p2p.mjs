@@ -5,7 +5,7 @@
 //
 //   (cd src-tauri && cargo build --example collab_relay)
 //   VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 4310 --outDir dist
-//   npm run build:web (or node scripts/engine.mjs --web && VITE_WEB=1 VITE_TEST_HOOKS=1 npx vite build --outDir dist-web)
+//   VITE_TEST_HOOKS=1 npm run build:web
 //   npx vite preview --port 4311 --outDir dist-web
 //   WRITAN_URL=http://localhost:4310/ WEB_URL=http://localhost:4311/ node tests/stress/ui/web-p2p.mjs
 //

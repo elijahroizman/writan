@@ -7,7 +7,8 @@ name: Web build
 # their builds are published; a stable release also makes it https://writan.pages.dev.
 #
 # Needs the repository secrets CLOUDFLARE_API_TOKEN (Account › Cloudflare Pages › Edit) and
-# CLOUDFLARE_ACCOUNT_ID. Without them it builds, warns and publishes nothing.
+# CLOUDFLARE_ACCOUNT_ID. Without them it fails, and so the release isn't published, since the
+# app's links would lead nowhere.
 on:
   workflow_call:
     inputs:
@@ -78,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::warning::No CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID, so the web build isn't published. Links from this version won't open."
-            exit 0
+            echo "::error::No CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID, so the web build can't be published."
+            exit 1
           fi
           if [ "$PRODUCTION" = true ]; then node scripts/deploy-web.mjs --production; else node scripts/deploy-web.mjs; fi

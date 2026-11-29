@@ -115,7 +115,8 @@ jobs:
     # on the previous nightly; rerun the failed jobs. Once the nightly is public, a rerun skips
     # straight to the pruning, so a later step or the feed job can be rerun on its own.
     name: Publish nightly
-    needs: [prepare, build]
+    # After the web build is up too, so the links this nightly gives open.
+    needs: [prepare, build, web]
     if: inputs.publish
     runs-on: ubuntu-24.04
     env:

@@ -24,7 +24,7 @@ The host's app does nothing new: a browser guest asks to be let in and shows in 
 
 Each copy applies the others' changes with its own engine, so a guest's engine has to be the sharer's. Each release's web build stays at its own address on Cloudflare Pages, in the project `writan`: a branch per version, whose address is `v` and the version with `-nightly.` shortened to `-n` and every other mark a hyphen (`webAlias` in `src/collab/webLink.ts`). Pages cuts a branch's address to 28 characters, hence the short form. The app's link names its own version, so it opens the build that matches. `https://writan.pages.dev` is the latest stable release's build. Opened without a code, it says to open the link you were sent.
 
-`.github/workflows/web.yml` builds and publishes (`scripts/deploy-web.mjs`). The Nightly workflow runs it for each nightly and the Release workflow for each stable release, which also publishes to `writan.pages.dev`. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Account › Cloudflare Pages › Edit) and `CLOUDFLARE_ACCOUNT_ID`. Without them it warns and publishes nothing, and links from that version won't open. A link from a copy you built yourself names a version that may not have a build.
+`.github/workflows/web.yml` builds and publishes (`scripts/deploy-web.mjs`). The Nightly workflow runs it for each nightly and the Release workflow for each stable release, which also publishes to `writan.pages.dev`. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (Account › Cloudflare Pages › Edit) and `CLOUDFLARE_ACCOUNT_ID`. Without them it fails, and the release waits, since the nightly's and stable release's publishing jobs need it. A link from a copy you built yourself names a version that may not have a build.
 
 ## Building it
 
