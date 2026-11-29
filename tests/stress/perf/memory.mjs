@@ -49,7 +49,7 @@ function pageMemoryMb() {
     } catch {
       continue
     }
-    if (!/--type=renderer|WebKitWebProcess/.test(cmd)) continue
+    if (!/--type=renderer|WebProcess/.test(cmd)) continue
     try {
       kb += Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))?.[1] ?? 0)
     } catch {}
@@ -76,14 +76,14 @@ async function openDocx() {
   const keys = await page.evaluate(() => {
     const e = window.__docxEditor
     const runs = []
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 100; i++) {
       const t = performance.now()
       e.run({ cmd: 'insertText', text: 'x' })
       runs.push(performance.now() - t)
     }
     return runs.sort((a, b) => a - b)
   })
-  return { openMs: Math.round(openMs), medianKeyMs: +keys[15].toFixed(2), pages: await page.evaluate(() => window.__docxEditor.state.page.total) }
+  return { openMs: Math.round(openMs), medianKeyMs: +keys[50].toFixed(2), pages: await page.evaluate(() => window.__docxEditor.state.page.total) }
 }
 
 async function openXlsx() {
@@ -96,14 +96,14 @@ async function openXlsx() {
     const e = window.__sheets
     const st = e.state
     const runs = []
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 100; i++) {
       const t = performance.now()
       e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: String(i) })
       runs.push(performance.now() - t)
     }
     return runs.sort((a, b) => a - b)
   })
-  return { openMs: Math.round(openMs), medianKeyMs: +keys[15].toFixed(2) }
+  return { openMs: Math.round(openMs), medianKeyMs: +keys[50].toFixed(2) }
 }
 
 async function closeAll() {
