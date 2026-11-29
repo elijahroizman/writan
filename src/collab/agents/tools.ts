@@ -328,7 +328,7 @@ const SHARED_TOOLS: Tool[] = [
   },
   {
     name: 'add_picture',
-    description: 'Word and PowerPoint: adds a PNG, JPEG, GIF, WebP or SVG from `path`, `url` or `data`. Giving only width or height keeps its proportions.\nWord: as its own paragraph after `after`.\nPowerPoint: on slide `slide`, in the middle unless x and y are given. Returns its id.',
+    description: 'Word and PowerPoint: adds a PNG, JPEG, GIF, WebP, SVG, HEIC, AVIF, TIFF, BMP, EMF or WMF from `path`, `url` or `data`. Giving only width or height keeps its proportions.\nWord: as its own paragraph after `after`.\nPowerPoint: on slide `slide`, in the middle unless x and y are given. Returns its id.',
     inputSchema: {
       type: 'object',
       properties: {

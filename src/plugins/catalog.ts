@@ -184,7 +184,7 @@ export const PLUGINS: PluginInfo[] = [
   {
     id: 'images',
     name: 'Images',
-    description: 'View PNG, JPEG, HEIC and WebP pictures, mark up copies, and recognize text offline.',
+    description: 'View PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, SVG, EMF and WMF pictures, mark up copies, and recognize text offline.',
     homepage: 'https://github.com/elijahroizman/writan/tree/main/plugins/images',
     license: 'MIT, LGPL-3.0',
     source: { type: 'builtin' },

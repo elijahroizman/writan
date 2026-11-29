@@ -12,7 +12,7 @@ Fields marked optional in `api.ts` can be missing in an older app, so check them
 
 A plugin's files are a separate build (`plugins/<id>/dist`). The catalog's `source` says how they reach the user:
 
-- **Built in** (`source: { type: 'builtin' }`): always on. Set `"bundled": true` in `plugin.json` and add the build to the `plugins:bundled` script. The app's build copies `dist` to `/plugins/<id>/` (see `bundledPlugins` in `vite.config.ts`), and the dev server serves it from there. Images works this way: it isn't in `BUILT_IN_EDITORS`, so `PluginEditor` loads `/plugins/images/index.js`. Its HEIC decoder is 2 MB, but it's a chunk of its own that only loads for HEIC photos.
+- **Built in** (`source: { type: 'builtin' }`): always on. Set `"bundled": true` in `plugin.json` and add the build to the `plugins:bundled` script. The app's build copies `dist` to `/plugins/<id>/` (see `bundledPlugins` in `vite.config.ts`), and the dev server serves it from there. Images works this way: it isn't in `BUILT_IN_EDITORS`, so `PluginEditor` loads `/plugins/images/index.js`. Its HEIC, TIFF and metafile readers (`src/lib/images/`) are chunks of their own that load only for a picture the web view can't read.
 - **Downloaded** (`source: { type: 'download' }`): off until the user turns it on. LaTeX is the one that ships this way. The app fetches `plugin-<id>-<version>/<id>-<version>.zip` from this repository's releases, checks its `.sig` against the updater's public key, unpacks it into its data folder and loads it through the `wsplugin:` scheme (`src-tauri/src/plugins.rs`).
 
 ## API reference

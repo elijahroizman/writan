@@ -966,7 +966,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       need(at('after'), what)
       const got = await pictureBytes(args, local)
       const type = pictureType(got.bytes)
-      if (!type) throw new ToolError('That isn’t a picture Writan can put in a document. Give a PNG, JPEG, GIF, WebP or SVG.')
+      if (!type) throw new ToolError('That isn’t a picture Writan can put in a document.')
       const pic = await scaledPicture(got.bytes, type, 2400, 2400)
       // Where it goes once the picture is ready: others may have changed the document meanwhile.
       const now = paragraphsOf(e)

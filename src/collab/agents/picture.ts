@@ -35,7 +35,8 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
   const out = new Map<string, HTMLImageElement>()
   await Promise.all(
     [...ids].map(async (id) => {
-      const url = media.url(id)
+      // A metafile, TIFF or HEIC is converted first, as the editor does.
+      const url = await media.load(id)
       if (!url) return
       const img = new Image()
       img.src = url
@@ -43,7 +44,7 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
         await img.decode()
         out.set(id, img)
       } catch {
-        // A picture the browser can't show (EMF, TIFF) is left out, as in the editor.
+        // A picture that can't be read at all is left out, as in the editor.
       }
     }),
   )
@@ -215,7 +216,7 @@ export function mark(ctx: CanvasRenderingContext2D, m: Mark, px: number) {
 
 /** The picture's natural size in pixels, from its bytes. */
 export async function naturalSize(media: MediaCache, id: string): Promise<{ width: number; height: number } | null> {
-  const url = media.url(id)
+  const url = await media.load(id)
   if (!url) return null
   const img = new Image()
   img.src = url
