@@ -8,7 +8,11 @@ import { launch, start, check, done, shot, TMP } from './harness.mjs'
 const dir = join(TMP, 'image-set')
 mkdirSync(dir, { recursive: true })
 
-const { browser, page, logs } = await launch({ viewport: { width: 1300, height: 900 } })
+// Autosave off, so edits stay unsaved: export has to take them from the editor, and closing asks.
+const { browser, page, logs } = await launch({
+  viewport: { width: 1300, height: 900 },
+  init: () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 2, kinds: {} } })),
+})
 try {
   await start(page)
 
@@ -108,7 +112,9 @@ try {
   check('dragging a thumbnail reorders the pictures', s.tabs.map((t) => t.title).join() === 'c10,a,b,c2', s.tabs.map((t) => t.title).join())
   await shot(page, join(TMP, 'image-set.png'), '.view.image-set[data-active="true"]')
 
-  // Export: saved where picked, opened in a tab, a page per picture in the sidebar's order, the turn included.
+  // Export: saved where picked, opened in a tab, a page per picture in the sidebar's order, the
+  // unsaved turn included.
+  check('the turn is still unsaved when exporting', (await state()).tabs.find((t) => t.title === 'c10').dirty)
   const out = join(dir, 'Set.pdf')
   await page.evaluate((p) => (window.__fake.savePath = p), out)
   await page.locator('.view.image-set[data-active="true"] .image-set-footer button').click()
@@ -127,6 +133,41 @@ try {
   const pdfTab = s.tabs.find((t) => t.path === out)
   check('the PDF opens in front, in a tab of its own', pdfTab?.kind === 'pdf' && s.activeId === pdfTab.id && !pdfTab.group)
   check('the tab bar has the pictures and the PDF', (await stripTabs.count()) === 2)
+
+  // Closing the PDF, to the right of the group, goes back to the picture last in front there.
+  await page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.title === 'b').id)
+  })
+  await page.evaluate((p) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.path === p).id)
+    return ws.closeTab()
+  }, out)
+  s = await state()
+  check('closing the tab beside the group goes back to its picture last in front', s.tabs.find((t) => t.id === s.activeId)?.title === 'b', s.tabs.find((t) => t.id === s.activeId)?.title)
+
+  // Typing a picture's name in the save panel doesn't export over that picture.
+  const typed = paths['a.png']
+  await page.evaluate((p) => (window.__fake.savePath = p), typed)
+  await page.locator('.view.image-set[data-active="true"] .image-set-footer button').click()
+  await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === `${p}.pdf`), typed, { timeout: 60000 })
+  const overwritten = await page.evaluate((p) => window.__fake.files.has(p), typed)
+  check('a name with another extension gets .pdf added, and the picture is left alone', !overwritten)
+  await page.evaluate((p) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    return ws.closeTab(ws.tabs.find((t) => t.path === `${p}.pdf`).id)
+  }, typed)
+
+  // Closing the group with an unsaved picture, then Cancel: every picture stays open.
+  const closing = page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    return ws.closeGroup(ws.tabs.find((t) => t.kind === 'image').group)
+  })
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  check('Cancel says the group stayed open', (await closing) === false)
+  s = await state()
+  check('Cancel leaves every picture open', s.tabs.filter((t) => t.kind === 'image').length === 4)
 
   // Saving the turned picture writes its own file, not the others.
   await page.evaluate(() => {

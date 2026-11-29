@@ -9,8 +9,16 @@ export async function exportImageSet(group: string): Promise<boolean> {
   const members = groupMembers(useWorkspace.getState().tabs, group)
   if (!members.length) return false
   try {
-    const path = await platform.pickSavePath(members[0].title, 'pdf')
+    let path = await platform.pickSavePath(members[0].title, 'pdf')
     if (!path) return false
+    // A name typed with another file type's extension (one of the pictures, say) mustn't be written over.
+    if (!path.toLowerCase().endsWith('.pdf')) {
+      path = `${path}.pdf`
+      if (await platform.pathExists(path)) {
+        const ok = await platform.confirmDialog(`“${platform.basename(path)}” already exists. Exporting replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
+        if (!ok) return false
+      }
+    }
     const [{ readTabBytes }, { exportImagesToPdf }] = await Promise.all([import('./convert'), import('./pdf/exporter')])
     const images = []
     for (const tab of members) {
