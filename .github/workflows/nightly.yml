@@ -11,8 +11,8 @@ name: Nightly
 #   gh workflow run nightly.yml --ref main
 #
 # It publishes a GitHub pre-release tagged v<version> holding the installers, the update bundles
-# and the Linux packages, with notes listing the PR titles merged since the previous nightly or
-# stable tag, grouped by type (scripts/nightly.mjs), after the "notes" input, and deletes all but
+# and the Linux packages, with notes giving the "notes" input, each feat PR merged since the
+# previous nightly or stable tag as a highlight and a count of the rest (scripts/nightly.mjs), and deletes all but
 # the newest 10 nightlies. Then the feed job points the nightly update feed (latest.json on the
 # pre-release tagged "nightly") at it, unless the feed already has a newer version. It never touches the stable feed or the APT, dnf and pacman
 # repositories. Linux copies on the nightly channel install the packages from the pre-release:
@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: Notes for this nightly, shown above the list of changes
+        description: Notes for this nightly, shown above the highlights
         type: string
         default: ''
       publish:

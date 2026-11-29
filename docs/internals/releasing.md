@@ -27,7 +27,7 @@ These orderings were checked against dpkg, the rpmvercmp and pacman vercmp sourc
 
 ## Cutting a stable release
 
-1. Open a release PR titled `chore(release): 1.0.0` that adds the version's section to the top of [CHANGELOG.md](../../CHANGELOG.md), headed `## 1.0.0 — 2026-12-01`, and bumps the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (and `package-lock.json`, `src-tauri/Cargo.lock`). The release workflow copies that section into the GitHub release, and the app's update panel shows it. A version without a section isn't released.
+1. Open a release PR titled `chore(release): 1.0.0` that adds the version's section to the top of [CHANGELOG.md](../../CHANGELOG.md), headed `## 1.0.0 — 2026-12-01`, and bumps the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (and `package-lock.json`, `src-tauri/Cargo.lock`). The release workflow copies that section into the GitHub release, and the app's update panel shows it. A version without a section isn't released. The section follows T3 Code's release notes: a line counting the changes since the previous stable release, a bold-labelled one-line bullet for each of the five to seven changes people will notice most, then `### Plus N more improvements.` with no list under it, and a link comparing the two tags. Write it for someone on Stable, who never saw the nightlies in between.
 2. If a downloaded plugin's version in `plugins/<id>/plugin.json` changed, check that its `plugin-<id>-<version>` pre-release exists. The Plugins workflow makes it when the change reaches `main`; if it didn't run, push the tag.
 3. Merge the PR, then push a tag like `v1.0.0` on the merge commit.
 
@@ -41,9 +41,9 @@ Run the **Nightly** workflow (`.github/workflows/nightly.yml`) on `main`:
 gh workflow run nightly.yml --ref main
 ```
 
-Add `-f notes='Try the new welcome tour.'` to put a paragraph above the list of changes, or `-f publish=false` to build without publishing anything. A build-only run can use another branch as `--ref`; a publishing run fails on anything but `main`.
+Add `-f notes='Try the new welcome tour.'` to put a paragraph above the highlights, or `-f publish=false` to build without publishing anything. A build-only run can use another branch as `--ref`; a publishing run fails on anything but `main`.
 
-The **Prepare nightly** job works out the version with `scripts/nightly.mjs` and writes the notes: the PR titles merged since the previous stable or nightly tag, grouped by type (Features, Fixes, Performance and so on), after the `notes` input. It creates a draft pre-release tagged `v<version>` with those notes. A draft has no git tag yet, so a nightly that fails leaves the next one's list of changes starting at the same tag. The build workflow then builds the same platforms as a stable release, with the nightly's version written into `package.json`, `tauri.conf.json` and `Cargo.toml`, and uploads the Mac and Windows files to the draft. The **Publish nightly** job, which runs only when every build passed:
+The **Prepare nightly** job works out the version with `scripts/nightly.mjs` and writes the notes in the same shape as a stable release's: a line with the commit and the number of PRs merged since the previous stable or nightly tag, the `notes` input, each `feat` PR as a highlight (its scope as the bold label, its summary as the sentence), `### Plus N more fixes and improvements.` for everything else, and a link comparing the tag with the commit. It creates a draft pre-release tagged `v<version>` with those notes. A draft has no git tag yet, so a nightly that fails leaves the next one's list of changes starting at the same tag. The build workflow then builds the same platforms as a stable release, with the nightly's version written into `package.json`, `tauri.conf.json` and `Cargo.toml`, and uploads the Mac and Windows files to the draft. The **Publish nightly** job, which runs only when every build passed:
 
 1. checks the six Linux packages have the names `src-tauri/src/update.rs` downloads (`nightly_package_url`);
 2. signs the .deb and .rpm files with the updater key (`tauri signer sign`, giving `<file>.sig`) and the Arch packages with `APT_SIGNING_KEY` (a GPG `<file>.sig`, which the app downloads beside the package), and uploads them;
@@ -56,7 +56,7 @@ On Linux the update button on the nightly channel downloads the package and its 
 
 ## PR titles
 
-PR titles follow Conventional Commits: `type(scope): summary` or `type: summary`, with `!` before the colon for a breaking change. The types are `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert` and `style`. The scope is optional and lowercase, for example `fix(excel)`, `perf(collaboration)` or `feat(pdf)`. The **PR title** check in `.github/workflows/pr-checks.yml` fails a PR whose title doesn't match. PRs are squash-merged with the PR title as the commit title, which is what the nightly notes read.
+PR titles follow Conventional Commits: `type(scope): summary` or `type: summary`, with `!` before the colon for a breaking change. The types are `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert` and `style`. The scope is optional and lowercase, for example `fix(excel)`, `perf(collaboration)` or `feat(pdf)`. The **PR title** check in `.github/workflows/pr-checks.yml` fails a PR whose title doesn't match. PRs are squash-merged with the PR title as the commit title, which is what the nightly notes read. A `feat` title becomes one of the nightly's highlights, so write its summary for someone using Writan.
 
 ## Feeds
 
