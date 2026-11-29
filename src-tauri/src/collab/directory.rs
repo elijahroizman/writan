@@ -1,6 +1,7 @@
 //! HTTP client for Writan's 6-digit code directory Worker (`worker/writan-join`).
 //!
-//! Only maps ephemeral 6-digit codes to a host's `iroh` `EndpointAddr` + session id.
+//! Only maps 6-digit codes to a host's `iroh` `EndpointAddr` + session id. A code lasts ten
+//! minutes in the directory unless the host renews it, which it does while it shares.
 //! Document bytes, edits, and encryption keys never touch the directory.
 
 use std::time::Duration;
@@ -33,8 +34,6 @@ pub fn directory_url() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct CreatedRoom {
     pub code: String,
-    pub expires_at: u64,
-    pub ttl_secs: u64,
     pub host_secret: String,
 }
 
@@ -42,8 +41,6 @@ pub struct CreatedRoom {
 #[serde(rename_all = "camelCase")]
 pub struct RotatedRoom {
     pub code: String,
-    pub expires_at: u64,
-    pub ttl_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,7 +90,8 @@ fn read_error(mut resp: ureq::http::Response<ureq::Body>, fallback: &str) -> Str
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Allocates a globally unique 6-digit code pointing to `endpoint_addr` (10-minute TTL).
+/// Allocates a globally unique 6-digit code pointing to `endpoint_addr`, for ten minutes unless
+/// it's renewed (`renew_room`).
 pub fn create_room(base: &str, endpoint_addr: &Value) -> Result<CreatedRoom, String> {
     let url = format!("{}/rooms", base.trim_end_matches('/'));
     let body = serde_json::to_vec(&serde_json::json!({ "endpointAddr": endpoint_addr }))
@@ -136,8 +134,7 @@ pub fn lookup_room(base: &str, code: &str) -> Result<Option<LookupRoom>, String>
     }
 }
 
-/// Replaces `old_code` with a fresh code for another ten minutes. `None` when the directory has
-/// forgotten the room.
+/// Replaces `old_code` with a fresh code. `None` when the directory has forgotten the room.
 pub fn rotate_room(
     base: &str,
     old_code: &str,
@@ -159,6 +156,25 @@ pub fn rotate_room(
         status => Err(read_error(
             resp,
             &format!("Couldn't make a new code ({status})."),
+        )),
+    }
+}
+
+/// Keeps `code` in the directory for another ten minutes. False when the directory has forgotten
+/// it, or is an older one that doesn't renew codes: then the code stops working.
+pub fn renew_room(base: &str, code: &str, host_secret: &str) -> Result<bool, String> {
+    let url = format!("{}/rooms/{code}/renew", base.trim_end_matches('/'));
+    let resp = agent()
+        .post(&url)
+        .header("Authorization", &format!("Bearer {host_secret}"))
+        .send_empty()
+        .map_err(|e| format!("Couldn't reach the sharing directory: {e}"))?;
+    match resp.status().as_u16() {
+        200 => Ok(true),
+        404 => Ok(false),
+        status => Err(read_error(
+            resp,
+            &format!("Couldn't renew the code ({status})."),
         )),
     }
 }
