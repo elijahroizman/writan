@@ -3,7 +3,7 @@
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
 import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine } from '../load'
 import { BASE_FONTS } from '../preload'
 import { MediaCache, StyleSheet } from '../paint'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
@@ -143,9 +143,11 @@ export class WordEngine {
   private disposed = false
   private progressive = false
   private progressiveTimer: number | null = null
+  private release: () => void
 
-  private constructor(doc: WordDoc) {
+  private constructor(doc: WordDoc, release: () => void) {
     this.doc = doc
+    this.release = release
     this.styles = new StyleSheet(`w${++sheets}s`)
     const late = () => {
       if (this.disposed) return
@@ -174,22 +176,34 @@ export class WordEngine {
    */
   static async open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
     const t = timer()
-    const engine = await loadEngine()
-    expectKind(bytes, 'word')
-    t('engine')
-    await preloadFonts(BASE_FONTS)
-    t('fonts')
-    const doc = new engine.WordDoc(bytes ?? new Uint8Array(), host)
-    t('read')
-    const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
-    if (fonts.length) await preloadFonts(fonts)
-    t('doc fonts')
-    const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
-    const e = new WordEngine(doc)
-    e.progressive = progressiveSizes !== 'null'
-    e.refresh(true, e.progressive ? progressiveSizes : undefined)
-    t('layout')
-    return e
+    const release = holdEngine()
+    let e: WordEngine | undefined
+    try {
+      const engine = await loadEngine()
+      expectKind(bytes, 'word')
+      t('engine')
+      await preloadFonts(BASE_FONTS)
+      t('fonts')
+      const doc = new engine.WordDoc(bytes ?? new Uint8Array(), host)
+      t('read')
+      const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
+      if (fonts.length) await preloadFonts(fonts)
+      t('doc fonts')
+      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
+      e = new WordEngine(doc, release)
+      e.progressive = progressiveSizes !== 'null'
+      e.refresh(true, e.progressive ? progressiveSizes : undefined)
+      t('layout')
+      return e
+    } catch (err) {
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
+      throw err
+    }
   }
 
   subscribe = (f: () => void) => {
@@ -390,6 +404,10 @@ export class WordEngine {
     this.media.dispose()
     this.listeners.clear()
     this.visiblePageListeners.clear()
-    this.doc.free()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }

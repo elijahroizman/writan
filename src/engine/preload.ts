@@ -3,7 +3,7 @@
 
 import { isLinux } from '../lib/platform'
 import { host, preloadFonts } from './host'
-import { loadEngine } from './load'
+import { holdEngine, loadEngine } from './load'
 
 // Carlito and Caladea stand in for Calibri and Cambria everywhere. The Liberation fonts only
 // matter where Arial and Times New Roman are missing (usually Linux); macOS and Windows have them.
@@ -12,6 +12,15 @@ export const BASE_FONTS = isLinux ? ['"Carlito"', '"Caladea"', '"Liberation Sans
 const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
 
 export async function preloadEngine() {
+  const release = holdEngine()
+  try {
+    await warmUp()
+  } finally {
+    release()
+  }
+}
+
+async function warmUp() {
   const engine = await loadEngine()
   await yieldStep()
   await preloadFonts(BASE_FONTS)

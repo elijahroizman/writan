@@ -1,5 +1,10 @@
 // Loads the document engine (WebAssembly, built from crates/office-wasm by scripts/engine.mjs)
 // once, the first time a Word, PowerPoint or Excel document opens.
+//
+// The engine's memory only grows: after a large document it stays that size. So it runs only
+// while something holds it (holdEngine). Once nothing has for ENGINE_IDLE_MS, its instance and
+// memory are dropped for a fresh one started from the compiled code, which stays loaded so the
+// next document opens as fast as before.
 
 import init, * as wasm from './wasm/office_wasm'
 import wasmUrl from './wasm/office_wasm_bg.wasm?url'
@@ -8,12 +13,52 @@ import { noteEngineStarted } from '../lib/analytics/documents'
 
 export type Engine = typeof wasm
 
+export const ENGINE_IDLE_MS = 30_000
+
 let ready: Promise<Engine> | null = null
+let loaded = false
+let holders = 0
+let idleTimer: ReturnType<typeof setTimeout> | undefined
 
 export function loadEngine(): Promise<Engine> {
   if (!ready) noteEngineStarted()
-  ready ??= init({ module_or_path: wasmUrl }).then(() => wasm)
+  ready ??= init({ module_or_path: wasmUrl }).then(() => {
+    loaded = true
+    return wasm
+  })
   return ready
+}
+
+/**
+ * Keeps the engine's memory while a document (or a one-off call) uses it. Take it before the
+ * engine creates anything and call the result once that's freed; calling it again does nothing.
+ */
+export function holdEngine(): () => void {
+  holders++
+  clearTimeout(idleTimer)
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    if (--holders === 0) idleTimer = setTimeout(stopEngine, ENGINE_IDLE_MS)
+  }
+}
+
+/** Runs `f` on the engine, holding it meanwhile. */
+export async function withEngine<T>(f: (engine: Engine) => T): Promise<T> {
+  const release = holdEngine()
+  try {
+    return f(await loadEngine())
+  } finally {
+    release()
+  }
+}
+
+function stopEngine() {
+  if (holders || !loaded) return
+  // Every document is freed, so nothing points into the old memory. A stale object would throw
+  // instead of reading the new instance (the reset function checks which instance made it).
+  wasm.__wbg_reset_state()
 }
 
 const KINDS = { word: ['word/', 'a Word document', '.docx'], slides: ['ppt/', 'a PowerPoint presentation', '.pptx'], sheets: ['xl/', 'an Excel workbook', '.xlsx'] } as const
