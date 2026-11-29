@@ -1,8 +1,10 @@
 // Writan 6-digit code directory for internet sharing.
 //
 // Maps six-digit join codes to a host's iroh address and session id, in one
-// SQLite-backed Durable Object, so codes are unique, last ten minutes, and are
-// rate limited per address. Documents and edits never pass through here; it only
+// SQLite-backed Durable Object, so codes are unique and rate limited per
+// address. A code lasts ten minutes unless the host renews it, which Writan
+// does every couple of minutes while it shares, so a code ends soon after the
+// host stops. Documents and edits never pass through here; it only
 // introduces the apps to each other.
 //
 // Every request is handled without awaiting once it has its body, so a Durable
@@ -259,6 +261,26 @@ export class RoomDirectory {
         now,
       );
       return json({ code: newCode, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 });
+    }
+
+    // Another ten minutes for the same code. A code that ran out comes back while the directory
+    // still has it, since nobody else can have it then: a host that slept keeps its code.
+    const renewMatch = url.pathname.match(/^\/rooms\/(\d{6})\/renew$/);
+    if (request.method === "POST" && renewMatch) {
+      const code = renewMatch[1];
+      const secret = bearerToken(request);
+      if (!secret) return json({ error: "Missing host authorization." }, 401);
+      const now = Date.now();
+      this.prune(now);
+      const rows = this.sql
+        .exec("SELECT host_secret FROM rooms WHERE code = ?", code)
+        .toArray();
+      if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
+        return json({ error: "Room not found or unauthorized." }, 404);
+      }
+      const expiresAt = now + ROOM_TTL_MS;
+      this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
+      return json({ expiresAt, ttlSecs: ROOM_TTL_MS / 1000 });
     }
 
     const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
