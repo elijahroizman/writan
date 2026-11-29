@@ -1,16 +1,18 @@
-// A small viewer for PNG, JPEG, HEIC and WebP, with a few touch-ups: highlight, draw, lines and arrows,
-// box, crop and rotate, and copy to the clipboard. ⌘F finds words in the picture: its text is read
-// the first time Find opens, and the matches are drawn over it. Edits are a list replayed over the
-// decoded picture, so undo is exact and saving re-encodes once from the original pixels. An unedited file is saved back
-// byte for byte. HEIC can't be written, so HEIC photos open for viewing, with a button that makes
-// a JPEG copy to mark up.
+// A small viewer for pictures (PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG and Windows
+// metafiles), with a few touch-ups: highlight, draw, lines and arrows, box, crop and rotate, and
+// copy to the clipboard. ⌘F finds words in the picture: its text is read the first time Find
+// opens, and the matches are drawn over it. Edits are a list replayed over the decoded picture, so
+// undo is exact and saving re-encodes once from the original pixels. An unedited file is saved
+// back byte for byte. Only PNG and JPEG can be written, so the others open for viewing, with a
+// button that makes a JPEG or PNG copy to mark up.
 
+import { decodePicture } from '../../src/lib/images/decode'
+import { PICTURE_MIME, sniffPicture, type PictureFormat } from '../../src/lib/images/formats'
 import type { ImageOcrResult, PluginEditor, PluginEditorContext, SearchResult } from '../../src/plugins/api'
 import type { IconName } from './icons'
 import { icon } from './icons'
 import css from './images.css?inline'
 
-type Format = 'png' | 'jpeg' | 'heic' | 'webp'
 type Tool = 'pan' | 'highlight' | 'pen' | 'line' | 'arrow' | 'box' | 'crop'
 /** The tools that draw in a colour. */
 type Marker = 'highlight' | 'pen' | 'line' | 'arrow' | 'box'
@@ -56,41 +58,12 @@ function canvas(width: number, height: number) {
 
 const context2d = (c: HTMLCanvasElement) => c.getContext('2d')!
 
-/** What the bytes are, from their first few (a file's extension can be wrong). */
-export function sniff(bytes: Uint8Array): Format | null {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png'
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg'
-  if (String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP') return 'webp'
-  const box = String.fromCharCode(...bytes.subarray(4, 12))
-  if (box.startsWith('ftyp') && /^(hei[cmsx]|hev[cmsx]|mif1|msf1)$/.test(box.slice(4))) return 'heic'
-  return null
-}
-
-const MIME: Record<Format, string> = { png: 'image/png', jpeg: 'image/jpeg', heic: 'image/heic', webp: 'image/webp' }
-
-/** The picture as a canvas. The web view decodes PNG and JPEG (turning them as their EXIF says); HEIC falls back to libheif. */
-async function decode(bytes: Uint8Array, format: Format | null): Promise<HTMLCanvasElement> {
-  try {
-    const url = URL.createObjectURL(new Blob([bytes.slice()], format ? { type: MIME[format] } : {}))
-    try {
-      const img = new Image()
-      img.src = url
-      await img.decode()
-      const c = canvas(img.naturalWidth, img.naturalHeight)
-      context2d(c).drawImage(img, 0, 0)
-      return c
-    } finally {
-      URL.revokeObjectURL(url)
-    }
-  } catch (err) {
-    if (format !== 'heic') throw new Error(format ? 'This picture is damaged, or in a form Writan can’t read.' : 'Writan couldn’t read this picture.', { cause: err })
-  }
-  const { decodeHeic } = await import('./heic')
-  const data = await decodeHeic(bytes)
-  const c = canvas(data.width, data.height)
-  context2d(c).putImageData(data, 0, 0)
-  return c
-}
+/** Photos, whose copy to mark up is a JPEG; any other picture's is a PNG, which keeps its transparency. */
+const PHOTOS = new Set<PictureFormat>(['heic', 'webp', 'avif'])
+/** Pictures the text reader takes as they are; others go to it as the PNG they're shown as. */
+const READABLE = new Set<PictureFormat>(['png', 'jpeg', 'webp', 'gif', 'bmp'])
+/** A drawing smaller than this is drawn this big along its longer side, so it's sharp to look at closely. */
+const VECTOR_SIZE = 2048
 
 function encode(c: HTMLCanvasElement, format: 'png' | 'jpeg'): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
@@ -105,7 +78,7 @@ function encode(c: HTMLCanvasElement, format: 'png' | 'jpeg'): Promise<Uint8Arra
     }
     c.toBlob(
       (blob) => (blob ? blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject) : reject(new Error('Couldn’t encode the picture.'))),
-      MIME[format],
+      PICTURE_MIME[format],
       JPEG_QUALITY,
     )
   })
@@ -210,8 +183,9 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   }
 
   const original = context.bytes ?? new Uint8Array()
-  const format = sniff(original)
+  const format = sniffPicture(original)
   const editable = format === 'png' || format === 'jpeg'
+  const copyAs = format && PHOTOS.has(format) ? 'jpeg' : 'png'
 
   const root = el('div', 'img-viewer')
   root.tabIndex = -1
@@ -534,7 +508,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
 
   async function editCopy() {
     if (!work || !context.openDocument) return
-    context.openDocument({ bytes: await encode(work, 'jpeg'), name: `${context.title}.jpg` })
+    context.openDocument({ bytes: await encode(work, copyAs), name: `${context.title}.${copyAs === 'jpeg' ? 'jpg' : 'png'}` })
   }
 
   const ocrPanel = el('section', 'img-ocr-panel')
@@ -610,10 +584,10 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       if (!work) throw new Error('Open a picture to recognize text.')
       if (!ocrResult) {
         const started = revision
-        const useOriginal = format && format !== 'heic' && !edits.length
+        const useOriginal = format && READABLE.has(format) && !edits.length
         const bytes = useOriginal ? original : await encode(work, 'png')
         const result = await service.recognize(
-          { bytes, mime: useOriginal ? MIME[format] : MIME.png },
+          { bytes, mime: useOriginal ? PICTURE_MIME[format] : PICTURE_MIME.png },
           { signal: job.signal, onProgress: showOcrStatus },
         )
         if (revision !== started) throw new Error('The picture changed. Recognize the text again.')
@@ -654,13 +628,13 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   /** The picture with its crops and turns but none of its marks, so a highlighter over a word doesn't hide it. */
   async function plainPicture(): Promise<{ bytes: Uint8Array; mime: string }> {
     const moved = edits.filter((e) => e.type === 'crop' || e.type === 'rotate')
-    if (!moved.length && format && format !== 'heic') return { bytes: original, mime: MIME[format] }
+    if (!moved.length && format && READABLE.has(format)) return { bytes: original, mime: PICTURE_MIME[format] }
     let c = canvas(source!.width, source!.height)
     context2d(c).drawImage(source!, 0, 0)
     for (const edit of moved) c = apply(c, edit)
     const bytes = await encode(c, 'png')
     c.width = c.height = 0
-    return { bytes, mime: MIME.png }
+    return { bytes, mime: PICTURE_MIME.png }
   }
 
   function findResult(): SearchResult {
@@ -829,10 +803,11 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
     toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
     toolbar.append(swatches, cropBar, divider())
-  } else if ((format === 'heic' || format === 'webp') && context.openDocument) {
-    const editButton = el('button', 'btn img-text-btn', 'Edit a JPEG copy')
+  } else if (format && context.openDocument) {
+    const kind = copyAs === 'jpeg' ? 'JPEG' : 'PNG'
+    const editButton = el('button', 'btn img-text-btn', `Edit a ${kind} copy`)
     editButton.type = 'button'
-    editButton.title = 'Open a JPEG copy in a new tab to mark up and save.'
+    editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
     editButton.addEventListener('click', () => void editCopy())
     toolbar.append(editButton, divider())
   }
@@ -925,7 +900,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const ready = (async () => {
     try {
       if (!original.length) throw new Error('This picture is empty.')
-      source = await decode(original, format)
+      source = await decodePicture(original, '', { vectorSize: VECTOR_SIZE })
       if (destroyed) return
       const first = canvas(source.width, source.height)
       context2d(first).drawImage(source, 0, 0)

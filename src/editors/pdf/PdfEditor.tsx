@@ -1586,25 +1586,19 @@ function formatBytes(n: number) {
 
 /** PNG and JPEG go into the PDF as they are; anything else is converted to PNG. */
 async function imageForPdf(file: File): Promise<{ bytes: ArrayBuffer; width: number; height: number }> {
-  const url = URL.createObjectURL(file)
-  try {
-    const img = new Image()
-    img.src = url
-    await img.decode()
-    const width = img.naturalWidth || 300
-    const height = img.naturalHeight || 300
-    if (file.type === 'image/png' || file.type === 'image/jpeg') return { bytes: await file.arrayBuffer(), width, height }
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    canvas.getContext('2d')!.drawImage(img, 0, 0, width, height)
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'))
-    canvas.width = canvas.height = 0
-    if (!blob) throw new Error('The image couldn’t be read.')
-    return { bytes: await blob.arrayBuffer(), width, height }
-  } finally {
-    URL.revokeObjectURL(url)
-  }
+  const { openAsImage } = await import('../../lib/images/decode')
+  const { img, bytes, type } = await openAsImage(new Uint8Array(await file.arrayBuffer()), file.name)
+  const width = img.naturalWidth || 300
+  const height = img.naturalHeight || 300
+  if (type === 'image/png' || type === 'image/jpeg') return { bytes: bytes.slice().buffer, width, height }
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  canvas.getContext('2d')!.drawImage(img, 0, 0, width, height)
+  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'))
+  canvas.width = canvas.height = 0
+  if (!blob) throw new Error('The image couldn’t be read.')
+  return { bytes: await blob.arrayBuffer(), width, height }
 }
 
 /** Draw each page into the print area, one at a time, then open the system print panel. */

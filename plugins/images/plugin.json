@@ -2,6 +2,6 @@
   "id": "images",
   "version": "1.0.0",
   "bundled": true,
-  "extensions": ["png", "jpg", "jpeg", "heic", "heif", "webp"],
-  "mimeTypes": ["image/png", "image/jpeg", "image/heic", "image/heif", "image/webp"]
+  "extensions": ["png", "jpg", "jpeg", "heic", "heif", "webp", "avif", "gif", "bmp", "tif", "tiff", "ico", "svg", "emf", "wmf"],
+  "mimeTypes": ["image/png", "image/jpeg", "image/heic", "image/heif", "image/webp", "image/avif", "image/gif", "image/bmp", "image/tiff", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml", "image/x-emf", "image/emf", "image/x-wmf", "image/wmf"]
 }
