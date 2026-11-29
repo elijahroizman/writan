@@ -349,6 +349,8 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   }
   link.transport?.close()
   link.transport = null
+  // However the host's sharing ends, its code goes: it no longer runs out by itself.
+  if (link.role === 'host' && !link.agent && link.session) void unhost(link.session)
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   link.presenceTimer = null
   links.delete(link.tabId)
@@ -1047,7 +1049,6 @@ export function stop(tabId: string) {
     return
   }
   link.transport?.send(JSON.stringify({ t: link.role === 'host' ? 'end' : 'bye' }))
-  if (link.role === 'host' && link.session) void unhost(link.session)
   finish(link, 'ended', null)
   useCollab.setState((s) => {
     const { [tabId]: _gone, ...rest } = s
