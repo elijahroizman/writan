@@ -25,26 +25,20 @@ Conventional Commits: `type(scope): summary`. The type is one of `feat`, `fix`, 
 
 ### Description
 
-Use [the template](.github/pull_request_template.md) and fill in every section. A person reads it, often in a minute or two, so write plain bullets and leave the implementation detail to the diff. CI fails a description with a missing or empty section. HTML comments, code blocks and a lone `-` don't count as content.
+Use [the template](.github/pull_request_template.md) and fill in every section. A person reads it, often in a minute or two, so write plain bullets and leave the implementation detail to the diff.
 
 - **What changed.** What someone using Writan or working on it will notice, and why if it isn't obvious.
 - **Screenshots.** Before and after pictures of every visible change, cropped to the part that changed and taken at 2x, as the Screenshots section below describes. Upload them with `scripts/pr-screenshots.sh before.png after.png`, which puts them on the `pr-screenshots` branch and prints the Markdown to paste. It needs push access to the remote. Without it, tell the maintainer, who can upload them. If nothing visible changed, write "No visible change."
 - **Evidence.** What you ran and what it printed: typecheck, build, `cargo test`, the browser tests, the files you opened and what you clicked. "Tests pass" without the command isn't evidence.
 - **Known limitations.** What the change doesn't do yet, what you couldn't test, such as Windows, macOS or a real update, and what a reviewer should look at closely. Write "None known." only after you've looked.
 
-The description ends with these three lines, spelled exactly like this, in this order:
+End the description with the public name of the model that made the change and the harness it ran in:
 
 ```
-Model: Claude Opus 5.5
-Reasoning: high
-Harness: Claude Code 2.1 in T3 Code
+Created with Claude Opus 5.5 in Claude Code.
 ```
 
-- `Model` is the provider's full name for the model you are, with its version, such as `Claude Opus 5.5` or `GPT-6.2 Sol`. Never a nickname like "Opus".
-- `Reasoning` is the effort level you ran at, in your harness's words: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultrathink`. Write `default` if none was set, and `n/a` if your model has no setting.
-- `Harness` is the tool that runs you, with its version if it shows one, and the app around it if there is one, such as `Codex 0.172` or `Claude Code 2.1 in T3 Code`.
-
-If several models wrote the change, give each its own three lines. Nothing but blank lines and the `🤖 Generated with` line your harness adds may come after them, or CI fails the description. A review ends with the reviewer's own three lines.
+Use the model name your harness reports, never a nickname like "Opus". If subagents on other models wrote part of the change, name them too. If you can't tell which model you are, name only the harness and don't guess. A review ends with the same kind of line for the reviewer.
 
 ### Commits
 

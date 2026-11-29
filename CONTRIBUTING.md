@@ -22,28 +22,14 @@ The **PR title** check in CI fails until the title matches.
 
 ## Pull request descriptions
 
-A reviewer should understand a pull request in a minute or two, so keep each description simple. The [template](.github/pull_request_template.md) has these four sections, and every pull request fills in all of them:
+A reviewer should understand a pull request in a minute or two, so keep each description simple. The [template](.github/pull_request_template.md) has these four sections:
 
 - **What changed.** A few plain bullets on what someone using Writan or working on it will notice, and why if it isn't obvious. Skip the implementation detail the diff already shows.
 - **Screenshots.** Before and after pictures of anything you can see, cropped to the part that changed and taken at 2x. The easiest way is to drag them into the description box on GitHub, which uploads them. If you can push to this repository, `scripts/pr-screenshots.sh before.png after.png` uploads them to its `pr-screenshots` branch instead and prints the Markdown to paste. It needs git and push access, and its links point at the commit that added the pictures, so they never change. From a fork, set `PR_SCREENSHOTS_REMOTE` to your fork's remote to upload there. If nothing visible changed, write "No visible change."
 - **Evidence.** How you know it works: the commands you ran and what they printed, the tests you added, the files you opened and what you clicked.
 - **Known limitations.** What the change doesn't do yet, what you couldn't test, such as Windows or a real update, and anything a reviewer should look at closely. Write "None known." only after you've looked.
 
-Each description ends with these three lines, spelled exactly like this, one per line and in this order. The pull request template has them already.
-
-```
-Model: Claude Opus 5.5
-Reasoning: high
-Harness: Claude Code 2.1 in T3 Code
-```
-
-- **Model** is the provider's full name for the model, with its version: `Claude Opus 5.5`, `GPT-6.2 Sol`, `Gemini 4 Neon`. Not a nickname like "Opus" or "the latest Claude".
-- **Reasoning** is the effort level the model ran at, in the words the harness uses for it: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultrathink`. Write `default` if you didn't set one, and `n/a` if the model has no setting.
-- **Harness** is the tool that ran the model, with its version if it shows one, and the app around it if there is one: `Codex 0.172`, `Claude Code 2.1 in T3 Code`, `Devin`.
-
-If several models wrote the change, give each its own three lines. If you wrote the change yourself without a model, write `Model: none` and leave out the other two. A reviewer puts the same three lines at the end of the review.
-
-The **PR description** check in CI fails until the description has all four `## ` headings, each with at least one line of its own under it. HTML comments, code blocks, blank lines and a lone `-` don't count as that line, so the untouched template fails. The model lines must be the last lines of the description: either `Model: none` alone, or one or more complete sets of `Model:`, `Reasoning:` and `Harness:`, each with a value. Blank lines and the `🤖 Generated with` line some tools add may follow them. Pull requests opened by bots, such as Dependabot, skip this check.
+If a model made the change, end the description with its public name and the harness it ran in, such as `Created with Claude Opus 5.5 in Claude Code.` Name every model that wrote part of it. If you wrote the change yourself, leave the line out.
 
 ## Before you open a pull request
 
