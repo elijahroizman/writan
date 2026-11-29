@@ -12,7 +12,8 @@ import {
   useThemeEditor,
   useVersionHistory,
 } from './state/modals'
-import { KindIcon } from './components/ui'
+import { Button, KindIcon } from './components/ui'
+import { useCollab } from './collab/session'
 import { FocusMode } from './components/FocusMode'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
@@ -165,6 +166,23 @@ function SplitDivider() {
         el.addEventListener('pointercancel', up)
       }}
     />
+  )
+}
+
+/**
+ * Above a document someone else shared, once they've stopped or the connection dropped: says so
+ * and offers to save it. The tab stays open, with what was there. Gone once it's saved somewhere.
+ */
+function SharingEnded() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const saved = useWorkspace((s) => !!s.tabs.find((t) => t.id === activeId)?.path)
+  const share = useCollab((s) => s[activeId])
+  if (saved || share?.role !== 'guest' || !share.message || (share.status !== 'ended' && share.status !== 'disconnected')) return null
+  return (
+    <div className="collab-banner" role="status">
+      <span>{share.message}</span>
+      <Button onClick={() => void useWorkspace.getState().save(activeId)}>Save a Copy…</Button>
+    </div>
   )
 }
 
@@ -770,6 +788,7 @@ export default function App() {
   return (
     <div className="app" data-focus={focus || undefined} data-focus-dim={dim || undefined} data-typewriter={typewriter || undefined}>
       <TitleBar />
+      <SharingEnded />
       <div className="app-body">
         {explorer && (
           <Suspense fallback={null}>

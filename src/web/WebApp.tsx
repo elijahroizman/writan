@@ -160,7 +160,7 @@ function Joined({ tabId }: { tabId: string }) {
     share?.status === 'disconnected'
       ? 'Lost the connection to the person sharing. Download a copy to keep your changes.'
       : share
-        ? 'Sharing has stopped. This copy is yours now: download it to keep it.'
+        ? 'Sharing has stopped. This copy is yours now: download a copy to keep it.'
         : 'You left the document. Download a copy to keep it.'
   useEffect(() => {
     if (tab) document.title = `${tab.title} · Writan`
@@ -183,11 +183,8 @@ function Joined({ tabId }: { tabId: string }) {
         <DownloadWritan place="top_bar" primary />
       </header>
       {over && (
-        <div className="web-banner" role="status">
+        <div className="collab-banner" role="status">
           <span>{message}</span>
-          <Button onClick={() => void downloadCopy(tabId)}>
-            <FileDown size={14} /> Download a copy
-          </Button>
         </div>
       )}
       <div className="app-body">
