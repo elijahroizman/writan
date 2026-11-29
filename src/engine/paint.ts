@@ -192,6 +192,8 @@ export class MediaCache {
   private urls = new Map<string, string>()
   /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
   private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
+  /** Set when the document is freed: nothing may read it after that (a print waiting on a picture). */
+  disposed = false
 
   constructor(
     private read: (id: string) => { bytes: Uint8Array; type: string } | null,
@@ -199,6 +201,7 @@ export class MediaCache {
   ) {}
 
   url = (id: string): string | undefined => {
+    if (this.disposed) return undefined
     let u = this.urls.get(id)
     if (u) return u
     const done = this.converted.get(id)
@@ -247,6 +250,7 @@ export class MediaCache {
   }
 
   dispose() {
+    this.disposed = true
     for (const u of this.urls.values()) URL.revokeObjectURL(u)
     this.urls.clear()
     this.converted.clear()
