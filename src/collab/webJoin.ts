@@ -24,27 +24,33 @@ function fromBase64Url(text: string) {
 
 /** The `writan-p2p://` invite for `code`, from the directory, as the app's `collab_find` gives it. */
 export async function findWeb(code: string): Promise<string> {
-  let res: Response
-  try {
-    res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store' })
-  } catch {
-    throw new Error('Couldn’t reach Writan’s code directory. Check your connection and try again.')
-  }
+  const unreachable = 'Couldn’t reach Writan’s code directory. Check your connection and try again.'
+  // As long as the app gives it (TIMEOUT in src-tauri/src/collab/directory.rs), body included.
+  const signal = AbortSignal.timeout(8000)
+  const res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store', signal }).catch(() => null)
+  if (!res) throw new Error(unreachable)
   if (res.status === 404) throw new Error('Nobody is sharing with that link any more. Ask for a new one.')
   if (res.status === 429) throw new Error('Too many tries. Wait a minute and try again.')
   if (!res.ok) throw new Error('Writan’s code directory didn’t answer. Try again in a moment.')
-  const { endpointAddr } = (await res.json()) as { endpointAddr: unknown }
-  return P2P + toBase64Url(JSON.stringify(endpointAddr))
+  const body = (await res.json().catch(() => null)) as { endpointAddr?: unknown } | null
+  if (!body?.endpointAddr) throw new Error(unreachable)
+  return P2P + toBase64Url(JSON.stringify(body.endpointAddr))
 }
 
 type Wasm = typeof import('virtual:collab-wasm')
 let wasm: Promise<Wasm> | null = null
 
 function load(): Promise<Wasm> {
-  wasm ??= import('virtual:collab-wasm').then(async (m) => {
-    await m.default()
-    return m
-  })
+  wasm ??= import('virtual:collab-wasm')
+    .then(async (m) => {
+      await m.default()
+      return m
+    })
+    .catch((err: unknown) => {
+      // Not kept, so Try again loads it again.
+      wasm = null
+      throw err
+    })
   return wasm
 }
 

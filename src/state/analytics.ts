@@ -134,7 +134,9 @@ export function analyticsShownOn(choice: boolean | null): boolean {
  * it off on the welcome screen's last page or in Settings. In Europe and the UK it's only after
  * they turn it on.
  */
-const sending = () => analyticsShownOn(useAnalytics.getState().choice)
+// The web build sends only on a yes it has now: the cookie, which another tab can have changed.
+// The default only sets the onboarding's switch, since a page opened without a link never asks.
+const sending = () => (isWeb ? getCookie(ANALYTICS_COOKIE) === '1' : analyticsShownOn(useAnalytics.getState().choice))
 
 /**
  * Records the person's choice. Off stops sending at once, drops the waiting events and deletes

@@ -48,6 +48,8 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'code' | 'link' | 'web' | null>(null)
+  // The browser link, shown to copy by hand when the clipboard refused it.
+  const [webShown, setWebShown] = useState<string | null>(null)
   const [renewing, setRenewing] = useState(false)
   const close = () => useSharePanel.setState({ tabId: null })
   // Others edit the file on disk with you, so it needs to be one, and what they start from is
@@ -118,7 +120,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const copy = async (what: 'code' | 'link' | 'web') => {
     const text = what === 'code' ? state?.code : what === 'web' ? state?.code && webLink(state.code) : state?.invite
     if (!text) return
-    await navigator.clipboard.writeText(text).catch(() => {})
+    const ok = await navigator.clipboard.writeText(text).then(
+      () => true,
+      () => false,
+    )
+    if (what === 'web') setWebShown(ok ? null : text)
+    if (!ok) return
     setCopied(what)
     window.setTimeout(() => setCopied(null), 1500)
   }
@@ -200,6 +207,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               <Button onClick={() => void copy('web')}>
                 {copied === 'web' ? <Check size={14} /> : <Link2 size={14} />} {copied === 'web' ? 'Copied' : 'Copy link'}
               </Button>
+            </div>
+          )}
+          {host && webShown && (
+            <div className="share-invite">
+              <Link2 size={14} className="share-invite-icon" />
+              <input readOnly value={webShown} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
             </div>
           )}
           {host && state.internet && (

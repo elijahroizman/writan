@@ -15,7 +15,7 @@ import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
 import { ShareButton } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
-import { displayName, engineOf, join, setDisplayName, SHAREABLE, useCollab } from '../collab/session'
+import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
 import { onWebWaiting } from '../collab/webJoin'
 import { kindOf, roundMs, type WebDownloadPlace, type WebJoinFailure } from '../lib/analytics/events'
@@ -32,13 +32,19 @@ import './web.css'
 export const RELEASES_URL = 'https://github.com/elijahroizman/writan/releases'
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
 
-/** What the link asks to join: six digits, or (for tests) a relay's invite. */
+/** What the link asks to join: six digits, or in test builds a relay's invite. */
 function targetFromHash(): string | null {
-  const raw = decodeURIComponent(location.hash.replace(/^#/, '')).trim()
+  const raw = location.hash.replace(/^#/, '').trim()
   if (!raw) return null
   const code = parseCode(raw)
   if (code) return code
-  return parseInvite(raw) ? raw : null
+  if (!import.meta.env.DEV && !import.meta.env.VITE_TEST_HOOKS) return null
+  try {
+    const invite = decodeURIComponent(raw)
+    return parseInvite(invite) ? invite : null
+  } catch {
+    return null
+  }
 }
 
 /** The name and the analytics choice, once both are known. */
@@ -63,6 +69,9 @@ function openReleases(place: WebDownloadPlace) {
   window.open(RELEASES_URL, '_blank', 'noopener')
 }
 
+/** When the last copy was downloaded, so leaving after sharing stopped asks only when it's needed. */
+let downloadedAt = 0
+
 /** Saves the tab's document as it is here, as a file of the person's own. */
 async function downloadCopy(tabId: string) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
@@ -70,6 +79,7 @@ async function downloadCopy(tabId: string) {
   if (!tab || !editor) return
   editor.prepareSave?.()
   download(`${tab.title}.${KINDS[tab.kind].extensions[0]}`, await editor.getBytes())
+  downloadedAt = Date.now()
   track('web_copy_downloaded', { kind: kindOf(tab.kind) })
 }
 
@@ -83,7 +93,7 @@ function DownloadWritan({ place, primary }: { place: WebDownloadPlace; primary?:
 
 /** The two questions, asked once per browser. */
 function Onboarding({ onDone }: { onDone: (name: string) => void }) {
-  const [name, setName] = useState(() => getCookie(NAME_COOKIE) ?? displayName())
+  const [name, setName] = useState(() => getCookie(NAME_COOKIE) ?? '')
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
   const [error, setError] = useState<string | null>(null)
   const finish = () => {
@@ -263,16 +273,28 @@ export default function WebApp() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
   // Closing the page is fine once everyone has what was done here, as closing a guest's tab is in
-  // the app. It asks only while a change hasn't reached the person sharing yet.
+  // the app. It asks while a change hasn't reached the person sharing yet, and once sharing has
+  // stopped, while this copy is the only one and hasn't been downloaded since.
   useEffect(() => {
     if (phase.at !== 'open') return
     const tabId = phase.tabId
+    let endedAt = 0
+    const stopWatching = useCollab.subscribe((s) => {
+      if (!endedAt && s[tabId]?.status !== 'live' && s[tabId]?.status !== 'connecting') endedAt = Date.now()
+    })
     const onLeave = (e: BeforeUnloadEvent) => {
-      if (useCollab.getState()[tabId]?.status !== 'live' || !engineOf(tabId)?.doc.collabPending()) return
-      e.preventDefault()
+      // What's being typed in a cell counts too.
+      getEditor(tabId)?.prepareSave?.()
+      const live = useCollab.getState()[tabId]?.status === 'live'
+      const unsent = live && !!engineOf(tabId)?.doc.collabPending()
+      const undownloaded = !live && endedAt > 0 && downloadedAt < endedAt
+      if (unsent || undownloaded) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)
-    return () => window.removeEventListener('beforeunload', onLeave)
+    return () => {
+      stopWatching()
+      window.removeEventListener('beforeunload', onLeave)
+    }
   }, [phase])
 
   const ready = who !== null || !target
@@ -284,7 +306,6 @@ export default function WebApp() {
 
   const start = useCallback(async () => {
     if (!who || !target) return
-    setDisplayName(who)
     const attempt = ++attempts.current
     const began = performance.now()
     setPhase({ at: 'joining', asked: false })
