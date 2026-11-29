@@ -4,9 +4,10 @@
 //
 //   node scripts/nightly.mjs version          1.0.1-nightly.202611280930: the latest stable tag's
 //                                             next patch release, with the UTC date and time.
-//   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the PR titles
-//                                             merged since the previous stable or nightly tag,
-//                                             grouped by type, after the NOTES environment variable.
+//   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the NOTES
+//                                             environment variable, then each feat PR merged since
+//                                             the previous stable or nightly tag as a highlight,
+//                                             and a count of the rest.
 //   node scripts/nightly.mjs newer <a> <b>    Exits 0 when version a is newer than b.
 //
 // A nightly sorts after the stable release it follows and before the next one, and nightlies
@@ -73,37 +74,37 @@ export function nightlyVersion(stable, now = new Date()) {
 
 // PR titles follow Conventional Commits (.github/workflows/pr-checks.yml), and squash merges make
 // them the commit subjects.
-const TYPES = [
-  ['feat', 'Features'],
-  ['fix', 'Fixes'],
-  ['perf', 'Performance'],
-  ['revert', 'Reverts'],
-  ['refactor', 'Refactoring'],
-  ['docs', 'Documentation'],
-  ['test', 'Tests'],
-  ['build', 'Build'],
-  ['ci', 'CI'],
-  ['style', 'Style'],
-  ['chore', 'Chores'],
-]
-const TITLE = /^(\w+)(?:\(([a-z0-9][a-z0-9-]*)\))?(!)?: (.+)$/
+const TITLE = /^(\w+)(?:\(([a-z0-9][a-z0-9-]*)\))?(!)?: (.+?)(?: \(#\d+\))?$/
 
-/** Commit subjects grouped under a heading for each type, in the order of TYPES, then the rest. */
-export function groupTitles(subjects) {
-  const groups = new Map(TYPES.map(([, heading]) => [heading, []]))
-  groups.set('Other changes', [])
-  const headings = new Map(TYPES)
+// Scopes that aren't written as a capitalised word.
+const LABELS = { ai: 'AI', mcp: 'MCP', ocr: 'OCR', pdf: 'PDF', latex: 'LaTeX', ui: 'UI', cli: 'CLI', macos: 'macOS' }
+
+const sentence = (text) => {
+  const s = text.trim().replace(/[.\s]+$/, '')
+  return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
+}
+
+/**
+ * The release-notes body for a list of commit subjects, the way T3 Code writes its releases: each
+ * `feat` PR as a bold-labelled highlight, then one line counting everything else.
+ */
+export function summarise(subjects) {
+  const highlights = []
   for (const subject of subjects) {
     const m = TITLE.exec(subject)
-    const heading = m && headings.get(m[1])
-    if (!heading) {
-      groups.get('Other changes').push(`- ${subject}`)
-      continue
-    }
+    if (!m || m[1] !== 'feat') continue
     const [, , scope, breaking, summary] = m
-    groups.get(heading).push(`- ${breaking ? '**Breaking:** ' : ''}${scope ? `**${scope}:** ` : ''}${summary}`)
+    const label = scope ? `**${LABELS[scope] ?? sentence(scope).slice(0, -1)}.** ` : ''
+    highlights.push(`- ${label}${breaking ? 'Breaking: ' : ''}${sentence(summary)}`)
   }
-  return [...groups].filter(([, lines]) => lines.length).map(([heading, lines]) => `### ${heading}\n\n${lines.join('\n')}`)
+  const rest = subjects.length - highlights.length
+  const out = []
+  if (highlights.length) out.push(highlights.join('\n'))
+  if (rest) {
+    const what = `${rest} ${highlights.length ? 'more ' : ''}${rest === 1 ? 'fix or improvement' : 'fixes and improvements'}`
+    out.push(`### ${highlights.length ? 'Plus ' : ''}${what}.`)
+  }
+  return out
 }
 
 function notes() {
@@ -121,14 +122,15 @@ function notes() {
     .filter(Boolean)
   const sha = git('rev-parse', 'HEAD')
   const repo = process.env.GITHUB_REPOSITORY || 'elijahroizman/writan'
-  const out = []
-  out.push(`A nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}). Nightlies get new features as soon as they land and may break things. Pick the channel in Settings › General › Updates.`)
+  const count = `${subjects.length} ${subjects.length === 1 ? 'change' : 'changes'}`
+  const out = [
+    `Nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}) · ${count}${since ? ` since [${since}](https://github.com/${repo}/releases/tag/${since})` : ''}.`,
+  ]
   const extra = (process.env.NOTES || '').trim()
   if (extra) out.push(extra)
-  const groups = groupTitles(subjects)
-  if (groups.length) out.push(...groups)
+  if (subjects.length) out.push(...summarise(subjects))
   else out.push('No changes since the previous build.')
-  if (since) out.push(`Changes since [${since}](https://github.com/${repo}/releases/tag/${since}).`)
+  if (since && subjects.length) out.push(`[All changes since ${since}](https://github.com/${repo}/compare/${since}...${sha})`)
   return out.join('\n\n') + '\n'
 }
 
