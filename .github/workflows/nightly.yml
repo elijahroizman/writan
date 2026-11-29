@@ -12,7 +12,7 @@ name: Nightly
 #
 # It publishes a GitHub pre-release tagged v<version> holding the installers, the update bundles
 # and the Linux packages, with notes giving the "notes" input, each feat PR merged since the
-# previous nightly or stable tag as a highlight and a count of the rest (scripts/nightly.mjs), and deletes all but
+# previous nightly (or, for the first one, the latest stable tag) as a highlight and a count of the rest (scripts/nightly.mjs), and deletes all but
 # the newest 10 nightlies. Then the feed job points the nightly update feed (latest.json on the
 # pre-release tagged "nightly") at it, unless the feed already has a newer version. It never touches the stable feed or the APT, dnf and pacman
 # repositories. Linux copies on the nightly channel install the packages from the pre-release:
