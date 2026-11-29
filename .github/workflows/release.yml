@@ -118,9 +118,9 @@ jobs:
 
   web:
     # The web build for links to shared documents, at this version's own address and at
-    # https://writan.pages.dev (web.yml).
+    # https://writan.pages.dev (web.yml). It needs none of the desktop builds, so one failing
+    # doesn't hold back the Linux repositories, which wait for this.
     name: Web
-    needs: build
     if: github.event_name == 'push' || inputs.publish
     uses: ./.github/workflows/web.yml
     with:
