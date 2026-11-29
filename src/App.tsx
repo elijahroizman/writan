@@ -45,7 +45,7 @@ import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
 import type { DocTab } from './state/workspace'
-import { collabHooks, ensureTabLoaded, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, useWoken, useWorkspace } from './state/workspace'
+import { collabHooks, ensureTabLoaded, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWoken, useWorkspace } from './state/workspace'
 
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 const Explorer = lazy(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
@@ -56,6 +56,7 @@ const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) =>
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 
 export interface EditorProps {
   tab: DocTab
@@ -203,6 +204,26 @@ const EditorSlot = memo(function EditorSlot({ tab, active, pane }: EditorProps &
   )
 })
 
+/**
+ * Pictures opened together: a sidebar listing them and, beside it, the one in front in its own
+ * viewer. Each keeps its editor while another is in front, so its unsaved changes stay.
+ */
+const ImageSet = memo(function ImageSet({ group, members, activeId }: { group: string; members: DocTab[]; activeId: string }) {
+  const active = members.some((t) => t.id === activeId)
+  return (
+    <div className="view image-set" data-active={active} inert={!active}>
+      <Suspense fallback={null}>
+        <ImageSetSidebar group={group} members={members} activeId={activeId} />
+      </Suspense>
+      <div className="image-set-views">
+        {members.map((tab) => (
+          <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} />
+        ))}
+      </div>
+    </div>
+  )
+})
+
 /** The line between split view's panes; drag to resize, double-click for half and half. */
 function SplitDivider() {
   const ratio = useWorkspace((s) => s.splitRatio)
@@ -265,9 +286,13 @@ const EditorViews = memo(function EditorViews() {
       <div className="view" data-active={activeId === HOME_TAB_ID} inert={activeId !== HOME_TAB_ID}>
         <Home />
       </div>
-      {tabs.map((tab) => (
-        <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} pane={split?.[0] === tab.id ? 'left' : split?.[1] === tab.id ? 'right' : undefined} />
-      ))}
+      {stripEntries(tabs, activeId).map((entry) =>
+        entry.group ? (
+          <ImageSet key={entry.group} group={entry.group} members={entry.members} activeId={activeId} />
+        ) : (
+          <EditorSlot key={entry.id} tab={entry.members[0]} active={entry.id === activeId} pane={split?.[0] === entry.id ? 'left' : split?.[1] === entry.id ? 'right' : undefined} />
+        ),
+      )}
       {split && <SplitDivider />}
     </div>
   )
@@ -413,6 +438,13 @@ export async function runCommand(id: string) {
       break
     }
     case 'export-pdf': {
+      // Pictures opened together export as one PDF, a page each.
+      const group = ws.tabs.find((t) => t.id === ws.activeId)?.group
+      if (group) {
+        const { exportImageSet } = await import('./lib/imageSet')
+        await exportImageSet(group)
+        break
+      }
       const { convertAndDeliver } = await import('./lib/convert')
       await convertAndDeliver(undefined, 'pdf', 'open')
       break
@@ -441,9 +473,12 @@ export async function runCommand(id: string) {
       if (tab?.path) await platform.revealInFinder(tab.path)
       break
     }
-    case 'close-tab':
-      await ws.closeTab()
+    case 'close-tab': {
+      // A group of pictures is one tab: closing it closes them all.
+      const group = ws.tabs.find((t) => t.id === ws.activeId)?.group
+      await (group ? ws.closeGroup(group) : ws.closeTab())
       break
+    }
     case 'duplicate-tab':
       await ws.duplicateTab()
       break
@@ -688,7 +723,15 @@ export default function App() {
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
-    unlisteners.push(platform.listen('open-requested', () => void drainPending()))
+    // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
+    // arrive one by one: wait for the rest, so they open as one group.
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    const openRequested = () => {
+      if (!platform.isWindows) return void drainPending()
+      clearTimeout(drainTimer)
+      drainTimer = setTimeout(() => void drainPending(), 300)
+    }
+    unlisteners.push(platform.listen('open-requested', openRequested))
     unlisteners.push(
       platform.onFileDrop(
         (paths) => void useWorkspace.getState().openPaths(paths),
@@ -723,6 +766,7 @@ export default function App() {
     const stopPruneOnChange = useSettings.subscribe((s, prev) => s.recentDays !== prev.recentDays && pruneRecents())
     return () => {
       disposed = true
+      clearTimeout(drainTimer)
       window.clearInterval(pruneTimer)
       stopPruneOnChange()
       stopUpdateChecks()
