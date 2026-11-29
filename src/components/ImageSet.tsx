@@ -163,11 +163,38 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
 /** How long after the last edit a thumbnail redraws: making a picture's bytes re-encodes all of it. */
 const REDRAW_AFTER_EDIT_MS = 700
 
+/**
+ * A small JPEG of a picture the web view can't show itself: HEIC, outside Safari. Null if it
+ * can't be read at all.
+ */
+async function decodedPreview(bytes: Uint8Array, name: string): Promise<string | null> {
+  try {
+    const { decodeImageToRgba } = await import('../lib/pdf/exporter')
+    const { data, width, height } = await decodeImageToRgba(bytes, name)
+    const full = document.createElement('canvas')
+    full.width = width
+    full.height = height
+    full.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0)
+    const scale = Math.min(1, 480 / Math.max(width, height))
+    const small = document.createElement('canvas')
+    small.width = Math.max(1, Math.round(width * scale))
+    small.height = Math.max(1, Math.round(height * scale))
+    small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height)
+    full.width = full.height = 0
+    const blob = await new Promise<Blob | null>((resolve) => small.toBlob(resolve, 'image/jpeg', 0.85))
+    return blob && URL.createObjectURL(blob)
+  } catch {
+    return null
+  }
+}
+
 /** A picture's thumbnail, with the edits made to it (saved or not). */
 const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [edits, setEdits] = useState(0)
+  /** The bytes `url` shows, and whether a decoded preview of them was already tried. */
+  const shown = useRef<{ bytes: Uint8Array; decoded: boolean } | null>(null)
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -193,6 +220,7 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
     void (async () => {
       const bytes = editor ? await editor.getBytes().catch(() => tab.bytes) : tab.bytes
       if (cancelled || !bytes) return
+      shown.current = { bytes, decoded: false }
       const next = URL.createObjectURL(new Blob([bytes as BlobPart]))
       setFailed(false)
       setUrl(next)
@@ -206,12 +234,24 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
   // The last one goes when the next replaces it, or the picture closes.
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url])
 
+  const showDecoded = () => {
+    setFailed(true)
+    const now = shown.current
+    if (!now || now.decoded) return
+    now.decoded = true
+    void decodedPreview(now.bytes, tab.path ?? tab.title).then((preview) => {
+      if (!preview) return
+      if (shown.current !== now) return URL.revokeObjectURL(preview)
+      setFailed(false)
+      setUrl(preview)
+    })
+  }
+
   return (
     <span className="image-set-thumb">
       {url && !failed ? (
-        <img src={url} alt="" draggable={false} decoding="async" onError={() => setFailed(true)} />
+        <img src={url} alt="" draggable={false} decoding="async" onError={showDecoded} />
       ) : (
-        // HEIC doesn't show in an <img> outside Safari.
         <KindIcon kind="image" size={28} />
       )}
     </span>

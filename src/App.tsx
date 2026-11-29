@@ -210,11 +210,16 @@ const EditorSlot = memo(function EditorSlot({ tab, active, pane }: EditorProps &
  */
 const ImageSet = memo(function ImageSet({ group, members, activeId }: { group: string; members: DocTab[]; activeId: string }) {
   const active = members.some((t) => t.id === activeId)
+  // Its thumbnails read every picture: not before the group is first shown (a restored session).
+  const [shown, setShown] = useState(active)
+  if (active && !shown) setShown(true)
   return (
     <div className="view image-set" data-active={active} inert={!active}>
-      <Suspense fallback={null}>
-        <ImageSetSidebar group={group} members={members} activeId={activeId} />
-      </Suspense>
+      {shown && (
+        <Suspense fallback={null}>
+          <ImageSetSidebar group={group} members={members} activeId={activeId} />
+        </Suspense>
+      )}
       <div className="image-set-views">
         {members.map((tab) => (
           <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} />
@@ -698,6 +703,8 @@ export default function App() {
   const typewriter = useFocus((s) => s.typewriter)
   const explorer = useFolder((s) => !!s.root && s.visible)
   const started = useRef(false)
+  /** The last session is open again: opens from Finder or the command line can go ahead. */
+  const restored = useRef(false)
 
   // Startup: restore last session, then open anything Finder handed us.
   useEffect(() => {
@@ -712,6 +719,17 @@ export default function App() {
       useVersionHistory.getState().show(null)
       await useWorkspace.getState().openPaths(paths)
     }
+    // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
+    // arrive one by one, the first even before Writan has started: wait for the rest, so they open
+    // as one group.
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    const openRequested = () => {
+      // Startup opens what's waiting once the session is back.
+      if (!restored.current) return
+      if (!platform.isWindows) return void drainPending()
+      clearTimeout(drainTimer)
+      drainTimer = setTimeout(() => void drainPending(), 300)
+    }
     if (!started.current) {
       started.current = true
       void (async () => {
@@ -719,18 +737,12 @@ export default function App() {
         await startPlugins()
         await restoreSession()
         appLaunched()
-        await drainPending()
+        restored.current = true
+        if (platform.isWindows) openRequested()
+        else await drainPending()
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
-    // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
-    // arrive one by one: wait for the rest, so they open as one group.
-    let drainTimer: ReturnType<typeof setTimeout> | undefined
-    const openRequested = () => {
-      if (!platform.isWindows) return void drainPending()
-      clearTimeout(drainTimer)
-      drainTimer = setTimeout(() => void drainPending(), 300)
-    }
     unlisteners.push(platform.listen('open-requested', openRequested))
     unlisteners.push(
       platform.onFileDrop(

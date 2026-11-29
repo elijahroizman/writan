@@ -609,7 +609,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     closeGroup: async (group) => {
-      for (const tab of groupMembers(get().tabs, group)) {
+      // Unsaved pictures first: Cancel on the first one's question leaves the whole group open.
+      const members = groupMembers(get().tabs, group)
+      for (const tab of [...members.filter((t) => t.dirty), ...members.filter((t) => !t.dirty)]) {
         if (!(await get().closeTab(tab.id))) return false
       }
       lastInGroup.delete(group)
@@ -966,6 +968,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const inGroup = tab.group ? [remaining[index], remaining[index - 1]].find(sameGroup) : undefined
         const neighbour = inGroup ?? remaining[index] ?? remaining[index - 1]
         nextActive = neighbour?.id ?? HOME_TAB_ID
+        // Into another group: its tab shows the picture last in front there.
+        if (neighbour?.group && neighbour.group !== tab.group) {
+          nextActive = stripEntries(remaining, HOME_TAB_ID).find((e) => e.group === neighbour.group)!.id
+        }
+        if (neighbour?.group) lastInGroup.set(neighbour.group, nextActive)
       }
       // Save from the close prompt may have just given an untitled document a path.
       const path = get().tabs.find((t) => t.id === tabId)?.path ?? tab.path
