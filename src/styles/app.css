@@ -5412,6 +5412,36 @@ fieldset.welcome-choice legend {
   color: var(--fg-muted);
 }
 
+/* Above a shared document once sharing has stopped (App.tsx, web/WebApp.tsx). */
+.collab-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 14px;
+  font-size: 13px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.collab-banner > span {
+  flex: 1;
+  min-width: 200px;
+}
+
+.share-web {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.share-web > button {
+  flex-shrink: 0;
+}
+
 .share-code-meta .share-link {
   flex-shrink: 0;
   font-size: 11.5px;

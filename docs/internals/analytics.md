@@ -22,13 +22,22 @@ Rust adds `os`, `$os` and `arch` to every event. The page adds `distinct_id`, `$
 All of these must hold:
 
 - The build has `VITE_POSTHOG_KEY`. `VITE_POSTHOG_HOST` is optional and defaults to `https://us.i.posthog.com`. The release workflow sets both from the repository's Actions variables `POSTHOG_KEY` and `POSTHOG_HOST`.
-- It's the desktop app, not the browser build.
+- It's the desktop app or the web build (below), not the development browser build.
 - It isn't a dev build (`import.meta.env.DEV`).
 - `choice` in `workspace.analytics` is `true`.
 
 Without a key, `track()` returns at once. Nothing is queued, no ID is made and no request goes out.
 
 While `choice` is `null`, the person hasn't decided, and `defaultAnalyticsOn()` stands in for it. Where that's true, events go from the first launch. Where it's false, events queue in memory and are sent only if the person turns it on during that run. Settings and the welcome screen's last page show the switch at the same default, which is off when the time zone is in the EU, the EEA, the UK or Switzerland. A placeless zone, such as UTC or `Etc/*`, falls back to the regions of `navigator.languages`. The time zone wins otherwise, because many people outside Europe use en-GB. Turning it off empties the queue and deletes `workspace.analyticsId`. Turning it on again makes a new ID.
+
+## The web build
+
+The web build (`VITE_WEB=1`, `src/web/WebApp.tsx`) is how someone opens a shared document from a link, in a browser. It sends its own events, so web use counts apart from the app's:
+
+- Its onboarding asks for a name and the analytics choice, at the same default as the app. Both are cookies (`src/web/cookies.ts`): `writan_analytics` is `1` or `0`, and the ID is `writan_aid`. Each version is served from its own subdomain of writan.pages.dev, so the cookies are set for `writan.pages.dev` to reach every version; localStorage would be per version.
+- There's no Rust, so the page posts each batch to PostHog's `/batch/` itself, with `fetch`, as `text/plain` so it needs no preflight, and `keepalive` for the last one when the tab closes.
+- Every event carries `$lib: "writan-web"` and `surface: "web"`, and `os` (`macos`, `windows`, `linux` or `other`) from the user agent. `channel` is the build's, as there's no setting.
+- `web_opened`, `web_joined`, `web_join_failed`, `web_download_clicked` and `web_copy_downloaded` come only from it. `collab_started`, `collab_ended` and `error` come from it as from the app, with `surface: "web"`.
 
 ## The rules
 
@@ -79,6 +88,11 @@ Every event also has the properties listed under "How it fits together".
 | `agent_connected` | `agent`, `local` | The first tool call of each MCP session. |
 | `plugin_enabled`, `plugin_disabled` | `plugin` | The LaTeX plugin is turned on or off. |
 | `error` | `area`, `name`, `source` (`uncaught`, `rejection`, `render`) | Unhandled errors and rejections, and editor crashes. `area` is the editor in front, `home` or `shell`. At most 20 per launch and one per area, name and source every 10 minutes. |
+| `web_opened` | `has_code`, `first_visit` | The web build's page opened, once per load, after its onboarding when that showed. `first_visit` is that it showed. |
+| `web_joined` | `kind`, `wait_ms` | A guest of the web build got into the document. `wait_ms` runs from asking to join, waiting to be let in included. |
+| `web_join_failed` | `reason` (`denied`, `expired`, `no-session`, `busy`, `unreachable`, `unsupported`, `other`) | Joining from the web build failed, read from the error's message, which isn't sent. |
+| `web_download_clicked` | `place` (`top_bar`, `landing`) | The web build's Download Writan button. |
+| `web_copy_downloaded` | `kind` | A guest of the web build downloaded a copy of the document. |
 | `onboarding_finished` | `skipped`, `steps_seen`, `steps_total`, `agents_connected`, `latex_enabled`, `cli_installed`, `upgraded` | Pressing Start using Writan on the onboarding's last page (`components/Setup.tsx`), after it records the analytics and update channel choices, so `channel` is the one picked there. `skipped` is a Skip on an earlier page. `agents_connected` counts agents connected from its agents page and `cli_installed` the `writan` command installed from it. `upgraded` is a copy that ran an earlier version. |
 
 The features in `feature_used`, and where each is counted:

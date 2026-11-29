@@ -333,6 +333,20 @@ export class RoomDirectory {
   }
 }
 
+// Writan's web build for guests (writan.pages.dev, and a subdomain for each release's build), and a
+// local test build, may look codes up from the page. Only lookups: the host's calls come from the
+// app, which isn't a web page.
+const WEB_ORIGIN = /^(https:\/\/([a-z0-9-]+\.)?writan\.pages\.dev|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
+
+async function withCors(request, response) {
+  const origin = request.headers.get("origin");
+  if (!origin || !WEB_ORIGIN.test(origin)) return response;
+  const headers = new Headers(response.headers);
+  headers.set("access-control-allow-origin", origin);
+  headers.set("vary", "origin");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -340,6 +354,9 @@ export default {
       return json({ ok: true });
     }
     const stub = env.ROOMS.get(env.ROOMS.idFromName("global"));
+    if (request.method === "GET" && /^\/rooms\/[^/]+$/.test(url.pathname)) {
+      return withCors(request, await stub.fetch(request));
+    }
     if (request.method !== "POST") return stub.fetch(request);
     // Read here, and no more than an address needs, so the one Durable Object never holds a big
     // body.

@@ -8,7 +8,8 @@ import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useC
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
-import { isMac, isTauri } from '../lib/platform'
+import { webLink } from '../collab/webLink'
+import { isMac, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
@@ -46,7 +47,9 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const [name, setName] = useName()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
+  const [copied, setCopied] = useState<'code' | 'link' | 'web' | null>(null)
+  // Whether to show the browser link to copy by hand, after the clipboard refused it.
+  const [webShown, setWebShown] = useState(false)
   const [renewing, setRenewing] = useState(false)
   const close = () => useSharePanel.setState({ tabId: null })
   // Others edit the file on disk with you, so it needs to be one, and what they start from is
@@ -114,11 +117,19 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     }
   }
 
-  const copy = async (what: 'code' | 'link') => {
-    const text = what === 'code' ? state?.code : state?.invite
+  const copy = async (what: 'code' | 'link' | 'web') => {
+    const text = what === 'code' ? state?.code : what === 'web' ? state?.code && webLink(state.code) : state?.invite
     if (!text) return
-    await navigator.clipboard.writeText(text).catch(() => {})
-    setCopied(what)
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      // No clipboard, or it said no.
+    }
+    if (what === 'web') setWebShown(!ok)
+    setCopied(ok ? what : null)
+    if (!ok) return
     window.setTimeout(() => setCopied(null), 1500)
   }
 
@@ -146,9 +157,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </div>
         )}
         <footer className="share-foot">
-          <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
-            <LogIn size={13} /> Join a shared document…
-          </button>
+          {/* The web build follows one document, from its link. */}
+          {!isWeb && (
+            <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
+              <LogIn size={13} /> Join a shared document…
+            </button>
+          )}
           {state && !state.private ? (
             <Button onClick={() => stop(tabId)}>Close</Button>
           ) : (
@@ -190,9 +204,23 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               </Button>
             </div>
           )}
+          {host && state.internet && state.code && (
+            <div className="share-web">
+              <span>Or send a link that opens it in a browser, with nothing to install.</span>
+              <Button onClick={() => void copy('web')}>
+                {copied === 'web' ? <Check size={14} /> : <Link2 size={14} />} {copied === 'web' ? 'Copied' : 'Copy link'}
+              </Button>
+            </div>
+          )}
+          {host && webShown && state.internet && state.code && (
+            <div className="share-invite">
+              <Link2 size={14} className="share-invite-icon" />
+              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
+            </div>
+          )}
           {host && state.internet && (
             <div className="share-code-meta">
-              <span>The code works until you stop sharing or close the document.</span>
+              <span>The code and link work until you stop sharing or close the document.</span>
               <button type="button" className="share-link" disabled={renewing} onClick={() => void renew()}>
                 <RefreshCw size={12} /> New code
               </button>

@@ -1,0 +1,107 @@
+// Joining over the internet from Writan's web build (docs/internals/web.md). The app does this in
+// Rust (src-tauri/src/collab/p2p.rs); a browser does the same with that code's guest half compiled
+// to WebAssembly (crates/collab-wasm): it looks the code up in the code directory, dials the
+// host's iroh endpoint through n0's relays and asks to be let in, so the host needs nothing new.
+
+import type { Transport, TransportEvents } from './transport'
+
+/** The code directory (`DEFAULT_URL` in src-tauri/src/collab/directory.rs). */
+const DIRECTORY = ((import.meta.env.VITE_WRITAN_JOIN_URL as string | undefined) ?? 'https://writan-join.floral-bird-5f7a.workers.dev').replace(/\/+$/, '')
+
+const P2P = 'writan-p2p://'
+
+function toBase64Url(text: string) {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function fromBase64Url(text: string) {
+  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'))
+  return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)))
+}
+
+/** The `writan-p2p://` invite for `code`, from the directory, as the app's `collab_find` gives it. */
+export async function findWeb(code: string): Promise<string> {
+  const unreachable = 'Couldn’t reach Writan’s code directory. Check your connection and try again.'
+  // As long as the app gives it (TIMEOUT in src-tauri/src/collab/directory.rs), body included.
+  // A timer, not AbortSignal.timeout, which Safari 15 doesn't have.
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 8000)
+  try {
+    const res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store', signal: abort.signal }).catch(() => null)
+    if (!res) throw new Error(unreachable)
+    if (res.status === 404) throw new Error('Nobody is sharing with that link any more. Ask for a new one.')
+    if (res.status === 429) throw new Error('Too many tries. Wait a minute and try again.')
+    if (!res.ok) throw new Error('Writan’s code directory didn’t answer. Try again in a moment.')
+    const body = (await res.json().catch(() => null)) as { endpointAddr?: unknown } | null
+    if (!body?.endpointAddr) throw new Error(unreachable)
+    return P2P + toBase64Url(JSON.stringify(body.endpointAddr))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+type Wasm = typeof import('virtual:collab-wasm')
+let wasm: Promise<Wasm> | null = null
+
+function load(): Promise<Wasm> {
+  wasm ??= import('virtual:collab-wasm')
+    .then(async (m) => {
+      await m.default()
+      return m
+    })
+    .catch((err: unknown) => {
+      // Not kept, so Try again loads it again.
+      wasm = null
+      throw err
+    })
+  return wasm
+}
+
+/** Called while the person sharing is asked to let this copy in. */
+const waitingListeners = new Set<() => void>()
+
+/** Calls `f` each time a join from this page starts waiting for the person sharing. Returns the undo. */
+export function onWebWaiting(f: () => void): () => void {
+  waitingListeners.add(f)
+  return () => void waitingListeners.delete(f)
+}
+
+/** Joins the `writan-p2p://` invite `url` as `name`, once the person sharing lets this copy in. */
+export async function connectWeb(url: string, name: string, events: TransportEvents): Promise<{ transport: Transport; token: string; seat: string }> {
+  if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
+  const entry = fromBase64Url(url.slice(P2P.length))
+  const m = await load()
+  let done = false
+  const guest = await m.join(
+    entry,
+    name,
+    () => waitingListeners.forEach((f) => f()),
+    (text: string) => {
+      if (!done) events.message(text)
+    },
+    (reason: string) => {
+      if (done) return
+      done = true
+      events.closed(reason)
+    },
+  )
+  return {
+    token: guest.token,
+    seat: guest.seat,
+    transport: {
+      send: (data) => {
+        if (!guest.send(data) && !done) {
+          done = true
+          events.closed('closed')
+        }
+      },
+      close: () => {
+        done = true
+        guest.close()
+      },
+    },
+  }
+}

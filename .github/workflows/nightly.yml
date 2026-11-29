@@ -100,12 +100,23 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets: inherit
 
+  web:
+    # The web build for links to shared documents, at this nightly's own address (web.yml).
+    name: Web
+    needs: [prepare, build]
+    if: inputs.publish
+    uses: ./.github/workflows/web.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
   publish:
     # Runs only when every build passed. A failed build leaves the draft private and the feed
     # on the previous nightly; rerun the failed jobs. Once the nightly is public, a rerun skips
     # straight to the pruning, so a later step or the feed job can be rerun on its own.
     name: Publish nightly
-    needs: [prepare, build]
+    # After the web build is up too, so the links this nightly gives open.
+    needs: [prepare, build, web]
     if: inputs.publish
     runs-on: ubuntu-24.04
     env:

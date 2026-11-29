@@ -223,6 +223,11 @@ impl Server {
         self.state.lock().unwrap().relay.session_count()
     }
 
+    /// See `Relay::session_tokens`.
+    pub fn session_tokens(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().relay.session_tokens()
+    }
+
     pub fn has_session(&self, session: &str) -> bool {
         self.state.lock().unwrap().relay.has_session(session)
     }
