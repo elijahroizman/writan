@@ -37,6 +37,58 @@ export interface DocTab {
    * the editor is back to what it loaded (undo).
    */
   recovered?: boolean
+  /**
+   * Pictures opened together (several at once) share an id here. They show as one tab, with a
+   * sidebar listing them in the order File › Export as PDF puts them, and each stays its own file.
+   */
+  group?: string
+}
+
+/** One tab in the tab bar: a document, or the pictures of a group. */
+export interface StripEntry {
+  /** The tab it stands for: the document, or the group's picture in front (or last in front). */
+  id: string
+  group?: string
+  members: DocTab[]
+}
+
+/** Each group's picture last in front, so its tab comes back to it. */
+const lastInGroup = new Map<string, string>()
+
+/** The tab bar's entries, in order: a group sits where its first picture is. */
+export function stripEntries(tabs: DocTab[], activeId: string): StripEntry[] {
+  const entries: StripEntry[] = []
+  const byGroup = new Map<string, StripEntry>()
+  for (const tab of tabs) {
+    if (!tab.group) {
+      entries.push({ id: tab.id, members: [tab] })
+      continue
+    }
+    const entry = byGroup.get(tab.group)
+    if (entry) entry.members.push(tab)
+    else {
+      const created = { id: tab.id, group: tab.group, members: [tab] }
+      byGroup.set(tab.group, created)
+      entries.push(created)
+    }
+  }
+  for (const entry of byGroup.values()) {
+    const front = entry.members.find((t) => t.id === activeId) ?? entry.members.find((t) => t.id === lastInGroup.get(entry.group!))
+    entry.id = front?.id ?? entry.members[0].id
+  }
+  return entries
+}
+
+/** The pictures in a group, in their order. */
+export const groupMembers = (tabs: DocTab[], group: string) => tabs.filter((t) => t.group === group)
+
+/** Open pictures as one group when there are several, in name order (1, 2, 10). */
+function groupPictures(tabs: DocTab[]): DocTab[] {
+  const pictures = tabs.filter((t) => t.kind === 'image')
+  if (pictures.length < 2) return tabs
+  const group = newId()
+  const sorted = [...pictures].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }))
+  return [...tabs.filter((t) => t.kind !== 'image'), ...sorted.map((t) => ({ ...t, group }))]
 }
 
 export interface RecentFile {
@@ -70,6 +122,13 @@ export interface EditorHandle {
   busy?(): boolean
   /** Editor shortcuts by id (see state/shortcuts.ts). One that can't run right now answers false, and the key goes on to the document. */
   actions?: Record<string, () => boolean | void>
+}
+
+/** Told of every change made in a tab's document (a picture's thumbnail redraws). */
+const editListeners = new Set<(tabId: string) => void>()
+export function onEdited(listener: (tabId: string) => void): () => void {
+  editListeners.add(listener)
+  return () => void editListeners.delete(listener)
 }
 
 const handles = new Map<string, EditorHandle>()
@@ -303,7 +362,12 @@ interface WorkspaceState {
   splitRatio: number
   activateOffset(delta: number): void
   activateIndex(index: number): void
+  /** Move a tab-bar entry (a document, or a whole group of pictures) to `toIndex` among the entries. */
   moveTab(id: string, toIndex: number): void
+  /** Move a picture to `toIndex` among its group's pictures. */
+  moveInGroup(id: string, toIndex: number): void
+  /** Close every picture in a group, asking about each unsaved one. False if one stays open. */
+  closeGroup(group: string): Promise<boolean>
   openPaths(paths: string[], opts?: { lazyExcept?: string | null }): Promise<void>
   openFiles(files: platform.OpenedFile[]): void
   openDialog(): Promise<void>
@@ -432,8 +496,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   const addTabs = (newTabs: DocTab[], activateLast = true) => {
     if (!newTabs.length) return
     const { tabs, activeId } = get()
-    // Open next to the current tab, like a browser.
-    const at = tabs.findIndex((t) => t.id === activeId)
+    // Open next to the current tab, like a browser: after its whole group, which stays together.
+    const group = tabs.find((t) => t.id === activeId)?.group
+    const at = group ? tabs.findLastIndex((t) => t.group === group) : tabs.findIndex((t) => t.id === activeId)
     const next = [...tabs]
     next.splice(at === -1 ? tabs.length : at + 1, 0, ...newTabs)
     const lastId = newTabs[newTabs.length - 1].id
@@ -468,7 +533,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     activate: (id) => {
       const { split, activeId, tabs } = get()
-      if (tabs.find((t) => t.id === id)?.deferred) void ensureTabLoaded(id)
+      const target = tabs.find((t) => t.id === id)
+      if (target?.deferred) void ensureTabLoaded(id)
+      if (target?.group) lastInGroup.set(target.group, id)
       // In split view another Word or PDF tab takes the focused pane's place; anything else leaves split view.
       if (split && !split.includes(id)) {
         const kind = tabs.find((t) => t.id === id)?.kind
@@ -503,25 +570,50 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     setSplitRatio: (ratio) => set({ splitRatio: Math.min(0.8, Math.max(0.2, ratio)) }),
 
     activateOffset: (delta) => {
-      const ids = [HOME_TAB_ID, ...get().tabs.map((t) => t.id)]
-      const i = ids.indexOf(get().activeId)
+      const { tabs, activeId } = get()
+      const ids = [HOME_TAB_ID, ...stripEntries(tabs, activeId).map((e) => e.id)]
+      const i = ids.indexOf(activeId)
       get().activate(ids[(i + delta + ids.length) % ids.length])
     },
 
     activateIndex: (index) => {
-      const ids = [HOME_TAB_ID, ...get().tabs.map((t) => t.id)]
+      const { tabs, activeId } = get()
+      const ids = [HOME_TAB_ID, ...stripEntries(tabs, activeId).map((e) => e.id)]
       // ⌘9 always jumps to the last tab, as in Safari.
       const id = index >= 8 ? ids[ids.length - 1] : ids[index]
       if (id) get().activate(id)
     },
 
     moveTab: (id, toIndex) => {
-      const tabs = [...get().tabs]
-      const from = tabs.findIndex((t) => t.id === id)
+      const entries = stripEntries(get().tabs, get().activeId)
+      const from = entries.findIndex((e) => e.members.some((t) => t.id === id))
       if (from === -1) return
-      const [tab] = tabs.splice(from, 1)
-      tabs.splice(Math.max(0, Math.min(toIndex, tabs.length)), 0, tab)
+      const [entry] = entries.splice(from, 1)
+      entries.splice(Math.max(0, Math.min(toIndex, entries.length)), 0, entry)
+      set({ tabs: entries.flatMap((e) => e.members) })
+    },
+
+    moveInGroup: (id, toIndex) => {
+      const tabs = [...get().tabs]
+      const group = tabs.find((t) => t.id === id)?.group
+      if (!group) return
+      const slots = tabs.flatMap((t, i) => (t.group === group ? [i] : []))
+      const members = slots.map((i) => tabs[i])
+      const from = members.findIndex((t) => t.id === id)
+      const to = Math.max(0, Math.min(toIndex, members.length - 1))
+      if (from === to) return
+      const [moved] = members.splice(from, 1)
+      members.splice(to, 0, moved)
+      slots.forEach((slot, i) => (tabs[slot] = members[i]))
       set({ tabs })
+    },
+
+    closeGroup: async (group) => {
+      for (const tab of groupMembers(get().tabs, group)) {
+        if (!(await get().closeTab(tab.id))) return false
+      }
+      lastInGroup.delete(group)
+      return true
     },
 
     openPaths: async (paths, opts) => {
@@ -575,7 +667,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           }
         }),
       )
-      const opened = read.filter((t): t is DocTab => t !== null)
+      const readOk = read.filter((t): t is DocTab => t !== null)
+      // A restored session puts its groups back itself (`reopen`).
+      const opened = deferInactive ? readOk : groupPictures(readOk)
       // Batch into one store update so multi-tab open and session restore don't trigger N renders.
       const toAdd: DocTab[] = []
       const recentsToAdd: { path: string; kind: DocKind }[] = []
@@ -592,7 +686,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         recentsToAdd.push({ path: tab.path!, kind: tab.kind })
       }
       if (toAdd.length) {
-        addTabs(toAdd, !deferInactive)
+        addTabs(toAdd, false)
+        // Pictures opened together start at the first one, as a PDF starts at its first page.
+        if (!deferInactive) get().activate((toAdd.find((t) => t.group) ?? toAdd[toAdd.length - 1]).id)
         addRecents(recentsToAdd)
         const { activeId } = get()
         for (const tab of toAdd) {
@@ -634,7 +730,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         recentsToAdd.push({ path: file.path, kind })
       }
       if (toAdd.length) {
-        addTabs(toAdd)
+        const grouped = groupPictures(toAdd)
+        addTabs(grouped, false)
+        get().activate((grouped.find((t) => t.group) ?? grouped[grouped.length - 1]).id)
         addRecents(recentsToAdd)
       } else if (existingToActivate) {
         get().activate(existingToActivate)
@@ -697,6 +795,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         edits.set(id, (edits.get(id) ?? 0) + 1)
         autosaveHooks.edited(id)
         recoveryHooks.edited(id)
+        for (const listener of editListeners) listener(id)
       }
     },
 
@@ -862,7 +961,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         nextActive = split[0] === tabId ? split[1] : split[0]
         set({ split: null, splitPanels: {} })
       } else if (activeId === tabId) {
-        const neighbour = remaining[index] ?? remaining[index - 1]
+        // A picture closed out of a group leaves the next one in the group in front.
+        const sameGroup = (t?: DocTab) => !!t && t.group === tab.group
+        const inGroup = tab.group ? [remaining[index], remaining[index - 1]].find(sameGroup) : undefined
+        const neighbour = inGroup ?? remaining[index] ?? remaining[index - 1]
         nextActive = neighbour?.id ?? HOME_TAB_ID
       }
       // Save from the close prompt may have just given an untitled document a path.
@@ -900,14 +1002,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // A copy read fresh starts from what's on disk now; one with unsaved edits, from what the original last read.
         if (!fromEditor && bytes) await remember(id, bytes, false)
         else if (disk.has(tab.id)) disk.set(id, disk.get(tab.id)!)
-        addTab({ ...tab, id, title: tab.path ? `${base} (${copies + 1})` : `${base} copy`, bytes, deferred: false, loadId: 0, dirty: tab.dirty })
+        // A copy of a picture in a group is a tab of its own.
+        addTab({ ...tab, id, title: tab.path ? `${base} (${copies + 1})` : `${base} copy`, bytes, deferred: false, loadId: 0, dirty: tab.dirty, group: undefined })
       } catch (err) {
         await platform.showError(String(err))
       }
     },
 
     closeOthers: async (id) => {
-      for (const tab of get().tabs.filter((t) => t.id !== id)) {
+      // A picture in a group keeps its whole group.
+      const group = get().tabs.find((t) => t.id === id)?.group
+      for (const tab of get().tabs.filter((t) => t.id !== id && (!group || t.group !== group))) {
         if (!(await get().closeTab(tab.id))) return
       }
       set({ activeId: id, split: null, splitPanels: {} })
@@ -1002,6 +1107,8 @@ interface Session {
   active: string | null
   /** The active tab's id, which finds it among recovered untitled documents. */
   activeTab?: string
+  /** Pictures opened together, by their files, so they reopen as one tab. */
+  groups?: string[][]
 }
 
 // Read once at startup, before anything can overwrite it.
@@ -1030,7 +1137,10 @@ export function persistSession() {
   const { tabs, activeId } = useWorkspace.getState()
   const paths = tabs.filter((t) => t.path && !t.path.startsWith('browser:')).map((t) => t.path as string)
   const active = tabs.find((t) => t.id === activeId)?.path ?? null
-  const serialized = JSON.stringify({ paths, active, activeTab: activeId } satisfies Session)
+  const groups = [...new Set(tabs.map((t) => t.group).filter((g): g is string => !!g))]
+    .map((g) => groupMembers(tabs, g).flatMap((t) => (t.path && !t.path.startsWith('browser:') ? [t.path] : [])))
+    .filter((paths) => paths.length)
+  const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}) } satisfies Session)
   if (serialized === lastPersistedSession) return
   lastPersistedSession = serialized
   localStorage.setItem(STORAGE.session, serialized)
@@ -1059,6 +1169,16 @@ async function reopen(session: Session) {
   // Open in order without moving focus around, reading only the active tab upfront.
   useWorkspace.setState({ activeId: HOME_TAB_ID })
   await openPaths(existing, { lazyExcept: session.active ?? null })
+  const groups = Array.isArray(session.groups) ? session.groups : []
+  if (groups.length) {
+    const groupOf = new Map<string, string>()
+    for (const paths of groups) {
+      if (!Array.isArray(paths)) continue
+      const id = newId()
+      for (const path of paths) if (typeof path === 'string') groupOf.set(path, id)
+    }
+    useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.path && t.kind === 'image' && groupOf.has(t.path) ? { ...t, group: groupOf.get(t.path) } : t)) }))
+  }
   const state = useWorkspace.getState()
   const active = state.tabs.find((t) => t.path === session.active)
   useWorkspace.setState({ activeId: active?.id ?? HOME_TAB_ID })

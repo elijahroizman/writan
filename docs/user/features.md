@@ -53,6 +53,12 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 
 **File › Convert File…** turns the open document into another format, depending on what it is: Markdown, PDF, Word, PowerPoint, Excel, CSV or plain text. Open the result in a new tab or save it. **Copy as Markdown (for LLMs)** copies headings, lists and tables as Markdown to paste into an AI chat, and **Export as Markdown (.md)** saves them as a file. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick.
 
+## Several pictures at once
+
+Open several pictures together, such as by selecting them in Finder or File Explorer and choosing **Open With › Writan**, dropping them on the window or picking them in **File › Open**, and they open in one tab. The sidebar shows each one; click one to work on it. Each picture stays its own file: marks, crops and turns go to that picture, and saving it saves that file. Drag a picture in the sidebar to change its place, and close one with the × on its thumbnail.
+
+**Export as PDF…** at the bottom of the sidebar, or **File › Export as PDF**, makes one PDF with a page for each picture, in the sidebar's order, edits included. Writan asks where to save it, then opens it.
+
 ## PDF export and offline text recognition (OCR)
 
 Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded, equations and charts stay sharp at any zoom, and web and `mailto:` links work.
