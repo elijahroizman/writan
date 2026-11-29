@@ -236,6 +236,7 @@ export class SlidesEngine {
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static async open(bytes: Uint8Array | null): Promise<SlidesEngine> {
     const release = holdEngine()
+    let e: SlidesEngine | undefined
     try {
       const engineReady = loadEngine()
       expectKind(bytes, 'slides')
@@ -243,12 +244,17 @@ export class SlidesEngine {
       const engine = await engineReady
       await preloadFonts(BASE_FONTS)
       const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
-      const e = new SlidesEngine(doc, release)
+      e = new SlidesEngine(doc, release)
       e.refresh()
       e.preloadThemes()
       return e
     } catch (err) {
-      release()
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
       throw err
     }
   }
@@ -435,7 +441,10 @@ export class SlidesEngine {
     this.styles.dispose()
     this.media.dispose()
     this.listeners.clear()
-    this.doc.free()
-    this.release()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }

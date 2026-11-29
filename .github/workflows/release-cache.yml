@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src/engine/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
       - name: Use the cached document engine
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash

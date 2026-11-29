@@ -217,12 +217,13 @@ export class SheetsEngine {
 
   static async open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
     const release = holdEngine()
+    let e: SheetsEngine | undefined
     try {
       const engine = await loadEngine()
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       await preloadFonts(BASE_FONTS)
       const doc = new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow())
-      const e = new SheetsEngine(doc, release)
+      e = new SheetsEngine(doc, release)
       e.refresh()
       if (e.sheets[e.state.sheet]?.hidden) {
         const visible = e.sheets.findIndex((s) => !s.hidden)
@@ -230,7 +231,12 @@ export class SheetsEngine {
       }
       return e
     } catch (err) {
-      release()
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
       throw err
     }
   }
@@ -331,8 +337,11 @@ export class SheetsEngine {
     this.styles.dispose()
     this.media.dispose()
     this.listeners.clear()
-    this.doc.free()
-    this.release()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }
 

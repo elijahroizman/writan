@@ -177,6 +177,7 @@ export class WordEngine {
   static async open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
     const t = timer()
     const release = holdEngine()
+    let e: WordEngine | undefined
     try {
       const engine = await loadEngine()
       expectKind(bytes, 'word')
@@ -189,13 +190,18 @@ export class WordEngine {
       if (fonts.length) await preloadFonts(fonts)
       t('doc fonts')
       const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
-      const e = new WordEngine(doc, release)
+      e = new WordEngine(doc, release)
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
       return e
     } catch (err) {
-      release()
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
       throw err
     }
   }
@@ -398,7 +404,10 @@ export class WordEngine {
     this.media.dispose()
     this.listeners.clear()
     this.visiblePageListeners.clear()
-    this.doc.free()
-    this.release()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }
