@@ -9,7 +9,7 @@
 // which creates a session for whoever shares first. A relay in the cloud would be reached the same
 // way.
 
-import { isTauri } from '../lib/platform'
+import { isTauri, isWeb } from '../lib/platform'
 
 export interface Transport {
   send(data: string): void
@@ -94,6 +94,8 @@ export function parseCode(text: string): string | null {
  * code directory, or else from the computers nearby (src-tauri/src/collab/mod.rs, `collab_find`).
  */
 export async function findInvite(code: string): Promise<{ invite: Invite; link: string | null }> {
+  // The web build looks the code up itself and joins with the same invite (webJoin.ts).
+  if (isWeb) return { invite: { url: await (await import('./webJoin')).findWeb(code), token: '', p2p: true }, link: null }
   if (!isTauri) throw new Error('In the browser, join with the link instead of a code.')
   const { invoke } = await import('@tauri-apps/api/core')
   const found = await invoke<string>('collab_find', { code })
@@ -275,6 +277,7 @@ export async function connectP2p(url: string, name: string, events: TransportEve
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as ? null : ++joinAttempts
+  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events)
   await resetNative()
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined

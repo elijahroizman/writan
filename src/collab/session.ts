@@ -13,6 +13,7 @@
 import { create } from 'zustand'
 import { showDialog } from '../lib/dialogs'
 import { stripExtension } from '../lib/kinds'
+import { isWeb } from '../lib/platform'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
 
@@ -391,8 +392,9 @@ function hostOf(tabId: string): string {
  * tab, since it can't follow their document any more. The guest can keep it as a copy instead.
  */
 async function hostGone(link: Link, host: string, stopped: boolean) {
-  // An agent's copy has no tab; its agent finds out from its tools.
-  if (link.role !== 'guest' || link.agent) return
+  // An agent's copy has no tab; its agent finds out from its tools. The web build has only this
+  // document, and says so above it, with a download (web/WebApp.tsx).
+  if (link.role !== 'guest' || link.agent || isWeb) return
   const tabId = link.tabId
   const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
   if (!title) return
