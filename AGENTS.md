@@ -13,7 +13,9 @@ Only these models may open a pull request: Opus, Fable, Sonnet, Sol, Astra, Muse
 
 ## Pull requests and commits
 
-One pull request does one thing. Don't fold an unrelated fix, refactor or cleanup into it, even a small one you noticed on the way. Open a separate pull request for it, or tell the maintainer, or open an issue. If the title needs "and" to describe the change, split it. A pull request that mixes unrelated changes gets sent back.
+One pull request has one goal. Changes that serve the same goal belong together, even when there are several of them. Supporting more image types can mean drawing EMF and WMF in documents, converting HEIC to JPEG when it's inserted and letting the viewer open GIF, BMP, AVIF and SVG. That's one pull request, not three. Don't split work like that into a chain of small ones.
+
+What doesn't belong is work with a different goal: a fix for a bug you noticed on the way, a refactor the change doesn't need, a cleanup somewhere else, a second feature. Each one is more for a reviewer to check and another place for a regression to hide. Open a separate pull request for it, or tell the maintainer, or open an issue. If you can't name the goal in one title, such as `feat(images): support more image types`, the pull request does too much. A pull request that bundles unrelated work gets sent back.
 
 Run the checks in [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pull-request) before you open a pull request.
 
