@@ -26,15 +26,21 @@ function fromBase64Url(text: string) {
 export async function findWeb(code: string): Promise<string> {
   const unreachable = 'Couldn’t reach Writan’s code directory. Check your connection and try again.'
   // As long as the app gives it (TIMEOUT in src-tauri/src/collab/directory.rs), body included.
-  const signal = AbortSignal.timeout(8000)
-  const res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store', signal }).catch(() => null)
-  if (!res) throw new Error(unreachable)
-  if (res.status === 404) throw new Error('Nobody is sharing with that link any more. Ask for a new one.')
-  if (res.status === 429) throw new Error('Too many tries. Wait a minute and try again.')
-  if (!res.ok) throw new Error('Writan’s code directory didn’t answer. Try again in a moment.')
-  const body = (await res.json().catch(() => null)) as { endpointAddr?: unknown } | null
-  if (!body?.endpointAddr) throw new Error(unreachable)
-  return P2P + toBase64Url(JSON.stringify(body.endpointAddr))
+  // A timer, not AbortSignal.timeout, which Safari 15 doesn't have.
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 8000)
+  try {
+    const res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store', signal: abort.signal }).catch(() => null)
+    if (!res) throw new Error(unreachable)
+    if (res.status === 404) throw new Error('Nobody is sharing with that link any more. Ask for a new one.')
+    if (res.status === 429) throw new Error('Too many tries. Wait a minute and try again.')
+    if (!res.ok) throw new Error('Writan’s code directory didn’t answer. Try again in a moment.')
+    const body = (await res.json().catch(() => null)) as { endpointAddr?: unknown } | null
+    if (!body?.endpointAddr) throw new Error(unreachable)
+    return P2P + toBase64Url(JSON.stringify(body.endpointAddr))
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 type Wasm = typeof import('virtual:collab-wasm')

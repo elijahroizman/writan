@@ -48,8 +48,8 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'code' | 'link' | 'web' | null>(null)
-  // The browser link, shown to copy by hand when the clipboard refused it.
-  const [webShown, setWebShown] = useState<string | null>(null)
+  // Whether to show the browser link to copy by hand, after the clipboard refused it.
+  const [webShown, setWebShown] = useState(false)
   const [renewing, setRenewing] = useState(false)
   const close = () => useSharePanel.setState({ tabId: null })
   // Others edit the file on disk with you, so it needs to be one, and what they start from is
@@ -120,13 +120,16 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const copy = async (what: 'code' | 'link' | 'web') => {
     const text = what === 'code' ? state?.code : what === 'web' ? state?.code && webLink(state.code) : state?.invite
     if (!text) return
-    const ok = await navigator.clipboard.writeText(text).then(
-      () => true,
-      () => false,
-    )
-    if (what === 'web') setWebShown(ok ? null : text)
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      // No clipboard, or it said no.
+    }
+    if (what === 'web') setWebShown(!ok)
+    setCopied(ok ? what : null)
     if (!ok) return
-    setCopied(what)
     window.setTimeout(() => setCopied(null), 1500)
   }
 
@@ -209,10 +212,10 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               </Button>
             </div>
           )}
-          {host && webShown && (
+          {host && webShown && state.internet && state.code && (
             <div className="share-invite">
               <Link2 size={14} className="share-invite-icon" />
-              <input readOnly value={webShown} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
+              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
             </div>
           )}
           {host && state.internet && (

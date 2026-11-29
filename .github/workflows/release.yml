@@ -159,8 +159,9 @@ jobs:
     # RPM-GPG-KEY-writan armored). Each puts the packages up first, then the index, then the
     # signature over it, so a client never sees an index pointing at a file that isn't there yet.
     name: Linux repositories
-    needs: build
-    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.publish) }}
+    # And once the web build is up, so the links these copies give open.
+    needs: [build, web]
+    if: ${{ !cancelled() && needs.web.result == 'success' && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
