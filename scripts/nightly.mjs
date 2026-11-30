@@ -216,7 +216,6 @@ function notes() {
   if (extra) out.push(extra)
   if (subjects.length) out.push(...summarise(subjects))
   else out.push('No changes since the previous build.')
-  if (since && subjects.length) out.push(`[All changes since ${label}](https://github.com/${repo}/compare/${since}...${sha})`)
   return out.join('\n\n') + '\n'
 }
 
