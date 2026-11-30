@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use office_core::hash::Hash64;
+
 /// A font as the host's text engine names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Font {
@@ -130,24 +132,9 @@ impl Measure {
 }
 
 fn hash_str(s: &str) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut h = Hash64::default();
     s.hash(&mut h);
-    h.0
-}
-
-/// FNV-1a: quick on the short strings measured here, and the same on every platform.
-pub(crate) struct Fnv(pub u64);
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
-        }
-    }
+    h.finish()
 }
 
 /// A stand-in measurer for tests and headless use: every character is `advance` ems wide (spaces

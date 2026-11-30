@@ -3,7 +3,7 @@
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
 import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, holdEngine, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import { MediaCache, StyleSheet } from '../paint'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
@@ -97,19 +97,6 @@ const EMPTY_STATE: WordState = {
 }
 
 let sheets = 0
-
-/** Phase timings for opening, logged when localStorage `workspace.engineTiming` is set. */
-function timer() {
-  const on = typeof localStorage !== 'undefined' && localStorage.getItem('workspace.engineTiming')
-  let last = performance.now()
-  return (label: string) => {
-    if (!on) return
-    const now = performance.now()
-    console.info(`[engine] ${label}: ${(now - last).toFixed(1)} ms`)
-    last = now
-  }
-}
-
 
 export class WordEngine {
   /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */

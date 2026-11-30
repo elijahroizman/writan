@@ -314,22 +314,9 @@ pub fn replay<V: Shared>(v: &mut V, steps: &[V::Step]) -> Option<Vec<V::Step>> {
 
 /// A short fingerprint of a value's JSON (FNV-1a), to check two copies hold the same content.
 pub fn fingerprint<T: Serialize + ?Sized>(v: &T) -> String {
-    struct Fnv(u64);
-    impl std::io::Write for Fnv {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            for b in buf {
-                self.0 ^= *b as u64;
-                self.0 = self.0.wrapping_mul(0x100000001b3);
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut h = Fnv(0xcbf29ce484222325);
+    let mut h = office_core::hash::Hash64::default();
     let _ = serde_json::to_writer(&mut h, v);
-    format!("{:016x}", h.0)
+    format!("{:016x}", std::hash::Hasher::finish(&h))
 }
 
 /// Serializes new content for sending, with its origins sent by place in `old` where they
