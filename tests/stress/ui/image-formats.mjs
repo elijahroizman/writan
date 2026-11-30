@@ -36,6 +36,8 @@ const AVIF = Buffer.from(
   'AADcq68mKtS4rFshDyFxRujXjgo=',
   'base64',
 )
+// Red on the left, see-through on the right.
+const SEE_THROUGH_WEBP = Buffer.from('UklGRigAAABXRUJQVlA4TBsAAAAvL8AHEA8wKMM9KPMf8BALJvOXzqA7ov9R4RwA', 'base64')
 const GIF = Buffer.from(
   'R0lGODdhMAAgAIEAANwoKCh43AAAAAAAACwAAAAAMAAgAEAIfgABCBxIsKDBgQESKlzIsKHCgxAjOpxIMaLFghQzMrzIEYDGjwE6' +
   'XgSpUaRFkhlNSkQ5USVEli1dGoTpUOZMmhttEsSZU6dAngt9IgSaUOhPoiGNIk0qdKlRj0ifOlUalSpRqVWbZvU5VetVq0CxfvUa' +
@@ -215,6 +217,8 @@ const files = {
   'comment.svg': Buffer.concat([Buffer.from(`<!-- ${'x'.repeat(2000)} -->\n`), svg]),
   'emf.emf': emf(),
   'wmf.wmf': wmf(),
+  'see-through.webp': SEE_THROUGH_WEBP,
+  'png.png': png(),
 }
 const paths = {}
 for (const [name, bytes] of Object.entries(files)) writeFileSync((paths[name] = join(dir, name)), bytes)
@@ -304,6 +308,39 @@ try {
     return s.tabs.filter((t) => t.kind === 'image').length
   })
   check('every picture opened as an image tab', drawn === Object.keys(expected).length, String(drawn))
+
+  // ── A photo with see-through parts is copied as a PNG. It's checked once the photo is shown.
+  const view = '.view[data-active="true"]'
+  await open(page, paths['see-through.webp'])
+  await page.waitForSelector(`${view} .img-picture`, { timeout: 20000 })
+  const seeThrough = await page
+    .waitForFunction((sel) => document.querySelector(sel)?.textContent === 'Edit a PNG copy', `${view} .img-text-btn`, { timeout: 5000 })
+    .then(() => 'Edit a PNG copy')
+    .catch(() => page.locator(`${view} .img-text-btn`).textContent())
+  check('a see-through WebP opens with "Edit a PNG copy"', seeThrough === 'Edit a PNG copy', String(seeThrough))
+
+  // ── A mark drawn on a PNG, undone and done again: undo shows the picture as it was underneath
+  await open(page, paths['png.png'])
+  const picture = `${view} .img-picture`
+  await page.waitForSelector(picture, { timeout: 20000 })
+  await page.locator(`${view} button[aria-label^="Draw"]`).click()
+  const box = await page.locator(picture).boundingBox()
+  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.5)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.5, { steps: 4 })
+  await page.mouse.move(box.x + box.width * 0.95, box.y + box.height * 0.5, { steps: 4 })
+  await page.mouse.up()
+  const marked = await colorOf(page, picture, 0.75, 0.5)
+  await page.locator(`${view} button[aria-label^="Undo"]`).click()
+  const undone = await colorOf(page, picture, 0.75, 0.5)
+  await page.locator(`${view} button[aria-label^="Redo"]`).click()
+  const redone = await colorOf(page, picture, 0.75, 0.5)
+  check('a pen mark shows on the picture', !near(marked, BLUE), JSON.stringify(marked))
+  check('undo takes it off again, leaving the picture as it was', near(undone, BLUE), JSON.stringify(undone))
+  check('redo puts it back', !near(redone, BLUE), JSON.stringify(redone))
+  await page.locator(`${view} button[aria-label^="Undo"]`).click()
+  const undoneAgain = await colorOf(page, picture, 0.75, 0.5)
+  check('undo after redo takes it off again', near(undoneAgain, BLUE), JSON.stringify(undoneAgain))
 
   // ── A file Writan doesn't open says so, without listing what it does
   const other = join(dir, 'notes.xyz')
