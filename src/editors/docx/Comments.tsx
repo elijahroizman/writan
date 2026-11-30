@@ -46,6 +46,15 @@ function match(text: string, a: Anchor): { start: number; text: string } | null 
   return { start: head, text: text.slice(head, tail + k) }
 }
 
+type UndoOp =
+  | { kind: 'post'; thread: Thread; index: number }
+  | { kind: 'reply'; threadId: string; reply: Note; index: number }
+  | { kind: 'removeThread'; thread: Thread; index: number; deleted: string[] }
+  | { kind: 'removeReply'; threadId: string; reply: Note; index: number; deleted: string[] }
+  | { kind: 'resolve'; id: string; resolved: boolean }
+
+const keyOf = (threads: readonly Thread[], deleted: ReadonlySet<string>) => JSON.stringify({ threads, deleted: [...deleted].sort() })
+
 /**
  * The document's comment threads, kept beside the engine (whose comment commands need its paid
  * review module). Threads follow their text as it moves, paint as highlights, and are written
@@ -60,17 +69,16 @@ export class CommentStore {
   active: string | null = null
   /** Threads whose text can no longer be found; they keep their place but don't paint. */
   lost = new Set<string>()
-  /**
-   * Whether comments changed since the file was opened. The engine never learns about new
-   * comments, so from then on every save writes them.
-   */
-  touched = false
+  /** Records one undoable operation in the editor's history; set while a document editor is open. */
+  recorder?: (payload: string) => void
+  /** Serialized comments as they were when opened or last saved. */
+  private saved = keyOf([], new Set())
   private version = 0
   private editVersion = 0
   private listeners = new Set<() => void>()
   private loading: Promise<void> | null = null
 
-  constructor(private onEdit: () => void) {}
+  constructor(private onEdit: (dirty: boolean) => void) {}
 
   subscribe = (fn: () => void) => {
     this.listeners.add(fn)
@@ -83,10 +91,21 @@ export class CommentStore {
     this.version++
     this.listeners.forEach((fn) => fn())
   }
+  isDirty() {
+    return keyOf(this.threads, this.deleted) !== this.saved
+  }
+
+  markSaved() {
+    this.saved = keyOf(this.threads, this.deleted)
+  }
+
+  private record(op: UndoOp) {
+    this.recorder?.(JSON.stringify(op))
+  }
+
   private edited(editor: Editor | null) {
-    this.touched = true
     this.editVersion++
-    this.onEdit()
+    this.onEdit(this.isDirty())
     if (editor) this.paint(editor)
     this.emit()
   }
@@ -96,7 +115,7 @@ export class CommentStore {
     this.threads = []
     this.deleted.clear()
     this.draft = null
-    this.touched = false
+    this.saved = keyOf([], new Set())
     this.loading = (async () => {
       if (!original || !editor.hasComments()) return
       // Read from original when paragraph ids already exist; fall back to the engine's save so
@@ -105,6 +124,7 @@ export class CommentStore {
       const missingIds = paragraphs.some((p) => !p.paraId || p.paraId.startsWith('#'))
       const bytes = missingIds ? new Uint8Array(await editor.save()) : original
       const loaded = await readComments(bytes)
+      this.saved = keyOf(loaded, new Set())
       // Keep anything posted while the file's comments were still being read.
       this.threads = [...loaded, ...this.threads].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
       this.relocate(editor)
@@ -258,32 +278,124 @@ export class CommentStore {
     if (!this.draft || !text.trim()) return
     const thread: Thread = { ...this.note(text.trim(), author), replies: [], resolved: false, anchor: this.draft }
     this.threads = [...this.threads, thread].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
+    const index = this.threads.indexOf(thread)
     this.draft = null
     this.active = thread.id
     this.edited(editor)
+    this.record({ kind: 'post', thread, index })
   }
 
   reply(editor: Editor | null, id: string, text: string, author: string) {
     const t = this.threads.find((x) => x.id === id)
     if (!t || !text.trim()) return
-    t.replies = [...t.replies, this.note(text.trim(), author)]
+    const reply = this.note(text.trim(), author)
+    t.replies = [...t.replies, reply]
     this.threads = [...this.threads]
     this.edited(editor)
+    this.record({ kind: 'reply', threadId: id, reply, index: t.replies.length - 1 })
   }
 
   resolve(editor: Editor | null, id: string, resolved: boolean) {
+    if (!this.threads.some((t) => t.id === id && t.resolved !== resolved)) return
     this.threads = this.threads.map((t) => (t.id === id ? { ...t, resolved } : t))
     this.edited(editor)
+    this.record({ kind: 'resolve', id, resolved })
   }
 
   remove(editor: Editor | null, id: string, replyId?: string) {
     const t = this.threads.find((x) => x.id === id)
     if (!t) return
-    const gone = replyId ? t.replies.filter((r) => r.id === replyId) : [t, ...t.replies]
-    for (const n of gone) if (n.inFile) this.deleted.add(n.id)
-    this.threads = replyId ? this.threads.map((x) => (x === t ? { ...t, replies: t.replies.filter((r) => r.id !== replyId) } : x)) : this.threads.filter((x) => x !== t)
-    if (this.active === id && !replyId) this.active = null
+    if (replyId) {
+      const index = t.replies.findIndex((r) => r.id === replyId)
+      const reply = t.replies[index]
+      if (!reply) return
+      const deleted = reply.inFile ? [reply.id] : []
+      for (const d of deleted) this.deleted.add(d)
+      this.threads = this.threads.map((x) => (x === t ? { ...t, replies: t.replies.filter((r) => r.id !== replyId) } : x))
+      this.edited(editor)
+      this.record({ kind: 'removeReply', threadId: id, reply, index, deleted })
+      return
+    }
+    const index = this.threads.indexOf(t)
+    const thread = structuredClone(t)
+    const deleted = [t, ...t.replies].filter((n) => n.inFile).map((n) => n.id)
+    for (const d of deleted) this.deleted.add(d)
+    this.threads = this.threads.filter((x) => x !== t)
+    if (this.active === id) this.active = null
     this.edited(editor)
+    this.record({ kind: 'removeThread', thread, index, deleted })
+  }
+
+  private insertThread(thread: Thread, index: number) {
+    const copy = structuredClone(thread)
+    this.threads = this.threads.filter((t) => t.id !== copy.id)
+    this.threads.splice(Math.min(index, this.threads.length), 0, copy)
+  }
+
+  private dropThread(id: string) {
+    this.threads = this.threads.filter((t) => t.id !== id)
+    if (this.active === id) this.active = null
+  }
+
+  private insertReply(threadId: string, reply: Note, index: number) {
+    const t = this.threads.find((x) => x.id === threadId)
+    if (!t) return
+    const copy = structuredClone(reply)
+    t.replies = [...t.replies.filter((r) => r.id !== copy.id)]
+    t.replies.splice(Math.min(index, t.replies.length), 0, copy)
+    this.threads = [...this.threads]
+  }
+
+  private dropReply(threadId: string, replyId: string) {
+    const t = this.threads.find((x) => x.id === threadId)
+    if (!t) return
+    t.replies = t.replies.filter((r) => r.id !== replyId)
+    this.threads = [...this.threads]
+  }
+
+  /** Applies undo/redo payloads the engine handed back. */
+  applyExternal(payloads: readonly string[], direction: 'undo' | 'redo', editor: Editor | null) {
+    let changed = false
+    for (const raw of payloads) {
+      try {
+        const op = JSON.parse(raw) as UndoOp
+        const undoing = direction === 'undo'
+        if (op.kind === 'post') {
+          if (undoing) this.dropThread(op.thread.id)
+          else this.insertThread(op.thread, op.index)
+        } else if (op.kind === 'reply') {
+          if (undoing) this.dropReply(op.threadId, op.reply.id)
+          else this.insertReply(op.threadId, op.reply, op.index)
+        } else if (op.kind === 'removeThread') {
+          if (undoing) {
+            this.insertThread(op.thread, op.index)
+            for (const id of op.deleted) this.deleted.delete(id)
+          } else {
+            this.dropThread(op.thread.id)
+            for (const id of op.deleted) this.deleted.add(id)
+          }
+        } else if (op.kind === 'removeReply') {
+          if (undoing) {
+            this.insertReply(op.threadId, op.reply, op.index)
+            for (const id of op.deleted) this.deleted.delete(id)
+          } else {
+            this.dropReply(op.threadId, op.reply.id)
+            for (const id of op.deleted) this.deleted.add(id)
+          }
+        } else if (op.kind === 'resolve') {
+          const resolved = undoing ? !op.resolved : op.resolved
+          this.threads = this.threads.map((t) => (t.id === op.id ? { ...t, resolved } : t))
+        }
+        changed = true
+      } catch (error) {
+        console.error('Could not undo a comment change', error)
+      }
+    }
+    if (!changed) return
+    this.editVersion++
+    this.onEdit(this.isDirty())
+    if (editor) this.relocate(editor)
+    this.emit()
   }
 
   /** Make a thread the current one, and show and select its text. */
@@ -304,7 +416,7 @@ export class CommentStore {
   /** The saved document with the threads written in. */
   async write(editor: Editor, bytes: Uint8Array) {
     await this.loading
-    if (!this.touched) return bytes
+    if (!this.isDirty()) return bytes
     this.relocate(editor)
     return writeComments(bytes, this.threads, this.deleted)
   }

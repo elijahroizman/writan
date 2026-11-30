@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react'
-import { Button, Hint, Section } from '../../components/ui'
+import { Button, Hint, IconButton, Section } from '../../components/ui'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 
@@ -21,8 +21,9 @@ export function TrackedChangesSection() {
   const editor = useDocxEditor()
   const changes = useWordSelector((e) => e.revisions(), NONE)
   if (!editor || !changes.length) return null
-  const resolve = (accept: boolean) => {
-    editor.resolveRevisions(accept)
+  const resolve = (accept: boolean, index?: number) => {
+    if (index === undefined) editor.resolveRevisions(accept)
+    else editor.resolveRevision(index, accept)
     editor.focus()
   }
   return (
@@ -40,7 +41,15 @@ export function TrackedChangesSection() {
           <li key={i} className={`revision ${r.kind}`}>
             <span className="revision-kind">{LABEL[r.kind]}</span>
             {r.author && <span className="revision-author">{r.author}</span>}
-            {r.text && <span className="revision-text">{r.text}</span>}
+            {r.text && <span className="revision-text" title={r.text}>{r.text}</span>}
+            <span className="revision-actions">
+              <IconButton label={`Accept ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(true, i)}>
+                <Check size={12} />
+              </IconButton>
+              <IconButton label={`Reject ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(false, i)}>
+                <X size={12} />
+              </IconButton>
+            </span>
           </li>
         ))}
       </ul>

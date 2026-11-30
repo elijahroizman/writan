@@ -52,6 +52,7 @@ export interface WordState {
 
 /** A tracked change in the body. */
 export interface Revision {
+  id: string
   kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row'
   author: string
   date?: string
@@ -234,13 +235,19 @@ export class WordEngine {
     for (const f of this.visiblePageListeners) f()
   }
 
+  /** Handles host-owned undo payloads (comments). Set by the document editor. */
+  externalSteps?: (payloads: string[], direction: 'undo' | 'redo') => void
+
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const overlayOnly = cmd.cmd === 'setMarks'
     if (!overlayOnly) this.finishProgressive()
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
+    let external: string[] = []
+    if ((cmd.cmd === 'undo' || cmd.cmd === 'redo') && out === true) external = JSON.parse(this.doc.takeExternalSteps()) as string[]
     if (overlayOnly && this.progressive) this.refreshOverlay()
     else this.refresh()
+    if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
     return out
   }
 
@@ -265,6 +272,11 @@ export class WordEngine {
   /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. */
   resolveRevisions(accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevisions', accept })
+  }
+
+  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. */
+  resolveRevision(index: number, accept: boolean): number {
+    return this.run<number>({ cmd: 'resolveRevision', index, accept })
   }
 
   /** Brings layout, overlay and state up to date and tells subscribers. */
