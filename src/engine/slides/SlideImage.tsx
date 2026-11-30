@@ -22,7 +22,7 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(!lazy)
   // Memoized by revision, so it hears separately that equations became drawable.
-  useSyncExternalStore(engine.subscribe, () => engine.latexVersion)
+  useSyncExternalStore(engine.subscribe, () => engine.mediaVersion)
   useEffect(() => {
     if (!lazy) return
     const el = ref.current!

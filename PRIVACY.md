@@ -56,7 +56,21 @@ Writan works out which applies on your computer from its time zone, without look
 
 Turning it off stops sending at once, drops anything not yet sent and deletes the install ID from your computer. Events sent before can't be linked to you after that. If you turn it on again, Writan makes a new ID.
 
-Copies built without Writan's analytics key, such as ones you build yourself, never send usage data. Neither does the version that runs in a web browser.
+Copies built without Writan's analytics key, such as ones you build yourself, never send usage data. Neither does the browser version developers run with `npm run dev`.
+
+### Editing in your browser
+
+Someone who shares a document from Writan can send a link that opens it in a web browser, at writan.pages.dev, with nothing to install. The first time, the page asks for your name and whether to send usage data, with the same default as the app, and keeps both answers in cookies for writan.pages.dev, so it doesn't ask again. In the document, your name goes only to the people in it, as it does from the app, and usage data never includes it. Like any cookie, your browser also sends these with each request for the page to writan.pages.dev, which Cloudflare Pages serves; Writan's pages there don't read or keep them. Clearing the site's cookies makes the page ask again.
+
+If you allow it, the page sends the same kind of anonymous usage data as the app, marked as coming from the browser. It also records:
+
+- opening the page: whether the link had a code, and whether the page asked its first-time questions
+- joining: the document's type, and how long it took to get in, waiting to be let in included
+- not getting in, and why, from a fixed list such as "not let in" or "couldn't reach the person sharing"
+- pressing Download Writan, and where on the page
+- downloading a copy of the document: its type
+
+The install ID is a cookie too. To change your answer, clear writan.pages.dev's cookies in your browser and open the link again.
 
 ## Other connections
 
@@ -79,7 +93,7 @@ Sharing sends the document, its name, every change and everyone's cursor to the 
 
 On the same network, the computers connect to each other directly. That connection isn't encrypted, so use it only on a network you trust. To find a session from its code, Writan asks the other computers on the network.
 
-Over the internet, the code people type to join is kept by a small directory service on Cloudflare, run by Writan's developer. It stores the address the sharing computer can be reached at, which includes its IP addresses, for the 10 minutes the code works. The entry is deleted when you stop sharing, or within 24 hours after the code expires. The service also keeps the IP addresses of computers that create codes or type wrong ones for about 10 minutes, to stop guessing. It never receives the document, its name or anyone's name.
+Over the internet, the code people type to join is kept by a small directory service on Cloudflare, run by Writan's developer. It stores the address the sharing computer can be reached at, which includes its IP addresses, for as long as you share. Writan renews the entry every two minutes, and it stops working 10 minutes after the last renewal, for example if Writan quits unexpectedly. The entry is deleted when you stop sharing, or within 24 hours after it stops working. The service also keeps the IP addresses of computers that create codes or type wrong ones for about 10 minutes, to stop guessing. It never receives the document, its name or anyone's name.
 
 The document goes from computer to computer, encrypted end to end. When the computers can't reach each other directly, the traffic goes through relay servers run by n0, the company behind the networking library Writan uses. The relays can't read it. While a session is open, Writan also publishes a key and the address of its relay to n0's directory, so the other computers can find it.
 

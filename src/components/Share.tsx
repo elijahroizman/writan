@@ -4,23 +4,18 @@
 import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, displayName, join, newCode, requireApproval, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
+import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
-import { isMac, isTauri } from '../lib/platform'
+import { webLink } from '../collab/webLink'
+import { isMac, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
 import { Button, Modal, Spinner, TextField } from './ui'
 
 export { canShare, ShareButton, showJoinDialog, showSharePanel, useSharePanel }
-
-/** How long a code has left, as `9:41`, or null once it's out. */
-function timeLeft(expiresAt: number, now: number): string | null {
-  const secs = Math.ceil((expiresAt - now) / 1000)
-  return secs > 0 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : null
-}
 
 function useName() {
   const [name, setName] = useState(displayName)
@@ -52,23 +47,14 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const [name, setName] = useName()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
-  const [approval, setApproval] = useState(true)
+  const [copied, setCopied] = useState<'code' | 'link' | 'web' | null>(null)
+  // Whether to show the browser link to copy by hand, after the clipboard refused it.
+  const [webShown, setWebShown] = useState(false)
   const [renewing, setRenewing] = useState(false)
-  const [now, setNow] = useState(Date.now)
   const close = () => useSharePanel.setState({ tabId: null })
   // Others edit the file on disk with you, so it needs to be one, and what they start from is
   // what's saved.
   const unsaved = !tab?.path || !!tab?.dirty
-  const expiresAt = state?.expiresAt
-
-  // The code's time left, by the second.
-  useEffect(() => {
-    if (!expiresAt) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [expiresAt])
 
   useLayoutEffect(() => {
     const place = () => {
@@ -111,7 +97,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         const saved = (await ws.save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
         if (!saved) return setError('Save the document to share it. Everyone edits the saved file with you.')
       }
-      await share(tabId, who, approval)
+      await share(tabId, who)
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
     } finally {
@@ -131,11 +117,19 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     }
   }
 
-  const copy = async (what: 'code' | 'link') => {
-    const text = what === 'code' ? state?.code : state?.invite
+  const copy = async (what: 'code' | 'link' | 'web') => {
+    const text = what === 'code' ? state?.code : what === 'web' ? state?.code && webLink(state.code) : state?.invite
     if (!text) return
-    await navigator.clipboard.writeText(text).catch(() => {})
-    setCopied(what)
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      // No clipboard, or it said no.
+    }
+    if (what === 'web') setWebShown(!ok)
+    setCopied(ok ? what : null)
+    if (!ok) return
     window.setTimeout(() => setCopied(null), 1500)
   }
 
@@ -151,27 +145,24 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
           <p>
             {state?.message ??
-              `${isTauri ? 'Anyone you give the code to' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
+              `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
           </p>
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
         {(!state || state.role === 'host') && (
           <div className="share-body">
             <TextField label="Your name" value={name} placeholder="How others see you" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
-            {isTauri && (!state || state.private) && (
-              <label className="share-option">
-                <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
-                Ask me before letting someone in
-              </label>
-            )}
             {error && <p className="share-error">{error}</p>}
             {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
         )}
         <footer className="share-foot">
-          <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
-            <LogIn size={13} /> Join a shared document…
-          </button>
+          {/* The web build follows one document, from its link. */}
+          {!isWeb && (
+            <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
+              <LogIn size={13} /> Join a shared document…
+            </button>
+          )}
           {state && !state.private ? (
             <Button onClick={() => stop(tabId)}>Close</Button>
           ) : (
@@ -184,7 +175,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     )
   } else {
     const host = state.role === 'host'
-    const left = state.expiresAt ? timeLeft(state.expiresAt, now) : null
     body = (
       <>
         <header className="share-head">
@@ -194,7 +184,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               ? 'Connecting…'
               : host
                 ? state.internet
-                  ? `Give this code to the people you want to edit with, wherever they are. ${state.requireApproval ? 'You let each of them in, and their AI agents.' : 'Anyone with it can edit while this tab is open.'}`
+                  ? 'Give this code to the people you want to edit with, wherever they are. You let each of them in, and their AI agents.'
                   : state.code
                   ? 'Give this code to people on your network. Anyone with it can edit while this tab is open.'
                   : 'Send this link to people on your network. Anyone with it can edit while this tab is open.'
@@ -214,19 +204,27 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               </Button>
             </div>
           )}
+          {host && state.internet && state.code && (
+            <div className="share-web">
+              <span>Or send a link that opens it in a browser, with nothing to install.</span>
+              <Button onClick={() => void copy('web')}>
+                {copied === 'web' ? <Check size={14} /> : <Link2 size={14} />} {copied === 'web' ? 'Copied' : 'Copy link'}
+              </Button>
+            </div>
+          )}
+          {host && webShown && state.internet && state.code && (
+            <div className="share-invite">
+              <Link2 size={14} className="share-invite-icon" />
+              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
+            </div>
+          )}
           {host && state.internet && (
             <div className="share-code-meta">
-              <span>{left ? `Joining works for ${left}. People already in stay.` : 'The code has expired. People already in stay.'}</span>
+              <span>The code and link work until you stop sharing or close the document.</span>
               <button type="button" className="share-link" disabled={renewing} onClick={() => void renew()}>
                 <RefreshCw size={12} /> New code
               </button>
             </div>
-          )}
-          {host && state.internet && (
-            <label className="share-option">
-              <input type="checkbox" checked={state.requireApproval ?? true} onChange={(e) => void requireApproval(tabId, e.target.checked).catch((err) => setError(String((err as Error)?.message ?? err)))} />
-              Ask me before letting someone in
-            </label>
           )}
           {host && state.internetError && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
           {error && <p className="share-error">{error}</p>}
@@ -339,7 +337,7 @@ export function JoinDialog() {
       >
         <div className="dialog-text">
           <h2 id="join-title">Join a shared document</h2>
-          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. If they ask to let people in themselves, you wait for them here.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
+          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
         </div>
         <div className="share-body">
           <TextField

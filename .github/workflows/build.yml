@@ -109,9 +109,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: src/engine/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
       - name: Use the restored document engine
-        # scripts/engine.mjs skips the build when the output is newer than everything in crates/.
+        # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
         run: touch src/engine/wasm/*

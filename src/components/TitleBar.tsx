@@ -1,11 +1,11 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileStack, FolderOpen, History, LayoutGrid, Plus, Save, SaveOff, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Plus, Save, SaveOff, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
 import { isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
-import { HOME_TAB_ID, SPLIT_KINDS, useWorkspace } from '../state/workspace'
+import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { pickSplit } from '../App'
 import { keeperOf, useCollab } from '../collab/session'
@@ -18,6 +18,8 @@ import { IconButton, KindIcon, PopoverMenu } from './ui'
 
 interface TabItemProps {
   id: string
+  /** Set for a group of pictures: closing the tab closes them all. */
+  group?: string
   title: string
   kind: DocKind
   path?: string
@@ -30,7 +32,7 @@ interface TabItemProps {
   onContext(id: string, x: number, y: number): void
 }
 
-const TabItem = memo(function TabItem({ id, title, kind, path, dirty, active, beside, dragDx, setRef, onStartDrag, onContext }: TabItemProps) {
+const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, active, beside, dragDx, setRef, onStartDrag, onContext }: TabItemProps) {
   const sharedTab = useCollab((s) => s[id])
   // Someone else's shared document has nothing unsaved here: they have the changes.
   const isDirty = dirty && keeperOf(id) === null
@@ -46,7 +48,7 @@ const TabItem = memo(function TabItem({ id, title, kind, path, dirty, active, be
       style={dragging ? { transform: `translateX(${dragDx}px)` } : undefined}
       onPointerDown={(e) => onStartDrag(e, id)}
       onAuxClick={(e) => {
-        if (e.button === 1) void useWorkspace.getState().closeTab(id)
+        if (e.button === 1) void closeEntry(id, group)
       }}
       onContextMenu={(e) => {
         e.preventDefault()
@@ -70,7 +72,7 @@ const TabItem = memo(function TabItem({ id, title, kind, path, dirty, active, be
         title={shortcut(withKeys(isDirty ? 'Unsaved changes — close' : 'Close', 'close-tab'))}
         onClick={(e) => {
           e.stopPropagation()
-          void useWorkspace.getState().closeTab(id)
+          void closeEntry(id, group)
         }}
       >
         <span className="dirty-dot" style={isDirty ? undefined : { display: 'none' }} />
@@ -79,6 +81,8 @@ const TabItem = memo(function TabItem({ id, title, kind, path, dirty, active, be
     </div>
   )
 })
+
+const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getState().closeGroup(group) : useWorkspace.getState().closeTab(id))
 
 export function TitleBar() {
   const tabs = useWorkspace((s) => s.tabs)
@@ -138,7 +142,8 @@ export function TitleBar() {
     const onMove = (ev: PointerEvent) => {
       if (!moved && Math.abs(ev.clientX - anchorX) < 4) return
       moved = true
-      const order = useWorkspace.getState().tabs.map((t) => t.id)
+      const ws = useWorkspace.getState()
+      const order = stripEntries(ws.tabs, ws.activeId).map((e) => e.id)
       const index = order.indexOf(id)
       const next = rectOf(order[index + 1])
       const prev = rectOf(order[index - 1])
@@ -186,17 +191,21 @@ export function TitleBar() {
             if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
           }}
         >
-          {tabs.map((tab) => {
-            const active = tab.id === activeId
+          {stripEntries(tabs, activeId).map((entry) => {
+            const tab = entry.members.find((t) => t.id === entry.id)!
+            const active = entry.members.some((t) => t.id === activeId)
             const beside = !active && !!split?.includes(tab.id)
+            const pictures = entry.group ? entry.members : null
             return (
               <TabItem
-                key={tab.id}
+                // A group's tab stays the same element as its picture in front changes.
+                key={entry.group ?? tab.id}
                 id={tab.id}
-                title={tab.title}
+                group={entry.group}
+                title={pictures ? `${pictures.length} images` : tab.title}
                 kind={tab.kind}
-                path={tab.path ?? undefined}
-                dirty={tab.dirty}
+                path={pictures ? pictures.map((t) => t.title).join('\n') : (tab.path ?? undefined)}
+                dirty={pictures ? pictures.some((t) => t.dirty) : tab.dirty}
                 active={active}
                 beside={beside}
                 dragDx={drag?.id === tab.id ? drag.dx : undefined}
@@ -225,7 +234,22 @@ export function TitleBar() {
       <ShareButton />
       <AutosaveChip />
       <UpdateButton />
-      {tabMenu && (
+      {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
+        <PopoverMenu
+          anchor={tabMenu}
+          onClose={() => setTabMenu(null)}
+          items={[
+            {
+              label: 'Export as PDF…',
+              icon: <FileDown size={14} />,
+              onSelect: () => void import('../lib/imageSet').then((m) => m.exportImageSet(tabs.find((t) => t.id === tabMenu.id)!.group!)),
+            },
+            { label: 'Close tab', shortcut: keysFor('close-tab'), separatorBefore: true, onSelect: () => void closeEntry(tabMenu.id, tabs.find((t) => t.id === tabMenu.id)?.group) },
+            { label: 'Close other tabs', onSelect: () => void closeOthers(tabMenu.id) },
+          ]}
+        />
+      )}
+      {tabMenu && !tabs.find((t) => t.id === tabMenu.id)?.group && (
         <PopoverMenu
           anchor={tabMenu}
           onClose={() => setTabMenu(null)}

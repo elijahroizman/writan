@@ -1,2 +1,15 @@
 /** The version in package.json (vite.config.ts `define`). */
 declare const __APP_VERSION__: string
+
+/** crates/collab-wasm in the web build, a stub elsewhere (vite.config.ts). */
+declare module 'virtual:collab-wasm' {
+  export interface Guest {
+    readonly token: string
+    readonly seat: string
+    send(text: string): boolean
+    close(): void
+    free(): void
+  }
+  export default function init(): Promise<unknown>
+  export function join(entry: string, name: string, waiting: () => void, onText: (text: string) => void, onClosed: (reason: string) => void): Promise<Guest>
+}

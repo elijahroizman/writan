@@ -2,7 +2,7 @@
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
 import { host, onFontsChanged } from '../host'
-import { expectKind, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine } from '../load'
 import type { PaintItem } from '../paint'
 import { itemsHtml, MediaCache, StyleSheet } from '../paint'
 import { BASE_FONTS } from '../preload'
@@ -197,25 +197,27 @@ export class SlidesEngine {
   private disposed = false
 
   private themeChoice = 0
-  /** Goes up when MathJax arrives, so slides drawn without their equations draw again. */
-  latexVersion = 0
+  /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
+  mediaVersion = 0
 
-  private constructor(doc: SlidesDoc) {
+  private release: () => void
+
+  private constructor(doc: SlidesDoc, release: () => void) {
     this.doc = doc
+    this.release = release
     this.styles = new StyleSheet(`p${++sheets}s`)
+    const late = () => {
+      if (this.disposed) return
+      this.drawn.clear()
+      this.mediaVersion++
+      this.tick++
+      for (const f of this.listeners) f()
+    }
     this.media = new MediaCache((id) => {
-      if (id.startsWith(LATEX_MATH_PREFIX)) {
-        return renderLazyLatexTag(id, () => {
-          if (this.disposed) return
-          this.drawn.clear()
-          this.latexVersion++
-          this.tick++
-          for (const f of this.listeners) f()
-        })
-      }
+      if (id.startsWith(LATEX_MATH_PREFIX)) return renderLazyLatexTag(id, late)
       const bytes = this.doc.media(id)
       return bytes ? { bytes, type: this.doc.mediaType(id) ?? 'image/png' } : null
-    })
+    }, late)
     const size = JSON.parse(doc.size()) as { width: number; height: number }
     this.width = size.width
     this.height = size.height
@@ -233,16 +235,28 @@ export class SlidesEngine {
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static async open(bytes: Uint8Array | null): Promise<SlidesEngine> {
-    const engineReady = loadEngine()
-    expectKind(bytes, 'slides')
-    if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
-    const engine = await engineReady
-    await preloadFonts(BASE_FONTS)
-    const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
-    const e = new SlidesEngine(doc)
-    e.refresh()
-    e.preloadThemes()
-    return e
+    const release = holdEngine()
+    let e: SlidesEngine | undefined
+    try {
+      const engineReady = loadEngine()
+      expectKind(bytes, 'slides')
+      if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
+      const engine = await engineReady
+      await preloadFonts(BASE_FONTS)
+      const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
+      e = new SlidesEngine(doc, release)
+      e.refresh()
+      e.preloadThemes()
+      return e
+    } catch (err) {
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
+      throw err
+    }
   }
 
   preloadThemes(): void {
@@ -427,6 +441,10 @@ export class SlidesEngine {
     this.styles.dispose()
     this.media.dispose()
     this.listeners.clear()
-    this.doc.free()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }

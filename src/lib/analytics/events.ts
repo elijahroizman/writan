@@ -10,7 +10,7 @@ export type Kind = (typeof KINDS)[number] | 'other'
 /** File extensions Writan opens. Anything else is `other`. */
 export const EXTENSIONS = [
   'docx', 'pptx', 'ppt', 'xlsx', 'xlsm', 'csv', 'tsv', 'pdf', 'md', 'markdown', 'txt', 'tex',
-  'png', 'jpg', 'jpeg', 'heic', 'heif', 'webp',
+  'png', 'jpg', 'jpeg', 'heic', 'heif', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff', 'ico', 'svg', 'emf', 'wmf',
 ] as const
 export type Extension = (typeof EXTENSIONS)[number] | 'other'
 
@@ -80,6 +80,25 @@ export type CollabRole = 'host' | 'guest'
 /** The agents Writan knows (src/collab/agents/identity.ts). Another MCP client is `other`. */
 export type AgentName = 'claude' | 'codex' | 'antigravity' | 'grok' | 'hermes' | 'pi' | 'other'
 
+/** Why a guest of the web build couldn't join (web/WebApp.tsx). */
+export type WebJoinFailure =
+  /** The person sharing didn't let them in, or didn't answer in time. */
+  | 'denied'
+  /** The code was replaced with a new one. */
+  | 'expired'
+  /** Nobody shares with that code, or the document isn't shared any more. */
+  | 'no-session'
+  /** Too many people were waiting to be let in. */
+  | 'busy'
+  /** The person sharing's computer couldn't be reached. */
+  | 'unreachable'
+  /** The document isn't a kind the web build opens. */
+  | 'unsupported'
+  | 'other'
+
+/** Where the web build's Download Writan button was pressed. */
+export type WebDownloadPlace = 'top_bar' | 'landing'
+
 /** The optional plugins in plugins/catalog.ts. */
 export type PluginId = 'latex' | 'other'
 
@@ -134,6 +153,24 @@ export interface Events {
     /** This copy had run an earlier version of Writan. */
     upgraded: boolean
   }
+  /** The web build opened (web/WebApp.tsx), once per page load, after the onboarding if it showed. */
+  web_opened: {
+    /** The link had a code to join. */
+    has_code: boolean
+    /** The onboarding showed: this browser hadn't been here before, or forgot. */
+    first_visit: boolean
+  }
+  /** A guest of the web build got into the shared document. */
+  web_joined: {
+    kind: Kind
+    /** From asking to join until the document arrived, waiting to be let in included. */
+    wait_ms: number
+  }
+  web_join_failed: { reason: WebJoinFailure }
+  /** The web build's Download Writan button. */
+  web_download_clicked: { place: WebDownloadPlace }
+  /** A guest of the web build downloaded a copy of the shared document. */
+  web_copy_downloaded: { kind: Kind }
 }
 
 export type EventName = keyof Events

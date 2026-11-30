@@ -4,8 +4,8 @@
 //! when hole punching works and through n0's public relays when it doesn't, encrypted end to end
 //! either way. The code directory (`directory.rs`) maps each session's six-digit code to the
 //! endpoint's address, the session id and a key that's new with each code. A guest dials that
-//! address, sends the key and a name, waits for the host to let them in if the host asked for
-//! that, and gets the session's token and a seat: a secret of their own that their AI agents join
+//! address, sends the key and a name, waits for the host to let them in, always, and gets the
+//! session's token and a seat: a secret of their own that their AI agents join
 //! with later, after the code has stopped working too. An agent asks to be let in like a person,
 //! and the host sees it as theirs ("Yoav's Claude").
 //! From then on the stream carries the relay's messages (`relay.rs`), one per length-prefixed
@@ -14,13 +14,14 @@
 //! The directory knows every code, so it's trusted to give out the right address, and iroh checks
 //! that the endpoint dialed is the one at that address. The key is 128 random bits, so only someone
 //! who looked the current code up has it: guessing is the directory's to limit, and an invite from
-//! an earlier code stops working when the host makes a new one. A code works for ten minutes, for
-//! joining: who's in stays in.
+//! an earlier code stops working when the host makes a new one. A code works for as long as its
+//! document is shared: the host renews it in the directory every couple of minutes, so it also
+//! stops soon after the app does, crashed or not.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -57,6 +58,9 @@ const DRAIN: Duration = Duration::from_secs(2);
 const MAX_HANDSHAKES: usize = 16;
 /// Guests waiting for the host to let them in, per session.
 const MAX_WAITING: usize = 5;
+/// How often the host renews its codes. The directory keeps one for ten minutes, so a few can
+/// fail before it runs out.
+const RENEW: Duration = Duration::from_secs(120);
 
 /// What the directory keeps for a code, as `endpointAddr`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,8 +204,6 @@ struct Entry {
     token: String,
     code: String,
     key: String,
-    expires: Instant,
-    approval: bool,
     waiting: usize,
     room: Option<Room>,
     /// The guests let in so far, by their seat: their names, for their agents'.
@@ -226,6 +228,7 @@ pub struct P2pHost {
     endpoint: Endpoint,
     inner: Shared,
     accept: tokio::task::JoinHandle<()>,
+    renew: tokio::task::JoinHandle<()>,
     /// One code change at a time.
     rotating: tokio::sync::Mutex<()>,
 }
@@ -249,6 +252,16 @@ impl P2pHost {
     }
 
     fn with(endpoint: Endpoint, bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Self {
+        Self::renewing(endpoint, bridge, events, RENEW)
+    }
+
+    /// `with`, renewing codes every `every`.
+    fn renewing(
+        endpoint: Endpoint,
+        bridge: RelayBridge,
+        events: Arc<dyn HostEvents>,
+        every: Duration,
+    ) -> Self {
         let inner: Shared = Arc::default();
         let (ep, shared) = (endpoint.clone(), inner.clone());
         let accept = tokio::spawn(async move {
@@ -262,10 +275,12 @@ impl P2pHost {
                 tokio::spawn(peer(incoming, permit, inner, bridge, events));
             }
         });
+        let renew = tokio::spawn(renew_codes(inner.clone(), every));
         Self {
             endpoint,
             inner,
             accept,
+            renew,
             rotating: tokio::sync::Mutex::new(()),
         }
     }
@@ -282,15 +297,13 @@ impl P2pHost {
         Ok((key, entry))
     }
 
-    /// Puts `session` in the directory under a new code. Returns the code and when it expires
-    /// (Unix ms).
+    /// Puts `session` in the directory under a new code, which works until it's unregistered.
     pub async fn register(
         &self,
         session: &str,
         token: &str,
-        approval: bool,
         url: String,
-    ) -> Result<(String, u64), String> {
+    ) -> Result<String, String> {
         let (key, entry) = self.entry(session)?;
         let base = url.clone();
         self.inner.lock().unwrap().registering += 1;
@@ -317,8 +330,6 @@ impl P2pHost {
                 token: token.to_owned(),
                 code: room.code.clone(),
                 key,
-                expires: Instant::now() + Duration::from_secs(room.ttl_secs),
-                approval,
                 waiting: 0,
                 room: Some(Room {
                     url,
@@ -327,11 +338,11 @@ impl P2pHost {
                 seats: HashMap::new(),
             },
         );
-        Ok((room.code, room.expires_at))
+        Ok(room.code)
     }
 
-    /// Gives `session` a new code for another ten minutes. The old one stops working.
-    pub async fn rotate(&self, session: &str) -> Result<(String, u64), String> {
+    /// Gives `session` a new code. The old one stops working.
+    pub async fn rotate(&self, session: &str) -> Result<String, String> {
         let _one = self.rotating.lock().await;
         let (old, url, secret) = {
             let inner = self.inner.lock().unwrap();
@@ -347,13 +358,13 @@ impl P2pHost {
         };
         let (key, entry) = self.entry(session)?;
         let (base, old_secret) = (url.clone(), secret.clone());
-        let (code, expires_at, ttl, new_secret) = tokio::task::spawn_blocking(move || {
+        let (code, new_secret) = tokio::task::spawn_blocking(move || {
             match directory::rotate_room(&base, &old, &old_secret, &entry)? {
-                Some(r) => Ok::<_, String>((r.code, r.expires_at, r.ttl_secs, None)),
-                // The directory forgot the room (it keeps one a day after it expires).
+                Some(r) => Ok::<_, String>((r.code, None)),
+                // The directory forgot the room (it keeps one a day after it runs out).
                 None => {
                     let r = directory::create_room(&base, &entry)?;
-                    Ok((r.code, r.expires_at, r.ttl_secs, Some(r.host_secret)))
+                    Ok((r.code, Some(r.host_secret)))
                 }
             }
         })
@@ -369,17 +380,10 @@ impl P2pHost {
         };
         s.code = code.clone();
         s.key = key;
-        s.expires = Instant::now() + Duration::from_secs(ttl);
         if let (Some(secret), Some(room)) = (new_secret, s.room.as_mut()) {
             room.secret = secret;
         }
-        Ok((code, expires_at))
-    }
-
-    pub fn set_approval(&self, session: &str, on: bool) {
-        if let Some(s) = self.inner.lock().unwrap().sessions.get_mut(session) {
-            s.approval = on;
-        }
+        Ok(code)
     }
 
     /// The host's answer to a request to join. False when it's no longer waiting.
@@ -439,6 +443,7 @@ impl P2pHost {
             inner.sessions.drain().map(|(_, e)| e).collect()
         };
         self.accept.abort();
+        self.renew.abort();
         sessions
             .into_iter()
             .filter_map(|e| Some(delete_room(e.room?, e.code)))
@@ -450,23 +455,42 @@ fn delete_room(room: Room, code: String) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || directory::delete_room(&room.url, &code, &room.secret))
 }
 
-/// Who a checked `Join` is.
-struct Checked {
-    token: String,
-    /// Whether the host lets them in.
-    approval: bool,
-    /// For an agent joining with a guest's seat: that guest's name.
-    owner: Option<String>,
+/// Keeps every shared session's code in the directory, `every` so often, until the host closes.
+async fn renew_codes(inner: Shared, every: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let rooms: Vec<(String, String, String)> = inner
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .filter_map(|s| {
+                let room = s.room.as_ref()?;
+                Some((room.url.clone(), s.code.clone(), room.secret.clone()))
+            })
+            .collect();
+        for (url, code, secret) in rooms {
+            // A code replaced meanwhile isn't the directory's any more, which is fine. One that
+            // fails is tried again next time, before the directory lets it go.
+            let renewed =
+                tokio::task::spawn_blocking(move || directory::renew_room(&url, &code, &secret))
+                    .await;
+            if let Ok(Err(e)) = renewed {
+                eprintln!("writan: couldn't renew a join code: {e}");
+            }
+        }
+    }
 }
 
-/// Checks a guest's key, or an agent's seat. A code stops working after ten minutes; a seat lasts
-/// as long as the session.
-fn check(inner: &mut Inner, join: &Join) -> Result<Checked, (&'static str, &'static str)> {
+/// Checks a guest's key, or an agent's seat. Both last as long as the session, though a new code
+/// replaces the key.
+/// For an agent joining with a guest's seat, that guest's name.
+fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str, &'static str)> {
     let Some(s) = inner.sessions.get_mut(&join.session) else {
         return Err(("no-session", "This document isn't shared any more."));
     };
     let owner = if join.seat.is_empty() {
-        if !constant_time_eq(s.key.as_bytes(), join.key.as_bytes()) || Instant::now() >= s.expires {
+        if !constant_time_eq(s.key.as_bytes(), join.key.as_bytes()) {
             return Err(("expired", "That code has expired. Ask for a new one."));
         }
         None
@@ -487,20 +511,14 @@ fn check(inner: &mut Inner, join: &Join) -> Result<Checked, (&'static str, &'sta
         }
         found
     };
-    if s.approval {
-        if s.waiting >= MAX_WAITING {
-            return Err((
-                "busy",
-                "Too many people are waiting to join. Try again in a minute.",
-            ));
-        }
-        s.waiting += 1;
+    if s.waiting >= MAX_WAITING {
+        return Err((
+            "busy",
+            "Too many people are waiting to join. Try again in a minute.",
+        ));
     }
-    Ok(Checked {
-        token: s.token.clone(),
-        approval: s.approval,
-        owner,
-    })
+    s.waiting += 1;
+    Ok(owner)
 }
 
 /// A name as people see it: trimmed, at most 64 characters, `Someone` when empty.
@@ -560,11 +578,7 @@ async fn admit(
         return None;
     };
     let checked = check(&mut inner.lock().unwrap(), &join);
-    let Checked {
-        token,
-        approval,
-        owner,
-    } = match checked {
+    let owner = match checked {
         Ok(v) => v,
         Err((error, message)) => {
             let _ = answer(send, &refuse(error, message)).await;
@@ -572,65 +586,61 @@ async fn admit(
         }
     };
     let name = clean_name(&join.name);
-    let token = if approval {
-        // A guest's agent shows as theirs.
-        let shown = match &owner {
-            Some(owner) => format!("{owner}'s {name}"),
-            None => name.clone(),
-        };
-        let agent = owner.as_ref().and(join.agent.as_deref());
-        let (tx, rx) = oneshot::channel();
-        let request = {
-            let mut inner = inner.lock().unwrap();
-            inner.next += 1;
-            let id = format!("join-{}", inner.next);
-            inner
-                .approvals
-                .insert(id.clone(), (join.session.clone(), tx));
-            id
-        };
-        let waiting = Answer {
-            waiting: true,
-            ..Answer::default()
-        };
-        let allowed = answer(send, &waiting).await.is_ok() && {
-            events.join_request(&request, &join.session, &shown, agent, true);
-            tokio::select! {
-                r = rx => r.unwrap_or(false),
-                () = tokio::time::sleep(APPROVAL) => false,
-                _ = conn.closed() => false,
-            }
-        };
-        let token = {
-            let mut inner = inner.lock().unwrap();
-            inner.approvals.remove(&request);
-            inner.sessions.get_mut(&join.session).map(|s| {
-                s.waiting = s.waiting.saturating_sub(1);
-                s.token.clone()
-            })
-        };
-        events.join_request(&request, &join.session, &shown, agent, false);
-        match token {
-            Some(t) if allowed => t,
-            Some(_) => {
-                let _ = answer(
-                    send,
-                    &refuse("denied", "The person sharing didn't let you in."),
-                )
-                .await;
-                return None;
-            }
-            None => {
-                let _ = answer(
-                    send,
-                    &refuse("no-session", "This document isn't shared any more."),
-                )
-                .await;
-                return None;
-            }
+    // A guest's agent shows as theirs.
+    let shown = match &owner {
+        Some(owner) => format!("{owner}'s {name}"),
+        None => name.clone(),
+    };
+    let agent = owner.as_ref().and(join.agent.as_deref());
+    let (tx, rx) = oneshot::channel();
+    let request = {
+        let mut inner = inner.lock().unwrap();
+        inner.next += 1;
+        let id = format!("join-{}", inner.next);
+        inner
+            .approvals
+            .insert(id.clone(), (join.session.clone(), tx));
+        id
+    };
+    let waiting = Answer {
+        waiting: true,
+        ..Answer::default()
+    };
+    let allowed = answer(send, &waiting).await.is_ok() && {
+        events.join_request(&request, &join.session, &shown, agent, true);
+        tokio::select! {
+            r = rx => r.unwrap_or(false),
+            () = tokio::time::sleep(APPROVAL) => false,
+            _ = conn.closed() => false,
         }
-    } else {
-        token
+    };
+    let token = {
+        let mut inner = inner.lock().unwrap();
+        inner.approvals.remove(&request);
+        inner.sessions.get_mut(&join.session).map(|s| {
+            s.waiting = s.waiting.saturating_sub(1);
+            s.token.clone()
+        })
+    };
+    events.join_request(&request, &join.session, &shown, agent, false);
+    let token = match token {
+        Some(t) if allowed => t,
+        Some(_) => {
+            let _ = answer(
+                send,
+                &refuse("denied", "The person sharing didn't let you in."),
+            )
+            .await;
+            return None;
+        }
+        None => {
+            let _ = answer(
+                send,
+                &refuse("no-session", "This document isn't shared any more."),
+            )
+            .await;
+            return None;
+        }
     };
     // A person gets a seat for their agents; an agent doesn't pass one on.
     let seat = if owner.is_none() {
@@ -878,20 +888,39 @@ mod tests {
         P2pHost::with(endpoint, server.bridge(), events)
     }
 
-    fn add(host: &P2pHost, session: &str, token: &str, key: &str, approval: bool) {
+    fn add(host: &P2pHost, session: &str, token: &str, key: &str) {
         host.inner.lock().unwrap().sessions.insert(
             session.into(),
             Entry {
                 token: token.into(),
                 code: "123456".into(),
                 key: key.into(),
-                expires: Instant::now() + Duration::from_secs(60),
-                approval,
                 waiting: 0,
                 room: None,
                 seats: HashMap::new(),
             },
         );
+    }
+
+    /// The host letting in everyone who asks, until it's aborted.
+    fn let_everyone_in(host: &Arc<P2pHost>) -> tokio::task::JoinHandle<()> {
+        let host = host.clone();
+        tokio::spawn(async move {
+            loop {
+                let asking: Vec<String> = host
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .approvals
+                    .keys()
+                    .cloned()
+                    .collect();
+                for id in asking {
+                    host.answer(&id, true);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
     }
 
     fn invite(host: &P2pHost, session: &str, key: &str) -> DirectoryEntry {
@@ -956,8 +985,9 @@ mod tests {
             server.register("doc", "tok", "hk");
             let (h, _rx) = server.bridge().connect_async("doc");
             server.bridge().handle(h, HOST_HELLO);
-            let host = host(&server, Arc::default()).await;
-            add(&host, "doc", "tok", "key-1", false);
+            let host = Arc::new(host(&server, Arc::default()).await);
+            add(&host, "doc", "tok", "key-1");
+            let _host_lets_in = let_everyone_in(&host);
 
             let wrong = guest(invite(&host, "doc", "key-0"), "Mallory").await;
             assert_eq!(
@@ -1003,8 +1033,9 @@ mod tests {
                 let op = format!(r#"{{"t":"op","id":"h:{base}","base":{base},"steps":"{steps}"}}"#);
                 server.bridge().handle(h, &op);
             }
-            let host = host(&server, Arc::default()).await;
-            add(&host, "doc", "tok", "key", false);
+            let host = Arc::new(host(&server, Arc::default()).await);
+            add(&host, "doc", "tok", "key");
+            let _host_lets_in = let_everyone_in(&host);
             let (client, _, mut rx) = guest(invite(&host, "doc", "key"), "Alex").await.unwrap();
             assert!(client.send(GUEST_HELLO.into()));
             let welcome = tokio::time::timeout(Duration::from_secs(30), rx.recv())
@@ -1023,7 +1054,7 @@ mod tests {
             server.register("doc", "tok", "hk");
             let events = Arc::new(Events::default());
             let host = Arc::new(host(&server, events.clone()).await);
-            add(&host, "doc", "tok", "key", true);
+            add(&host, "doc", "tok", "key");
 
             for (name, allow) in [("Bob", false), ("Carol", true)] {
                 let (host2, events2) = (host.clone(), events.clone());
@@ -1073,7 +1104,7 @@ mod tests {
             server.register("doc", "tok", "hk");
             let events = Arc::new(Events::default());
             let host = host(&server, events.clone()).await;
-            add(&host, "doc", "tok", "key", true);
+            add(&host, "doc", "tok", "key");
             let (cancel, cancelled) = oneshot::channel::<()>();
             let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
             let joining = tokio::spawn(connect_with(
@@ -1112,25 +1143,31 @@ mod tests {
     }
 
     #[test]
-    fn a_guests_agent_joins_with_their_seat_after_the_code_expires() {
+    fn a_guests_agent_joins_with_their_seat_after_a_new_code() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let server = Server::start(Policy::Registered, &[0]).unwrap();
             server.register("doc", "tok", "hk");
             let events = Arc::new(Events::default());
             let host = Arc::new(host(&server, events.clone()).await);
-            add(&host, "doc", "tok", "key", false);
+            add(&host, "doc", "tok", "key");
+            let lets_in = let_everyone_in(&host);
             let (_alex, _, seat, _rx) = join_as(invite(&host, "doc", "key"), person("Alex"))
                 .await
                 .unwrap();
             assert!(!seat.is_empty());
+            lets_in.abort();
+            events.requests.lock().unwrap().clear();
+            events.agents.lock().unwrap().clear();
 
-            // The code runs out and the host starts asking: Alex's agent still gets to ask.
-            {
-                let mut inner = host.inner.lock().unwrap();
-                let s = inner.sessions.get_mut("doc").unwrap();
-                s.expires = Instant::now();
-                s.approval = true;
-            }
+            // The host makes a new code: the old one stops working, and Alex's agent still gets
+            // to ask.
+            host.inner
+                .lock()
+                .unwrap()
+                .sessions
+                .get_mut("doc")
+                .unwrap()
+                .key = "key-2".into();
             assert!(guest(invite(&host, "doc", "key"), "Late").await.is_err());
             let agent = |seat: &str| Guest {
                 name: "Claude".into(),
@@ -1207,8 +1244,9 @@ mod tests {
             assert!(next_local(&mut arx).await.contains(r#""features":["say","chat"]"#));
 
             // Alex joins from elsewhere, and Alex's agent with Alex's seat, over iroh.
-            let host = host(&server, Arc::default()).await;
-            add(&host, "doc", "tok", "key", false);
+            let host = Arc::new(host(&server, Arc::default()).await);
+            add(&host, "doc", "tok", "key");
+            let _host_lets_in = let_everyone_in(&host);
             let (_alex, _, seat, _) = join_as(invite(&host, "doc", "key"), person("Alex"))
                 .await
                 .unwrap();
@@ -1248,6 +1286,55 @@ mod tests {
         });
     }
 
+    /// A code works while it's shared, and stops when sharing does, or soon after the app stops
+    /// renewing it. Against a directory whose codes last a few seconds: `WRITAN_JOIN_URL=<url>
+    /// cargo test codes_last_while_shared -- --ignored`.
+    #[test]
+    #[ignore = "needs a directory with short codes"]
+    fn codes_last_while_shared() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            let endpoint = Endpoint::builder(presets::Minimal)
+                .alpns(vec![ALPN.to_vec()])
+                .bind()
+                .await
+                .unwrap();
+            let host = P2pHost::renewing(
+                endpoint,
+                server.bridge(),
+                Arc::new(Events::default()),
+                Duration::from_secs(1),
+            );
+            let url = directory::directory_url();
+            let found = |code: String| {
+                let url = url.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || directory::lookup_room(&url, &code))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .is_some()
+                }
+            };
+            let a = host.register("a", "tok", url.clone()).await.unwrap();
+            let b = host.register("b", "tok", url.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            assert!(found(a.clone()).await, "a shared code ran out");
+            assert!(found(b.clone()).await, "a shared code ran out");
+            // Stopping sharing takes it out at once.
+            host.unregister("a");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!found(a).await, "a code works after sharing stopped");
+            // An app that stops renewing (it crashed, say) loses its codes soon after.
+            host.renew.abort();
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            assert!(
+                !found(b).await,
+                "a code works after the app stopped renewing it"
+            );
+        });
+    }
+
     /// Through the real directory and n0's relays: `cargo test over_the_internet -- --ignored`.
     #[test]
     #[ignore = "needs the internet"]
@@ -1257,14 +1344,14 @@ mod tests {
             server.register("doc", "tok", "hk");
             let (h, _rx) = server.bridge().connect_async("doc");
             server.bridge().handle(h, HOST_HELLO);
-            let host = P2pHost::start(server.bridge(), Arc::new(Events::default()))
-                .await
-                .unwrap();
+            let host = Arc::new(
+                P2pHost::start(server.bridge(), Arc::new(Events::default()))
+                    .await
+                    .unwrap(),
+            );
+            let _host_lets_in = let_everyone_in(&host);
             let url = directory::directory_url();
-            let (code, _) = host
-                .register("doc", "tok", false, url.clone())
-                .await
-                .unwrap();
+            let code = host.register("doc", "tok", url.clone()).await.unwrap();
 
             assert!(!crate::collab::codes::is_local(&code), "{code}");
             let found = directory::lookup_room(&url, &code).unwrap().unwrap();
@@ -1305,10 +1392,19 @@ mod tests {
             assert!(client.send(r#"{"t":"say","text":"Hello back."}"#.into()));
             assert!(next_local(&mut arx).await.contains("Hello back."));
 
-            let (new, _) = host.rotate("doc").await.unwrap();
+            let new = host.rotate("doc").await.unwrap();
             assert_ne!(new, code);
             assert!(directory::lookup_room(&url, &code).unwrap().is_none());
             assert!(directory::lookup_room(&url, &new).unwrap().is_some());
+            // The host keeps the new code in the directory; the old one is gone.
+            let secret = host.inner.lock().unwrap().sessions["doc"]
+                .room
+                .as_ref()
+                .unwrap()
+                .secret
+                .clone();
+            assert!(directory::renew_room(&url, &new, &secret).unwrap());
+            assert!(!directory::renew_room(&url, &code, &secret).unwrap());
             let endpoint = Endpoint::bind(presets::N0).await.unwrap();
             let old = connect_with(
                 endpoint,

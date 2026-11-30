@@ -49,7 +49,7 @@ A view paints one page, slide or block of cells into a display list. `src/engine
 
 ## Speed
 
-Typing re-lays out only from the edited paragraph. A page's blocks stay cached until something above them changes height. Paragraph specs, layouts and table looks are cached. While the app is idle after launch it loads the wasm, the fonts and a warm-up document, so the first file opens without a cold start. Saving re-serializes only the parts that changed. Every other part is copied from the original zip still compressed, and the original body is parsed once on open and shared with each save that compares against it.
+Typing re-lays out only from the edited paragraph. A page's blocks stay cached until something above them changes height. Paragraph specs, layouts and table looks are cached. While the app is idle after launch it loads the wasm, the fonts and a warm-up document, so the first file opens without a cold start. The engine's memory only grows, so 30 seconds after the last Word, PowerPoint or Excel document closes, `src/engine/load.ts` drops its instance and memory and starts a fresh one from the compiled code. Anything that creates engine objects holds the engine (`holdEngine`) until it frees them. Saving re-serializes only the parts that changed. Every other part is copied from the original zip still compressed, and the original body is parsed once on open and shared with each save that compares against it.
 
 ## Adding a command
 

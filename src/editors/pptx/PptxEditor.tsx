@@ -740,6 +740,13 @@ async function printSlides(engine: SlidesEngine) {
   // SlideImage renders straight to HTML, so MathJax must already be loaded before that first
   // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
   if (engine.slides.some((s, i) => !s.hidden && itemsContainLatex(engine.paintItems(i)))) await loadLatexMath()
+  // Nor after a metafile or TIFF is converted.
+  for (const [i, s] of engine.slides.entries()) {
+    // The tab closed meanwhile: its document is gone.
+    if (engine.media.disposed) return
+    if (!s.hidden) await engine.media.loadAll(engine.paintItems(i))
+  }
+  if (engine.media.disposed) return
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
   const host = document.createElement('div')

@@ -91,10 +91,10 @@ test("a hotfix tagged after a nightly stays in the next nightly's notes", ({ git
   commit('feat: after the hotfix')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0 v1.0.1', GITHUB_REPOSITORY: 'owner/repo' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- \*\*updates:\*\* the hotfix/)
-  assert.match(r.stdout, /- after the hotfix/)
-  assert.doesNotMatch(r.stdout, /in the last nightly|before the nightly|first/)
-  assert.match(r.stdout, /Changes since \[v1\.1\.0-nightly-2026-11-27-0930\]\(https:\/\/github\.com\/owner\/repo\/releases\/tag\/v1\.1\.0-nightly-2026-11-27-0930\)\./)
+  assert.match(r.stdout, /- After the hotfix\.\n/)
+  assert.match(r.stdout, /### Plus 1 more fix or improvement\./)
+  assert.doesNotMatch(r.stdout, /In the last nightly|Before the nightly|First/)
+  assert.match(r.stdout, / · 2 changes since \[the previous nightly\]\(https:\/\/github\.com\/owner\/repo\/releases\/tag\/v1\.1\.0-nightly-2026-11-27-0930\)\./)
 })
 
 test("the first nightly of a minor version starts at the stable release, not the last minor's nightlies", ({ git, commit, run }) => {
@@ -109,9 +109,22 @@ test("the first nightly of a minor version starts at the stable release, not the
   commit('fix: after 1.1.0')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0\nv1.1.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /### Fixes\n\n- after 1\.1\.0\n/)
-  assert.doesNotMatch(r.stdout, /in 1\.1\.0|in a 1\.1\.0 nightly/)
-  assert.match(r.stdout, /Changes since \[v1\.1\.0\]/)
+  assert.match(r.stdout, / · 1 change since \[v1\.1\.0\]/)
+  assert.match(r.stdout, /### 1 fix or improvement\./)
+  assert.doesNotMatch(r.stdout, /In 1\.1\.0|In a 1\.1\.0 nightly/)
+})
+
+test('the first new-style nightly starts at the last old-style one', ({ git, commit, run }) => {
+  commit('feat: first')
+  git('tag', 'v1.0.0')
+  commit('feat: in the old nightly')
+  git('tag', 'v1.0.1-nightly.202611291133')
+  commit('feat: after it')
+  const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /- After it\./)
+  assert.doesNotMatch(r.stdout, /In the old nightly|First/)
+  assert.match(r.stdout, / · 1 change since \[the previous nightly\]\(.*\/releases\/tag\/v1\.0\.1-nightly\.202611291133\)/)
 })
 
 test('a nightly on another branch is not a baseline', ({ git, commit, run }) => {
@@ -124,9 +137,9 @@ test('a nightly on another branch is not a baseline', ({ git, commit, run }) => 
   commit('feat: on main')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- on main/)
+  assert.match(r.stdout, /- On main\./)
   assert.doesNotMatch(r.stdout, /side branch/)
-  assert.match(r.stdout, /Changes since \[v1\.0\.0\]/)
+  assert.match(r.stdout, / · 1 change since \[v1\.0\.0\]/)
 })
 
 test('without a tag for the stable release every commit is listed', ({ commit, run }) => {
@@ -134,9 +147,10 @@ test('without a tag for the stable release every commit is listed', ({ commit, r
   commit('fix: second')
   const r = run(['notes'], { STABLE_RELEASES: 'v1.0.0' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /- first/)
-  assert.match(r.stdout, /- second/)
-  assert.doesNotMatch(r.stdout, /Changes since/)
+  assert.match(r.stdout, / · 2 changes\./)
+  assert.match(r.stdout, /- First\./)
+  assert.match(r.stdout, /### Plus 1 more fix or improvement\./)
+  assert.doesNotMatch(r.stdout, /since \[/)
 })
 
 if (failures) {

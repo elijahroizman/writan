@@ -1,0 +1,32 @@
+# The guest's half of internet sharing (src-tauri/src/collab/p2p.rs) for the web build: an iroh
+# endpoint in the browser, which reaches the person sharing through n0's relays. Its own
+# workspace, so the office compiler's builds and tests don't compile iroh too. Built only by
+# `node scripts/engine.mjs --web`; see docs/internals/web.md.
+[package]
+name = "collab-wasm"
+description = "Joins a document shared over the internet from a browser"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The same version as src-tauri, so the addresses the directory keeps read the same here.
+iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+n0-future = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4"
+js-sys = "=0.3.106"
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

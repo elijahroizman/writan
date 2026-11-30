@@ -4,6 +4,7 @@
 // a few thousand elements.
 
 import { host } from './host'
+import { needsWebPicture, pictureFormat } from '../lib/images/formats'
 
 export interface PaintStyle {
   font: string
@@ -181,23 +182,77 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
   return out
 }
 
-/** Blob URLs for a document's pictures, made on first use and freed with the document. */
+/**
+ * Blob URLs for a document's pictures, made on first use and freed with the document. A picture
+ * the web view can't show itself (a Windows metafile, a TIFF or HEIC outside Safari's engine) is
+ * converted first: until it is, it has no URL, and `late` runs when it arrives so the document
+ * draws it.
+ */
 export class MediaCache {
   private urls = new Map<string, string>()
-  constructor(private read: (id: string) => { bytes: Uint8Array; type: string } | null) {}
+  /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
+  private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
+  /** Set when the document is freed: nothing may read it after that (a print waiting on a picture). */
+  disposed = false
+
+  constructor(
+    private read: (id: string) => { bytes: Uint8Array; type: string } | null,
+    private late?: () => void,
+  ) {}
 
   url = (id: string): string | undefined => {
+    if (this.disposed) return undefined
     let u = this.urls.get(id)
     if (u) return u
-    const m = this.read(id)
+    const done = this.converted.get(id)
+    if (done instanceof Promise) return undefined
+    const m = done ?? this.read(id)
     if (!m) return undefined
+    if (done === undefined && needsWebPicture(pictureFormat(m.bytes, m.type))) {
+      this.convert(id, m)
+      return undefined
+    }
     u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
     this.urls.set(id, u)
     return u
   }
 
+  /** The picture's URL once it can be shown, waiting for its conversion if it needs one. */
+  load = async (id: string): Promise<string | undefined> => {
+    this.url(id)
+    await this.converted.get(id)
+    return this.url(id)
+  }
+
+  /** Every picture the items show, ready: for printing, which can't draw a picture that arrives later. */
+  loadAll = async (items: readonly PaintItem[]): Promise<void> => {
+    const ids: string[] = []
+    const walk = (list: readonly PaintItem[]) => {
+      for (const it of list) {
+        if (it.t === 'image') ids.push(it.media)
+        else if (it.t === 'group') walk(it.items)
+      }
+    }
+    walk(items)
+    await Promise.all(ids.map(this.load))
+  }
+
+  private convert(id: string, m: { bytes: Uint8Array; type: string }) {
+    const job = import('../lib/images/decode')
+      .then(({ webPicture }) => webPicture(m.bytes, m.type))
+      .catch(() => null)
+      .then((shown) => {
+        if (this.converted.get(id) !== job) return
+        this.converted.set(id, shown && { bytes: shown.bytes, type: shown.type })
+        this.late?.()
+      })
+    this.converted.set(id, job)
+  }
+
   dispose() {
+    this.disposed = true
     for (const u of this.urls.values()) URL.revokeObjectURL(u)
     this.urls.clear()
+    this.converted.clear()
   }
 }

@@ -2,7 +2,7 @@
 // selection, and drawing blocks of cells.
 
 import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine } from '../load'
 import type { PaintItem, PaintStyle } from '../paint'
 import { itemsHtml, MediaCache, StyleSheet } from '../paint'
 import { BASE_FONTS } from '../preload'
@@ -189,13 +189,24 @@ export class SheetsEngine {
   private stopFonts: () => void
   private disposed = false
 
-  private constructor(doc: SheetsDoc) {
+  private release: () => void
+
+  private constructor(doc: SheetsDoc, release: () => void) {
     this.doc = doc
+    this.release = release
     this.styles = new StyleSheet(`x${++sheets}s`)
-    this.media = new MediaCache((id) => {
-      const bytes = this.doc.media(id)
-      return bytes ? { bytes, type: this.doc.mediaType(id) ?? '' } : null
-    })
+    this.media = new MediaCache(
+      (id) => {
+        const bytes = this.doc.media(id)
+        return bytes ? { bytes, type: this.doc.mediaType(id) ?? '' } : null
+      },
+      // A converted picture arrived: draw the grid again.
+      () => {
+        if (this.disposed) return
+        this.tick++
+        for (const f of this.listeners) f()
+      },
+    )
     this.stopFonts = onFontsChanged(() => {
       if (this.disposed) return
       this.styles.remeasure()
@@ -205,17 +216,29 @@ export class SheetsEngine {
   }
 
   static async open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
-    const engine = await loadEngine()
-    if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
-    await preloadFonts(BASE_FONTS)
-    const doc = new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow())
-    const e = new SheetsEngine(doc)
-    e.refresh()
-    if (e.sheets[e.state.sheet]?.hidden) {
-      const visible = e.sheets.findIndex((s) => !s.hidden)
-      if (visible >= 0) e.run({ cmd: 'select', sheet: visible, anchor: [0, 0], focus: [0, 0] })
+    const release = holdEngine()
+    let e: SheetsEngine | undefined
+    try {
+      const engine = await loadEngine()
+      if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
+      await preloadFonts(BASE_FONTS)
+      const doc = new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow())
+      e = new SheetsEngine(doc, release)
+      e.refresh()
+      if (e.sheets[e.state.sheet]?.hidden) {
+        const visible = e.sheets.findIndex((s) => !s.hidden)
+        if (visible >= 0) e.run({ cmd: 'select', sheet: visible, anchor: [0, 0], focus: [0, 0] })
+      }
+      return e
+    } catch (err) {
+      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+      try {
+        e?.dispose()
+      } finally {
+        release()
+      }
+      throw err
     }
-    return e
   }
 
   subscribe = (f: () => void) => {
@@ -314,7 +337,11 @@ export class SheetsEngine {
     this.styles.dispose()
     this.media.dispose()
     this.listeners.clear()
-    this.doc.free()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
   }
 }
 

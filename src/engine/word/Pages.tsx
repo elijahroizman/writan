@@ -129,14 +129,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
       last = i
     }
     if (first < 0) return
-    const sig = `${engine.revision}:${engine.latexVersion}`
+    const sig = `${engine.revision}:${engine.mediaVersion}`
     let paintedNow = false
     for (let i = first; i <= last; i++) {
       const el = pageContentEls.current.get(i)
       const was = painted.current.get(i)
       if (!el || was === sig) continue
       // A page already on screen is only sent again when its drawing changed.
-      const p = engine.paint(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.latexVersion))
+      const p = engine.paint(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.mediaVersion))
       if (p) {
         el.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
         paintedNow = true
@@ -193,7 +193,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     for (const [i] of painted.current) if (i >= sizes.length) painted.current.delete(i)
     draw()
     // overlayWin: frames that just came into the window mount empty and are drawn here.
-  }, [engine.revision, engine.latexVersion, sizes, tops, zoom, overlayWin])
+  }, [engine.revision, engine.mediaVersion, sizes, tops, zoom, overlayWin])
 
   useLayoutEffect(() => {
     placeInput()

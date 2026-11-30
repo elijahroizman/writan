@@ -1,5 +1,4 @@
-import { Component, lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import type { ComponentType, ErrorInfo, ReactNode } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import type { PaletteItem } from './state/modals'
 import {
   showJoinDialog,
@@ -13,7 +12,8 @@ import {
   useThemeEditor,
   useVersionHistory,
 } from './state/modals'
-import { KindIcon } from './components/ui'
+import { Button, KindIcon } from './components/ui'
+import { useCollab } from './collab/session'
 import { FocusMode } from './components/FocusMode'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
@@ -22,7 +22,7 @@ import { startFolderPalette } from './lib/folderFiles'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr } from './lib/convertMeta'
 import { Dialogs } from './components/Dialogs'
 import { TitleBar } from './components/TitleBar'
-import { CenterState } from './components/ui'
+import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
 import type { DocKind } from './lib/kinds'
 import { kindFromPath } from './lib/kinds'
 import * as platform from './lib/platform'
@@ -34,9 +34,8 @@ import { discardRecovery, resumeRecovery, startRecovery } from './lib/recovery'
 import { installUpdate, openUpdatePanel, startUpdateChecks } from './lib/updater'
 import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
-import { documentFailed, editorShown } from './lib/analytics/documents'
 import { kindOf } from './lib/analytics/events'
-import { appLaunched, startAnalytics, trackError } from './lib/analytics/usage'
+import { appLaunched, startAnalytics } from './lib/analytics/usage'
 import { dimming, useFocus } from './state/focus'
 import { chooseFolder, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
@@ -45,7 +44,7 @@ import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
 import type { DocTab } from './state/workspace'
-import { collabHooks, ensureTabLoaded, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, useWoken, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 const Explorer = lazy(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
@@ -56,49 +55,10 @@ const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) =>
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 
-export interface EditorProps {
-  tab: DocTab
-  active: boolean
-  /** On screen in split view's other pane: not focused, but not to be put to sleep either. */
-  visible?: boolean
-}
+export type { EditorProps } from './components/EditorSlot'
 
-// Each editor loads only when a tab of that type opens, which keeps launch fast. Word,
-// PowerPoint, PDF, Markdown and text live here. Images is built in too, but its viewer is the
-// plugin bundle at /plugins/images/, so that kind falls through to PluginEditor, as optional
-// plugins do (see plugins/api.ts).
-//
-// The office editors (Word, PowerPoint, Excel) also load while the app sits idle after launch,
-// with the document engine and its fonts, so the first document opens without waiting for them.
-// An editor that has loaded renders directly rather than through Suspense: React holds back a
-// suspended view for up to 300 ms after showing its fallback, which would be most of the time
-// it takes to open a document.
-type EditorModule = { default: ComponentType<EditorProps> }
-const EDITOR_LOADERS: Record<string, () => Promise<EditorModule>> = {
-  md: () => import('./editors/markdown/MarkdownEditor'),
-  txt: () => import('./editors/text/TextEditor'),
-  pdf: () => import('./editors/pdf/PdfEditor'),
-  docx: () => import('./editors/docx/DocxEditor'),
-  pptx: () => import('./editors/pptx/PptxEditor'),
-  xlsx: () => import('./editors/xlsx/SheetEditor'),
-  csv: () => import('./editors/xlsx/SheetEditor'),
-}
-const loadedEditors: Record<string, ComponentType<EditorProps>> = {}
-const OFFICE_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv'])
-const loadEditor = (kind: string) => {
-  // An Office editor needs the engine and fonts next: fetch them alongside its code.
-  if (OFFICE_KINDS.has(kind)) void import('./engine/preload').then((m) => m.startOfficeOpen()).catch(() => {})
-  return EDITOR_LOADERS[kind]().then((m) => {
-    loadedEditors[kind] = m.default
-    return m
-  })
-}
-const BUILT_IN_EDITORS: Record<string, React.LazyExoticComponent<ComponentType<EditorProps>>> = Object.fromEntries(
-  Object.keys(EDITOR_LOADERS).map((kind) => [kind, lazy(() => loadEditor(kind))]),
-)
-const PluginEditor = lazy(() => import('./plugins/PluginEditor'))
-const editorFor = (kind: DocKind): ComponentType<EditorProps> => loadedEditors[kind] ?? BUILT_IN_EDITORS[kind] ?? PluginEditor
 
 /**
  * Warms the office editors and engine the session is likely to need, once the app is idle.
@@ -137,68 +97,28 @@ function preloadOfficeEditors() {
 const SettingsPanel = lazy(() => import('./components/Settings'))
 const SetupScreen = lazy(() => import('./components/Setup'))
 
-class EditorBoundary extends Component<{ name: string; tabId: string; kind: DocKind; children: ReactNode }, { error: Error | null }> {
-  state = { error: null as Error | null }
-  static getDerivedStateFromError(error: Error) {
-    return { error }
-  }
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(error, info.componentStack)
-    documentFailed(this.props.tabId, 'render')
-    trackError(error, 'render', kindOf(this.props.kind))
-  }
-  render() {
-    if (!this.state.error) return this.props.children
-    return (
-      <CenterState title={`Couldn’t open “${this.props.name}”`}>
-        <p className="muted">The file may be damaged or use features Writan can’t read yet.</p>
-        <code className="faint mono" style={{ fontSize: 12, userSelect: 'text' }}>
-          {this.state.error.message}
-        </code>
-      </CenterState>
-    )
-  }
-}
 
 /**
- * One tab's editor. Memoized so switching tabs only re-renders the two tabs involved.
- * A tab's editor loads the first time the tab is shown: tabs restored from the last session or
- * opened in the background cost nothing (a large document can take hundreds of MB in WebKit)
- * until you look at them. After that it stays loaded, so switching back is instant.
+ * Pictures opened together: a sidebar listing them and, beside it, the one in front in its own
+ * viewer. Each keeps its editor while another is in front, so its unsaved changes stay.
  */
-const EditorSlot = memo(function EditorSlot({ tab, active, pane }: EditorProps & { pane?: 'left' | 'right' }) {
-  // Keep the same component when an editor finishes preloading, so the first edit cannot remount it.
-  const Editor = useMemo(() => editorFor(tab.kind), [tab.kind])
-  const visible = !!pane && !active
-  // An agent can wake a tab nobody has looked at yet, to work in it.
-  const woken = useWoken((s) => !!s[tab.id])
-  const [shown, setShown] = useState(active || visible || woken)
-  if ((active || visible || woken) && !shown) setShown(true)
-  useEffect(() => {
-    if (shown && tab.deferred) void ensureTabLoaded(tab.id)
-    if (shown && !tab.deferred) editorShown(tab.id)
-  }, [shown, tab.deferred, tab.id])
+const ImageSet = memo(function ImageSet({ group, members, activeId }: { group: string; members: DocTab[]; activeId: string }) {
+  const active = members.some((t) => t.id === activeId)
+  // Its thumbnails read every picture: not before the group is first shown (a restored session).
+  const [shown, setShown] = useState(active)
+  if (active && !shown) setShown(true)
   return (
-    <div
-      className="view"
-      data-active={active || visible}
-      data-pane={pane}
-      data-focused={pane ? active : undefined}
-      inert={!active && !visible}
-      // In split view, using the other pane moves the focus (and the commands) to it.
-      onPointerDownCapture={visible ? () => useWorkspace.getState().activate(tab.id) : undefined}
-      onFocusCapture={visible ? () => useWorkspace.getState().activate(tab.id) : undefined}
-    >
-      {shown &&
-        (tab.deferred ? (
-          <CenterState spinner />
-        ) : (
-          <EditorBoundary key={tab.loadId} name={tab.title} tabId={tab.id} kind={tab.kind}>
-            <Suspense fallback={<CenterState spinner />}>
-              <Editor key={tab.loadId} tab={tab} active={active} visible={visible} />
-            </Suspense>
-          </EditorBoundary>
+    <div className="view image-set" data-active={active} inert={!active}>
+      {shown && (
+        <Suspense fallback={null}>
+          <ImageSetSidebar group={group} members={members} activeId={activeId} />
+        </Suspense>
+      )}
+      <div className="image-set-views">
+        {members.map((tab) => (
+          <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} />
         ))}
+      </div>
     </div>
   )
 })
@@ -249,6 +169,23 @@ function SplitDivider() {
   )
 }
 
+/**
+ * Above a document someone else shared, once they've stopped or the connection dropped: says so
+ * and offers to save it. The tab stays open, with what was there. Gone once it's saved somewhere.
+ */
+function SharingEnded() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const saved = useWorkspace((s) => !!s.tabs.find((t) => t.id === activeId)?.path)
+  const share = useCollab((s) => s[activeId])
+  if (saved || share?.role !== 'guest' || !share.message || (share.status !== 'ended' && share.status !== 'disconnected')) return null
+  return (
+    <div className="collab-banner" role="status">
+      <span>{share.message}</span>
+      <Button onClick={() => void useWorkspace.getState().save(activeId)}>Save a Copy…</Button>
+    </div>
+  )
+}
+
 const EditorViews = memo(function EditorViews() {
   const tabs = useWorkspace((s) => s.tabs)
   const activeId = useWorkspace((s) => s.activeId)
@@ -265,9 +202,13 @@ const EditorViews = memo(function EditorViews() {
       <div className="view" data-active={activeId === HOME_TAB_ID} inert={activeId !== HOME_TAB_ID}>
         <Home />
       </div>
-      {tabs.map((tab) => (
-        <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} pane={split?.[0] === tab.id ? 'left' : split?.[1] === tab.id ? 'right' : undefined} />
-      ))}
+      {stripEntries(tabs, activeId).map((entry) =>
+        entry.group ? (
+          <ImageSet key={entry.group} group={entry.group} members={entry.members} activeId={activeId} />
+        ) : (
+          <EditorSlot key={entry.id} tab={entry.members[0]} active={entry.id === activeId} pane={split?.[0] === entry.id ? 'left' : split?.[1] === entry.id ? 'right' : undefined} />
+        ),
+      )}
       {split && <SplitDivider />}
     </div>
   )
@@ -413,6 +354,13 @@ export async function runCommand(id: string) {
       break
     }
     case 'export-pdf': {
+      // Pictures opened together export as one PDF, a page each.
+      const group = ws.tabs.find((t) => t.id === ws.activeId)?.group
+      if (group) {
+        const { exportImageSet } = await import('./lib/imageSet')
+        await exportImageSet(group)
+        break
+      }
       const { convertAndDeliver } = await import('./lib/convert')
       await convertAndDeliver(undefined, 'pdf', 'open')
       break
@@ -441,9 +389,12 @@ export async function runCommand(id: string) {
       if (tab?.path) await platform.revealInFinder(tab.path)
       break
     }
-    case 'close-tab':
-      await ws.closeTab()
+    case 'close-tab': {
+      // A group of pictures is one tab: closing it closes them all.
+      const group = ws.tabs.find((t) => t.id === ws.activeId)?.group
+      await (group ? ws.closeGroup(group) : ws.closeTab())
       break
+    }
     case 'duplicate-tab':
       await ws.duplicateTab()
       break
@@ -663,6 +614,8 @@ export default function App() {
   const typewriter = useFocus((s) => s.typewriter)
   const explorer = useFolder((s) => !!s.root && s.visible)
   const started = useRef(false)
+  /** The last session is open again: opens from Finder or the command line can go ahead. */
+  const restored = useRef(false)
 
   // Startup: restore last session, then open anything Finder handed us.
   useEffect(() => {
@@ -677,6 +630,17 @@ export default function App() {
       useVersionHistory.getState().show(null)
       await useWorkspace.getState().openPaths(paths)
     }
+    // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
+    // arrive one by one, the first even before Writan has started: wait for the rest, so they open
+    // as one group.
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    const openRequested = () => {
+      // Startup opens what's waiting once the session is back.
+      if (!restored.current) return
+      if (!platform.isWindows) return void drainPending()
+      clearTimeout(drainTimer)
+      drainTimer = setTimeout(() => void drainPending(), 300)
+    }
     if (!started.current) {
       started.current = true
       void (async () => {
@@ -684,11 +648,13 @@ export default function App() {
         await startPlugins()
         await restoreSession()
         appLaunched()
-        await drainPending()
+        restored.current = true
+        if (platform.isWindows) openRequested()
+        else await drainPending()
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
-    unlisteners.push(platform.listen('open-requested', () => void drainPending()))
+    unlisteners.push(platform.listen('open-requested', openRequested))
     unlisteners.push(
       platform.onFileDrop(
         (paths) => void useWorkspace.getState().openPaths(paths),
@@ -723,6 +689,7 @@ export default function App() {
     const stopPruneOnChange = useSettings.subscribe((s, prev) => s.recentDays !== prev.recentDays && pruneRecents())
     return () => {
       disposed = true
+      clearTimeout(drainTimer)
       window.clearInterval(pruneTimer)
       stopPruneOnChange()
       stopUpdateChecks()
@@ -821,6 +788,7 @@ export default function App() {
   return (
     <div className="app" data-focus={focus || undefined} data-focus-dim={dim || undefined} data-typewriter={typewriter || undefined}>
       <TitleBar />
+      <SharingEnded />
       <div className="app-body">
         {explorer && (
           <Suspense fallback={null}>

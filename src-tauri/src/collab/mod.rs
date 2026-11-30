@@ -110,12 +110,9 @@ pub struct Published {
     pub invite_url: String,
     /// Six digits a guest joins with: anywhere when `internet`, else on the network (`codes.rs`).
     pub code: String,
-    /// Whether the code is in the directory, for guests anywhere.
+    /// Whether the code is in the directory, for guests anywhere, who wait for the host to let
+    /// them in, as do their agents. It works until sharing stops.
     pub internet: bool,
-    /// When the code stops working for joining (Unix ms), when `internet`. Who's in stays.
-    pub expires_at: Option<u64>,
-    /// Whether guests from the internet, and their agents, wait for the host to let them in.
-    pub require_approval: bool,
     /// Why sharing over the internet didn't start, when it didn't.
     pub internet_error: Option<String>,
 }
@@ -125,7 +122,6 @@ pub struct Published {
 pub struct CodeUpdate {
     pub session: String,
     pub code: String,
-    pub expires_at: u64,
 }
 
 /// `collab-join-request`: someone waits to be let in (`waiting`), or stopped waiting. `agent` is
@@ -269,7 +265,6 @@ pub async fn collab_share<R: Runtime>(
     name: String,
     kind: String,
     internet: Option<bool>,
-    require_approval: Option<bool>,
     private: Option<bool>,
 ) -> Result<ShareInfo, String> {
     let _ = (name, kind);
@@ -285,16 +280,7 @@ pub async fn collab_share<R: Runtime>(
     let published = if private.unwrap_or(false) {
         None
     } else {
-        Some(
-            publish(
-                &app,
-                &session,
-                &token,
-                internet.unwrap_or(true),
-                require_approval,
-            )
-            .await?,
-        )
+        Some(publish(&app, &session, &token, internet.unwrap_or(true)).await?)
     };
     Ok(ShareInfo {
         local_url: format!("ws://127.0.0.1:{port}/v1/{session}"),
@@ -313,22 +299,19 @@ pub async fn collab_publish<R: Runtime>(
     app: AppHandle<R>,
     session: String,
     token: String,
-    require_approval: Option<bool>,
 ) -> Result<Published, String> {
-    publish(&app, &session, &token, true, require_approval).await
+    publish(&app, &session, &token, true).await
 }
 
 /// Gives `session` its code. Unless `internet` is false, the code goes in the directory, for
-/// guests anywhere, who wait for the host to let them in unless `requireApproval` is false. When
-/// that fails (offline, say), the code is for the local network, as `internetError` says.
+/// guests anywhere, who wait for the host to let them in. When that fails (offline, say), the
+/// code is for the local network, as `internetError` says.
 async fn publish<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
     token: &str,
     internet: bool,
-    require_approval: Option<bool>,
 ) -> Result<Published, String> {
-    let approval = require_approval.unwrap_or(true);
     let (port, bridge) = {
         let slot = SERVER.lock().unwrap();
         let server = slot
@@ -338,12 +321,12 @@ async fn publish<R: Runtime>(
         (server.port(), server.bridge())
     };
     let online = if internet {
-        Some(share_online(app, bridge, session, token, approval).await)
+        Some(share_online(app, bridge, session, token).await)
     } else {
         None
     };
-    let (code, expires_at, internet_error) = match online {
-        Some(Ok((code, expires))) => (code, Some(expires), None),
+    let (code, internet, internet_error) = match online {
+        Some(Ok(code)) => (code, true, None),
         // An internet code is never answered on the local network, where it would let anyone
         // nearby in without the host's approval and after it's been replaced.
         other => {
@@ -351,7 +334,7 @@ async fn publish<R: Runtime>(
             let server = slot.as_ref().ok_or("Sharing stopped before it started.")?;
             (
                 server.add_code(session, token)?,
-                None,
+                false,
                 other.and_then(Result::err),
             )
         }
@@ -362,9 +345,7 @@ async fn publish<R: Runtime>(
         invite_url: format!("ws://{first}:{port}/v1/{session}?token={token}"),
         code,
         addresses,
-        internet: expires_at.is_some(),
-        expires_at,
-        require_approval: approval,
+        internet,
         internet_error,
     })
 }
@@ -375,8 +356,7 @@ async fn share_online<R: Runtime>(
     bridge: RelayBridge,
     session: &str,
     token: &str,
-    approval: bool,
-) -> Result<(String, u64), String> {
+) -> Result<String, String> {
     let host = {
         let mut slot = P2P_HOST.lock().await;
         if slot.is_none() {
@@ -386,7 +366,7 @@ async fn share_online<R: Runtime>(
         slot.clone().expect("set above")
     };
     let registered = host
-        .register(session, token, approval, directory::directory_url())
+        .register(session, token, directory::directory_url())
         .await;
     if registered.is_err() {
         let mut slot = P2P_HOST.lock().await;
@@ -405,23 +385,11 @@ async fn p2p_host() -> Result<Arc<P2pHost>, String> {
         .ok_or_else(|| "Nothing is shared over the internet.".to_owned())
 }
 
-/// Gives an internet-shared session a new code for another ten minutes; the old one stops working.
+/// Gives an internet-shared session a new code; the old one stops working.
 #[tauri::command]
 pub async fn collab_rotate_code(session: String) -> Result<CodeUpdate, String> {
-    let (code, expires_at) = p2p_host().await?.rotate(&session).await?;
-    Ok(CodeUpdate {
-        session,
-        code,
-        expires_at,
-    })
-}
-
-/// Whether guests from the internet wait for the host to let them in, from now on.
-#[tauri::command]
-pub async fn collab_set_require_approval(session: String, require_approval: bool) {
-    if let Ok(host) = p2p_host().await {
-        host.set_approval(&session, require_approval);
-    }
+    let code = p2p_host().await?.rotate(&session).await?;
+    Ok(CodeUpdate { session, code })
 }
 
 /// Lets someone in, or doesn't, after `collab-join-request`.
@@ -450,7 +418,7 @@ pub async fn collab_find(code: String) -> Result<String, String> {
             return codes::find(&code, &lan_addresses());
         }
         find_online(&code)?.ok_or_else(|| {
-            "Nobody is sharing with that code. Check it, or ask for a new one: a code works for ten minutes. If they have Writan 0.13 or older, ask for their link instead."
+            "Nobody is sharing with that code. Check it, or ask for a new one: a code works while its document is shared. If they have Writan 0.13 or older, ask for their link instead."
                 .to_owned()
         })
     })
