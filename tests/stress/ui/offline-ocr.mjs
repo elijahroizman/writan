@@ -13,7 +13,8 @@ import { launch } from './harness.mjs'
 export const root = fileURLToPath(new URL('../../../', import.meta.url))
 export const tessdataDir = process.env.WRITAN_TESSDATA_DIR || path.resolve(root, '.cache/tessdata')
 const host = '127.0.0.1'
-const appUrl = 'http://127.0.0.1:4173/'
+const port = String(Number(process.env.WRITAN_PORT) || 4173)
+const appUrl = `http://127.0.0.1:${port}/`
 const lazyAssets = /(?:tesseract-core|office_pdf_wasm)/i
 const fontPaths = {
   Latin: 'LiberationSans-Regular.ttf',
@@ -54,7 +55,7 @@ async function startPreview() {
   if (await previewReady()) return async () => {}
   assert(existsSync(path.join(root, 'dist/index.html')), 'Run VITE_TEST_HOOKS=1 npm run build first.')
   // Invoke the same Vite executable as npx, so closing the child also closes preview on Windows.
-  const child = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', '4173', '--strictPort'], {
+  const child = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', port, '--strictPort'], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

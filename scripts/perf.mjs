@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
-const port = 4173
+const port = Number(process.env.WRITAN_PORT) || 4173
 const url = `http://${host}:${port}/`
 const engine = process.argv.includes('--webkit') ? 'webkit' : 'chromium'
 
