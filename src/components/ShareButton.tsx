@@ -2,7 +2,7 @@ import { Users } from 'lucide-react'
 import { lazy, Suspense, useRef } from 'react'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
-import { isTauri } from '../lib/platform'
+import { can } from '../platform'
 import { useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 
@@ -24,7 +24,7 @@ export function ShareButton() {
   const on = state?.status === 'live' || state?.status === 'connecting'
   const live = on && !state.private
   const peers = on ? state.peers : []
-  const label = live ? (state.role === 'host' ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document') : isTauri ? 'Share' : 'Share on your network'
+  const label = live ? (state.role === 'host' ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document') : can.sharing === 'internet' ? 'Share' : 'Share on your network'
   const waiting = live ? (state.waiting?.length ?? 0) : 0
   return (
     <>

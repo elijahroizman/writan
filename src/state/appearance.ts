@@ -3,7 +3,8 @@
 // The appearance itself (light, dark, or the system's) is `theme` in the workspace store.
 
 import { create } from 'zustand'
-import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
+import { joinPath, listen } from '../lib/platform'
+import { can, native } from '../platform'
 import { applyThemeCss } from '../lib/themeCss'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themes'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, parseThemeFile, PRESET_THEMES, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themes'
@@ -121,7 +122,7 @@ let again: Promise<void> | null = null
  * is under way, it resolves after a fresh one, so a file just written is in it.
  */
 export function refreshPublished(): Promise<void> {
-  if (!isTauri) return Promise.resolve()
+  if (!can.themesFolder) return Promise.resolve()
   if (reading) {
     again ??= reading.then(() => {
       again = null
@@ -137,8 +138,7 @@ export function refreshPublished(): Promise<void> {
 
 async function readFolder() {
   try {
-    const { invoke } = await import('@tauri-apps/api/core')
-    const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[] } | null>('themes_read')
+    const read = await native.invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[] } | null>('themes_read')
     // Nothing to read (a test build's stand-in for the app answers nothing).
     if (!read || !Array.isArray(read.themes)) return
     const { dir, themes } = read
@@ -159,16 +159,14 @@ async function readFolder() {
 
 /** Writes a theme into the themes folder as `<id>.json`, and reads the folder again. */
 export async function publishTheme(id: string, file: object): Promise<string> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  const path = await invoke<string>('theme_publish', { id, text: `${JSON.stringify(file, null, 2)}\n` })
+  const path = await native.invoke<string>('theme_publish', { id, text: `${JSON.stringify(file, null, 2)}\n` })
   await refreshPublished()
   return path
 }
 
 /** Deletes a published theme's file and background from the themes folder, and reads the folder again. */
 export async function unpublishTheme(id: string): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('theme_delete', { id })
+  await native.invoke('theme_delete', { id })
   const { light, dark, use } = useAppearance.getState()
   if (light === id) use(DEFAULT_THEME_ID, 'light')
   if (dark === id) use(DEFAULT_THEME_ID, 'dark')
@@ -197,8 +195,7 @@ async function applyBackground(theme: ThemeDef) {
   }
   if (backdrop?.key !== key) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const data = await invoke<ArrayBuffer | number[]>('theme_background', { id: theme.id, ext: bg.ext })
+      const data = await native.invoke<ArrayBuffer | number[]>('theme_background', { id: theme.id, ext: bg.ext })
       // Tauri's fallback transport sends bytes as a list of numbers.
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data)
       const type = bg.ext === 'jpg' || bg.ext === 'jpeg' ? 'image/jpeg' : `image/${bg.ext}`
@@ -233,7 +230,7 @@ function apply() {
   applied = Object.keys(vars)
   applyThemeCss(theme.css)
   void applyBackground(theme)
-  if (isTauri && isWindows) void paintWindowChrome()
+  if (can.windowChrome === 'windows') void paintWindowChrome()
 }
 
 let colorProbeCtx: CanvasRenderingContext2D | null = null
@@ -266,8 +263,7 @@ function hexOf(color: string) {
 /** Windows draws the title and menu bars itself; give them the tab bar's colors so the top of the window is one band. */
 async function paintWindowChrome() {
   const { themeMode } = useWorkspace.getState()
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('set_window_chrome', {
+  await native.invoke('set_window_chrome', {
     background: hexOf('var(--chrome)'),
     text: hexOf('var(--fg)'),
     hot: hexOf('var(--field-hover)'),

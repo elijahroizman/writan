@@ -5,7 +5,7 @@
 import { cssLoadsFiles } from '../../lib/themeCss'
 import type { ThemeDef } from '../../lib/themes'
 import { DEFAULT_THEME_ID, isThemeId, parseThemeFile, PRESET_THEMES, THEME_GUIDE, ThemeFileError, themeFile } from '../../lib/themes'
-import { isTauri } from '../../lib/platform'
+import { can } from '../../platform'
 import { allThemes, publishTheme, refreshPublished, useAppearance } from '../../state/appearance'
 import { useWorkspace } from '../../state/workspace'
 import { type Answer, type Args, bool, str, type Tool, ToolError } from './common'
@@ -61,7 +61,7 @@ function readTheme(themeId: string | undefined, guide: boolean): string {
     'Themes:',
     ...themes.map(describe),
     '',
-    isTauri && themesDir ? `Themes folder: ${themesDir}` : 'There’s no themes folder in the browser version; set_app_theme keeps the theme until the page reloads.',
+    can.themesFolder && themesDir ? `Themes folder: ${themesDir}` : 'There’s no themes folder in the browser version; set_app_theme keeps the theme until the page reloads.',
   ]
   if (themeId) {
     const t = themes.find((x) => x.id === themeId)
@@ -93,7 +93,7 @@ async function setTheme(args: Args): Promise<string> {
       if (parsed.css && cssLoadsFiles(parsed.css)) throw new ToolError('The CSS loads files. Remove @import, image-set(), and url() that isn’t data: or #id.')
       const def: ThemeDef = { ...parsed, id: themeId }
       if (useAppearance.getState().custom.some((t) => t.id === themeId)) throw new ToolError(`“${themeId}” is a theme the person made in Writan. Use another id.`)
-      if (isTauri) {
+      if (can.themesFolder) {
         const path = await publishTheme(themeId, themeFile(def)).catch((err) => Promise.reject(new ToolError(`The theme wasn’t published: ${String((err as Error)?.message ?? err)}`)))
         // The folder holds 32 themes and 2 MB at most; past that, a file is left out.
         if (!useAppearance.getState().published.some((t) => t.id === themeId)) throw new ToolError(`The theme was saved to ${path}, but Writan didn’t load it: the themes folder may be full (32 themes, 2 MB).`)
