@@ -1,6 +1,12 @@
-//! One fast, deterministic 64-bit hash for the engine's own fingerprints and cache keys: a
-//! word at a time, the same on every platform and every run. Not for anything an attacker picks
-//! to collide, and never stored in files.
+//! The engine's own hashes.
+//!
+//! [`Hash64`]: fast and deterministic, a word at a time, for cache keys. Each step can be undone,
+//! so someone who wants to can make two inputs collide: never use it where a collision would lose
+//! data (a sheet's fingerprint uses SipHash).
+//!
+//! [`Fnv`]: FNV-1a, a byte at a time, for fingerprints other copies of Writan compare (shared
+//! documents): its value doesn't depend on how the bytes are split into writes, and it's what
+//! every version so far has sent.
 
 use std::hash::Hasher;
 
@@ -75,6 +81,38 @@ impl Hasher for Hash64 {
     }
 }
 
+/// FNV-1a over bytes. Changing it changes what shared documents send each other.
+#[derive(Clone, Copy, Debug)]
+pub struct Fnv(pub u64);
+
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u64;
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+}
+
+impl std::io::Write for Fnv {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Hasher::write(self, buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl std::io::Write for Hash64 {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         Hasher::write(self, buf);
@@ -108,6 +146,18 @@ mod tests {
         assert_ne!(Hash64::of(b"a"), Hash64::of(b"a\0"));
         assert_ne!(of(("ab", "c")), of(("a", "bc")));
         assert_ne!(of(1.0f64.to_bits()), of(2.0f64.to_bits()));
+    }
+
+    #[test]
+    fn fnv_is_the_same_however_the_bytes_are_split() {
+        let mut a = Fnv::default();
+        Hasher::write(&mut a, b"hello");
+        let mut b = Fnv::default();
+        Hasher::write(&mut b, b"he");
+        Hasher::write(&mut b, b"llo");
+        assert_eq!(a.finish(), b.finish());
+        // FNV-1a's published value for "hello", which earlier versions sent.
+        assert_eq!(a.finish(), 0xa430_d846_80aa_bd0b);
     }
 
     #[test]

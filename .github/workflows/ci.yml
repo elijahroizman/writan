@@ -14,6 +14,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # In the cache keys of the built engines below, so changing it rebuilds them. It must match
+  # the wasm-bindgen crate's pin (crates/office-wasm/Cargo.toml).
+  WASM_BINDGEN: 0.2.129
+
 jobs:
   changes:
     runs-on: ubuntu-24.04
@@ -241,7 +246,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
+          key: ci-engine-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
       - name: Use the cached document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
@@ -257,7 +262,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
-          tool: wasm-bindgen@0.2.129
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - run: npm ci
       - run: VITE_TEST_HOOKS=1 npm run build
       - name: Playwright version
@@ -341,13 +346,13 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
+          key: ci-engine-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
       - name: Collaboration client cache
         id: collab
         uses: actions/cache@v4
         with:
           path: src/collab/wasm
-          key: ci-collab-wasm-${{ runner.os }}-${{ hashFiles('crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs') }}
+          key: ci-collab-wasm-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs') }}
       - name: Use the cached builds
         if: steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
         env:
@@ -369,7 +374,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true'
         with:
-          tool: wasm-bindgen@0.2.129
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - run: npm ci
       - run: npm run build:web
 

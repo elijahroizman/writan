@@ -25,20 +25,21 @@ function newest(path) {
 }
 
 /** What to build: the package, where its bindings go, the crates it's made of, wasm-bindgen's flags. */
-function stale(pkg, output, sources, flags = [], cwd = crates) {
+function stale(pkg, output, sources, flags = [], cwd = crates, target = env.CARGO_TARGET_DIR, always = false) {
   const name = pkg.replaceAll('-', '_')
   const out = join(root, output)
   const built = [name + '_bg.wasm', name + '.js', name + '.d.ts'].map(file => join(out, file))
   const changed = Math.max(shared, ...sources.map(source => newest(join(crates, source))))
-  if (!process.argv.includes('--force') && built.every(file => existsSync(file) && statSync(file).mtimeMs >= changed)) return []
-  return [{ pkg, name, output, out, flags, cwd }]
+  if (!always && !process.argv.includes('--force') && built.every(file => existsSync(file) && statSync(file).mtimeMs >= changed)) return []
+  return [{ pkg, name, output, out, flags, cwd, target }]
 }
 
 const run = (cmd, args, opts) =>
   new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: 'inherit', ...opts })
     child.on('error', reject)
-    child.on('exit', code => (code ? reject(new Error(`${cmd} ${args.join(' ')} exited with ${code}`)) : resolve()))
+    // A child killed by a signal exits with no code: that's a failure too.
+    child.on('exit', (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(' ')} ${signal ? `was killed by ${signal}` : `exited with ${code}`}`))))
   })
 
 /**
@@ -47,10 +48,10 @@ const run = (cmd, args, opts) =>
  */
 async function build(jobs) {
   if (!jobs.length) return
-  const { cwd } = jobs[0]
-  await run('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown', ...jobs.flatMap(j => ['-p', j.pkg])], { cwd, env })
+  const { cwd, target } = jobs[0]
+  await run('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown', ...jobs.flatMap(j => ['-p', j.pkg])], { cwd, env: { ...env, CARGO_TARGET_DIR: target } })
   await Promise.all(jobs.map(async ({ name, out, output, flags, pkg }) => {
-    const wasm = join(env.CARGO_TARGET_DIR, 'wasm32-unknown-unknown', 'release', name + '.wasm')
+    const wasm = join(target, 'wasm32-unknown-unknown', 'release', name + '.wasm')
     // Strip debugger-only function names to reduce the amount of code the app loads.
     await run('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...flags, '--out-dir', out, wasm])
     console.log(`Built ${pkg} into ${output}`)
@@ -70,11 +71,18 @@ function onPath(name) {
 
 // The reset function lets src/engine/load.ts drop the document engine's memory once no
 // document uses it, and start a fresh instance from the compiled code.
-const engines = [
+const stales = [
   ...stale('office-wasm', 'src/engine/wasm', ['office-core', 'office-engine', 'office-sheets', 'office-slides', 'office-wasm', 'office-word'], ['--experimental-reset-state-function']),
   ...stale('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm']),
   ...stale('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm']),
 ]
+// All three or none: built together, their shared dependencies get the same features (a
+// PDF-only build would pick another compressor), so the output never depends on which one changed.
+const engines = stales.length ? [
+  ...stale('office-wasm', 'src/engine/wasm', [], ['--experimental-reset-state-function'], crates, env.CARGO_TARGET_DIR, true),
+  ...stale('office-pdf-wasm', 'src/lib/pdf/wasm', [], [], crates, env.CARGO_TARGET_DIR, true),
+  ...stale('office-ppt-wasm', 'src/engine/ppt/wasm', [], [], crates, env.CARGO_TARGET_DIR, true),
+] : []
 
 let web = []
 if (process.argv.includes('--web')) {
@@ -82,7 +90,10 @@ if (process.argv.includes('--web')) {
   env.CC_wasm32_unknown_unknown ??= 'clang'
   env.AR_wasm32_unknown_unknown ??= onPath('llvm-ar') ?? 'llvm-ar'
   // Its own workspace, with its own lock file (crates/collab-wasm/Cargo.toml).
-  web = stale('collab-wasm', 'src/collab/wasm', ['collab-wasm'], [], join(crates, 'collab-wasm'))
+  // Its own target directory (unless CARGO_TARGET_DIR says otherwise), so it builds while the
+  // engines do instead of waiting for their lock, and CI's cache of that workspace holds it.
+  const target = process.env.CARGO_TARGET_DIR ? env.CARGO_TARGET_DIR : join(crates, 'collab-wasm', 'target')
+  web = stale('collab-wasm', 'src/collab/wasm', ['collab-wasm'], [], join(crates, 'collab-wasm'), target)
 }
 
 // The two workspaces build at once: each spends a while linking on one core.

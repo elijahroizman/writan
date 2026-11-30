@@ -6,7 +6,7 @@ use std::hash::Hash;
 use office_core::drawing::{Color, ColorBase};
 use office_core::model::{Inline, LineSpacing, ParaProps, Paragraph, RunProps};
 
-pub use office_core::hash::Hash64 as Fnv;
+pub use office_core::hash::Hash64 as Fnv; // in-process cache keys only
 
 fn color(h: &mut Fnv, c: &Option<Color>) {
     let Some(c) = c else { return 0u8.hash(h) };
