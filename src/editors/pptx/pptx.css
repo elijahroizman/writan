@@ -290,15 +290,6 @@
   display: block;
 }
 
-/* .slide-enlarged is the editor stage or a slide preview whose scale is above
-   1, which is what full screen does to a deck. The text clip is an inset in
-   slide pixels. Under that scale WebKit treats it as a much larger hole and
-   drops whole lines. */
-.slide-enlarged .whitespace-pre-wrap {
-  overflow: visible !important;
-  clip-path: none !important;
-}
-
 /* Speaker notes under the slide. */
 .notes-pane {
   flex: none;

@@ -226,7 +226,6 @@ pub fn run() {
             ocr::ocr_cancel_download,
             ocr::ocr_remove_pack,
             ocr::ocr_read_pack,
-            ocr::ocr_storage_usage,
             tex::tex_status,
             tex::tex_compile,
             tex::tex_forget,
