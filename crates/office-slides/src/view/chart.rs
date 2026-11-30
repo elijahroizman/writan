@@ -80,9 +80,9 @@ pub(super) fn draw(ctx: &mut Ctx, doc: &Document, slide: &Slide, target: &str, b
     } else {
         let blanks = root.child(ns::C, "chart").and_then(|c| val(c, "dispBlanksAs"));
         let scatter = chart.kind == ChartKind::Scatter;
-        let x_scaling = axis_scaling(plot, group, scatter, true).unwrap_or_default();
-        let y_scaling = axis_scaling(plot, group, scatter, false).unwrap_or_default();
-        axes(ctx, labels, &chart, &series, blanks, x_scaling, y_scaling, bounds, &mut items)?;
+        let x = axis_scaling(plot, group, scatter, true).unwrap_or_default();
+        let y = axis_scaling(plot, group, scatter, false).unwrap_or_default();
+        axes(ctx, labels, &chart, &series, AxisOptions { blanks, x, y }, bounds, &mut items)?;
     }
 
     Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items })
@@ -121,6 +121,12 @@ impl AxisScaling {
             at
         }
     }
+}
+
+struct AxisOptions<'a> {
+    blanks: Option<&'a str>,
+    x: AxisScaling,
+    y: AxisScaling,
 }
 
 /// The scaling of the value axis `x_axis` selects (for a scatter plot; otherwise its y axis).
@@ -362,12 +368,11 @@ fn axes(
     style: StyleId,
     chart: &Chart,
     colors: &SeriesColors,
-    blanks: Option<&str>,
-    x_scaling: AxisScaling,
-    y_scaling: AxisScaling,
+    options: AxisOptions<'_>,
     mut b: Boxed,
     out: &mut Vec<Item>,
 ) -> Option<()> {
+    let AxisOptions { blanks, x: x_scaling, y: y_scaling } = options;
     let values = chart.series.iter().flat_map(|s| &s.cache.values).flatten().copied().filter(|v| v.is_finite());
     let (auto_low, auto_high) = values.fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
     let low = y_scaling.min.unwrap_or(auto_low);
