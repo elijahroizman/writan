@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities for the main window",
+  "description": "Capabilities for the main window, on every platform",
   "windows": [
     "main"
   ],
@@ -21,8 +21,6 @@
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "opener:allow-reveal-item-in-dir",
-    "window-state:default",
-    "updater:default",
     "process:allow-restart"
   ]
 }

@@ -1,7 +1,8 @@
+import { can } from '../platform'
 import { Folder, FolderOpen, MoreHorizontal, Moon, Settings, Sun, Users } from 'lucide-react'
 import { memo, useMemo, useRef, useState } from 'react'
 import { KINDS } from '../lib/kinds'
-import { basename, dirname, revealInFinder, revealLabel, isTauri, shortcut, tildify } from '../lib/platform'
+import { basename, dirname, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
 import { folderName, useFolder } from '../state/folder'
 import { showJoinDialog } from '../state/modals'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -182,7 +183,7 @@ export const Home = memo(function Home() {
           onClose={() => setMenu(null)}
           items={[
             { label: 'Open', onSelect: () => open(menu.file) },
-            ...(isTauri ? [{ label: revealLabel, onSelect: () => void revealInFinder(menu.file.path) }] : []),
+            ...(can.reveal ? [{ label: revealLabel, onSelect: () => void revealInFinder(menu.file.path) }] : []),
             {
               label: 'Remove from Recent',
               separatorBefore: true,

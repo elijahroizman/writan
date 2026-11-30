@@ -1,7 +1,8 @@
+import { can } from '../platform'
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Plus, Save, SaveOff, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
+import { onFullscreenChange, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -105,14 +106,9 @@ export function TitleBar() {
 
   // Traffic lights disappear in full screen, so reclaim their space.
   useEffect(() => {
-    if (!isTauri || !isMac) return
-    let unlisten: (() => void) | undefined
-    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
-      const win = getCurrentWindow()
-      setFullscreen(await win.isFullscreen())
-      unlisten = await win.onResized(async () => setFullscreen(await win.isFullscreen()))
-    })
-    return () => unlisten?.()
+    if (can.windowChrome !== 'mac') return
+    const stop = onFullscreenChange(setFullscreen)
+    return () => void stop.then((unlisten) => unlisten())
   }, [])
 
   // Tabs that don't fit scroll; the one in front is always in view.
@@ -168,7 +164,7 @@ export function TitleBar() {
   }, [activate, moveTab])
 
   return (
-    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${fullscreen ? 'fullscreen' : ''}`} data-tauri-drag-region>
+    <header className={`titlebar ${can.windowChrome === 'mac' ? 'mac' : ''} ${fullscreen ? 'fullscreen' : ''}`} data-tauri-drag-region>
       <div className="tabs" role="tablist" data-tauri-drag-region>
         <div
           role="tab"
@@ -263,7 +259,7 @@ export function TitleBar() {
             ...(canShare(tabMenu.id)
               ? [
                   {
-                    label: useCollab.getState()[tabMenu.id] && !useCollab.getState()[tabMenu.id].private ? 'Sharing…' : isTauri ? 'Share…' : 'Share on your network…',
+                    label: useCollab.getState()[tabMenu.id] && !useCollab.getState()[tabMenu.id].private ? 'Sharing…' : can.sharing === 'internet' ? 'Share…' : 'Share on your network…',
                     icon: <Users size={14} />,
                     onSelect: () => showSharePanel(tabMenu.id),
                   },
@@ -297,7 +293,7 @@ export function TitleBar() {
               }
               return out
             })(),
-            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path
+            ...(can.reveal && tabs.find((t) => t.id === tabMenu.id)?.path
               ? [
                   { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
                   { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },

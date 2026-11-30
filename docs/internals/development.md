@@ -92,7 +92,8 @@ Mac and Windows build on case-insensitive file systems, so never add two paths t
 src/
   App.tsx                 shell: tabs, menu commands, session restore, drag and drop
   state/                  open tabs and saving, settings, plugins, TeX
-  lib/platform.ts         native file dialogs and file I/O (browser fallbacks for dev)
+  platform/               where the app runs and what it can do there (`can`), and the one way to Rust (`native`); see platforms.md
+  lib/platform.ts         files, dialogs, folders and the window, built on platform/ (browser fallbacks for dev)
   lib/dialogs.ts          the app's own questions and alerts (components/Dialogs.tsx)
   lib/updater.ts          update checks, the Tauri updater, and apt on Linux
   lib/analytics/          anonymous usage events and what they may contain (see analytics.md); the consent store is state/analytics.ts

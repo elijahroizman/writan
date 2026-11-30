@@ -3,7 +3,8 @@
 import { create } from 'zustand'
 import type { PluginInfo } from '../plugins/catalog'
 import { PLUGINS, isBuiltIn, pluginById, pluginForKind } from '../plugins/catalog'
-import { isTauri, isWindows } from '../lib/platform'
+import { isWindows } from '../lib/platform'
+import { can, native } from '../platform'
 import { texTestHook, useTex } from './tex'
 import { track } from './analytics'
 import { pluginOf } from '../lib/analytics/events'
@@ -39,7 +40,7 @@ function load(): Record<string, boolean> {
   }
 }
 
-const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+const invoke = native.invoke
 
 /** The archive a download plugin's version lives in: attached to the app release it shipped with. */
 export function archiveUrl(plugin: PluginInfo) {
@@ -52,12 +53,12 @@ export function archiveUrl(plugin: PluginInfo) {
  * (`npm run plugins` builds them into public/plugins), they come from the page's own server.
  */
 export function pluginBaseUrl(plugin: PluginInfo) {
-  if (plugin.source.type !== 'download' || !isTauri || import.meta.env.DEV) return `${import.meta.env.BASE_URL}plugins/${plugin.id}/`
+  if (plugin.source.type !== 'download' || !can.downloadPlugins) return `${import.meta.env.BASE_URL}plugins/${plugin.id}/`
   return isWindows ? `http://wsplugin.localhost/${plugin.id}/` : `wsplugin://localhost/${plugin.id}/`
 }
 
 /** Downloaded plugins only need fetching in the app proper. */
-const downloads = (plugin: PluginInfo) => plugin.source.type === 'download' && isTauri && !import.meta.env.DEV
+const downloads = (plugin: PluginInfo) => plugin.source.type === 'download' && can.downloadPlugins
 
 export const usePlugins = create<PluginsState>((set, get) => {
   const save = () => localStorage.setItem(KEY, JSON.stringify(get().enabled))
@@ -84,7 +85,7 @@ export const usePlugins = create<PluginsState>((set, get) => {
       if (!get().enabled[id]) track('plugin_enabled', { plugin: pluginOf(id) })
       set({ enabled: { ...get().enabled, [id]: true } })
       save()
-      if (plugin.services?.includes('tex') && (isTauri || texTestHook())) void offerTex()
+      if (plugin.services?.includes('tex') && (can.tex || texTestHook())) void offerTex()
       return true
     },
 
@@ -168,9 +169,8 @@ export function enabledKinds(enabled = usePlugins.getState().enabled) {
  * on disk keeps working.
  */
 export async function startPlugins() {
-  if (!isTauri) return
-  const { listen } = await import('@tauri-apps/api/event')
-  void listen<{ id: string; received: number; total: number }>('plugin-progress', ({ payload }) => {
+  if (!native.available) return
+  void native.listen<{ id: string; received: number; total: number }>('plugin-progress', (payload) => {
     const { progress } = usePlugins.getState()
     if (!progress[payload.id]) return
     usePlugins.setState({ progress: { ...progress, [payload.id]: { received: payload.received, total: payload.total || progress[payload.id].total } } })

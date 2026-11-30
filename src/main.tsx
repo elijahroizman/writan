@@ -12,7 +12,7 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './lib/updater'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWeb, isWindows } from './lib/platform'
+import { can, isWebBuild } from './platform'
 import { stopWindowZoom } from './lib/pinch'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
@@ -21,7 +21,7 @@ import './styles/app.css'
 
 startAppearance()
 startAppIcon()
-if (isTauri && isWindows) stopWindowZoom()
+if (can.windowChrome === 'windows') stopWindowZoom()
 
 // Development helper: http://localhost:1420/?open=/dev-samples/Handbook.pdf opens files without a dialog.
 // Also available in test builds (VITE_TEST_HOOKS=1 npm run build) for automated UI checks.
@@ -65,7 +65,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
 }
 
 // The web build for guests of a shared document has its own shell (web/WebApp.tsx).
-const WebApp = isWeb ? lazy(() => import('./web/WebApp')) : null
+const WebApp = isWebBuild ? lazy(() => import('./web/WebApp')) : null
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

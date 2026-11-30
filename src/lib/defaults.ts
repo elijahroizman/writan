@@ -3,11 +3,11 @@
 
 import type { DocKind } from './kinds'
 import { KINDS } from './kinds'
-import { isMac, isTauri, isWindows } from './platform'
+import { can, native } from '../platform'
 
-export const canSetDefaults = isTauri && (isMac || isWindows)
+export const canSetDefaults = can.defaultApp
 
-const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+const invoke = native.invoke
 
 export interface DefaultExtensionStatus {
   ext: string

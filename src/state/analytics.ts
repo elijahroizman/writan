@@ -13,7 +13,8 @@
 // What may be sent is in lib/analytics/events.ts; docs/internals/analytics.md explains it.
 
 import { create } from 'zustand'
-import { isMac, isTauri, isWeb, isWindows } from '../lib/platform'
+import { isMac, isWindows } from '../lib/platform'
+import { can, isWebBuild as isWeb, native } from '../platform'
 import { ANALYTICS_COOKIE, ANALYTICS_ID_COOKIE, deleteCookie, getCookie, setCookie } from '../web/cookies'
 import type { EventName, Events } from '../lib/analytics/events'
 import { versionOf } from '../lib/analytics/events'
@@ -38,7 +39,7 @@ function readConfig(): Config | null {
   // Test builds can stand in a key, to check what would be sent.
   const test = import.meta.env.VITE_TEST_HOOKS ? (globalThis as { __analyticsTest?: { key?: string } }).__analyticsTest : undefined
   const key = (test?.key ?? import.meta.env.VITE_POSTHOG_KEY ?? '').trim()
-  if (!key || !(isTauri || isWeb)) return null
+  if (!key || !can.analytics) return null
   if (import.meta.env.DEV && !test) return null
   const host = (import.meta.env.VITE_POSTHOG_HOST ?? '').trim() || 'https://us.i.posthog.com'
   return { key, host }
@@ -262,12 +263,11 @@ const allowed = (at: number) => consent === at && sending()
 async function send(batch: Queued[], retry: boolean): Promise<void> {
   if (isWeb) return sendFromWeb(batch, retry)
   const at = consent
-  const { invoke } = await import('@tauri-apps/api/core')
   for (let attempt = 0; ; attempt++) {
     if (!allowed(at)) return
     const id = installId()
     try {
-      await invoke('analytics_send', {
+      await native.invoke('analytics_send', {
         host: config!.host,
         key: config!.key,
         events: batch.map((e) => ({

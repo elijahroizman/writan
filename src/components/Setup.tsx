@@ -1,3 +1,4 @@
+import { can, native } from '../platform'
 import { ArrowLeft, ArrowRight, Check, Users } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
@@ -5,7 +6,7 @@ import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
-import { cliStatus, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
+import { cliStatus, isMac, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
 import { useAi } from '../state/ai'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
@@ -263,16 +264,15 @@ function AgentsList({ onConnected }: { onConnected: (id: AgentId) => void }) {
   const changed = () => setChanges((n) => n + 1)
 
   useEffect(() => {
-    if (!isTauri) return
+    if (!can.agents) return
     void (async () => {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const found = await Promise.all(AGENT_IDS.map((id) => invoke<{ present: boolean }>('agents_installed', { agent: id }).then((r) => !!r?.present, () => false)))
+      const found = await Promise.all(AGENT_IDS.map((id) => native.invoke<{ present: boolean }>('agents_installed', { agent: id }).then((r) => !!r?.present, () => false)))
       setPresent(Object.fromEntries(AGENT_IDS.map((id, i) => [id, found[i]])) as Record<AgentId, boolean>)
     })()
   }, [])
 
   // In a browser there's nothing to find: list them all, as the app would.
-  const shown = !isTauri ? AGENT_IDS : present ? AGENT_IDS.filter((id) => present[id]) : null
+  const shown = !can.agents ? AGENT_IDS : present ? AGENT_IDS.filter((id) => present[id]) : null
   if (!shown) return <Spinner size={16} />
   const missing = AGENT_IDS.filter((id) => !shown.includes(id))
   return (
@@ -329,11 +329,11 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
           <Check size={14} /> Connected
         </span>
       ) : configured ? (
-        <Button disabled={!isTauri || waking} onClick={() => void turnOn()} aria-label={`Turn on agents for ${agent.product}`}>
+        <Button disabled={!can.agents || waking} onClick={() => void turnOn()} aria-label={`Turn on agents for ${agent.product}`}>
           {waking ? <Spinner size={14} /> : null} Turn on
         </Button>
       ) : (
-        <Button disabled={!isTauri || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
+        <Button disabled={!can.agents || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
           {busy ? <Spinner size={14} /> : null} Connect
         </Button>
       )}

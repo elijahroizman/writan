@@ -19,4 +19,5 @@
 - [Editing together: how sharing works](internals/collaboration.md)
 - [Editing together: limits and what's left](internals/collaboration-todo.md)
 - [The web build: editing a shared document in a browser](internals/web.md)
+- [Platforms: desktop, web, and adding an iPad or phone app](internals/platforms.md)
 - [Writing a plugin](../plugins/README.md)
