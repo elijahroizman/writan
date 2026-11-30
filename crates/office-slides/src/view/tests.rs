@@ -450,12 +450,61 @@ fn imported_line_uses_the_saved_blank_cell_mode() {
 }
 
 #[test]
+fn imported_axis_bounds_scale_the_preview() {
+    let series = r#"<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="2"/>
+      <c:pt idx="0"><c:v>95</c:v></c:pt><c:pt idx="1"><c:v>93</c:v></c:pt>
+    </c:numCache></c:numRef></c:val></c:ser>"#;
+    let groups =
+        format!(r#"<c:lineChart>{series}</c:lineChart><c:valAx><c:scaling><c:max val="100"/><c:min val="90"/></c:scaling></c:valAx>"#);
+    let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let p = view.paint(&mut FixedMeasurer::default(), 0);
+    let items = chart_items(&p);
+    let labels = texts(items);
+    assert!(labels.contains(&"90".to_string()));
+    assert!(labels.contains(&"100".to_string()));
+    let line = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Path { d, stroke: Some(_), .. } => Some(d.as_str()),
+            _ => None,
+        })
+        .expect("chart line");
+    assert!(line.matches('L').count() >= 1, "{line}");
+}
+
+#[test]
+fn imported_axis_orientation_reverses_the_preview() {
+    let series = r#"<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="2"/>
+      <c:pt idx="0"><c:v>95</c:v></c:pt><c:pt idx="1"><c:v>93</c:v></c:pt>
+    </c:numCache></c:numRef></c:val></c:ser>"#;
+    let y_positions = |orientation: &str| {
+        let groups = format!(
+            r#"<c:lineChart>{series}</c:lineChart><c:valAx><c:scaling><c:orientation val="{orientation}"/><c:max val="100"/><c:min val="90"/></c:scaling></c:valAx>"#
+        );
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let p = view.paint(&mut FixedMeasurer::default(), 0);
+        let line = chart_items(&p)
+            .iter()
+            .find_map(|i| match i {
+                Item::Path { d, stroke: Some(_), .. } => Some(d.clone()),
+                _ => None,
+            })
+            .expect("chart line");
+        let nums: Vec<f64> = line.split(['M', 'L', ' ']).filter_map(|s| s.parse().ok()).collect();
+        (nums[1], nums[3])
+    };
+    let (normal_first, normal_second) = y_positions("minMax");
+    let (reversed_first, reversed_second) = y_positions("maxMin");
+    assert!(normal_first < normal_second);
+    assert!(reversed_first > reversed_second);
+}
+
+#[test]
 fn unsupported_or_unavailable_charts_keep_the_placeholder() {
     let malformed = CHART_SERIES.replace(r#"idx="2""#, r#"idx="18446744073709551615""#);
     for (groups, external) in [
         ("<c:radarChart/>".to_string(), false),
         (format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:valAx><c:scaling><c:logBase val="10"/></c:scaling></c:valAx>"#), false),
-        (format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:valAx><c:scaling><c:max val="4"/></c:scaling></c:valAx>"#), false),
         (format!("<c:doughnutChart>{malformed}</c:doughnutChart>"), false),
         (String::new(), true),
     ] {
