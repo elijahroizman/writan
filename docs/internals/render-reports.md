@@ -1,0 +1,35 @@
+# Rendering reports
+
+A rendering report is how someone can send a document that renders wrongly. It is deliberately separate from [usage analytics](analytics.md): analytics are anonymous and cannot carry content by construction; a report carries content only after the person inspects a preview and presses **Send report**.
+
+## Flow
+
+`report-render` in `state/shortcuts.ts` is the command behind **File → This Document Looks Wrong…**, the command palette and the tab menu. The web guest build has the same dialog behind its **Looks wrong** button. Both open `components/RenderReportDialog.tsx` through `state/renderReport.ts` for the active document.
+
+`lib/renderReport.ts` prepares the report locally:
+
+1. `prepareSave()` commits pending editor input, then `getBytes()` reads the document exactly as it is in the editor. Unsaved documents can be reported too; no save to disk is needed.
+2. `html2canvas` draws the active `EditorSlot` element (`data-report-tab`) at up to 2x. The element is only the document view, not the titlebar or other tabs, so other file names stay out of the screenshot.
+3. The dialog shows the screenshot and lists exactly what will be sent: the document file (shown by name and size), the screenshot, and metadata. It does not include the file's folder path.
+4. Only the dialog's **Send report** button zips the pieces with `jszip` and calls `sendRenderReport`. The zip contains `document.<extension>`, `screenshot.png` and `report.json`. Compression is `STORE`: Office files and PNGs are already compressed, and the visible package is easier to inspect.
+
+`report.json` has the schema version, report purpose, file name, kind, application version, platform, language, byte counts and screenshot dimensions. It has no path, analytics installation ID, account identity or contact address.
+
+Files over 35 MB are refused before upload. The zip itself is capped at 45 MB in Rust and in the worker.
+
+## Upload and storage
+
+The service is `worker/writan-report`, a separate Cloudflare Worker from `writan-join` because that join service is documented never to carry document content. It validates the zip signature, caps requests, rate-limits posts by source IP in memory, and writes the object to the private `writan-render-reports` R2 bucket. IPs are not written to object metadata. A daily scheduled job deletes objects after 30 days; the maintainer can delete one sooner with the bearer-token admin API in the worker README.
+
+The desktop app's webview CSP stays closed, so `src-tauri/src/render_report.rs` posts the already-consented zip with the same `ureq` agent pattern as analytics. It accepts only plain HTTPS origins, plus localhost for development. Browser builds post directly; the worker answers Writan Pages origins and localhost with CORS for that. The default endpoint is the worker's workers.dev address; `VITE_RENDER_REPORT_URL` can point a build elsewhere.
+
+Deploying the worker is not part of the application build: see `worker/writan-report/README.md`. Until it is deployed, uploads fail cleanly and the dialog offers **Try again** without losing the locally prepared report.
+
+## Privacy review checklist
+
+When changing this flow, check all four places together:
+
+- `PRIVACY.md` says what users are promised.
+- The dialog still shows each category that will be sent before the button exists.
+- `report.json` and the zip do not gain paths, names beyond the document file name, contact details, analytics IDs or other documents.
+- New metadata is necessary to reproduce rendering and is called out in the dialog and privacy page.

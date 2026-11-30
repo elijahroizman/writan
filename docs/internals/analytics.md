@@ -39,6 +39,10 @@ The web build (`VITE_WEB=1`, `src/web/WebApp.tsx`) is how someone opens a shared
 - Every event carries `$lib: "writan-web"` and `surface: "web"`, and `os` (`macos`, `windows`, `linux` or `other`) from the user agent. `channel` is the build's, as there's no setting.
 - `web_opened`, `web_joined`, `web_join_failed`, `web_download_clicked` and `web_copy_downloaded` come only from it. `collab_started`, `collab_ended` and `error` come from it as from the app, with `surface: "web"`.
 
+## Rendering reports are not analytics
+
+A consented rendering report ([render-reports](render-reports.md)) is the deliberate exception that can carry a document. It does not use PostHog, this consent setting, the analytics installation ID or the event types below, and nothing in this file may be loosened to send document content through analytics.
+
 ## The rules
 
 These never go into an event, in any form:

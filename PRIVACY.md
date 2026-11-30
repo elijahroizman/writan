@@ -1,8 +1,16 @@
 # Privacy
 
-Writan works on your computer. Your documents stay there unless you share one in a collaboration session or let an AI agent work on it.
+Writan works on your computer. Your documents stay there unless you share one in a collaboration session, let an AI agent work on it, or explicitly send one rendering report.
 
 This page lists everything Writan sends over the internet and why. If something here is unclear or wrong, [open an issue](https://github.com/elijahroizman/writan/issues).
+
+## Rendering reports
+
+If a document looks wrong, **File → This Document Looks Wrong…** in the app, or **Looks wrong** when editing a shared document in a browser, can send a copy of that document and a screenshot of its document view to Writan's developer so the problem can be reproduced.
+
+A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, and the small technical details that would be sent: Writan's version, the document type and size, your system type and language. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
+
+A report does not include the document's folder path, other open documents, other tabs, your name, or your usage-analytics identity. Reports are stored privately on Cloudflare R2, can be downloaded only with the maintainer's administrative token, and are deleted no later than 30 days after they are sent. Ask for a report to be deleted sooner and it can be removed by its report ID.
 
 ## Usage data
 
@@ -33,7 +41,7 @@ Each of these also carries:
 - whether your system is macOS, Windows or Linux, and its processor type
 - the language your system is set to, such as en-US
 
-### What it never records
+### What usage data never records
 
 - your documents or anything in them
 - file names, folder names or paths

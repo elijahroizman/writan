@@ -16,6 +16,7 @@ pub mod ocr;
 mod open_dialog;
 mod plugins;
 mod quit;
+mod render_report;
 mod spelling;
 mod tex;
 mod themes;
@@ -232,6 +233,7 @@ pub fn run() {
             history::history_clear_all,
             take_pending_opens,
             analytics::analytics_send,
+            render_report::render_report_send,
             cli::cli_status,
             cli::cli_install,
             cli::cli_uninstall,
