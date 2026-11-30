@@ -7,6 +7,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { DocTab } from '../state/workspace'
 import { ensureTabLoaded, getEditor, onEdited, useWorkspace } from '../state/workspace'
 import { exportImageSet } from '../lib/imageSet'
+import { PICTURE_MIME, pictureFormat } from '../lib/images/formats'
 import { Button, DocBadge, KindIcon } from './ui'
 import { Resizer } from './Workbench'
 
@@ -169,12 +170,9 @@ const REDRAW_AFTER_EDIT_MS = 700
  */
 async function decodedPreview(bytes: Uint8Array, name: string): Promise<string | null> {
   try {
-    const { decodeImageToRgba } = await import('../lib/pdf/exporter')
-    const { data, width, height } = await decodeImageToRgba(bytes, name)
-    const full = document.createElement('canvas')
-    full.width = width
-    full.height = height
-    full.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0)
+    const { decodePicture } = await import('../lib/images/decode')
+    const full = await decodePicture(bytes, name)
+    const { width, height } = full
     const scale = Math.min(1, 480 / Math.max(width, height))
     const small = document.createElement('canvas')
     small.width = Math.max(1, Math.round(width * scale))
@@ -221,7 +219,9 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const bytes = editor ? await editor.getBytes().catch(() => tab.bytes) : tab.bytes
       if (cancelled || !bytes) return
       shown.current = { bytes, decoded: false }
-      const next = URL.createObjectURL(new Blob([bytes as BlobPart]))
+      // With its type, as a web view may not tell a HEIC from its bytes alone.
+      const format = pictureFormat(bytes, tab.path ?? tab.title)
+      const next = URL.createObjectURL(new Blob([bytes as BlobPart], format ? { type: PICTURE_MIME[format] } : {}))
       setFailed(false)
       setUrl(next)
     })()

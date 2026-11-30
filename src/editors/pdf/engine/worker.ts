@@ -7,6 +7,8 @@ import { PdfiumNative } from '@embedpdf/engines/pdfium'
 import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmarkObject, PdfLinkTarget, PdfWidgetAnnoObject, Rect } from '@embedpdf/models'
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
 import { init } from '@embedpdf/pdfium'
+import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, type Matrix, type Photo } from './photo'
+import { Priority } from './protocol'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutFragment, LayoutPicture, LayoutSpan, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextRun } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -135,6 +137,105 @@ const canMakeBitmaps = typeof createImageBitmap === 'function' && typeof ImageDa
  */
 const BAND_PIXELS = 1 << 20
 
+// ── Photo pages
+
+/** Pages whose photo the web view couldn't draw (by `key:size of the JPEG`): PDFium draws them. */
+const notPhotos = new Set<string>()
+/** Display units are scaled up this much when asking PDFium where a point lands, as it answers in whole units. */
+const FINE = 1024
+
+/**
+ * The page as one JPEG photo the web view can draw just as PDFium would, or null. Anything else
+ * that shows on the page (annotations, form fields, drawings, visible text), or anything about
+ * the picture the web view might draw differently (a colour profile, CMYK, a mask, transparency,
+ * a clip, EXIF turned), leaves the page to PDFium. Invisible text, as recognized text on a scan,
+ * is fine.
+ */
+function photoPage(key: number, p: PdfPageObject): Photo | null {
+  if (!canDrawPhotos || hasForms) return null
+  const pc = ctx().acquirePage(p.index)
+  const meta = scratch(28)
+  const point = scratch(8)
+  try {
+    const pagePtr = pc.pagePtr
+    if (mod.FPDFPage_GetAnnotCount(pagePtr) > 0) return null
+    let image = 0
+    const count = mod.FPDFPage_CountObjects(pagePtr)
+    for (let i = 0; i < count; i++) {
+      const obj = mod.FPDFPage_GetObject(pagePtr, i)
+      const type = mod.FPDFPageObj_GetType(obj)
+      if (type === 3 /* FPDF_PAGEOBJ_IMAGE */ && !image) image = obj
+      else if (!(type === 1 /* FPDF_PAGEOBJ_TEXT */ && mod.FPDFTextObj_GetTextRenderMode(obj) === 3 /* invisible */)) return null
+    }
+    if (!image || mod.FPDFPageObj_HasTransparency(image)) return null
+    const clip = mod.FPDFPageObj_GetClipPath(image)
+    if (clip && mod.FPDFClipPath_CountPaths(clip) > 0) return null
+    if (mod.FPDFImageObj_GetImageFilterCount(image) !== 1) return null
+    const filter = scratch(16)
+    try {
+      if (mod.FPDFImageObj_GetImageFilter(image, 0, filter, 16) !== 10 || mod.pdfium.UTF8ToString(filter) !== 'DCTDecode') return null
+    } finally {
+      free(filter)
+    }
+    if (!mod.FPDFImageObj_GetImageMetadata(image, pagePtr, meta)) return null
+    const width = mod.pdfium.getValue(meta, 'i32') >>> 0
+    const height = mod.pdfium.getValue(meta + 4, 'i32') >>> 0
+    const bpp = mod.pdfium.getValue(meta + 16, 'i32')
+    const colorspace = mod.pdfium.getValue(meta + 20, 'i32')
+    // FPDF_COLORSPACE_DEVICEGRAY and FPDF_COLORSPACE_DEVICERGB, 8 bits a component.
+    const components = colorspace === 1 && bpp === 8 ? 1 : colorspace === 2 && bpp === 24 ? 3 : 0
+    if (!components) return null
+    const size = mod.FPDFImageObj_GetImageDataRaw(image, 0, 0)
+    if (!size || notPhotos.has(`${key}:${size}`)) return null
+    const raw = scratch(size)
+    let jpeg: Uint8Array<ArrayBuffer>
+    try {
+      mod.FPDFImageObj_GetImageDataRaw(image, raw, size)
+      jpeg = heap().HEAPU8.slice(raw, raw + size)
+    } finally {
+      free(raw)
+    }
+    const facts = jpegFacts(jpeg)
+    if (!facts || facts.width !== width || facts.height !== height || facts.components !== components || facts.orientation !== 1) return null
+    // Where the picture's corners land: PDFium places it in its unit square, its first row at the top.
+    if (!mod.FPDFPageObj_GetMatrix(image, meta)) return null
+    const m = [0, 4, 8, 12, 16, 20].map((o) => getF(meta + o)) as Matrix
+    // Display points as PDFium's drawing has them: it measures the page in whole points.
+    const across = Math.trunc(p.size.width)
+    const down = Math.trunc(p.size.height)
+    if (across < 1 || down < 1) return null
+    const toDisplay = (u: number, v: number) => {
+      const x = m[0] * u + m[2] * v + m[4]
+      const y = m[1] * u + m[3] * v + m[5]
+      if (!mod.FPDF_PageToDevice(pagePtr, 0, 0, across * FINE, down * FINE, 0, x, y, point, point + 4)) throw new Error('No page position')
+      return [mod.pdfium.getValue(point, 'i32') / FINE, mod.pdfium.getValue(point + 4, 'i32') / FINE]
+    }
+    const [x0, y0] = toDisplay(0, 1)
+    const [x1, y1] = toDisplay(1, 1)
+    const [x2, y2] = toDisplay(0, 0)
+    return { jpeg, width, height, toDisplay: [x1 - x0, y1 - y0, x2 - x0, y2 - y0, x0, y0] }
+  } catch {
+    return null
+  } finally {
+    free(meta)
+    free(point)
+    pc.release()
+  }
+}
+
+/** The page drawn from its photo by the web view, or null when PDFium has to draw it. */
+async function drawnPhoto(key: number, p: PdfPageObject, width: number, height: number, toDevice: Matrix): Promise<OffscreenCanvas | null> {
+  const photo = photoPage(key, p)
+  if (!photo) return null
+  try {
+    return await drawPhoto(photo, width, height, toDevice)
+  } catch (err) {
+    notPhotos.add(`${key}:${photo.jpeg.length}`)
+    console.warn('Drawing the page’s photo failed; PDFium draws it', err)
+    return null
+  }
+}
+
 async function render(key: number, scale: number, rect: Box | null): Promise<Bitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
@@ -142,6 +243,8 @@ async function render(key: number, scale: number, rect: Box | null): Promise<Bit
   const height = Math.max(1, Math.round(r.h * scale))
   const sx = width / r.w
   const sy = height / r.h
+  const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
+  if (photo) return { width, height, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4
   const pc = ctx().acquirePage(p.index)
@@ -182,13 +285,21 @@ async function render(key: number, scale: number, rect: Box | null): Promise<Bit
 }
 
 /** Render directly to 8-bit grayscale in the worker so OCR avoids main-thread canvas readback. */
-function renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap {
+async function renderGrayscale(key: number, scale: number, rect: Box | null): Promise<GrayBitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
   const width = Math.max(1, Math.round(r.w * scale))
   const height = Math.max(1, Math.round(r.h * scale))
   const sx = width / r.w
   const sy = height / r.h
+  const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
+  if (photo) {
+    const rgba = photo.getContext('2d')!.getImageData(0, 0, width, height).data
+    photo.width = photo.height = 0
+    const gray = new Uint8Array(width * height)
+    for (let i = 0, src = 0; i < gray.length; i++, src += 4) gray[i] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
+    return { width, height, data: gray.buffer }
+  }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4
   const pc = ctx().acquirePage(p.index)
@@ -378,11 +489,6 @@ function textArea(tp: number, count: number, pagePtr: number): number {
   }
   return Math.min(1, area / (width * height))
 }
-
-type Matrix = [number, number, number, number, number, number]
-
-/** `outer` after `inner`: maps what `inner` maps from to where `outer` maps to. */
-const compose = ([a, b, c, d, e, f]: Matrix, [p, q, r, s, t, u]: Matrix): Matrix => [a * p + c * q, b * p + d * q, a * r + c * s, b * r + d * s, a * t + c * u + e, b * t + d * u + f]
 
 /**
  * Share of the page (0–1) under pictures, adding them up, as scanners may draw a page in strips.
@@ -1257,6 +1363,8 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     doc = null
     await task(engine.closeDocument(old)).catch(() => {})
   }
+  forgetPhotos()
+  notPhotos.clear()
   const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   doc = opened
   openPassword = password
@@ -1380,6 +1488,14 @@ const ready = new Promise<void>((resolve, reject) => {
 ready.catch((err) => console.error('PDFium failed to start', err))
 const queue: { id: number; method: Method; args: unknown[]; priority: number }[] = []
 let running = false
+/**
+ * Recognizing text waits until nothing more pressing has been asked for in this long. Drawing a
+ * page for it can take a second, and once started it can't be stopped, so starting one between
+ * two pages of a scroll would leave the next page blank until it's done.
+ */
+const OCR_WAITS_FOR_QUIET_MS = 600
+let lastPressing = -Infinity
+let quietTimer: ReturnType<typeof setTimeout> | undefined
 // Yield between requests through a message channel (setTimeout would add 4 ms each time).
 const tick = new MessageChannel()
 tick.port1.onmessage = () => void runNext()
@@ -1395,6 +1511,13 @@ async function runNext() {
   }
   let best = 0
   for (let i = 1; i < queue.length; i++) if (queue[i].priority < queue[best].priority) best = i
+  const wait = lastPressing + OCR_WAITS_FOR_QUIET_MS - performance.now()
+  if (queue[best].priority >= Priority.ocr && wait > 0) {
+    running = false
+    clearTimeout(quietTimer)
+    quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
+    return
+  }
   const [req] = queue.splice(best, 1)
   const response: Response = { id: req.id }
   const transfer: Transferable[] = []
@@ -1434,6 +1557,7 @@ self.onmessage = (e: MessageEvent<Request | Boot>) => {
     return
   }
   queue.push(msg)
+  if (msg.priority < Priority.ocr) lastPressing = performance.now()
   tick.port2.postMessage(0)
 }
 

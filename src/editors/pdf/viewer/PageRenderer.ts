@@ -1,6 +1,7 @@
 // Draws one page: a whole-page canvas (capped in size) plus sharp tiles for the part on screen
 // when zoomed in past what the cap allows. Old drawings stay up, stretched, until new ones
-// arrive, so zooming and rotating never flash blank.
+// arrive, so zooming and rotating never flash blank. Until a page's first drawing arrives, its
+// thumbnail stands in when there is one, so a page scrolled to quickly isn't blank.
 
 import { discardBitmap, isCancelled, Priority } from '../engine/client'
 import type { Bitmap, Box, PageInfo } from '../engine/protocol'
@@ -41,6 +42,9 @@ export class PageRenderer {
   private visibleRect: Box | null = null
   private tileTimer = 0
   private destroyed = false
+  /** The thumbnail shown until the first drawing arrives. */
+  private placeholder: HTMLImageElement | null = null
+  private stopWatchingThumb: (() => void) | null = null
 
   constructor(
     private host: HTMLElement,
@@ -65,6 +69,7 @@ export class PageRenderer {
       const job = new AbortController()
       this.baseJob = job
       this.pageEl.dataset.loaded = 'false'
+      if (!this.base) this.standIn(page)
       this.store.engine
         .call('render', [page.key, baseScale, null], { priority, signal: job.signal })
         .then((bitmap) => {
@@ -99,6 +104,37 @@ export class PageRenderer {
     if (this.base) release(this.base)
     this.base = canvas
     this.baseRotation = rotation
+    this.dropStandIn()
+  }
+
+  /**
+   * Show the page's thumbnail, stretched, until it's drawn: a photo or scan can take a moment to
+   * draw. One that arrives while waiting is shown then.
+   */
+  private standIn(page: PageInfo) {
+    const show = () => {
+      if (this.base || this.destroyed) return
+      const index = this.store.pages.findIndex((p) => p.key === page.key)
+      const thumb = index === -1 ? undefined : this.store.thumb(index)
+      if (!thumb || thumb.rotation !== this.params?.page.rotation) return
+      if (!this.placeholder) {
+        this.placeholder = document.createElement('img')
+        this.placeholder.className = 'page-placeholder'
+        this.placeholder.alt = ''
+        this.placeholder.draggable = false
+        this.host.prepend(this.placeholder)
+      }
+      if (this.placeholder.src !== thumb.url) this.placeholder.src = thumb.url
+    }
+    show()
+    this.stopWatchingThumb ??= this.store.subscribeThumb(page.key, show, false)
+  }
+
+  private dropStandIn() {
+    this.stopWatchingThumb?.()
+    this.stopWatchingThumb = null
+    this.placeholder?.remove()
+    this.placeholder = null
   }
 
   /** While a rotated page redraws, turn the old drawing so it already looks right. */
@@ -221,6 +257,7 @@ export class PageRenderer {
     for (const job of this.tileJobs.values()) job.abort()
     this.tileJobs.clear()
     this.dropTiles(() => true)
+    this.dropStandIn()
     if (this.base) release(this.base)
     this.base = null
   }
