@@ -1,8 +1,10 @@
 // Writan 6-digit code directory for internet sharing.
 //
 // Maps six-digit join codes to a host's iroh address and session id, in one
-// SQLite-backed Durable Object, so codes are unique, last ten minutes, and are
-// rate limited per address. Documents and edits never pass through here; it only
+// SQLite-backed Durable Object, so codes are unique and rate limited per
+// address. A code lasts ten minutes unless the host renews it, which Writan
+// does every couple of minutes while it shares, so a code ends soon after the
+// host stops. Documents and edits never pass through here; it only
 // introduces the apps to each other.
 //
 // Every request is handled without awaiting once it has its body, so a Durable
@@ -261,6 +263,26 @@ export class RoomDirectory {
       return json({ code: newCode, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 });
     }
 
+    // Another ten minutes for the same code. A code that ran out comes back while the directory
+    // still has it, since nobody else can have it then: a host that slept keeps its code.
+    const renewMatch = url.pathname.match(/^\/rooms\/(\d{6})\/renew$/);
+    if (request.method === "POST" && renewMatch) {
+      const code = renewMatch[1];
+      const secret = bearerToken(request);
+      if (!secret) return json({ error: "Missing host authorization." }, 401);
+      const now = Date.now();
+      this.prune(now);
+      const rows = this.sql
+        .exec("SELECT host_secret FROM rooms WHERE code = ?", code)
+        .toArray();
+      if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
+        return json({ error: "Room not found or unauthorized." }, 404);
+      }
+      const expiresAt = now + ROOM_TTL_MS;
+      this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
+      return json({ expiresAt, ttlSecs: ROOM_TTL_MS / 1000 });
+    }
+
     const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
     if (roomMatch) {
       const code = roomMatch[1];
@@ -311,6 +333,20 @@ export class RoomDirectory {
   }
 }
 
+// Writan's web build for guests (writan.pages.dev, and a subdomain for each release's build), and a
+// local test build, may look codes up from the page. Only lookups: the host's calls come from the
+// app, which isn't a web page.
+const WEB_ORIGIN = /^(https:\/\/([a-z0-9-]+\.)?writan\.pages\.dev|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
+
+async function withCors(request, response) {
+  const origin = request.headers.get("origin");
+  if (!origin || !WEB_ORIGIN.test(origin)) return response;
+  const headers = new Headers(response.headers);
+  headers.set("access-control-allow-origin", origin);
+  headers.set("vary", "origin");
+  return new Response(response.body, { status: response.status, headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -318,6 +354,9 @@ export default {
       return json({ ok: true });
     }
     const stub = env.ROOMS.get(env.ROOMS.idFromName("global"));
+    if (request.method === "GET" && /^\/rooms\/[^/]+$/.test(url.pathname)) {
+      return withCors(request, await stub.fetch(request));
+    }
     if (request.method !== "POST") return stub.fetch(request);
     // Read here, and no more than an address needs, so the one Durable Object never holds a big
     // body.

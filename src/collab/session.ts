@@ -11,10 +11,9 @@
 // depends on which: a cloud relay speaking the same messages only changes the invite's address.
 
 import { create } from 'zustand'
-import { showDialog } from '../lib/dialogs'
 import { stripExtension } from '../lib/kinds'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, setRequireApproval, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
 
 export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
 
@@ -93,11 +92,9 @@ export interface Share {
   peers: Peer[]
   /** Why it ended or what went wrong. */
   message: string | null
-  /** For the host: whether the code works over the internet (else on the network only), and until when (Unix ms). */
+  /** For the host: whether the code works over the internet (else on the network only). */
   internet?: boolean
-  expiresAt?: number | null
-  /** For the host: whether guests from the internet wait to be let in, and who's waiting. */
-  requireApproval?: boolean
+  /** For the host: who from the internet is waiting to be let in. */
   waiting?: JoinRequest[]
   /** For the host: why sharing over the internet didn't start. */
   internetError?: string | null
@@ -351,6 +348,8 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   }
   link.transport?.close()
   link.transport = null
+  // However the host's sharing ends, its code goes: it no longer runs out by itself.
+  if (link.role === 'host' && !link.agent && link.session) void unhost(link.session)
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   link.presenceTimer = null
   links.delete(link.tabId)
@@ -379,38 +378,6 @@ function closeIfNoAgents(tabId: string) {
   if (!useCollab.getState()[tabId]?.private || links.get(tabId)?.publishing) return
   if ([...agentLinks].some((l) => l.follows === tabId && !l.closed)) return
   stop(tabId)
-}
-
-/** The name of whoever shares a guest's document. */
-function hostOf(tabId: string): string {
-  return useCollab.getState()[tabId]?.peers.find((p) => p.host)?.name || 'The person sharing'
-}
-
-/**
- * The person sharing a guest's tab stopped, or the guest lost them: says so, then closes the
- * tab, since it can't follow their document any more. The guest can keep it as a copy instead.
- */
-async function hostGone(link: Link, host: string, stopped: boolean) {
-  // An agent's copy has no tab; its agent finds out from its tools.
-  if (link.role !== 'guest' || link.agent) return
-  const tabId = link.tabId
-  const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
-  if (!title) return
-  const answer = await showDialog({
-    kind: 'info',
-    title: stopped ? `${host} stopped sharing “${title}”` : `Lost the connection to ${host}`,
-    message: `${stopped ? `${host} has the file, with the changes that reached them.` : `“${title}” can’t follow ${host}’s changes any more.`} It closes here unless you keep a copy of your own.`,
-    buttons: [
-      { label: 'Keep a Copy', value: 'keep' },
-      { label: 'Close', value: 'close', primary: true },
-    ],
-    cancelValue: 'close',
-  })
-  const workspace = useWorkspace.getState()
-  if (answer !== 'close' || !workspace.tabs.some((t) => t.id === tabId)) return
-  // Nothing in it is the guest's to save: the file is the host's.
-  workspace.markDirty(tabId, false)
-  await workspace.closeTab(tabId)
 }
 
 const ERRORS: Record<string, string> = {
@@ -514,9 +481,8 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
       heard(link, msg, false)
       return
     case 'end': {
-      const host = hostOf(link.tabId)
-      finish(link, 'ended', 'Sharing has stopped. This is your own copy now; save it to keep it.')
-      void hostGone(link, host, true)
+      // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
+      finish(link, 'ended', 'Sharing has stopped. This copy is yours now; save a copy to keep it.')
       return
     }
     case 'error': {
@@ -719,20 +685,12 @@ onHostEvents({
   },
 })
 
-/** Gives a shared tab's code ten more minutes, as a new code; the old one stops working. */
+/** Gives a shared tab a new code; the old one stops working. */
 export async function newCode(tabId: string): Promise<void> {
   const link = links.get(tabId)
   if (!link || link.role !== 'host' || !link.session) return
-  const { code, expiresAt } = await rotateCode(link.session)
-  update(tabId, { code, expiresAt, message: null })
-}
-
-/** Whether guests from the internet wait for the host to let them in, from now on. */
-export async function requireApproval(tabId: string, on: boolean): Promise<void> {
-  const link = links.get(tabId)
-  if (!link || link.role !== 'host' || !link.session) return
-  await setRequireApproval(link.session, on)
-  update(tabId, { requireApproval: on })
+  const { code } = await rotateCode(link.session)
+  update(tabId, { code, message: null })
 }
 
 /** Lets someone waiting into a shared tab, or doesn't. */
@@ -745,15 +703,15 @@ export async function letIn(tabId: string, request: string, allow: boolean): Pro
 
 /** What the host's panel shows about how people join. */
 function shown(p: Published): Partial<Share> {
-  return { invite: p.invite, code: p.code, addresses: p.addresses, internet: p.internet, expiresAt: p.expiresAt, requireApproval: p.requireApproval, internetError: p.internetError }
+  return { invite: p.invite, code: p.code, addresses: p.addresses, internet: p.internet, internetError: p.internetError }
 }
 
 /**
- * Shares a tab's document: in the app, with anyone who has the code (who wait to be let in when
- * `approval`); in a browser, through the relay. A document this computer's agents are in already
+ * Shares a tab's document: in the app, with anyone who has the code, who waits to be let in;
+ * in a browser, through the relay. A document this computer's agents are in already
  * gets a code, and they stay.
  */
-export async function share(tabId: string, name: string, approval = true): Promise<void> {
+export async function share(tabId: string, name: string): Promise<void> {
   const link = links.get(tabId)
   // Asked again while it gets its code (Enter pressed twice): the same code.
   if (link?.publishing) return link.publishing
@@ -762,7 +720,7 @@ export async function share(tabId: string, name: string, approval = true): Promi
     link.publishing = (async () => {
       try {
         await opened(link)
-        const p = await publish(link.session!, link.invite!, approval)
+        const p = await publish(link.session!, link.invite!)
         if (link.closed) {
           // Stopped meanwhile: the code it just got goes too.
           void unhost(link.session!)
@@ -777,7 +735,7 @@ export async function share(tabId: string, name: string, approval = true): Promi
     })()
     return link.publishing
   }
-  await startHosting(tabId, name, approval, false)
+  await startHosting(tabId, name, false)
 }
 
 /** The host takes the name they typed to share, and their agents become theirs by it. */
@@ -805,7 +763,7 @@ export async function openToAgents(tabId: string): Promise<void> {
   // A tab nobody has looked at yet loads its editor in the background first.
   if (!getEditor(tabId)) wakeTab(tabId)
   while (!getEditor(tabId) && Date.now() < until && useWorkspace.getState().tabs.some((t) => t.id === tabId)) await new Promise((r) => setTimeout(r, 25))
-  if (!links.has(tabId)) await startHosting(tabId, displayName() || 'The person sharing', true, true)
+  if (!links.has(tabId)) await startHosting(tabId, displayName() || 'The person sharing', true)
   const link = links.get(tabId)
   if (!link) throw new Error(getEditor(tabId) ? 'Writan can’t open this document to agents.' : 'The document didn’t open in time.')
   await opened(link, until)
@@ -819,7 +777,7 @@ async function opened(link: Link, until = Date.now() + OPENING) {
 }
 
 /** Starts a tab's session. A `private` one is for this computer's agents only (`openToAgents`). */
-async function startHosting(tabId: string, name: string, approval: boolean, isPrivate: boolean): Promise<void> {
+async function startHosting(tabId: string, name: string, isPrivate: boolean): Promise<void> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab || !getEditor(tabId) || !SHAREABLE.has(tab.kind) || links.has(tabId)) return
   const link: Link = { ...newLink(name), tabId, role: 'host' }
@@ -827,7 +785,7 @@ async function startHosting(tabId: string, name: string, approval: boolean, isPr
   useCollab.setState({ [tabId]: { role: 'host', status: 'connecting', you: null, invite: null, code: null, addresses: [], peers: [], message: null, private: isPrivate } })
   const title = `${tab.title}.${tab.kind}`
   try {
-    const hosting = await host(title, tab.kind, approval, isPrivate)
+    const hosting = await host(title, tab.kind, isPrivate)
     link.session = hosting.session
     link.invite = hosting.local
     update(tabId, { ...(hosting.published ? shown(hosting.published) : {}), waiting: [] })
@@ -940,9 +898,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
       closed: (reason: string) => {
         if (first) reject(new Error(`Couldn’t join: ${reason}`))
         else if (!link.closed) {
-          const host = hostOf(link.tabId)
-          finish(link, 'disconnected', 'Lost the connection to the person sharing. Your copy is still here; save it to keep your changes.')
-          void hostGone(link, host, false)
+          finish(link, 'disconnected', 'Lost the connection to the person sharing. Your copy is still here; save a copy to keep your changes.')
         }
       },
     }
@@ -1057,7 +1013,6 @@ export function stop(tabId: string) {
     return
   }
   link.transport?.send(JSON.stringify({ t: link.role === 'host' ? 'end' : 'bye' }))
-  if (link.role === 'host' && link.session) void unhost(link.session)
   finish(link, 'ended', null)
   useCollab.setState((s) => {
     const { [tabId]: _gone, ...rest } = s

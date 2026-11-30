@@ -1,6 +1,6 @@
 <!--
 Title: type(scope): summary, for example fix(excel): keep column widths when a sheet is renamed.
-One pull request does one thing; put unrelated changes in their own. Write for a person skimming this in a minute. Fill in every section. CONTRIBUTING.md explains each one.
+One pull request has one goal; put unrelated changes in their own. Write for a person skimming this in a minute. CONTRIBUTING.md explains each section.
 -->
 
 ## What changed
@@ -25,6 +25,4 @@ One pull request does one thing; put unrelated changes in their own. Write for a
 
 -
 
-Model: 
-Reasoning: 
-Harness: 
+<!-- If a model made the change, end with: Created with <model> in <harness>. -->

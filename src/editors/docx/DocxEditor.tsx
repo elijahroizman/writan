@@ -1189,6 +1189,10 @@ async function printPages(editor: WordEngine | null) {
     const p = editor.paintStandalone(i)
     // Printing cannot redraw after MathJax arrives: wait before the equation's object URL is made.
     if (itemsContainLatex(p.items)) await loadLatexMath()
+    // Nor after a metafile or TIFF is converted.
+    await editor.media.loadAll(p.items)
+    // The tab closed meanwhile: its document is gone.
+    if (editor.media.disposed) return
     const wrap = document.createElement('div')
     wrap.className = 'print-page docx-print-page'
     const page = document.createElement('div')

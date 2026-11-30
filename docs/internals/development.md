@@ -43,6 +43,7 @@ npm run dev            # UI in a browser at http://localhost:1420
 npm run app:dev        # the app, with hot reload
 npm run typecheck      # tsc-rs, a Rust port of the TypeScript compiler
 npm run build          # licenses, type check, production build into dist/
+npm run build:web      # the web build for links to shared documents, into dist-web/ (needs clang; see web.md)
 npm run plugins        # builds the optional plugins into plugins/<id>/dist
 cd src-tauri && cargo test
 cd crates && cargo test     # the office compiler
@@ -99,6 +100,7 @@ src/
   editors/{docx,pptx,pdf,markdown,text}/   built-in editors, each loaded the first time it's needed
   collab/                 sharing a document for editing together (see collaboration.md)
   collab/agents/          AI agents in shared documents: their tools, the MCP bridge, names and logos, the skill
+  web/                    the web build's shell, for guests who open a link (see web.md)
   plugins/catalog.ts      every plugin and the file types it opens
   plugins/api.ts          the contract an optional plugin's editor implements
 plugins/<id>/             plugin bundles (Images ships in the app; LaTeX is downloaded)
@@ -116,6 +118,7 @@ src-tauri/
   src/files.rs            raw-bytes file reading and atomic saving
   src/menu.rs             the native menu bar
   linux/                  the .deb's install scripts and APT signing key
+crates/collab-wasm/       iroh's guest side in WebAssembly, for the web build (see web.md)
 crates/                   the office compiler and engine: Rust, compiled to WebAssembly for the Word, PowerPoint and Excel editors (see office-compiler.md and office-engine.md)
 ```
 

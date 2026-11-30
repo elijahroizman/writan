@@ -13,11 +13,11 @@
 //                                             The version a release tag stands for: v1.0.0 is
 //                                             1.0.0, v1.1.0-nightly-2026-11-28-0930 is
 //                                             1.1.0-nightly.202611280930.
-//   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the PR titles
-//                                             merged since the previous nightly of the same minor
-//                                             version, or else the latest published stable
-//                                             release, grouped by type, after the NOTES
-//                                             environment variable.
+//   node scripts/nightly.mjs notes            The pre-release's notes, in Markdown: the NOTES
+//                                             environment variable, then each feat PR merged since
+//                                             the previous nightly since the latest published
+//                                             stable minor release, or else that stable release,
+//                                             as a highlight, and a count of the rest.
 //   node scripts/nightly.mjs newer <a> <b>    Exits 0 when version a is newer than b.
 //
 // The latest published stable release comes from STABLE_RELEASES: the tags of the GitHub
@@ -46,7 +46,7 @@
 
 import { execFileSync } from 'node:child_process'
 
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 /** SemVer order: negative, zero or positive as `a` is older, equal or newer. */
 export function compareVersions(a, b) {
@@ -119,6 +119,8 @@ export function nightlyVersion(stable, now = new Date()) {
 
 const NIGHTLY_VERSION = /^(\d+\.\d+\.\d+)-nightly\.(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/
 const NIGHTLY_TAG = /^v(\d+\.\d+\.\d+)-nightly-(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})$/
+// How nightlies were tagged before they were the next minor version: v1.0.1-nightly.202611291133.
+const OLD_NIGHTLY_TAG = /^v\d+\.\d+\.\d+-nightly\.\d{12}$/
 
 /** The names a nightly version goes by. Throws for anything that isn't a nightly version. */
 export function nightlyNames(version) {
@@ -138,79 +140,83 @@ export function tagVersion(tag) {
 
 // PR titles follow Conventional Commits (.github/workflows/pr-checks.yml), and squash merges make
 // them the commit subjects.
-const TYPES = [
-  ['feat', 'Features'],
-  ['fix', 'Fixes'],
-  ['perf', 'Performance'],
-  ['revert', 'Reverts'],
-  ['refactor', 'Refactoring'],
-  ['docs', 'Documentation'],
-  ['test', 'Tests'],
-  ['build', 'Build'],
-  ['ci', 'CI'],
-  ['style', 'Style'],
-  ['chore', 'Chores'],
-]
-const TITLE = /^(\w+)(?:\(([a-z0-9][a-z0-9-]*)\))?(!)?: (.+)$/
+const TITLE = /^(\w+)(?:\(([a-z0-9][a-z0-9-]*)\))?(!)?: (.+?)(?: \(#\d+\))?$/
 
-/** Commit subjects grouped under a heading for each type, in the order of TYPES, then the rest. */
-export function groupTitles(subjects) {
-  const groups = new Map(TYPES.map(([, heading]) => [heading, []]))
-  groups.set('Other changes', [])
-  const headings = new Map(TYPES)
-  for (const subject of subjects) {
-    const m = TITLE.exec(subject)
-    const heading = m && headings.get(m[1])
-    if (!heading) {
-      groups.get('Other changes').push(`- ${subject}`)
-      continue
-    }
-    const [, , scope, breaking, summary] = m
-    groups.get(heading).push(`- ${breaking ? '**Breaking:** ' : ''}${scope ? `**${scope}:** ` : ''}${summary}`)
-  }
-  return [...groups].filter(([, lines]) => lines.length).map(([heading, lines]) => `### ${heading}\n\n${lines.join('\n')}`)
+// Scopes that aren't written as a capitalised word.
+const LABELS = { ai: 'AI', mcp: 'MCP', ocr: 'OCR', pdf: 'PDF', latex: 'LaTeX', ui: 'UI', cli: 'CLI', macos: 'macOS' }
+
+const sentence = (text) => {
+  const s = text.trim().replace(/[.\s]+$/, '')
+  return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`
 }
 
 /**
- * Where a nightly's list of changes starts: the newest earlier nightly of the same minor version
- * that this commit has, or else the stable release `stable` it follows. Not simply the newest tag
- * this commit has: a v1.0.1 hotfix tagged on main after a 1.1.0 nightly would be that, and the
- * hotfix's changes would be left out of the next 1.1.0 nightly, whose readers never see 1.0.1's
- * notes, as it's older than their nightly. A failed nightly stays a draft, and a draft has no
- * tag, so its changes show up in the next one.
+ * The release-notes body for a list of commit subjects, the way T3 Code writes its releases: each
+ * `feat` PR as a bold-labelled highlight, then one line counting everything else.
+ */
+export function summarise(subjects) {
+  const highlights = []
+  for (const subject of subjects) {
+    const m = TITLE.exec(subject)
+    if (!m || m[1] !== 'feat') continue
+    const [, , scope, breaking, summary] = m
+    const label = scope ? `**${LABELS[scope] ?? sentence(scope).slice(0, -1)}.** ` : ''
+    highlights.push(`- ${label}${breaking ? 'Breaking: ' : ''}${sentence(summary)}`)
+  }
+  const rest = subjects.length - highlights.length
+  const out = []
+  if (highlights.length) out.push(highlights.join('\n'))
+  if (rest) {
+    const what = `${rest} ${highlights.length ? 'more ' : ''}${rest === 1 ? 'fix or improvement' : 'fixes and improvements'}`
+    out.push(`### ${highlights.length ? 'Plus ' : ''}${what}.`)
+  }
+  return out
+}
+
+/**
+ * Where a nightly's list of changes starts: the newest earlier nightly this commit has since the
+ * minor release `stable` belongs to, or else the stable release itself. A stable hotfix tagged
+ * after a nightly doesn't reset it: a v1.0.1 hotfix tagged on main after a 1.1.0 nightly would be
+ * the newest tag, and the hotfix's changes would be left out of the next 1.1.0 nightly, whose
+ * readers never see 1.0.1's notes, as it's older than their nightly. Nightlies tagged the old way
+ * (v1.0.1-nightly.202611291133) count too, so the first new-style one starts where they ended. A
+ * failed nightly stays a draft, and a draft has no tag, so its changes show up in the next one.
  */
 function notesBaseline(stable) {
-  const series = nightlyVersion(stable).split('-')[0]
-  const nightlies = git('tag', '--merged', 'HEAD', '--list', `v${series}-nightly-*`)
+  const [major, minor] = stable.split('.')
+  const minorRelease = `${major}.${minor}.0`
+  const nightlies = git('tag', '--merged', 'HEAD', '--list', 'v*-nightly*')
     .split('\n')
-    .filter((tag) => NIGHTLY_TAG.test(tag))
+    .filter((tag) => NIGHTLY_TAG.test(tag) || OLD_NIGHTLY_TAG.test(tag))
+    .filter((tag) => compareVersions(tagVersion(tag), minorRelease) > 0)
     .sort((a, b) => compareVersions(tagVersion(a), tagVersion(b)))
-  if (nightlies.length) return nightlies.at(-1)
+  if (nightlies.length) return { since: nightlies.at(-1), label: 'the previous nightly' }
   try {
     git('rev-parse', '--quiet', '--verify', `refs/tags/v${stable}`)
-    return `v${stable}`
+    return { since: `v${stable}`, label: `v${stable}` }
   } catch {
     // No tag for it here: every commit is new.
-    return ''
+    return { since: '', label: '' }
   }
 }
 
 function notes() {
-  const since = notesBaseline(latestStable())
+  const { since, label } = notesBaseline(latestStable())
   const range = since ? [`${since}..HEAD`] : ['HEAD']
   const subjects = git('log', '--no-merges', '--format=%s', ...range)
     .split('\n')
     .filter(Boolean)
   const sha = git('rev-parse', 'HEAD')
   const repo = process.env.GITHUB_REPOSITORY || 'elijahroizman/writan'
-  const out = []
-  out.push(`A nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}). Nightlies get new features as soon as they land and may break things. Pick the channel in Settings › General › Updates.`)
+  const count = `${subjects.length} ${subjects.length === 1 ? 'change' : 'changes'}`
+  const out = [
+    `Nightly build of \`main\` at [\`${sha.slice(0, 7)}\`](https://github.com/${repo}/commit/${sha}) · ${count}${since ? ` since [${label}](https://github.com/${repo}/releases/tag/${since})` : ''}.`,
+  ]
   const extra = (process.env.NOTES || '').trim()
   if (extra) out.push(extra)
-  const groups = groupTitles(subjects)
-  if (groups.length) out.push(...groups)
+  if (subjects.length) out.push(...summarise(subjects))
   else out.push('No changes since the previous build.')
-  if (since) out.push(`Changes since [${since}](https://github.com/${repo}/releases/tag/${since}).`)
+  if (since && subjects.length) out.push(`[All changes since ${label}](https://github.com/${repo}/compare/${since}...${sha})`)
   return out.join('\n\n') + '\n'
 }
 

@@ -19,13 +19,13 @@ name: Nightly
 #   gh workflow run nightly.yml --ref main
 #
 # It publishes a GitHub pre-release with that tag holding the installers, the update bundles
-# and the Linux packages, with notes listing the PR titles merged since the previous nightly of
-# the same minor version, or else the stable release it follows, grouped by type
-# (scripts/nightly.mjs), after the "notes" input, and deletes all but the newest 10 nightlies.
-# Then the feed job points the nightly update feed (latest.json on the pre-release tagged
-# "nightly") at it, unless the feed already has a newer version. It never touches the stable
-# feed or the APT, dnf and pacman repositories. Linux copies on the nightly channel install the
-# packages from the pre-release: the .deb and .rpm are signed with the updater key
+# and the Linux packages, with notes giving the "notes" input, each feat PR merged since the
+# previous nightly of the same minor version (or else the stable release it follows) as a
+# highlight and a count of the rest (scripts/nightly.mjs), and deletes all but the newest 10
+# nightlies. Then the feed job points the nightly update feed (latest.json on the pre-release
+# tagged "nightly") at it, unless the feed already has a newer version. It never touches the
+# stable feed or the APT, dnf and pacman repositories. Linux copies on the nightly channel install
+# the packages from the pre-release: the .deb and .rpm are signed with the updater key
 # (`tauri signer sign`), the Arch package with the repositories' key (APT_SIGNING_KEY), as pacman
 # expects.
 #
@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: Notes for this nightly, shown above the list of changes
+        description: Notes for this nightly, shown above the highlights
         type: string
         default: ''
       publish:
@@ -118,12 +118,23 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets: inherit
 
+  web:
+    # The web build for links to shared documents, at this nightly's own address (web.yml).
+    name: Web
+    needs: [prepare, build]
+    if: inputs.publish
+    uses: ./.github/workflows/web.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
   publish:
     # Runs only when every build passed. A failed build leaves the draft private and the feed
     # on the previous nightly; rerun the failed jobs. Once the nightly is public, a rerun skips
     # straight to the pruning, so a later step or the feed job can be rerun on its own.
     name: Publish nightly
-    needs: [prepare, build]
+    # After the web build is up too, so the links this nightly gives open.
+    needs: [prepare, build, web]
     if: inputs.publish
     runs-on: ubuntu-24.04
     env:

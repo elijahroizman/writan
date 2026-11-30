@@ -202,16 +202,11 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
   const pickImage = async () => {
     const file = (await platform.pickImages())[0]
     if (!file) return
-    const url = URL.createObjectURL(file)
-    const img = new Image()
-    img.src = url
     try {
-      await img.decode()
-      setImage(img)
+      const { openAsImage } = await import('../../lib/images/decode')
+      setImage((await openAsImage(new Uint8Array(await file.arrayBuffer()), file.name)).img)
     } catch {
       await platform.showError('That picture couldn’t be read.')
-    } finally {
-      URL.revokeObjectURL(url)
     }
   }
 

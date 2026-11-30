@@ -6,7 +6,7 @@
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
-import { loadEngine } from '../engine/load'
+import { withEngine } from '../engine/load'
 import type { OcrPageResult } from './ocr/types'
 
 export interface PdfToDocxOptions {
@@ -102,8 +102,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       blob.set(bytes, at)
       at += bytes.length
     }
-    const wasm = await loadEngine()
-    return wasm.pdfToDocx(JSON.stringify({ title: opts.title, pages: out }), blob)
+    return await withEngine((wasm) => wasm.pdfToDocx(JSON.stringify({ title: opts.title, pages: out }), blob))
   } finally {
     engine.destroy()
   }

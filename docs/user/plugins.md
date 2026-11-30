@@ -10,11 +10,15 @@ Writan checks every downloaded plugin's signature before installing it. Turning 
 
 ## Images
 
-A plain viewer for PNG, JPEG, HEIC and WebP. Pinch or ⌘-scroll to zoom, double-click to switch between fitting the window and 100%, and drag to move around.
+A plain viewer for PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG and Windows metafiles (EMF and WMF). Pinch or ⌘-scroll to zoom, double-click to switch between fitting the window and 100%, and drag to move around.
 
 The toolbar has a few touch-ups: **highlight**, **draw**, **line**, **arrow**, **box**, **select** (to crop, or to copy part of the picture), and **turn** left or right. Hold Shift while highlighting or drawing for a straight line, or while drawing a line or arrow to keep it level, upright or at 45°. ⌘Z undoes, ⌘C copies the picture (or the selection). Changes save into the same file and format; a file you haven't changed is saved back exactly as it was. **⋯** saves a copy as PNG or JPEG, or prints.
 
-Writan can read HEIC and WebP pictures but can't write them, so they open for viewing. **Edit a JPEG copy** opens a copy in a new tab to mark up and save. Outside Safari's engine on recent Macs, [libheif](https://github.com/strukturag/libheif), under the LGPL-3.0, decodes HEIC. It loads the first time you open one.
+Only PNG and JPEG are saved back, so other kinds of picture open for viewing. **Edit a JPEG copy** (for HEIC, WebP and AVIF photos) or **Edit a PNG copy** (for the rest) opens a copy in a new tab to mark up and save. A GIF shows its first frame. A TIFF with several pages shows its first. An SVG or metafile drawing smaller than 2048 pixels is drawn bigger, so it stays sharp when you zoom in.
+
+Writan reads most pictures with the system's own web engine. For what it can't read, Writan brings its own readers, each loaded the first time a picture needs it: [libheif](https://github.com/strukturag/libheif), under the LGPL-3.0, for HEIC outside Safari's engine on recent Macs; [UTIF.js](https://github.com/photopea/UTIF.js), under the MIT license, for TIFF outside Safari's engine; and [emf-converter](https://github.com/ChristopherVR/emf-converter), under the Apache-2.0 license, for EMF and WMF everywhere. AVIF needs a recent system: macOS 13 or later, Windows, or a Linux whose WebKitGTK reads it.
+
+Word documents, presentations and workbooks show their EMF, WMF and TIFF pictures the same way. A HEIC, AVIF, TIFF, BMP or icon picture you put in one goes in as PNG, or as JPEG for an opaque photo, so Word and PowerPoint can show it too.
 
 **Find** (⌘F, or Ctrl+F on Windows and Linux) finds words in the picture. Writan reads the picture's text on your computer the first time you search it, and highlights every match. **Show Recognized Text** in the **⋯** menu shows the text to copy, or saves it as a Word document or a searchable PDF.
 
