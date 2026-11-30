@@ -36,9 +36,24 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # The document engines from release-cache.yml (the same key as build.yml's Linux x64 build),
+      # so only the collaboration client compiles here.
+      - name: Restore the document engines
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
+      - name: Use the restored document engines
+        if: steps.engine.outputs.cache-hit == 'true'
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
       - uses: swatinem/rust-cache@v2
         with:
           shared-key: web

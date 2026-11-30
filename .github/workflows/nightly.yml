@@ -119,9 +119,11 @@ jobs:
     secrets: inherit
 
   web:
-    # The web build for links to shared documents, at this nightly's own address (web.yml).
+    # The web build for links to shared documents, at this nightly's own address (web.yml). It
+    # builds alongside the desktop builds rather than after them; publish waits for both, so the
+    # nightly still only goes public once its links open.
     name: Web
-    needs: [prepare, build]
+    needs: prepare
     if: inputs.publish
     uses: ./.github/workflows/web.yml
     with:
