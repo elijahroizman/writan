@@ -3,21 +3,9 @@
 
 import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'
 import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response } from './protocol'
+import { Priority } from './protocol'
 
-/** Lower runs first. */
-export const Priority = {
-  /** Something the user just did (rotate, save, add a highlight). */
-  action: 0,
-  /** Pages on screen; add the distance from the middle of the window so the centre draws first. */
-  visible: 10,
-  tiles: 20,
-  text: 30,
-  nearby: 40,
-  thumbnails: 50,
-  search: 60,
-  /** Recognizing text on scanned pages in the background. */
-  ocr: 70,
-} as const
+export { Priority }
 
 export class Cancelled extends Error {
   constructor() {

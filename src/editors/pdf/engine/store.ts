@@ -112,16 +112,20 @@ export class DocStore {
     if (set) for (const fn of set) fn()
   }
 
-  subscribeThumb(key: number, fn: () => void) {
+  /**
+   * Hear when a page's thumbnail changes. With `wants` false the listener only hears of
+   * thumbnails something else asked for: it doesn't make page drawings produce them.
+   */
+  subscribeThumb(key: number, fn: () => void, wants = true) {
     let set = this.thumbListeners.get(key)
     if (!set) {
       set = new Set()
       this.thumbListeners.set(key, set)
     }
     set.add(fn)
-    this.thumbSubCount++
+    if (wants) this.thumbSubCount++
     return () => {
-      if (set.delete(fn)) this.thumbSubCount--
+      if (set.delete(fn) && wants) this.thumbSubCount--
       if (!set.size) this.thumbListeners.delete(key)
     }
   }
