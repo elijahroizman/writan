@@ -746,11 +746,6 @@ impl WordView {
         out
     }
 
-    /// The host lost its styles (a new painter): send them all again.
-    pub fn resend_styles(&mut self) {
-        self.styles_sent = 0;
-    }
-
     // ---- positions on pages ----
 
     /// The page of section `si` showing flow position `y`.

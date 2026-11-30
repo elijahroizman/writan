@@ -52,7 +52,6 @@ enum Cmd {
     DeleteSheet { sheet: usize },
     MoveSheet { from: usize, to: usize },
     Paste { sheet: usize, range: R, text: String, clipboard: Option<String> },
-    FillDown { sheet: usize, range: R },
     Undo,
     Redo,
     MarkSaved,
@@ -184,12 +183,6 @@ impl SheetsDoc {
         json(&out)
     }
 
-    /// What NOW() and TODAY() give, as a serial number (days since 1900, with the time as a fraction).
-    #[wasm_bindgen(js_name = setNow)]
-    pub fn set_now(&mut self, serial: f64) {
-        self.view.set_now(serial);
-    }
-
     #[wasm_bindgen(js_name = fontsChanged)]
     pub fn fonts_changed(&mut self) {
         self.view.fonts_changed();
@@ -265,10 +258,6 @@ impl SheetsDoc {
                 if clipboard.is_some() || !text.is_empty() {
                     v.paste(sheet, range.range(), &text, clipboard);
                 }
-                null
-            }
-            Cmd::FillDown { sheet, range } => {
-                v.fill_down(sheet, range.range());
                 null
             }
             Cmd::Undo => serde_json::json!(v.undo()),

@@ -41,4 +41,3 @@ export function answerDialog(id: number, value: string): void {
   entry.resolve(value)
 }
 
-export const dialogOpen = () => useDialogs.getState().queue.length > 0

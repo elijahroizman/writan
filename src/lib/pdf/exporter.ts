@@ -960,6 +960,3 @@ export async function exportImagesToPdf(images: ImagePdfPageSpec[], signal?: Abo
   return await pdfEngineClient.imagesToPdf(JSON.stringify(pagesJson), packBlobs(mediaEntries), fontPack, signal)
 }
 
-export function utf8ToBytes(s: string): Uint8Array {
-  return utf8Encoder.encode(s)
-}

@@ -18,11 +18,6 @@
   padding-bottom: 64px;
 }
 
-/* Find's matches: the engine's pale yellow is hard to see on white. */
-.docx-text-highlight-set[data-highlight-set='search'] .docx-text-highlight {
-  background: #ffd23f;
-}
-
 .highlight-swatches {
   align-items: center;
   justify-content: space-between;
@@ -39,57 +34,11 @@
   gap: 5px;
 }
 
-/* The engine paints a page break as a form feed, which WebKit draws as a "?" box. */
-.docx-break-mark {
-  visibility: hidden;
-}
-
 @media print {
   .docx-print-page {
     display: block !important;
   }
-  .docx-print-page .docx-hf--placeholder {
-    display: none;
-  }
-}
 
-/* Headers and footers are added from the inspector. The empty bands at the top and bottom of a
-   page draw nothing on hover and ignore the pointer, so a double-click there doesn't make one;
-   an existing header or footer still opens with a double-click. */
-.docx-pages .docx-hf--placeholder {
-  pointer-events: none;
-}
-
-.docx-pages .docx-hf--placeholder:hover,
-.docx-pages .docx-hf-hover:hover,
-.docx-pages .docx-hf:not([data-docx-hf-active]):not(.docx-hf--placeholder):hover {
-  background: none;
-}
-
-.docx-pages .docx-hf--placeholder:hover::after {
-  content: none;
-}
-
-.docx-pages .docx-hf-edit-hint {
-  display: none;
-}
-
-/* Image resize handles: round, and easier to catch than the engine's 10px squares. */
-.docx-image-selection-overlay__frame {
-  border: 1.5px solid var(--ws-accent);
-}
-
-.docx-image-selection-overlay__handle {
-  border: 1.5px solid var(--ws-accent);
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-}
-
-.docx-image-selection-overlay__handle::before {
-  content: '';
-  position: absolute;
-  inset: -7px;
 }
 
 /* The link popover, placed by Writan under the selected words and dressed like the app. */
@@ -335,20 +284,6 @@
 .comment-peek-more {
   color: var(--fg-faint);
   font-size: 12px;
-}
-
-/* Links read as text until ⌘ (Ctrl on Windows) is held, when a click opens them. */
-.docx-stage .docx-hyperlink {
-  cursor: text !important;
-}
-
-.docx-stage.follow-links .docx-hyperlink[data-docx-link-kind='external'] {
-  cursor: pointer !important;
-}
-
-/* While cropping, the crop overlay draws the picture and its handles. */
-.docx-stage.cropping .docx-image-selection-overlay {
-  visibility: hidden;
 }
 
 .revision-list {

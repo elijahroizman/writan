@@ -641,15 +641,6 @@ export function Modal({
   )
 }
 
-/** A raised, bordered surface for grouping (a card on Home, a preview in the welcome tour). */
-export function Card({ className = '', children, style }: { className?: string; children: ReactNode; style?: CSSProperties }) {
-  return (
-    <div className={`card ${className}`} style={style}>
-      {children}
-    </div>
-  )
-}
-
 /** A big clickable card with an icon, a title and a hint: Home's Open… and New … cards. */
 export function ActionCard({
   icon,
