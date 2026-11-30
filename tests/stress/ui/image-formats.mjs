@@ -338,6 +338,9 @@ try {
   check('a pen mark shows on the picture', !near(marked, BLUE), JSON.stringify(marked))
   check('undo takes it off again, leaving the picture as it was', near(undone, BLUE), JSON.stringify(undone))
   check('redo puts it back', !near(redone, BLUE), JSON.stringify(redone))
+  await page.locator(`${view} button[aria-label^="Undo"]`).click()
+  const undoneAgain = await colorOf(page, picture, 0.75, 0.5)
+  check('undo after redo takes it off again', near(undoneAgain, BLUE), JSON.stringify(undoneAgain))
 
   // ── A file Writan doesn't open says so, without listing what it does
   const other = join(dir, 'notes.xyz')
