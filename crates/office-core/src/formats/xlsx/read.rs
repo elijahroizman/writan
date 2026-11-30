@@ -237,11 +237,16 @@ fn read_rows(
             Event::Eof => break,
             _ => continue,
         };
+        // A row the element path reads again spends its shared strings once, there.
+        let spent = budget.0;
         let fast = if default_x && s.name().as_ref() == "row" {
-            fast_row(&mut cur, &s, empty, next_row, strings, duplicate, budget)?
+            fast_row(&mut cur, &s, empty, next_row, &Table { scope, strings, duplicate }, budget)?
         } else {
             None
         };
+        if fast.is_none() {
+            budget.0 = spent;
+        }
         match fast {
             Some(row) => {
                 next_row = row.index + 1;
@@ -277,14 +282,20 @@ fn slow_row(row: &Element, next_row: u32, strings: &[Value], duplicate: &[bool],
     Ok(SheetRow { index, cells, origin })
 }
 
+/// What a sheet's cells are read against: the namespaces in force and the shared strings.
+struct Table<'a> {
+    scope: &'a [Attr],
+    strings: &'a [Value],
+    duplicate: &'a [bool],
+}
+
 /// A plain row, or `None` (with the cursor anywhere inside it) when it needs the element path.
 fn fast_row(
     cur: &mut Cursor,
     s: &BytesStart,
     empty: bool,
     next_row: u32,
-    strings: &[Value],
-    duplicate: &[bool],
+    table: &Table,
     budget: &mut TextBudget,
 ) -> Result<Option<SheetRow>, String> {
     let mut index = None;
@@ -316,17 +327,18 @@ fn fast_row(
                         Event::Empty(c) => (c, true),
                         _ => unreachable!(),
                     };
-                    let cell = match fast_cell(cur, &c, empty, next_col, strings, duplicate, budget)? {
+                    let cell = match fast_cell(cur, &c, empty, next_col, table.strings, table.duplicate, budget)? {
                         Some(cell) => cell,
                         None => {
                             let end = element_end(cur.content, start)?;
-                            let el = stream::parse_in(
-                                &cur.content[start..end],
-                                &[Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }],
-                            )?;
+                            let el = stream::parse_in(&cur.content[start..end], table.scope)?;
+                            // A `c` in another namespace isn't a cell: the row keeps it as markup.
+                            if !el.is(ns::X, "c") {
+                                return Ok(None);
+                            }
                             cur.jump(end);
                             let col = el.attr("r").and_then(CellRef::parse).map(|r| r.col).unwrap_or(next_col);
-                            read_cell(&el, col, strings, duplicate, budget)?
+                            read_cell(&el, col, table.strings, table.duplicate, budget)?
                         }
                     };
                     next_col = cell.col + 1;
@@ -336,7 +348,9 @@ fn fast_row(
                 Event::End(e) => return Err(format!("`</{}>` closes a row", e.name().as_ref())),
                 Event::Eof => return Err("the part ends inside a row".into()),
                 // Text, comments and the like between cells aren't kept for a plain row.
-                _ => {}
+                Event::Text(_) | Event::Comment(_) | Event::CData(_) | Event::PI(_) => {}
+                // An entity (which the element path checks) or anything stranger.
+                _ => return Ok(None),
             }
         }
     }
@@ -598,21 +612,33 @@ mod tests {
         r#"<c r="X{r}" s="&#51;"><v>1</v></c>"#,
         r#"<c r="Y{r}"><v>&custom;</v></c>"#,
         r#"<c r="Z{r}"><extLst/></c>"#,
+        r#"<c r="A{r}"><x:v>9</x:v></c>"#,
+        r#"<c r="B{r}" t="inlineStr"><x:is><x:t>p</x:t></x:is></c>"#,
+        r#"<c xmlns="urn:other" r="C{r}"><v>1</v></c>"#,
+        r#"<c r="D{r}" t="s"><v>3</v></c>"#,
+        "&#x41;",
+        "&#xG;",
+        "&amp;",
         " ",
         "<!-- between -->",
     ];
 
     #[test]
     fn the_fast_path_reads_what_the_element_path_reads() {
-        let strings = vec![Value::Text("a".into()), Value::Text("b".into()), Value::Text("a".into())];
-        let duplicate = vec![false, false, true];
-        let scope = vec![
-            Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() },
-            Attr { prefix: Some("xmlns".into()), local: "x".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() },
-            Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
-        ];
+        let strings = vec![Value::Text("a".into()), Value::Text("b".into()), Value::Text("a".into()), Value::Text("d".into())];
+        let duplicate = vec![false, false, true, false];
+        let scope_in = |uri: &str| {
+            vec![
+                Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
+                Attr { prefix: Some("xmlns".into()), local: "x".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
+                Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
+            ]
+        };
+        // Transitional and Strict SpreadsheetML.
+        let scopes = [scope_in(ns::X), scope_in(ns::strict(ns::X))];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        for case in 0..4000 {
+        for case in 0..6000 {
+            let scope = &scopes[case % 2];
             let mut content = String::new();
             for r in 1..=rng.pick(&["1", "2", "3", "5"]).parse::<u32>().unwrap() {
                 let open = rng.pick(ROW_OPEN).replace("{r}", &r.to_string());
@@ -624,9 +650,9 @@ mod tests {
                 content.push_str(close);
                 content.push_str(rng.pick(&["", "\n", "<!-- r -->", "<ignored/>"]));
             }
-            let expected = by_elements(&content, &scope, &strings, &duplicate);
+            let expected = by_elements(&content, scope, &strings, &duplicate);
             let mut budget = TextBudget(MAX_SHARED_TEXT);
-            let actual = read_rows(&content, &scope, &strings, &duplicate, &mut budget);
+            let actual = read_rows(&content, scope, &strings, &duplicate, &mut budget);
             match (&expected, &actual) {
                 (Ok(e), Ok(a)) => {
                     assert_eq!(e, a, "case {case}: {content}");
@@ -636,6 +662,19 @@ mod tests {
                 _ => panic!("case {case}: element path {expected:?}, fast path {actual:?}: {content}"),
             }
         }
+    }
+
+    #[test]
+    fn a_row_read_again_spends_its_shared_strings_once() {
+        let strings = vec![Value::Text("x".repeat(1000))];
+        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
+        // Two cells' worth of budget: the extLst sends the row to the element path after the fast
+        // path has read both cells.
+        let content = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c><extLst/></row>"#;
+        let mut budget = TextBudget(2000);
+        let rows = read_rows(content, &scope, &strings, &[false], &mut budget).unwrap();
+        assert_eq!(rows[0].cells.len(), 2);
+        assert_eq!(budget.0, 0);
     }
 
     #[test]
