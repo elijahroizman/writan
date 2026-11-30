@@ -160,8 +160,27 @@ fn axis_scaling(plot: &Element, group: &Element, scatter: bool, x_axis: bool) ->
     Some(AxisScaling { min: min.flatten(), max: max.flatten(), reverse: val(scaling, "orientation") == Some("maxMin") })
 }
 
+fn category_scaling_is_plain(plot: &Element, group: &Element, scatter: bool) -> bool {
+    if scatter {
+        return true;
+    }
+    let ids: Vec<&str> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).collect();
+    let axis = plot.elements().filter(|e| e.in_ns(ns::C) && matches!(e.local.as_str(), "catAx" | "dateAx")).find(|axis| {
+        let ax_id = axis.child(ns::C, "axId").and_then(|i| i.attr("val"));
+        ids.is_empty() || ax_id.is_some_and(|id| ids.contains(&id))
+    });
+    let Some(axis) = axis else { return true };
+    let Some(scaling) = axis.child(ns::C, "scaling") else { return true };
+    scaling.child(ns::C, "logBase").is_none()
+        && scaling.child(ns::C, "min").is_none()
+        && scaling.child(ns::C, "max").is_none()
+        && val(scaling, "orientation").is_none_or(|orientation| orientation == "minMax")
+}
+
 fn supports_axis_scaling(plot: &Element, group: &Element, scatter: bool) -> bool {
-    axis_scaling(plot, group, scatter, false).is_some() && (!scatter || axis_scaling(plot, group, scatter, true).is_some())
+    category_scaling_is_plain(plot, group, scatter)
+        && axis_scaling(plot, group, scatter, false).is_some()
+        && (!scatter || axis_scaling(plot, group, scatter, true).is_some())
 }
 
 fn solid(props: Option<&Element>) -> Option<Color> {
@@ -410,13 +429,17 @@ fn axes(
         return None;
     }
     let scaled = |v: f64| y_scaling.position(v, low, high);
-    let xy = |category: f64, value: f64| {
+    let xy_at = |at: &Boxed, category: f64, value: f64| {
         if bar {
-            (b.x + b.w * scaled(value), b.y + b.h * category)
+            (at.x + at.w * scaled(value), at.y + at.h * category)
         } else {
-            (b.x + b.w * category, b.y + b.h * (1.0 - scaled(value)))
+            (at.x + at.w * category, at.y + at.h * (1.0 - scaled(value)))
         }
     };
+    let xy = |category: f64, value: f64| xy_at(&b, category, value);
+    let plot_box = Boxed { x: 0.0, y: 0.0, ..b };
+    let plot_xy = |category: f64, value: f64| xy_at(&plot_box, category, value);
+    let mut plot = Vec::new();
     let xs = chart.series.iter().flat_map(|s| {
         s.cache.values.iter().enumerate().filter_map(|(i, &y)| if scatter && preview_value(y).is_some() { scatter_x(s, i) } else { None })
     });
@@ -434,7 +457,6 @@ fn axes(
         let x = scatter_x(s, i)?;
         Some(x_scaling.position(x, lo, hi))
     };
-    let before = out.len();
     let columns = matches!(chart.kind, ChartKind::Column | ChartKind::Bar);
     let bands = (if columns { 0.76 } else { 0.0 }) / n as f64 / chart.series.len() as f64;
     for (i, s) in chart.series.iter().enumerate() {
@@ -445,17 +467,17 @@ fn axes(
             let value = preview_value(*value);
             let Some((cat, v)) = category.zip(value) else {
                 if !run.is_empty() && blanks != Some("span") {
-                    plot_run(chart.kind, &c, xy(0.0, 0.0).1, &run, out);
+                    plot_run(chart.kind, &c, plot_xy(0.0, 0.0).1, &run, &mut plot);
                     run.clear();
                 }
                 continue;
             };
-            let (x, y) = xy(cat, v);
+            let (x, y) = plot_xy(cat, v);
             if columns {
                 let offset = (i as f64 - chart.series.len() as f64 / 2.0) * bands;
-                let a = xy(cat + offset, v);
-                let z = xy(cat + offset + bands, 0.0);
-                out.push(Item::Rect {
+                let a = plot_xy(cat + offset, v);
+                let z = plot_xy(cat + offset + bands, 0.0);
+                plot.push(Item::Rect {
                     x: r(a.0.min(z.0)),
                     y: r(a.1.min(z.1)),
                     w: r((a.0 - z.0).abs()),
@@ -463,18 +485,19 @@ fn axes(
                     fill: Some(colors.at(i, Some(j))),
                 });
             } else if scatter {
-                dot(x, y, colors.at(i, Some(j)), out);
+                dot(x, y, colors.at(i, Some(j)), &mut plot);
             } else {
                 run.push((x, y));
             }
         }
         if !run.is_empty() {
-            plot_run(chart.kind, &c, xy(0.0, 0.0).1, &run, out);
+            plot_run(chart.kind, &c, plot_xy(0.0, 0.0).1, &run, &mut plot);
         }
     }
-    if out.len() == before {
+    if plot.is_empty() {
         return None;
     }
+    out.push(Item::Group { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items: plot });
     for (t, text) in ticks.into_iter().zip(tick_labels) {
         if let Some(item) = text {
             let (x, y) = xy(0.0, t);
@@ -487,7 +510,8 @@ fn axes(
     }
     if scatter {
         if let Some((lo, hi)) = x_bounds {
-            for (x, t) in [(b.x, lo), (b.x + b.w, hi)] {
+            let endpoints = if x_scaling.reverse { [(b.x, hi), (b.x + b.w, lo)] } else { [(b.x, lo), (b.x + b.w, hi)] };
+            for (x, t) in endpoints {
                 if let Some(item) = label(ctx, style, &tick_text(t), b.w / 4.0) {
                     out.push(place(item, x, b.y + b.h + px, if x == b.x { 0.0 } else { 1.0 }));
                 }
