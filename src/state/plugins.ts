@@ -170,7 +170,8 @@ export function enabledKinds(enabled = usePlugins.getState().enabled) {
  */
 export async function startPlugins() {
   if (!native.available) return
-  void native.listen<{ id: string; received: number; total: number }>('plugin-progress', (payload) => {
+  // Listening before anything installs, so no progress is missed.
+  await native.listen<{ id: string; received: number; total: number }>('plugin-progress', (payload) => {
     const { progress } = usePlugins.getState()
     if (!progress[payload.id]) return
     usePlugins.setState({ progress: { ...progress, [payload.id]: { received: payload.received, total: payload.total || progress[payload.id].total } } })
