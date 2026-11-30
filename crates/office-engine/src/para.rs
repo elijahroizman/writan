@@ -14,8 +14,8 @@ use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
 use crate::measure::{FontId, Measure, Measurer, Metrics};
-use office_core::hash::Hash64;
 use crate::style::TextStyle;
+use office_core::hash::Hash64;
 
 /// A style's number in a [`Styles`] table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -246,11 +246,6 @@ impl ParaSpec {
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl).hash(&mut h);
         h.finish()
-    }
-
-    fn item_at(&self, offset: u32) -> Option<&Item> {
-        let i = self.items.partition_point(|it| it.end <= offset);
-        self.items.get(i).filter(|it| it.start <= offset)
     }
 }
 
@@ -1302,15 +1297,6 @@ impl Item {
             ItemKind::Atomic { style, .. } => Some(*style),
             _ => None,
         }
-    }
-}
-
-impl ParaSpec {
-    /// The style text typed at `offset` would show in, before any formatting is applied: the
-    /// text before it, or the mark's in an empty paragraph.
-    pub fn style_at(&self, offset: u32) -> StyleId {
-        let before = if offset > 0 { self.item_at(offset - 1).and_then(Item::style) } else { None };
-        before.or_else(|| self.item_at(offset).and_then(Item::style)).unwrap_or(self.mark)
     }
 }
 

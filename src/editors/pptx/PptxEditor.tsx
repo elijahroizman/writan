@@ -622,7 +622,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         />
       }
     >
-      <div className={`deck-stage ${crop ? 'cropping' : ''} ${scale > 1.01 ? 'slide-enlarged' : ''}`} ref={stageRef}>
+      <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
         <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
           onOpenFrame={openFrame}
           frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
