@@ -743,7 +743,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openDialog: async () => {
-      if (!can.files) return get().openFiles(await platform.pickFiles())
+      if (!can.openPanel) return get().openFiles(await platform.pickFiles())
       // Documents open in tabs, a folder in the sidebar.
       await get().openPaths(await platform.pickPaths())
     },

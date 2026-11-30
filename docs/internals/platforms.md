@@ -30,15 +30,16 @@ The Tauri crate already builds for mobile targets in principle:
 
 - `run()` is the mobile entry point (`#[cfg_attr(mobile, tauri::mobile_entry_point)]`).
 - Desktop-only code is behind `#[cfg(desktop)]`: the menu bar, updates, TeX, default apps, AI agents, the app icon, the combined file-or-folder panel, the single-instance and window-state plugins, and their commands. Their dependencies are target-specific in `src-tauri/Cargo.toml`, and their permissions are in `capabilities/desktop.json`, which applies only to desktop platforms.
-- On the TypeScript side, `kind` is `mobile` inside Tauri on iOS or Android, with files, folders, system spelling and sharing on, and the desktop-only capabilities off.
+- On the TypeScript side, `kind` is `mobile` inside Tauri on iOS or Android, with files and sharing on and the desktop-only capabilities off. Open picks files (`can.openPanel` is off, since the combined file-or-folder panel is a desktop command), and there are no folders (`can.folders`): Tauri's mobile dialog can't pick one.
 
 What's left, none of which has been tried yet:
 
 - Run `npx tauri ios init` and `npx tauri android init`. They generate the Xcode and Gradle projects under `src-tauri/gen/`.
 - TLS: `ureq` and `tungstenite` use `native-tls`, which on Android needs OpenSSL built for the NDK. Switch those two to `rustls`, or vendor OpenSSL.
 - Files: on iOS, documents come from the document picker and live in the app's container. `files::read_file` and `write_file` work on paths there. Open-in from the Files app arrives through `RunEvent::Opened`, which is already wired for iOS.
+- Spelling: `src-tauri/src/spelling.rs` checks spelling on macOS, Windows and Linux only, so `can.systemSpelling` is off on mobile. iOS has `UITextChecker` and Android has its spell checker service to wire up.
 - Touch: the editors take pointer events. The title bar, tabs and side panels assume a window at least about 900 pixels wide; a phone needs a one-pane layout, which `touch` and a media query can switch to.
 
 ### A full web app
 
-The `web` shell only joins shared documents. To make it a full editor, give it `files: true` in `capabilities` with File System Access saving (Chromium) and a download fallback, and keep recents and autosave in IndexedDB. Everything else is already in the build: the editors, the engine and the PDF tools.
+The `web` shell only joins shared documents. To make it a full editor, give it `files: true` in `capabilities` and teach the file services in `src/lib/platform.ts` to save through the File System Access API (Chromium), with the download fallback they already have, and keep recents and autosave in IndexedDB. Everything else is already in the build: the editors, the engine and the PDF tools.

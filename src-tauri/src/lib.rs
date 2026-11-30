@@ -70,6 +70,8 @@ fn queue_open(app: &tauri::AppHandle, paths: Vec<String>) {
         app.state::<PendingOpens>().push(paths);
         let _ = app.emit("open-requested", ());
     }
+    // A phone or tablet brings the app forward itself, and has no window to unminimize.
+    #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

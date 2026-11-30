@@ -8,7 +8,7 @@ import type { Update } from '@tauri-apps/plugin-updater'
 import { create } from 'zustand'
 import { getUpdateChannel, onUpdateChannelChange, type UpdateChannel } from '../state/updateChannel'
 import { isLinux, isMac } from './platform'
-import { can, native } from '../platform'
+import { can, kind, native } from '../platform'
 import { compareVersions, isNightlyVersion, newer, tagFromVersion, versionFromTag } from './versions'
 
 export { compareVersions, newer } from './versions'
@@ -176,7 +176,7 @@ function nextPage(link: string | null): string | null {
 }
 
 async function fetchRelease(channel: UpdateChannel): Promise<ReleaseNotes> {
-  if (native.available) {
+  if (kind === 'desktop') {
     return native.invoke<ReleaseNotes>('release_notes', { channel })
   }
   const current = __APP_VERSION__

@@ -40,4 +40,3 @@ export function answerDialog(id: number, value: string): void {
   useDialogs.setState((s) => ({ queue: s.queue.filter((d) => d.id !== id) }))
   entry.resolve(value)
 }
-
