@@ -7,16 +7,21 @@ import type { Pixels } from './heicPixels'
 
 /** How long the worker waits for another photo before it's stopped. */
 const IDLE_MS = 15_000
+/** A photo not decoded in this long never will be: the worker is stopped and the next starts afresh. */
+const GIVE_UP_MS = 60_000
 
 let worker: Worker | null = null
 let idle: ReturnType<typeof setTimeout> | undefined
 let nextId = 0
-const waiting = new Map<number, { resolve: (p: Pixels) => void; reject: (e: Error) => void }>()
+const waiting = new Map<number, { resolve: (p: Pixels) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
 
 function stop() {
   worker?.terminate()
   worker = null
-  for (const w of waiting.values()) w.reject(new Error('Couldn’t decode this HEIC photo.'))
+  for (const w of waiting.values()) {
+    clearTimeout(w.timer)
+    w.reject(new Error('Couldn’t decode this HEIC photo.'))
+  }
   waiting.clear()
 }
 
@@ -26,12 +31,14 @@ function startWorker(): Worker {
     const job = waiting.get(e.data.id)
     waiting.delete(e.data.id)
     if (!job) return
+    clearTimeout(job.timer)
     if (e.data.error !== undefined) job.reject(new Error(e.data.error))
     else job.resolve({ data: e.data.data!, width: e.data.width!, height: e.data.height! })
     if (!waiting.size) idle = setTimeout(stop, IDLE_MS)
   }
-  // The worker didn't load, or crashed.
+  // The worker didn't load, crashed, or sent what can't be read.
   w.onerror = () => stop()
+  w.onmessageerror = () => stop()
   return w
 }
 
@@ -41,7 +48,7 @@ function inWorker(bytes: Uint8Array): Promise<Pixels> {
   const id = ++nextId
   const copy = bytes.slice()
   return new Promise<Pixels>((resolve, reject) => {
-    waiting.set(id, { resolve, reject })
+    waiting.set(id, { resolve, reject, timer: setTimeout(stop, GIVE_UP_MS) })
     worker!.postMessage({ id, bytes: copy }, [copy.buffer])
   })
 }

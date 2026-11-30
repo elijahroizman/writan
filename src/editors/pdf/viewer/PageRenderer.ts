@@ -116,7 +116,12 @@ export class PageRenderer {
       if (this.base || this.destroyed) return
       const index = this.store.pages.findIndex((p) => p.key === page.key)
       const thumb = index === -1 ? undefined : this.store.thumb(index)
-      if (!thumb || thumb.rotation !== this.params?.page.rotation) return
+      // Only a thumbnail of the page as it is now: one from before a turn or an edit goes.
+      if (!thumb || thumb.rotation !== this.params?.page.rotation || thumb.rev !== this.store.rev(page.key)) {
+        this.placeholder?.remove()
+        this.placeholder = null
+        return
+      }
       if (!this.placeholder) {
         this.placeholder = document.createElement('img')
         this.placeholder.className = 'page-placeholder'

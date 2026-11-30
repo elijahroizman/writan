@@ -64,6 +64,64 @@ export function jpegFacts(bytes: Uint8Array): JpegFacts | null {
   return null
 }
 
+/**
+ * Keys of an image's dictionary that change how a PDF draws it, which the web view's decoder
+ * knows nothing of: masks, decode arrays and parameters, optional content, alternates.
+ */
+const DRAWN_DIFFERENTLY = /\/(SMask|Mask|ImageMask|Decode|DecodeParms|OC|Alternates)(?![A-Za-z0-9])/
+
+/** A stream in a PDF file whose dictionary names DCTDecode. */
+export interface JpegStream {
+  /** Where its data starts in the file. */
+  start: number
+  /** Whether its dictionary has nothing in it that changes how it's drawn. */
+  plain: boolean
+}
+
+/**
+ * Every JPEG stream in the PDF `file`, read in one pass: PDFium won't hand over an image's
+ * dictionary, so it's read from the file.
+ */
+export function jpegStreams(file: Uint8Array): JpegStream[] {
+  const streams: JpegStream[] = []
+  const latin1 = new TextDecoder('latin1')
+  // Each `stream` keyword (not `endstream`) and its end of line.
+  for (let i = file.indexOf(0x73); i !== -1; i = file.indexOf(0x73, i + 1)) {
+    if (file[i + 1] !== 0x74 || file[i + 2] !== 0x72 || file[i + 3] !== 0x65 || file[i + 4] !== 0x61 || file[i + 5] !== 0x6d || file[i - 1] === 0x64) continue
+    let start = i + 6
+    if (file[start] === 0x0d) start++
+    if (file[start] !== 0x0a) continue
+    // The dictionary, back to `N G obj`. A picture's is short.
+    const text = latin1.decode(file.subarray(Math.max(0, i - 4096), i))
+    const last = [...text.matchAll(/\d+\s+\d+\s+obj\b/g)].at(-1)
+    if (!last) continue
+    const dictionary = text.slice(last.index + last[0].length)
+    if (dictionary.includes('/DCTDecode')) streams.push({ start: start + 1, plain: !DRAWN_DIFFERENTLY.test(dictionary) })
+  }
+  return streams
+}
+
+/**
+ * Whether the stream holding exactly `jpeg` has a plain dictionary. False when no stream in the
+ * file holds it (an encrypted file, a picture added since the file was opened) or more than one
+ * does.
+ */
+export function plainImageStream(file: Uint8Array, streams: JpegStream[], jpeg: Uint8Array): boolean {
+  let plain: boolean | null = null
+  for (const stream of streams) {
+    if (!sameAt(file, stream.start, jpeg)) continue
+    if (plain !== null) return false
+    plain = stream.plain
+  }
+  return plain === true
+}
+
+function sameAt(haystack: Uint8Array, at: number, bytes: Uint8Array) {
+  if (at < 0 || at + bytes.length > haystack.length) return false
+  for (let i = 0; i < bytes.length; i++) if (haystack[at + i] !== bytes[i]) return false
+  return true
+}
+
 /** Tag 0x0112 of the first image directory, read from an Exif block's TIFF data. */
 function exifOrientation(tiff: Uint8Array): number | null {
   if (tiff.length < 8) return null

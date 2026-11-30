@@ -311,9 +311,13 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     if (!work) return
     edits.push(edit)
     undone.length = 0
-    // The picture as decoded is shown until the first edit, which mustn't draw on it.
-    showWork(apply(work === source ? copyOf(work) : work, edit))
+    showWork(apply(drawable(work), edit))
     changed()
+  }
+
+  /** `c`, or a copy when it's the picture as decoded, which is shown until the first edit and mustn't be drawn on. */
+  function drawable(c: HTMLCanvasElement) {
+    return c === source ? copyOf(c) : c
   }
 
   function copyOf(c: HTMLCanvasElement) {
@@ -342,7 +346,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     const edit = undone.pop()
     if (!edit || !work) return
     edits.push(edit)
-    showWork(apply(work, edit))
+    showWork(apply(drawable(work), edit))
     changed()
   }
 
