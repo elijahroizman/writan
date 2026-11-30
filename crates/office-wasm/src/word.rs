@@ -204,15 +204,6 @@ enum Cmd {
     },
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    h
-}
-
 /// A UTF-16 offset into a paragraph's text as a byte offset into its flat text.
 pub(crate) fn byte_offset(text: &str, units: u32) -> u32 {
     let mut n = 0;
@@ -293,7 +284,7 @@ impl WordDoc {
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, page);
         let items = json(&p.items);
-        let hash = fnv(items.as_bytes()) ^ (p.width.to_bits().rotate_left(7)) ^ p.height.to_bits();
+        let hash = office_core::hash::Hash64::of(items.as_bytes()) ^ (p.width.to_bits().rotate_left(7)) ^ p.height.to_bits();
         if track {
             if !force && self.drawn.get(&page) == Some(&hash) {
                 return "null".into();

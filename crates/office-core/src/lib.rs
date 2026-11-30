@@ -17,6 +17,7 @@ pub mod convert;
 pub mod drawing;
 mod error;
 pub mod formats;
+pub mod hash;
 pub mod layer;
 pub mod model;
 pub mod opc;

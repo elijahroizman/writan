@@ -13,7 +13,8 @@ use std::hash::{Hash, Hasher};
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
-use crate::measure::{Fnv, FontId, Measure, Measurer, Metrics};
+use crate::measure::{FontId, Measure, Measurer, Metrics};
+use office_core::hash::Hash64;
 use crate::style::TextStyle;
 
 /// A style's number in a [`Styles`] table.
@@ -68,7 +69,7 @@ impl Styles {
 }
 
 fn style_hash(s: &TextStyle) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut h = Hash64::default();
     s.font.hash(&mut h);
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link).hash(&mut h);
@@ -217,7 +218,7 @@ impl ParaSpec {
 
     /// A hash of everything that decides the layout, for caching layouts across edits.
     pub fn key(&self, width: f64) -> u64 {
-        let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+        let mut h = Hash64::default();
         self.text.hash(&mut h);
         for it in &self.items {
             (it.start, it.end).hash(&mut h);

@@ -244,7 +244,7 @@ impl Sheet {
     /// A hash of everything the sheet's part holds: its cells, merges and the origins around
     /// them (by identity). The name and visibility live in the workbook, so they're not in it.
     pub fn fingerprint(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = crate::hash::Hash64::default();
         self.origin.id().hash(&mut h);
         for m in &self.merges {
             m.hash(&mut h);

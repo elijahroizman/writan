@@ -1,31 +1,12 @@
 //! Quick hashes of model paragraphs, for reusing what was worked out about one the last time it
 //! was laid out (its spec: styles resolved, runs turned into items) when nothing about it changed.
 
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use office_core::drawing::{Color, ColorBase};
 use office_core::model::{Inline, LineSpacing, ParaProps, Paragraph, RunProps};
 
-/// FNV-1a.
-pub struct Fnv(pub u64);
-
-impl Default for Fnv {
-    fn default() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
-        }
-    }
-}
+pub use office_core::hash::Hash64 as Fnv;
 
 fn color(h: &mut Fnv, c: &Option<Color>) {
     let Some(c) = c else { return 0u8.hash(h) };
