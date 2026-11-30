@@ -9,7 +9,7 @@
 // which creates a session for whoever shares first. A relay in the cloud would be reached the same
 // way.
 
-import { isTauri, isWeb } from '../lib/platform'
+import { can, native } from '../platform'
 
 export interface Transport {
   send(data: string): void
@@ -95,10 +95,9 @@ export function parseCode(text: string): string | null {
  */
 export async function findInvite(code: string): Promise<{ invite: Invite; link: string | null }> {
   // The web build looks the code up itself and joins with the same invite (webJoin.ts).
-  if (isWeb) return { invite: { url: await (await import('./webJoin')).findWeb(code), token: '', p2p: true }, link: null }
-  if (!isTauri) throw new Error('In the browser, join with the link instead of a code.')
-  const { invoke } = await import('@tauri-apps/api/core')
-  const found = await invoke<string>('collab_find', { code })
+  if (can.sharing === 'guest') return { invite: { url: await (await import('./webJoin')).findWeb(code), token: '', p2p: true }, link: null }
+  if (can.sharing !== 'internet') throw new Error('In the browser, join with the link instead of a code.')
+  const found = await native.invoke<string>('collab_find', { code })
   // From the directory: only Rust reads it, and there's no link to show for it.
   if (found.startsWith(P2P)) return { invite: { url: found, token: '', p2p: true }, link: null }
   const invite = parseInvite(found)
@@ -129,7 +128,7 @@ let reset: Promise<void> | null = null
  * Called once when the page starts; sharing and joining wait for it.
  */
 export function resetNative() {
-  reset ??= isTauri ? import('@tauri-apps/api/core').then(({ invoke }) => invoke<void>('collab_reset')).catch(() => {}) : Promise.resolve()
+  reset ??= native.available ? native.invoke<void>('collab_reset').catch(() => {}) : Promise.resolve()
   return reset
 }
 
@@ -157,11 +156,10 @@ function browserPublished(local: Invite): Published {
  */
 export async function host(name: string, kind: string, isPrivate = false): Promise<Hosting> {
   await resetNative()
-  if (isTauri) {
+  if (can.sharing === 'internet') {
     await listenOnce()
-    const { invoke } = await import('@tauri-apps/api/core')
     type Info = Partial<PublishedInfo> & { session: string; token: string; hostKey: string; localUrl: string }
-    const info = await invoke<Info>('collab_share', { name, kind, private: isPrivate })
+    const info = await native.invoke<Info>('collab_share', { name, kind, private: isPrivate })
     return {
       session: info.session,
       local: { url: info.localUrl, token: info.token },
@@ -176,28 +174,24 @@ export async function host(name: string, kind: string, isPrivate = false): Promi
 
 /** Gives a private session (`host` with `isPrivate`) a code, so people can join it too. */
 export async function publish(session: string, local: Invite): Promise<Published> {
-  if (!isTauri) return browserPublished(local)
-  const { invoke } = await import('@tauri-apps/api/core')
-  return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token }))
+  if (can.sharing !== 'internet') return browserPublished(local)
+  return published(await native.invoke<PublishedInfo>('collab_publish', { session, token: local.token }))
 }
 
 /** Ends hosting: the relay tells everyone and forgets the session. */
 export async function unhost(session: string): Promise<void> {
-  if (!isTauri) return
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('collab_unshare', { session })
+  if (can.sharing !== 'internet') return
+  await native.invoke('collab_unshare', { session })
 }
 
 /** Gives an internet-shared session a new code; the old one stops working. */
 export async function rotateCode(session: string): Promise<{ code: string }> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<{ code: string }>('collab_rotate_code', { session })
+  return native.invoke<{ code: string }>('collab_rotate_code', { session })
 }
 
 /** Lets someone waiting in, or doesn't. Fails when they've stopped waiting. */
 export async function approveJoin(request: string, allow: boolean): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('collab_approve_join', { request, allow })
+  await native.invoke('collab_approve_join', { request, allow })
 }
 
 /** What the sharer's app says about guests from the internet. */
@@ -215,8 +209,7 @@ let listening: Promise<void> | null = null
 
 function listenOnce() {
   listening ??= (async () => {
-    const { listen } = await import('@tauri-apps/api/event')
-    await listen<JoinRequest>('collab-join-request', (e) => hostEvents?.joinRequest(e.payload))
+    await native.listen<JoinRequest>('collab-join-request', (request) => hostEvents?.joinRequest(request))
   })()
   return listening
 }
@@ -233,15 +226,14 @@ const toUtf8 = new TextEncoder()
  * message inside, which takes seconds for a picture of a few megabytes, and a channel fetches
  * big ones as bytes instead. A channel also keeps them in order with the close.
  */
-async function native(open: (channel: unknown) => Promise<number>, events: TransportEvents): Promise<{ conn: number; transport: Transport }> {
-  const { Channel, invoke } = await import('@tauri-apps/api/core')
+async function nativeConnection(open: (channel: unknown) => Promise<number>, events: TransportEvents): Promise<{ conn: number; transport: Transport }> {
   let done = false
   const end = (reason: string) => {
     if (done) return
     done = true
     events.closed(reason)
   }
-  const channel = new Channel<Frame>((frame) => {
+  const channel = await native.channel<Frame>((frame) => {
     if (done) return
     if (frame instanceof ArrayBuffer) events.message(utf8.decode(frame))
     else if (ArrayBuffer.isView(frame)) events.message(utf8.decode(frame))
@@ -251,17 +243,17 @@ async function native(open: (channel: unknown) => Promise<number>, events: Trans
   const conn = await open(channel)
   const fail = (err: unknown) => {
     if (done) return
-    void invoke('collab_close', { conn }).catch(() => {})
+    void native.invoke('collab_close', { conn }).catch(() => {})
     end(String((err as Error)?.message ?? err))
   }
   return {
     conn,
     transport: {
       // As bytes, so a big change isn't escaped into JSON here and read back out of it in Rust.
-      send: (data) => void invoke('collab_send', toUtf8.encode(data), { headers: { 'x-conn': String(conn) } }).catch(fail),
+      send: (data) => void native.invoke('collab_send', toUtf8.encode(data), { headers: { 'x-conn': String(conn) } }).catch(fail),
       close: () => {
         done = true
-        void invoke('collab_close', { conn }).catch(() => {})
+        void native.invoke('collab_close', { conn }).catch(() => {})
       },
     },
   }
@@ -277,12 +269,11 @@ export async function connectP2p(url: string, name: string, events: TransportEve
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as ? null : ++joinAttempts
-  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events)
+  if (can.sharing === 'guest') return (await import('./webJoin')).connectWeb(url, name, events)
   await resetNative()
-  const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
-  const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, events: channel })
+  const { transport } = await nativeConnection(async (channel) => {
+    const info = await native.invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, events: channel })
     joined = info
     return info.conn
   }, events)
@@ -295,15 +286,14 @@ let joinAttempts = 0
 export function cancelJoins() {
   const upTo = joinAttempts
   // After the reset the joins wait for too, which would forget it.
-  if (isTauri) void resetNative().then(() => import('@tauri-apps/api/core')).then(({ invoke }) => invoke('collab_cancel_joins', { upTo }).catch(() => {}))
+  if (native.available) void resetNative().then(() => native.invoke('collab_cancel_joins', { upTo }).catch(() => {}))
 }
 
 /** Opens a connection to a relay. */
 export async function connect(url: string, events: TransportEvents): Promise<Transport> {
   await resetNative()
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    return (await native((channel) => invoke<number>('collab_connect', { url, events: channel }), events)).transport
+  if (can.sharing === 'internet') {
+    return (await nativeConnection((channel) => native.invoke<number>('collab_connect', { url, events: channel }), events)).transport
   }
   const ws = new WebSocket(url)
   await new Promise<void>((resolve, reject) => {

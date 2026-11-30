@@ -3,7 +3,7 @@
 // settings go.
 
 import { create } from 'zustand'
-import { isTauri } from '../lib/platform'
+import { can } from '../platform'
 
 const KEY = 'workspace.ai'
 
@@ -31,11 +31,11 @@ function load(): { state: AiSettings; hadStored: boolean } {
     const hasToken = typeof v.token === 'string' && /^[\w-]{16,}$/.test(v.token)
     const token = hasToken ? v.token! : newToken()
     return {
-      state: { agents: typeof v.agents === 'boolean' ? v.agents : isTauri, token, messages: v.messages !== false },
+      state: { agents: typeof v.agents === 'boolean' ? v.agents : can.agents, token, messages: v.messages !== false },
       hadStored: raw !== null && hasToken && typeof v.agents === 'boolean',
     }
   } catch {
-    return { state: { agents: isTauri, token: newToken(), messages: true }, hadStored: false }
+    return { state: { agents: can.agents, token: newToken(), messages: true }, hadStored: false }
   }
 }
 

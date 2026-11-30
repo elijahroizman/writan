@@ -1,3 +1,4 @@
+import { can } from '../platform'
 import { useEffect, useRef, useState } from 'react'
 import type { EditorProps } from '../App'
 import { Button, CenterState } from '../components/ui'
@@ -7,7 +8,7 @@ import { FindBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
 import { getPackMeta } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
-import { isTauri, openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
+import { openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
 import { schedulePrintCleanup } from '../lib/print'
 import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
@@ -125,7 +126,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
     let cancelled = false
     let mounted: Instance | null = null
     let opened: string | null = null
-    const tex = plugin.services?.includes('tex') && (isTauri || texTestHook())
+    const tex = plugin.services?.includes('tex') && (can.tex || texTestHook())
       ? texService(
           tab.id,
           () => {

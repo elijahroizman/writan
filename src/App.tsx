@@ -1,3 +1,4 @@
+import { can, native } from './platform'
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import type { PaletteItem } from './state/modals'
 import {
@@ -64,7 +65,7 @@ const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 
 
 /** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it. */
 function LinuxResizeHandles() {
-  if (!platform.isTauri || !platform.isLinux) return null
+  if (can.windowChrome !== 'linux') return null
   const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
     e.preventDefault()
     void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
@@ -602,7 +603,7 @@ export function commandAvailable(command: string) {
     case 'close-folder':
       return !!useFolder.getState().root
     case 'install-cli':
-      return platform.isTauri && platform.isMac
+      return can.cli
   }
   return true
 }
@@ -729,7 +730,7 @@ export default function App() {
   // browser; and editor shortcuts (see state/shortcuts.ts, which Settings can change).
   // Capture phase, so an editor that swallows keys can't eat Save or Close Tab.
   useEffect(() => {
-    const menuOwnsShortcuts = platform.isTauri && platform.isMac
+    const menuOwnsShortcuts = can.menuBar && platform.isMac
     const onKey = (e: KeyboardEvent) => {
       if (useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || useVersionHistory.getState().tabId || useSharePanel.getState().joining) return
       // The palette answers its own keys; its shortcut still closes it.
@@ -781,7 +782,7 @@ export default function App() {
 
   // Browser-only drag & drop (inside the app, Tauri delivers dropped paths natively).
   useEffect(() => {
-    if (platform.isTauri) return
+    if (native.available) return
     const over = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         e.preventDefault()

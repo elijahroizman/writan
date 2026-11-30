@@ -5,10 +5,11 @@
 
 import { create } from 'zustand'
 import type { TexResult, TexService, TexStatus } from '../plugins/api'
-import { isLinux, isMac, isTauri, isWindows, listen } from '../lib/platform'
+import { isLinux, isMac, isWindows, listen } from '../lib/platform'
+import { can, native } from '../platform'
 import { track } from './analytics'
 
-const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+const invoke = native.invoke
 
 export type InstallVariant = 'mactex' | 'basictex' | 'miktex' | 'texlive' | 'texlive-basic'
 
@@ -57,7 +58,7 @@ export const useTex = create<TexState>((set, get) => ({
 
   refresh: async () => {
     const hook = texTestHook()
-    const status = hook ? await hook.status() : isTauri ? await invoke<TexStatus>('tex_status').catch(() => NONE) : NONE
+    const status = hook ? await hook.status() : can.tex ? await invoke<TexStatus>('tex_status').catch(() => NONE) : NONE
     set({ status })
     return status
   },
@@ -97,7 +98,7 @@ export const useTex = create<TexState>((set, get) => ({
         ? null
         : hook
           ? (hook.uninstallMethod?.() ?? null)
-          : isTauri
+          : can.tex
             ? await invoke<string | null>('tex_uninstall_method').catch(() => null)
             : null
       const removal = get().removal
@@ -206,4 +207,4 @@ export function texService(tabId: string, folder: () => string | null, job: () =
   }
 }
 
-export const forgetTexBuild = (tabId: string) => void (isTauri && invoke('tex_forget', { key: tabId }).catch(() => {}))
+export const forgetTexBuild = (tabId: string) => void (can.tex && invoke('tex_forget', { key: tabId }).catch(() => {}))
