@@ -188,8 +188,9 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const sniffed = sniffPicture(original)
   const format = sniffed ?? formatFromHint(name)
   const editable = sniffed === 'png' || sniffed === 'jpeg'
-  /** A photo's copy is a JPEG, unless it has see-through parts (checked once it's decoded). */
+  /** A photo's copy is a JPEG, unless it has see-through parts (checked once it's shown). */
   let copyAs: 'png' | 'jpeg' = format && PHOTOS.has(format) ? 'jpeg' : 'png'
+  let checkedOpacity = copyAs === 'png'
 
   const root = el('div', 'img-viewer')
   root.tabIndex = -1
@@ -310,15 +311,21 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     if (!work) return
     edits.push(edit)
     undone.length = 0
-    showWork(apply(work, edit))
+    // The picture as decoded is shown until the first edit, which mustn't draw on it.
+    showWork(apply(work === source ? copyOf(work) : work, edit))
     changed()
+  }
+
+  function copyOf(c: HTMLCanvasElement) {
+    const out = canvas(c.width, c.height)
+    context2d(out).drawImage(c, 0, 0)
+    return out
   }
 
   /** Everything again from the decoded picture (after undo). */
   function rebuild() {
     if (!source) return
-    let c = canvas(source.width, source.height)
-    context2d(c).drawImage(source, 0, 0)
+    let c = edits.length ? copyOf(source) : source
     for (const edit of edits) c = apply(c, edit)
     showWork(c)
   }
@@ -510,8 +517,19 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     await context.saveFile({ bytes: await encode(work, as), name: `${context.title}.${as === 'png' ? 'png' : 'jpg'}` })
   }
 
+  /** A photo with see-through parts is copied as a PNG. Reading every pixel takes a moment. */
+  function checkOpacity() {
+    if (checkedOpacity || !source) return
+    checkedOpacity = true
+    if (!isOpaque(source)) {
+      copyAs = 'png'
+      labelEditButton()
+    }
+  }
+
   async function editCopy() {
     if (!work || !context.openDocument) return
+    checkOpacity()
     context.openDocument({ bytes: await encode(work, copyAs), name: `${context.title}.${copyAs === 'jpeg' ? 'jpg' : 'png'}` })
   }
 
@@ -910,15 +928,11 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       if (!original.length) throw new Error('This picture is empty.')
       source = await decodePicture(original, name, { vectorSize: VECTOR_SIZE })
       if (destroyed) return
-      if (copyAs === 'jpeg' && !isOpaque(source)) {
-        copyAs = 'png'
-        labelEditButton()
-      }
-      const first = canvas(source.width, source.height)
-      context2d(first).drawImage(source, 0, 0)
-      showWork(first)
+      showWork(source)
       refreshToolbar()
       root.focus({ preventScroll: true })
+      // Once the picture is up, so it doesn't wait for this.
+      if (!checkedOpacity) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || checkOpacity())
     } catch (err) {
       stage.replaceChildren(el('div', 'img-error', err instanceof Error ? err.message : String(err)))
       toolbar.hidden = true
