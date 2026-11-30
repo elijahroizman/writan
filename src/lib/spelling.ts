@@ -4,7 +4,7 @@
 // and remembered so each is asked about once. Markdown and text files use the web view's.
 
 import type { MenuEntry } from '../components/ui'
-import { isTauri } from './platform'
+import { can, native } from '../platform'
 
 interface Backend {
   /** The words given that are misspelled. */
@@ -19,8 +19,8 @@ function backend(): Backend | null {
     const fake = (window as { __spellFake?: Backend }).__spellFake
     if (fake) return fake
   }
-  if (!isTauri) return null
-  const invoke = async <T,>(cmd: string, args: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+  if (!can.systemSpelling) return null
+  const invoke = native.invoke
   return {
     check: (words) => invoke<string[]>('spell_check', { words }),
     suggest: (word) => invoke<string[]>('spell_suggest', { word }),

@@ -1,12 +1,11 @@
 import { create } from 'zustand'
-import { isTauri } from '../platform'
+import { native } from '../../platform'
 import { getPackMeta, OCR_PACK_CATALOG, TESSDATA_BASE_URL } from './catalog'
 import type { OcrPackInventory, OcrPackProgress } from './types'
 import englishUrl from './eng.traineddata?url'
 
 const LANGS_KEY = 'workspace.ocrLangs'
 const PACKS_STORE = 'packs'
-const core = () => import('@tauri-apps/api/core')
 
 /** Ships with the app, so English text is recognized without a download. */
 export const BUILT_IN_PACK = 'eng'
@@ -142,8 +141,8 @@ let refreshSequence = 0
 
 export async function refreshPacks(): Promise<OcrPackInventory> {
   const sequence = ++refreshSequence
-  const raw = isTauri
-    ? await (await core()).invoke<OcrPackInventory | null>('ocr_list_packs')
+  const raw = native.available
+    ? await native.invoke<OcrPackInventory | null>('ocr_list_packs')
     : await browserInventory()
   const downloaded = raw && Array.isArray(raw.installed) ? raw.installed.filter((pack) => pack.code !== BUILT_IN_PACK) : []
   const builtIn = requirePack(BUILT_IN_PACK)
@@ -169,10 +168,9 @@ export async function readPackBytes(code: string, signal?: AbortSignal): Promise
   const pack = requirePack(code)
   signal?.throwIfAborted()
   if (code === BUILT_IN_PACK) return await builtInBytes(signal)
-  if (isTauri) {
-    const { invoke } = await core()
+  if (native.available) {
     signal?.throwIfAborted()
-    const data = await invoke<ArrayBuffer>('ocr_read_pack', { code })
+    const data = await native.invoke<ArrayBuffer>('ocr_read_pack', { code })
     signal?.throwIfAborted()
     return new Uint8Array(data)
   }
@@ -303,16 +301,15 @@ export async function downloadPack(code: string): Promise<void> {
   setProgress(code, { code, received: 0, total: pack.size })
   let unlisten: (() => void) | undefined
   try {
-    if (isTauri) {
-      const [{ invoke }, { listen }] = await Promise.all([core(), import('@tauri-apps/api/event')])
-      unlisten = await listen<OcrPackProgress>('ocr-pack-progress', ({ payload }) => {
+    if (native.available) {
+      unlisten = await native.listen<OcrPackProgress>('ocr-pack-progress', (payload) => {
         if (payload.code !== code) return
         setProgress(code, payload)
         // Covers cancellation sent before the native command was registered.
-        if (controller.signal.aborted) void invoke('ocr_cancel_download', { code }).catch(() => {})
+        if (controller.signal.aborted) void native.invoke('ocr_cancel_download', { code }).catch(() => {})
       })
       controller.signal.throwIfAborted()
-      await invoke('ocr_download_pack', { code })
+      await native.invoke('ocr_download_pack', { code })
     } else {
       await browserDownload(code, controller.signal)
     }
@@ -334,14 +331,14 @@ export async function downloadPack(code: string): Promise<void> {
 export async function cancelDownload(code: string): Promise<void> {
   requirePack(code)
   downloads.get(code)?.abort(new DOMException('OCR pack download cancelled.', 'AbortError'))
-  if (isTauri) await (await core()).invoke('ocr_cancel_download', { code })
+  if (native.available) await native.invoke('ocr_cancel_download', { code })
 }
 
 export async function removePack(code: string): Promise<void> {
   const pack = requirePack(code)
   if (code === BUILT_IN_PACK) throw new Error(pack.name + ' is built in.')
   if (downloads.has(code)) throw new Error('Wait for the OCR pack download to finish or cancel it before removing the pack.')
-  if (isTauri) await (await core()).invoke('ocr_remove_pack', { code })
+  if (native.available) await native.invoke('ocr_remove_pack', { code })
   else await packTransaction('readwrite', (store) => store.delete(code))
   ++packRevision
   await refreshPacks()

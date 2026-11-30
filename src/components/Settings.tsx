@@ -1,3 +1,4 @@
+import { can } from '../platform'
 import { ArrowLeft, Copy, Download, FolderOpen, Keyboard, MoreHorizontal, Monitor, Moon, Palette, Pencil, Plus, RotateCcw, Save, Search, Settings2, Share, Sparkles, Sun, Trash2, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
@@ -5,7 +6,7 @@ import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } f
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
 import type { Appearance, ThemeDef } from '../lib/themes'
 import { orbBackground, themeFile } from '../lib/themes'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
@@ -654,7 +655,7 @@ function AppearancePage() {
       <SettingsRow
         label="App icon"
         column
-        hint={!isTauri ? 'Changes the icon in the desktop app. The browser icon stays the same.' : isMac ? 'Changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed.' : 'Changes the window and taskbar icon while the app is open.'}
+        hint={!can.appIcon ? 'Changes the icon in the desktop app. The browser icon stays the same.' : isMac ? 'Changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed.' : 'Changes the window and taskbar icon while the app is open.'}
       >
         <ChoiceTiles
           label="App icon"
@@ -690,7 +691,7 @@ function AppearancePage() {
                 <button type="button" className="theme-name" title="Use for light and dark" onClick={() => use(t.id)}>
                   {t.name}
                 </button>
-                {t.published && isTauri && themesDir && (
+                {t.published && can.themesFolder && themesDir && (
                   <IconButton label={`From the themes folder. ${revealLabel}`} size="sm" onClick={() => void revealTheme(themesDir, t)}>
                     <FolderOpen size={13} />
                   </IconButton>
@@ -701,8 +702,8 @@ function AppearancePage() {
                     ...(t.custom ? [{ label: 'Edit…', icon: <Pencil size={14} />, onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
                     { label: 'Duplicate and edit…', icon: <Copy size={14} />, onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
                     { label: 'Export…', icon: <Share size={14} />, onSelect: () => void exportTheme(t) },
-                    ...(t.published && isTauri && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
-                    ...(t.custom || (t.published && isTauri)
+                    ...(t.published && can.themesFolder && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
+                    ...(t.custom || (t.published && can.themesFolder)
                       ? [
                           {
                             label: 'Delete',
@@ -718,7 +719,7 @@ function AppearancePage() {
             </div>
           ))}
         </div>
-        {isTauri && themesDir && (
+        {can.themesFolder && themesDir && (
           <SettingsRow
             label="Themes folder"
             hint={

@@ -6,7 +6,8 @@ import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import SKILL from '../collab/agents/SKILL.md?raw'
-import { confirmDialog, isTauri } from '../lib/platform'
+import { confirmDialog } from '../lib/platform'
+import { can, native } from '../platform'
 import { useAi } from '../state/ai'
 import { Button, Spinner, Switch } from './ui'
 
@@ -125,18 +126,16 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
 
   const check = async () => {
-    if (!isTauri) return
-    const { invoke } = await import('@tauri-apps/api/core')
-    setInstalled(await invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null))
+    if (!can.agents) return
+    setInstalled(await native.invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null))
   }
   useEffect(() => void check(), [id, changes])
 
-  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<string>) => {
+  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof native.invoke) => Promise<string>) => {
     setBusy(what)
     setNote(null)
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      setNote({ text: await job(invoke), error: false })
+      setNote({ text: await job(native.invoke), error: false })
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
     } finally {
@@ -145,8 +144,8 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     }
   }
 
-  const addMcp = async (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
-  const addSkill = (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_skill', { agent: id, skill: SKILL })
+  const addMcp = async (invoke: typeof native.invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
+  const addSkill = (invoke: typeof native.invoke) => invoke<string>('agents_install_skill', { agent: id, skill: SKILL })
 
   return {
     agent,
@@ -178,18 +177,18 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
       </span>
       <span className="plugin-text">
         <span className="settings-label">{agent.product}</span>
-        <span className="settings-hint">{installed ? [installed.mcp && 'MCP server added', installed.skill && 'skill added'].filter(Boolean).join(', ') || 'Not set up' : isTauri ? ' ' : 'Set up agents in the app.'}</span>
+        <span className="settings-hint">{installed ? [installed.mcp && 'MCP server added', installed.skill && 'skill added'].filter(Boolean).join(', ') || 'Not set up' : can.agents ? ' ' : 'Set up agents in the app.'}</span>
         {note && <span className={`settings-hint ${note.error ? 'error' : ''}`}>{note.text}</span>}
       </span>
       <span className="settings-inline">
-        <Button disabled={!isTauri || busy !== null} onClick={() => void add('mcp')}>
+        <Button disabled={!can.agents || busy !== null} onClick={() => void add('mcp')}>
           {busy === 'mcp' ? <Spinner size={14} /> : installed?.mcp ? <Check size={14} /> : null} {installed?.mcp ? 'Update MCP server' : 'Add MCP server'}
         </Button>
-        <Button disabled={!isTauri || busy !== null} onClick={() => void add('skill')}>
+        <Button disabled={!can.agents || busy !== null} onClick={() => void add('skill')}>
           {busy === 'skill' ? <Spinner size={14} /> : installed?.skill ? <Check size={14} /> : null} {installed?.skill ? 'Update skill' : 'Add skill'}
         </Button>
         {(installed?.mcp || installed?.skill) && (
-          <Button variant="danger" disabled={!isTauri || busy !== null} onClick={() => void remove()}>
+          <Button variant="danger" disabled={!can.agents || busy !== null} onClick={() => void remove()}>
             {busy === 'remove' ? <Spinner size={14} /> : null} Remove
           </Button>
         )}

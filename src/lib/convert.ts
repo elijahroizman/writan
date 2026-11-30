@@ -1,6 +1,7 @@
 // One-click file conversion (Office formats, clean LLM-ready Markdown, PDF) and bundling
 // multiple open tabs into a single PDF.
 
+import { can } from '../platform'
 import type { TextRun } from '../editors/pdf/engine/protocol'
 import { KINDS } from './kinds'
 import * as platform from './platform'
@@ -94,7 +95,7 @@ export async function recognizeImage(bytes: Uint8Array, name: string, signal?: A
 /** An OCR export picks a fresh destination, so it cannot replace its source. */
 export async function saveOcrCopy(name: string, bytes: Uint8Array, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted()
-  if (!platform.isTauri) return platform.saveBytesAs(name, bytes)
+  if (!can.files) return platform.saveBytesAs(name, bytes)
   const path = await platform.pickSavePath(name, name.split('.').pop()!)
   if (!path) return false
   if (await platform.pathExists(path)) throw new Error('Choose a new file name for the OCR copy.')

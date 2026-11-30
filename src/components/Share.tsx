@@ -9,7 +9,8 @@ import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
-import { isMac, isTauri, isWeb } from '../lib/platform'
+import { isMac } from '../lib/platform'
+import { can } from '../platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
@@ -142,10 +143,10 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     body = (
       <>
         <header className="share-head">
-          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
+          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : can.sharing === 'internet' ? 'Share' : 'Share on your network'}</h2>
           <p>
             {state?.message ??
-              `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
+              `${can.sharing === 'internet' ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
           </p>
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
@@ -153,12 +154,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           <div className="share-body">
             <TextField label="Your name" value={name} placeholder="How others see you" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
-            {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
+            {can.sharing !== 'internet' && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
         )}
         <footer className="share-foot">
           {/* The web build follows one document, from its link. */}
-          {!isWeb && (
+          {can.sharing !== 'guest' && (
             <button type="button" className="share-link" onClick={() => useSharePanel.setState({ tabId: null, joining: true })}>
               <LogIn size={13} /> Join a shared document…
             </button>
@@ -229,7 +230,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           {host && state.internetError && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
           {error && <p className="share-error">{error}</p>}
           {/* A browser has no code: only the relay's link, for development and the browser tests. */}
-          {host && !isTauri && !state.code && state.invite && (
+          {host && can.sharing !== 'internet' && !state.code && state.invite && (
             <div className="share-invite">
               <Link2 size={14} className="share-invite-icon" />
               <input readOnly value={state.invite} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
@@ -276,7 +277,7 @@ export function JoinDialog() {
   const open = useSharePanel((s) => s.joining)
   const [name, setName] = useName()
   const [code, setCode] = useState('')
-  const usable = !!parseCode(code) || (!isTauri && !!parseInvite(code))
+  const usable = !!parseCode(code) || (can.sharing !== 'internet' && !!parseInvite(code))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [network, setNetwork] = useState<Network>(null)
@@ -337,17 +338,17 @@ export function JoinDialog() {
       >
         <div className="dialog-text">
           <h2 id="join-title">Join a shared document</h2>
-          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
+          <p>{can.sharing === 'internet' ? 'Type the code the person sharing sees in their Share panel. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
         </div>
         <div className="share-body">
           <TextField
-            label={isTauri ? 'Code' : 'Code or link'}
+            label={can.sharing === 'internet' ? 'Code' : 'Code or link'}
             value={code}
-            placeholder={isTauri ? '123 456' : 'ws://…'}
+            placeholder={can.sharing === 'internet' ? '123 456' : 'ws://…'}
             autoFocus
             autoComplete="off"
             spellCheck={false}
-            inputMode={isTauri ? 'numeric' : 'url'}
+            inputMode={can.sharing === 'internet' ? 'numeric' : 'url'}
             className="share-code-field"
             onChange={(e) => setCode(e.target.value)}
           />

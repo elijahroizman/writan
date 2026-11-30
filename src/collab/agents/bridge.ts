@@ -3,7 +3,7 @@
 // open, and the answers go back the same way. The connection goes through transport.ts like a
 // shared document's, so in the browser it reaches the standalone relay the same way.
 
-import { isTauri } from '../../lib/platform'
+import { can, native } from '../../platform'
 import { browserRelay, connect, resetNative, type Transport } from '../transport'
 import { agentFrom } from './identity'
 import { track } from '../../state/analytics'
@@ -85,10 +85,9 @@ export async function startAgents(token: string): Promise<void> {
     let base: string
     let key: string
     let network: string[] = []
-    if (isTauri) {
+    if (can.agents) {
       await resetNative()
-      const { invoke } = await import('@tauri-apps/api/core')
-      const info = await invoke<{ port: number; bridgeKey: string; addresses: string[] }>('agents_enable', { token })
+      const info = await native.invoke<{ port: number; bridgeKey: string; addresses: string[] }>('agents_enable', { token })
       base = `127.0.0.1:${info.port}`
       key = info.bridgeKey
       network = info.addresses.map((a) => `http://${a}:${info.port}/mcp/${token}`)
@@ -114,14 +113,11 @@ export async function startAgents(token: string): Promise<void> {
     }
     bridge = t
     useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null })
-    if (isTauri) {
+    if (can.agents) {
       // After an update (or a new address or port), an agent set up before may hold an older
       // address or skill: bring the ones that have one up to date.
-      const [{ invoke }, { default: skill }] = await Promise.all([
-        import('@tauri-apps/api/core'),
-        import('./SKILL.md?raw'),
-      ])
-      void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
+      const { default: skill } = await import('./SKILL.md?raw')
+      void native.invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
         .then((updated) => updated.length && console.info(`Agents updated: ${updated.join(', ')}`))
         .catch(() => {})
     }
@@ -146,9 +142,8 @@ function stopBridge() {
 export async function stopAgents(): Promise<void> {
   stopBridge()
   useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    await invoke('agents_disable').catch(() => {})
+  if (can.agents) {
+    await native.invoke('agents_disable').catch(() => {})
   }
 }
 

@@ -3,21 +3,20 @@
 // other machines fail with "no route to host". Sharing and joining make macOS ask straight away
 // (collab_local_network in src-tauri/src/collab/mod.rs), and joining waits while it's asking.
 
-import { isMac, isTauri } from '../lib/platform'
+import { native, os } from '../platform'
 
 /** How long to wait for an answer to macOS's question before giving up. */
 const WAIT = 60_000
 
 /** Makes macOS ask now, if nobody has answered yet. Does nothing elsewhere. */
 export async function askForNetwork(): Promise<void> {
-  if (!isTauri || !isMac) return
-  const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('collab_local_network').catch(() => {})
+  if (!native.available || os !== 'mac') return
+  await native.invoke('collab_local_network').catch(() => {})
 }
 
 /** Whether a failed connection is macOS keeping Writan off the local network. */
 export function isNetworkRefusal(err: unknown): boolean {
-  return isMac && /no route to host|os error 65\b/i.test(String((err as Error)?.message ?? err))
+  return os === 'mac' && /no route to host|os error 65\b/i.test(String((err as Error)?.message ?? err))
 }
 
 /**
@@ -43,7 +42,7 @@ export async function whileNetworkAllowed<T>(attempt: () => Promise<T>, waiting:
 
 /** Opens Privacy & Security › Local Network in System Settings. */
 export function openNetworkSettings() {
-  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('collab_network_settings')).catch(() => {})
+  void native.invoke('collab_network_settings').catch(() => {})
 }
 
 /** While macOS asks. */

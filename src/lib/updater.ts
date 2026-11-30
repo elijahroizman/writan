@@ -7,7 +7,8 @@
 import type { Update } from '@tauri-apps/plugin-updater'
 import { create } from 'zustand'
 import { getUpdateChannel, onUpdateChannelChange, type UpdateChannel } from '../state/updateChannel'
-import { isLinux, isMac, isTauri } from './platform'
+import { isLinux, isMac } from './platform'
+import { can, native } from '../platform'
 import { compareVersions, isNightlyVersion, newer, tagFromVersion, versionFromTag } from './versions'
 
 export { compareVersions, newer } from './versions'
@@ -89,16 +90,16 @@ let generation = 0
  * Release builds on a Mac or Windows can download and install. On Linux apt, dnf or pacman install
  * new versions (see `linuxPackage`). Dev and the browser can still read the notes.
  */
-export const updatesInstallable = isTauri && !import.meta.env.DEV && !isLinux
+export const updatesInstallable = can.installUpdates
 
-const checksUpdates = isTauri && !import.meta.env.DEV
+const checksUpdates = can.updates
 
 const NO_PACKAGE: LinuxPackage = { format: null, manager: false, repo: false }
 let linuxSource: Promise<LinuxPackage> | null = null
 /** How this Linux copy was installed. With its repository there, the Update button can use apt or dnf. */
 function linuxPackage(): Promise<LinuxPackage> {
   if (!isLinux || !checksUpdates) return Promise.resolve(NO_PACKAGE)
-  linuxSource ??= import('@tauri-apps/api/core').then(({ invoke }) => invoke<LinuxPackage>('linux_package')).catch(() => NO_PACKAGE)
+  linuxSource ??= native.invoke<LinuxPackage>('linux_package').catch(() => NO_PACKAGE)
   return linuxSource
 }
 
@@ -175,9 +176,8 @@ function nextPage(link: string | null): string | null {
 }
 
 async function fetchRelease(channel: UpdateChannel): Promise<ReleaseNotes> {
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    return invoke<ReleaseNotes>('release_notes', { channel })
+  if (native.available) {
+    return native.invoke<ReleaseNotes>('release_notes', { channel })
   }
   const current = __APP_VERSION__
   const releases: GithubRelease[] = []
@@ -248,8 +248,8 @@ function remember(release: ReleaseNotes | null, update: Update | null) {
  */
 async function findUpdate(channel: UpdateChannel): Promise<Update | null> {
   if (!updatesInstallable) return null
-  const [{ invoke }, { Update }] = await Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/plugin-updater')])
-  const metadata = await invoke<ConstructorParameters<typeof Update>[0] | null>('check_update', { channel, timeout: 15_000 })
+  const { Update } = await import('@tauri-apps/plugin-updater')
+  const metadata = await native.invoke<ConstructorParameters<typeof Update>[0] | null>('check_update', { channel, timeout: 15_000 })
   return metadata ? new Update(metadata) : null
 }
 
@@ -397,8 +397,7 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
       installed = true
       downloaded = null
       if (restart) {
-        const { invoke } = await import('@tauri-apps/api/core')
-        await invoke('relaunch_in_place')
+        await native.invoke('relaunch_in_place')
       }
       return
     }
@@ -426,9 +425,8 @@ const cancelled = (message: string) => message.endsWith(' was cancelled.')
 async function installPackage(): Promise<void> {
   const version = useUpdate.getState().version
   useUpdate.setState({ phase: 'installing', error: null })
-  const { invoke } = await import('@tauri-apps/api/core')
   try {
-    await invoke('package_upgrade', { version })
+    await native.invoke('package_upgrade', { version })
   } catch (err) {
     console.warn('Package upgrade failed', err)
     const error = String(err)
