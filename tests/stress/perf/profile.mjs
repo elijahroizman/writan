@@ -20,10 +20,21 @@ try {
   await cdp.send('Profiler.setSamplingInterval', { interval: 100 })
   await cdp.send('Profiler.start')
   const t0 = performance.now()
+  const pageT0 = await page.evaluate(() => performance.now())
   await open(page, file)
   await page.waitForSelector(ready[kind] ?? 'body', { timeout: 30000 })
   const ms = performance.now() - t0
   const { profile } = await cdp.send('Profiler.stop')
+  // What loaded while the file opened, as a waterfall from the moment it was asked for.
+  const loads = await page.evaluate(
+    (t0) =>
+      performance
+        .getEntriesByType('resource')
+        .filter((r) => r.startTime >= t0)
+        .map((r) => `${(r.startTime - t0).toFixed(0).padStart(5)} → ${(r.responseEnd - t0).toFixed(0).padStart(5)} ms  ${r.name.split('/').pop().split('?')[0].slice(0, 60)}`),
+    pageT0,
+  )
+  console.log(loads.join('\n'))
   if (out) writeFileSync(out, JSON.stringify(profile))
   const self = new Map()
   const byId = new Map(profile.nodes.map((n) => [n.id, n]))
