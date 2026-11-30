@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
-const port = 4173
+const port = Number(process.env.WRITAN_PORT) || 4173
 const url = `http://${host}:${port}/`
 const timeout = 180_000
 // Each test opens its own browser, so several run at once. BROWSER_TEST_JOBS=1 runs them in turn.
