@@ -42,8 +42,10 @@ export const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: 
 export interface Capabilities {
   /** Documents are files that save in place, autosave, reload from disk and keep a version history. Elsewhere, saving downloads a copy. */
   files: boolean
-  /** Folders open in the sidebar. */
+  /** Folders open in the sidebar (a folder picker; the mobile dialog has none). */
   folders: boolean
+  /** ⌘O's one panel for documents or a folder (src-tauri/src/open_dialog.rs). Elsewhere Open picks files. */
+  openPanel: boolean
   /** Show a file in Finder or File Explorer. */
   reveal: boolean
   /** A native menu bar carries the app's commands and their shortcuts (macOS and Windows). */
@@ -85,7 +87,8 @@ export function capabilities(kind: PlatformKind, os: Os): Capabilities {
   const native = desktop || kind === 'mobile'
   return {
     files: native,
-    folders: native,
+    folders: desktop,
+    openPanel: desktop,
     reveal: desktop,
     menuBar: desktop && (os === 'mac' || os === 'windows'),
     windowChrome: desktop && os === 'mac' ? 'mac' : desktop && os === 'windows' ? 'windows' : null,
@@ -96,7 +99,8 @@ export function capabilities(kind: PlatformKind, os: Os): Capabilities {
     agents: desktop,
     cli: desktop && os === 'mac',
     defaultApp: desktop && (os === 'mac' || os === 'windows'),
-    systemSpelling: native,
+    // The Rust side checks spelling on macOS, Windows and Linux only.
+    systemSpelling: desktop,
     downloadPlugins: desktop && !import.meta.env.DEV,
     themesFolder: desktop,
     sharing: native ? 'internet' : kind === 'web' ? 'guest' : 'relay',

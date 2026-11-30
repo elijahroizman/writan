@@ -2,15 +2,17 @@
 // Rust; in a plain browser (`npm run dev` without Tauri) it falls back to file
 // pickers and downloads so the UI can still be developed and tested.
 
-import { native, os } from '../platform'
+import { can, native } from '../platform'
 import type { DocKind } from './kinds'
 import { KINDS, kindFromPath } from './kinds'
 import { showDialog } from './dialogs'
 import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
-export const isMac = os === 'mac'
-export const isWindows = os === 'windows'
-export const isLinux = os === 'linux'
+// Keyboard and wording conventions, from what the browser reports: an iPad with a keyboard
+// reports a Mac and takes ⌘ shortcuts. `os` in src/platform tells an iPad apart.
+export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
+export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
+export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
@@ -254,6 +256,7 @@ export async function isDirectory(path: string): Promise<boolean> {
 /** Ask for a folder. Null when cancelled. */
 export async function pickFolder(): Promise<string | null> {
   if (!native.available) return fsFake() ? '/fake' : null
+  if (!can.folders) return null
   const { open } = await dialog()
   const picked = await open({ directory: true, multiple: false })
   return typeof picked === 'string' ? picked : null

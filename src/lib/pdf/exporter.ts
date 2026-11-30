@@ -959,4 +959,3 @@ export async function exportImagesToPdf(images: ImagePdfPageSpec[], signal?: Abo
   const fontPack = ocrLayers.length ? await loadFontsForOcrLayers(ocrLayers) : packBlobs([])
   return await pdfEngineClient.imagesToPdf(JSON.stringify(pagesJson), packBlobs(mediaEntries), fontPack, signal)
 }
-
