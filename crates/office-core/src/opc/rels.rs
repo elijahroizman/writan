@@ -15,7 +15,6 @@ pub mod kind {
     pub const STYLES: &str = "styles";
     pub const NUMBERING: &str = "numbering";
     pub const SETTINGS: &str = "settings";
-    pub const FONT_TABLE: &str = "fontTable";
     pub const SLIDE: &str = "slide";
     pub const SLIDE_LAYOUT: &str = "slideLayout";
     pub const SLIDE_MASTER: &str = "slideMaster";

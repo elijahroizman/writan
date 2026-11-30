@@ -246,11 +246,6 @@ impl ParaSpec {
         (self.mark, self.line_gap, self.rtl).hash(&mut h);
         h.finish()
     }
-
-    fn item_at(&self, offset: u32) -> Option<&Item> {
-        let i = self.items.partition_point(|it| it.end <= offset);
-        self.items.get(i).filter(|it| it.start <= offset)
-    }
 }
 
 /// How a line ends.
@@ -1301,15 +1296,6 @@ impl Item {
             ItemKind::Atomic { style, .. } => Some(*style),
             _ => None,
         }
-    }
-}
-
-impl ParaSpec {
-    /// The style text typed at `offset` would show in, before any formatting is applied: the
-    /// text before it, or the mark's in an empty paragraph.
-    pub fn style_at(&self, offset: u32) -> StyleId {
-        let before = if offset > 0 { self.item_at(offset - 1).and_then(Item::style) } else { None };
-        before.or_else(|| self.item_at(offset).and_then(Item::style)).unwrap_or(self.mark)
     }
 }
 
