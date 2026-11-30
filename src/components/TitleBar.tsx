@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Minus, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, LayoutGrid, Minus, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
 import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
@@ -11,6 +11,7 @@ import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/session'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
+import { useRenderReport } from '../state/renderReport'
 import { ChatButton } from './AgentChat'
 import { canShare, ShareButton } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
@@ -374,6 +375,10 @@ export function TitleBar() {
           onClose={() => setTabMenu(null)}
           items={[
             { label: 'Duplicate tab', icon: <Copy size={14} />, shortcut: keysFor('duplicate-tab'), onSelect: () => void duplicateTab(tabMenu.id) },
+            { label: 'This document looks wrong…', icon: <FileWarning size={14} />, onSelect: () => {
+              useWorkspace.getState().activate(tabMenu.id)
+              useRenderReport.getState().open(tabMenu.id)
+            } },
             ...(split?.includes(tabMenu.id)
               ? [{ label: 'Close split view', icon: <Columns2 size={14} />, onSelect: () => void splitWith(null) }]
               : SPLIT_KINDS.has(tabs.find((t) => t.id === tabMenu.id)?.kind as DocKind)

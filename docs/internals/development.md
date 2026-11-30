@@ -96,6 +96,7 @@ src/
   lib/dialogs.ts          the app's own questions and alerts (components/Dialogs.tsx)
   lib/updater.ts          update checks, the Tauri updater, and apt on Linux
   lib/analytics/          anonymous usage events and what they may contain (see analytics.md); the consent store is state/analytics.ts
+  lib/renderReport.ts     consented document-and-screenshot reports (see render-reports.md); the dialog is components/RenderReportDialog.tsx
   components/             title bar and tabs, Home, the onboarding (Setup.tsx), Settings, the three-pane workbench; ui.tsx is the design system the rest are built from
   editors/{docx,pptx,pdf,markdown,text}/   built-in editors, each loaded the first time it's needed
   collab/                 sharing a document for editing together (see collaboration.md)

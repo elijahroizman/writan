@@ -1,0 +1,14 @@
+name = "writan-report"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Private by default: only the bearer-token admin endpoints can read or delete objects.
+[[r2_buckets]]
+binding = "REPORTS_BUCKET"
+bucket_name = "writan-render-reports"
+
+# Reports are deleted after 30 days; objects can also be removed immediately with
+# DELETE /reports/<id> and the admin token.
+[triggers]
+crons = ["17 4 * * *"]

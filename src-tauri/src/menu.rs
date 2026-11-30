@@ -134,6 +134,13 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             "Version History…",
             None,
         )?)
+        .item(&item(
+            app,
+            keys,
+            "report-render",
+            "This Document Looks Wrong…",
+            None,
+        )?)
         .separator()
         .item(&item(app, keys, "convert-file", "Convert File…", None)?)
         .item(&item(

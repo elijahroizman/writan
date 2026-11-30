@@ -15,7 +15,20 @@ import { launch, start, check, done } from './harness.mjs'
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
-const b = await launch({ tauri: false, viewport: { width: 1280, height: 900 }, init: () => (window.__analyticsTest = { key: 'phc_test' }) })
+const b = await launch({
+  tauri: false,
+  viewport: { width: 1280, height: 900 },
+  init: () => {
+    window.__analyticsTest = { key: 'phc_test' }
+    window.sentReports = []
+    window.__renderReportTest = {
+      send: (zip) => {
+        window.sentReports.push([...zip])
+        return { id: '00000000-0000-4000-8000-000000000002' }
+      },
+    }
+  },
+})
 const logs = []
 b.page.on('pageerror', (e) => logs.push(`[pageerror web] ${e.message}`))
 // Leaving asks once sharing has stopped (WebApp's beforeunload); the test leaves anyway.
@@ -82,6 +95,22 @@ try {
   check('the bar names the document', (await b.page.locator('.web-title-text').innerText()).length > 0, await b.page.locator('.web-title-text').innerText())
   check('the bar has Download Writan', (await b.page.getByRole('button', { name: 'Download Writan' }).count()) === 1)
   check('no tabs, Home or Settings', (await b.page.locator('.tab-home, .tabs, .new-tab-btn').count()) === 0)
+
+  // A guest gets the same consent-first rendering report as the app's user.
+  check('the bar has Looks wrong', (await b.page.getByRole('button', { name: 'Looks wrong' }).count()) === 1)
+  await b.page.getByRole('button', { name: 'Looks wrong' }).click()
+  await b.page.locator('.render-report-dialog').waitFor()
+  await b.page.getByRole('button', { name: 'Send report' }).waitFor({ state: 'visible' })
+  check('preparing the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)
+  check('the web report names the document', /\.docx/.test(await b.page.locator('.render-report-facts').innerText()), await b.page.locator('.render-report-facts').innerText())
+  if (shots) await b.page.locator('.render-report-dialog').screenshot({ path: `${shots}/web-report.png` })
+  await b.page.getByRole('button', { name: 'Cancel' }).click()
+  check('cancelling the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)
+  await b.page.getByRole('button', { name: 'Looks wrong' }).click()
+  await b.page.getByRole('button', { name: 'Send report' }).click()
+  await b.page.locator('.render-report-sent').waitFor()
+  check('only the web report’s Send uploads', (await b.page.evaluate(() => window.sentReports.length)) === 1)
+  await b.page.getByRole('button', { name: 'Done' }).click()
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await b.page.keyboard.press('Control+End')
   await b.page.keyboard.type(' Bo from the web.')
