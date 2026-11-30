@@ -94,14 +94,14 @@ export default function DocxTab({ tab, active }: EditorProps) {
   const commentsChanged = useRef(false)
   const docChanged = useRef(false)
   const markDirty = useWorkspace((s) => s.markDirty)
-  const comments = useMemo(
-    () =>
-      new CommentStore(() => {
-        commentsChanged.current = true
-        markDirty(tab.id, true)
-      }),
-    [tab.id, markDirty],
-  )
+  const comments = useMemo(() => {
+    let store!: CommentStore
+    store = new CommentStore((dirty) => {
+      commentsChanged.current = dirty
+      markDirty(tab.id, docChanged.current || dirty)
+    })
+    return store
+  }, [tab.id, markDirty])
 
   return (
     <DocxEditor.Root
@@ -139,14 +139,19 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const host = useMemo(() => (editor ? commentEditor(editor) : null), [editor])
   const hostRef = useRef<CommentEditor | null>(host)
   hostRef.current = host
+  useLayoutEffect(() => {
+    if (!editor) return
+    comments.recorder = (payload) => editor.run({ cmd: 'recordExternal', payload })
+    editor.externalSteps = (payloads, direction) => comments.applyExternal(payloads, direction, hostRef.current)
+    return () => {
+      if (editor.externalSteps) delete editor.externalSteps
+      if (comments.recorder) delete comments.recorder
+    }
+  }, [editor, comments])
   useEffect(() => {
     if (!editor) return
-    let revision = editor.revision
     return editor.subscribe(() => {
-      if (editor.revision !== revision) {
-        revision = editor.revision
-        useWorkspace.getState().markDirty(tab.id, editor.state.dirty || commentsChanged.current)
-      }
+      useWorkspace.getState().markDirty(tab.id, editor.state.dirty || commentsChanged.current)
     })
   }, [editor, tab.id, commentsChanged])
   const zoomRef = useRef(zoom)
@@ -218,6 +223,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         },
         markSaved: () => {
           editorRef.current?.run({ cmd: 'markSaved' })
+          comments.markSaved()
           commentsChanged.current = false
         },
         find: () => setFindOpen('find'),

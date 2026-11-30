@@ -817,6 +817,20 @@ fn original_corpus_math_accents_are_drawn() {
 }
 
 #[test]
+fn external_steps_undo_redo_and_follow_dirty_state() {
+    let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>Text</w:t></w:r></w:p>")).unwrap();
+    assert!(!v.is_dirty());
+    v.record_external("one".into());
+    assert!(v.is_dirty());
+    assert!(v.undo());
+    assert_eq!(v.take_external_steps(), vec!["one"]);
+    assert!(!v.is_dirty());
+    assert!(v.redo());
+    assert_eq!(v.take_external_steps(), vec!["one"]);
+    assert!(v.is_dirty());
+}
+
+#[test]
 fn accepting_and_rejecting_tracked_changes_undoes_as_one_step() {
     let body = r#"<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1" w:author="Ann"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:id="2" w:author="Bob"><w:r><w:delText>old</w:delText></w:r></w:del></w:p>"#;
     let mut host = FixedMeasurer::default();
@@ -851,6 +865,42 @@ fn accepting_and_rejecting_tracked_changes_undoes_as_one_step() {
     assert_eq!(v.resolve_revisions(true), 0);
     assert!(v.undo());
     assert_eq!(v.revisions().len(), 2);
+}
+
+#[test]
+fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1" w:author="Ann"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:id="2" w:author="Bob"><w:r><w:delText>old</w:delText></w:r></w:del><w:r><w:rPr><w:b/><w:rPrChange w:id="3" w:author="Ann"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let mut host = FixedMeasurer::default();
+
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.layout(&mut host);
+    assert_eq!(v.revisions().len(), 3);
+    assert_eq!(v.resolve_revision(0, true), 1);
+    v.layout(&mut host);
+    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(
+        v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(),
+        vec![crate::RevisionKind::Deletion, crate::RevisionKind::Formatting]
+    );
+    let xml = saved_body(&mut v);
+    assert!(!xml.contains(r#"<w:ins"#) && xml.contains(r#"<w:del"#) && xml.contains("rPrChange"), "{xml}");
+    assert!(v.undo());
+    assert_eq!(v.revisions().len(), 3);
+    assert!(v.redo());
+    assert_eq!(v.revisions().len(), 2);
+
+    assert_eq!(v.resolve_revision(1, false), 1);
+    v.layout(&mut host);
+    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Deletion]);
+    let xml = saved_body(&mut v);
+    assert!(!xml.contains("rPrChange") && !xml.contains("<w:b/>"), "{xml}");
+    assert!(v.undo());
+    assert_eq!(v.revisions().len(), 2);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    v.layout(&mut host);
+    assert_eq!(texts(&v)[0], "Keep newoldbold");
+    assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Formatting]);
 }
 
 #[test]
