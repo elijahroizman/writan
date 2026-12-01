@@ -150,10 +150,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }, [editor, comments])
   useEffect(() => {
     if (!editor) return
+    let revision = editor.revision
     let last = editor.state.dirty || commentsChanged.current
     return editor.subscribe(() => {
       const next = editor.state.dirty || commentsChanged.current
-      if (next === last) return
+      if (editor.revision === revision && next === last) return
+      revision = editor.revision
       last = next
       useWorkspace.getState().markDirty(tab.id, next)
     })
