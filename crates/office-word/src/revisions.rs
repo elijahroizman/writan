@@ -438,7 +438,7 @@ impl Target<'_> {
 /// by identity (a hyperlink's wrapper is found by its runs' origins), and one with nothing to
 /// hide stays the one it was.
 /// Origins as they were before retagging, by the retagged copy's identity.
-type Saved = std::collections::HashMap<usize, Origin>;
+type Saved = std::collections::HashMap<usize, (Origin, Origin)>;
 
 fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool, saved: &mut Saved) {
     let Some(el) = origin.get() else { return };
@@ -447,7 +447,8 @@ fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool, saved: &
     if copy != *el {
         let original = origin.clone();
         *origin = Origin::new(copy);
-        saved.insert(origin.id(), original);
+        // The retagged one is kept too, so its address can't be reused while it's the key.
+        saved.insert(origin.id(), (origin.clone(), original));
     }
 }
 
@@ -497,7 +498,7 @@ fn retag_blocks(blocks: &mut [Block], target: &Target, found: &mut bool, saved: 
 fn restore_origin(origin: &mut Origin, saved: &mut Saved) {
     // Untouched since it was retagged: the very origin it was, as the hyperlink a run is in is
     // found by its origin's identity.
-    if let Some(original) = saved.remove(&origin.id()) {
+    if let Some((_, original)) = saved.remove(&origin.id()) {
         *origin = original;
         return;
     }
@@ -592,34 +593,16 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
                             // An inserted paragraph mark rejected: the paragraph it was added
                             // to (a heading Enter was pressed after) keeps its properties, and
                             // takes the next one's mark changes, being its end now.
-                            strip_mark(&mut p);
-                            let marks: Vec<Element> = n
-                                .origin
-                                .get()
-                                .and_then(|o| o.child(ns::W, "pPr"))
-                                .and_then(|ppr| ppr.child(ns::W, "rPr"))
-                                .map(|rpr| {
-                                    // A mark hidden while another change resolves goes along too.
-                                    let mark = |e: &&Element| {
-                                        e.in_ns(ns::W) && matches!(e.local.strip_prefix(HIDDEN).unwrap_or(&e.local), "ins" | "del")
-                                    };
-                                    rpr.elements().filter(mark).cloned().collect()
-                                })
-                                .unwrap_or_default();
-                            if !marks.is_empty() {
-                                let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-                                let ppr = o.child_or_insert(ns::W, "pPr");
-                                if ppr.child(ns::W, "rPr").is_none() {
-                                    ppr.place(Element::new(ns::W, "rPr"), office_core::formats::docx::PPR);
-                                }
-                                let rpr = ppr.child_mut(ns::W, "rPr").unwrap();
-                                // First in the mark's properties, as Word's schema has them.
-                                for m in marks.into_iter().rev() {
-                                    rpr.children.insert(0, office_core::xml::Node::Element(m));
-                                }
-                                p.origin = Origin::new(o);
-                                p.mark = Some(p.mark.clone().unwrap_or_default());
+                            // The mark that's left is the next paragraph's: its formatting and
+                            // changes (hidden ones too, while another change resolves) come along.
+                            let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+                            let ppr = o.child_or_insert(ns::W, "pPr");
+                            ppr.clear(ns::W, &["rPr"]);
+                            if let Some(rpr) = n.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])) {
+                                ppr.place(rpr.clone(), office_core::formats::docx::PPR);
                             }
+                            p.origin = Origin::new(o);
+                            p.mark = n.mark.clone();
                             p.content.append(&mut n.content);
                             *n = p;
                         } else {
@@ -688,7 +671,7 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
             let mut children: Vec<Node> = rpr
                 .children
                 .iter()
-                .filter(|n| matches!(n, Node::Element(e) if e.is(ns::W, "ins") || e.is(ns::W, "del")))
+                .filter(|n| matches!(n, Node::Element(e) if e.in_ns(ns::W) && matches!(e.local.strip_prefix(HIDDEN).unwrap_or(&e.local), "ins" | "del")))
                 .cloned()
                 .collect();
             children.extend(change.child(ns::W, "rPr").map(|r| r.children.clone()).unwrap_or_default());
@@ -881,18 +864,19 @@ pub(crate) fn unique_ids(root: &mut Element) -> bool {
             && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge")
                 || e.local.ends_with("Change"))
     }
+    // New ids go past every id in the part, move ranges' and bookmarks' included.
     fn max(e: &Element, m: &mut u64) {
-        if is_revision(e) {
-            if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.parse::<u64>().ok()) {
-                *m = (*m).max(n);
-            }
+        if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.trim().parse::<u64>().ok()) {
+            *m = (*m).max(n);
         }
         e.elements().for_each(|c| max(c, m));
     }
     fn fix(e: &mut Element, seen: &mut std::collections::HashSet<String>, next: &mut u64, changed: &mut bool) {
         if is_revision(e) {
-            if let Some(id) = e.attr_ns(ns::W, "id").map(str::to_string) {
-                if !seen.insert(id) {
+            if let Some(id) = e.attr_ns(ns::W, "id") {
+                // Word reads ids as numbers: 014 is 14.
+                let key = id.trim().parse::<u64>().map(|n| n.to_string()).unwrap_or_else(|_| id.to_string());
+                if !seen.insert(key) {
                     *next += 1;
                     e.set_attr(ns::W, "id", next.to_string());
                     seen.insert(next.to_string());

@@ -579,3 +579,67 @@ fn pasting_an_insertion_with_markup_inside_pastes_no_changes() {
     v.paste(&text, Some(&json));
     assert_eq!(v.revisions().len(), before, "{:?}", v.revisions());
 }
+
+#[test]
+fn rejecting_an_inserted_mark_beside_other_paragraph_changes() {
+    // An inserted mark on a paragraph with its own property change, then a paragraph whose
+    // mark is deleted: rejecting the insertion leaves the other two as they were.
+    let body = r#"<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:ins w:id="1" w:author="Ann"/></w:rPr><w:pPrChange w:id="2" w:author="Ann"><w:pPr/></w:pPrChange></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:del w:id="3" w:author="Bob"/><w:b/><w:rPrChange w:id="4" w:author="Bob"><w:rPr/></w:rPrChange></w:rPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let ids = |v: &WordView| v.revisions().into_iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(&v), vec!["1", "2", "3", "4"]);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert_eq!(marked(&v), vec!["OneTwo", "Three"]);
+    // The paragraph change stays; the mark left is Two's, deleted and formatted.
+    assert_eq!(ids(&v), vec!["3", "2", "4"]);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(!xml.contains(r#"<w:ins w:id="1""#) && xml.contains(r#"<w:del w:id="3""#) && xml.contains(r#"<w:rPrChange w:id="4""#), "{xml}");
+}
+
+#[test]
+fn rejecting_bold_on_an_empty_paragraph_keeps_its_inserted_mark() {
+    let mut v = tracked(&["Text"]);
+    caret(&mut v, 0, 4);
+    v.enter();
+    v.toggle(Toggle::Bold);
+    let kinds: Vec<_> = v.revisions().into_iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, vec![RevisionKind::Paragraph, RevisionKind::Formatting]);
+    assert_eq!(v.resolve_revision(1, false), 1);
+    assert_eq!(v.revisions().into_iter().map(|r| r.kind).collect::<Vec<_>>(), vec![RevisionKind::Paragraph]);
+}
+
+#[test]
+fn a_deletion_beside_a_link_takes_no_id_from_across_it() {
+    let body = r#"<w:p><w:r><w:t>ABC</w:t></w:r><w:hyperlink w:anchor="top"><w:r><w:t>DEF</w:t></w:r></w:hyperlink></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.set_tracking(true);
+    v.set_author("Ann");
+    select(&mut v, 0, 5, 6);
+    v.backspace(false);
+    select(&mut v, 0, 2, 5);
+    v.backspace(false);
+    let list = v.revisions();
+    assert_eq!(list.len(), 3, "{list:?}");
+    let mut ids: Vec<_> = list.iter().map(|r| r.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "{list:?}");
+    // Accepting F's deletion leaves C's.
+    let f = list.iter().position(|r| r.text == "F").unwrap();
+    assert_eq!(v.resolve_revision(f, true), 1);
+    assert_eq!(marked(&v), vec!["AB[-C][-DE]"]);
+}
+
+#[test]
+fn saved_ids_are_apart_as_numbers() {
+    let body = r#"<w:p><w:ins w:id="14" w:author="A"><w:r><w:t>a</w:t></w:r></w:ins><w:ins w:id="14" w:author="B"><w:r><w:t>b</w:t></w:r></w:ins><w:ins w:id="014" w:author="C"><w:r><w:t>c</w:t></w:r></w:ins><w:bookmarkStart w:id="15" w:name="x"/><w:bookmarkEnd w:id="15"/></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    let ids: Vec<u64> = revision_ids(&xml).iter().map(|i| i.parse().unwrap()).collect();
+    assert_eq!(ids.len(), 3, "{xml}");
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 3, "{xml}");
+    assert!(!ids.contains(&15), "{xml}");
+}

@@ -217,7 +217,12 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
         }
         _ => None,
     };
-    let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(_)));
+    // One stretch, in or out of one link: only then can the text after it lend its change.
+    let first_link = match p.content.get(i) {
+        Some(Inline::Text(r)) => Some(r.link.clone()),
+        _ => None,
+    };
+    let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(r) if Some(&r.link) == first_link.as_ref()));
     let before = i.checked_sub(1).and_then(|k| inserted(k, i));
     let after = if whole && j > i { inserted(j, j - 1) } else { None };
     let mut s = Stretches { author: &author, current: before.or(after) };
@@ -256,7 +261,12 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
         Inline::Raw { xml } => is_marker(xml) || can_wrap(xml),
         _ => false,
     };
-    let whole = !p.content[i..end].iter().any(kept);
+    let first_link = p.content[i..end].iter().find_map(|x| match x {
+        Inline::Text(r) => Some(r.link.clone()),
+        _ => None,
+    });
+    let one_link = p.content[i..end].iter().all(|x| !matches!(x, Inline::Text(r) if Some(&r.link) != first_link.as_ref()));
+    let whole = one_link && !p.content[i..end].iter().any(kept);
     let before = i.checked_sub(1).and_then(|k| deleted(k, i));
     let after = if whole && end > i { deleted(end, end - 1) } else { None };
     let mut s = Stretches { author: &author, current: before.or(after) };
