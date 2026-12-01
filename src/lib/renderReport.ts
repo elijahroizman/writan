@@ -188,6 +188,10 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
       backgroundColor: rgbaColors(getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor),
       logging: false,
       useCORS: true,
+      // Other people's presence is collaboration UI, not the document's rendering, and their
+      // caret tags carry names. Peer selections/boxes are ephemeral too, so none of it belongs
+      // in a privacy-minimized report.
+      ignoreElements: (el) => el instanceof Element && !!el.closest('.peer-caret, .peer-box, .peer-sel, .peer-tags'),
       onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorFixes),
     })
   } finally {

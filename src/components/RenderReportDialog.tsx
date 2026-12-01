@@ -81,7 +81,7 @@ export function RenderReportDialog() {
                 <li>Writan’s version, document type, file size, system type and language</li>
               </ul>
               <p>
-                No folder path is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
+                No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
               </p>
             </div>
           </>

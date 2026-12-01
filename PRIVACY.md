@@ -10,7 +10,7 @@ If a document looks wrong, **File → This Document Looks Wrong…** in the app,
 
 A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, and the small technical details that would be sent: Writan's version, the document type and size, your system type and language. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
 
-A report does not include the document's folder path, other open documents, other tabs, your name, or your usage-analytics identity. Reports are stored privately on Cloudflare R2, can be downloaded only with the maintainer's administrative token, and are deleted no later than 30 days after they are sent. Ask for a report to be deleted sooner and it can be removed by its report ID.
+Beyond the document's own contents and file name, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections and name tags are left out of the screenshot. Reports are stored privately on Cloudflare R2, can be downloaded only with the maintainer's administrative token, and are deleted no later than 30 days after they are sent. Ask for a report to be deleted sooner and it can be removed by its report ID.
 
 ## Usage data
 
