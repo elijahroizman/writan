@@ -238,6 +238,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Before the caches: its cachekey names the compiler, so a new stable Rust rebuilds the engines.
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - name: Document engine cache
         id: engine
         uses: actions/cache@v4
@@ -246,15 +251,11 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
+          key: ci-engine-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
       - name: Use the cached document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
         run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.engine.outputs.cache-hit != 'true'
-        with:
-          targets: wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -338,6 +339,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # Before the caches: its cachekey names the compiler, so a new stable Rust rebuilds the engines.
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - name: Document engine cache
         id: engine
         uses: actions/cache@v4
@@ -346,13 +352,13 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
+          key: ci-engine-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
       - name: Collaboration client cache
         id: collab
         uses: actions/cache@v4
         with:
           path: src/collab/wasm
-          key: ci-collab-wasm-${{ runner.os }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs') }}
+          key: ci-collab-wasm-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs') }}
       - name: Use the cached builds
         if: steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
         env:
@@ -361,10 +367,6 @@ jobs:
         run: |
           if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
-      - uses: dtolnay/rust-toolchain@stable
-        if: steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true'
-        with:
-          targets: wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true'
         with:

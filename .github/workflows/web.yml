@@ -107,7 +107,8 @@ jobs:
           name: web-dist
           path: dist-web/
           if-no-files-found: error
-          retention-days: 1
+          # As long as a failed desktop build's jobs can be rerun, so a rerun can still publish it.
+          retention-days: 30
       - name: The build from earlier
         if: inputs.prebuilt
         uses: actions/download-artifact@v4

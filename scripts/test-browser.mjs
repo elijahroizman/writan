@@ -59,8 +59,11 @@ const all = [
   'tests/stress/ui/slides-clipboard.mjs',
 ]
 const shard = process.argv.find((a) => a.startsWith('--shard='))?.slice(8).split('/').map(Number)
-if (shard && !(shard[1] >= 1 && shard[0] >= 1 && shard[0] <= shard[1])) throw new Error('--shard=<k>/<n>, with 1 ≤ k ≤ n')
+if (shard && !(shard.length === 2 && shard.every(Number.isInteger) && shard[0] >= 1 && shard[0] <= shard[1])) {
+  throw new Error('--shard=<k>/<n>, whole numbers with 1 ≤ k ≤ n')
+}
 const scripts = shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
+if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
 // ui/harness.mjs is shared setup, not a test.
 // native/pdf-unchanged.mjs requires an external signed PDF, not a committed fixture.
 
