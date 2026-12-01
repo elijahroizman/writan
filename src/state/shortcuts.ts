@@ -107,6 +107,9 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'docx.header', label: 'Edit header', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.footer', label: 'Edit footer', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.math', label: 'Insert LaTeX math', group: 'Document', scope: 'docx', keys: '⌥=' },
+  // Word's ⇧⌘E is Show or hide the folder here.
+  { id: 'docx.track-changes', label: 'Track changes', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.markup', label: 'Show tracked changes markup', group: 'Document', scope: 'docx', keys: '' },
 
   // ── Presentations (.pptx)
   { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: '⌘M', builtIn: true },

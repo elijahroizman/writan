@@ -35,6 +35,7 @@ pub fn read_paragraph(p: &Element, rels: Option<&PartRels>) -> Paragraph {
                     text,
                     props: rpr.map(read_run_props).unwrap_or_default(),
                     link: rpr.and_then(|r| read_link(r, rels)),
+                    tracked: Default::default(),
                     // The whole run, so an untouched one can be written back as it was.
                     origin: crate::model::Origin::new(child.clone()),
                 }));

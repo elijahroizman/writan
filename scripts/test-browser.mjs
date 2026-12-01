@@ -51,6 +51,7 @@ const all = [
   'tests/stress/ui/slides-theme-content.mjs',
   'tests/stress/ui/excel-visuals.mjs',
   'tests/stress/ui/tracked-changes.mjs',
+  'tests/stress/ui/track-changes-recording.mjs',
   'tests/stress/native/pdf-page-select.mjs',
   'tests/stress/ui/updater-linux.mjs',
   'tests/stress/ui/hidden-sheets.mjs',

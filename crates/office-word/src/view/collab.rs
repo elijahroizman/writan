@@ -366,6 +366,9 @@ impl Shared for WordView {
             if let Some(id) = e["style"].as_str() {
                 changed |= crate::ensure_style(&mut self.doc, id);
             }
+            if let Some(on) = e["track"].as_bool() {
+                self.take_tracking(on);
+            }
             if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
                 if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
                     self.add_story(section as usize, if kind == "footer" { StoryKind::Footer } else { StoryKind::Header });
@@ -903,5 +906,73 @@ mod tests {
         room.sync();
         room.agree();
         assert!(word(&room.views[1].doc).unwrap().styles.get("Title").is_some());
+    }
+
+    /// Each copy's tracked changes: (kind, author, text).
+    fn changes(v: &WordView) -> Vec<(crate::RevisionKind, String, String)> {
+        v.revisions().into_iter().map(|r| (r.kind, r.author, r.text)).collect()
+    }
+
+    #[test]
+    fn tracked_changes_and_accepting_them_reach_the_other_copies() {
+        let mut room = Room::new(&["Payment is due on delivery.", "Either party may end it."], 2);
+        room.views[0].set_author("Ann");
+        room.views[1].set_author("Bob");
+        // Turning tracking on is the document's setting: the other copy follows.
+        room.views[0].set_tracking(true);
+        room.sync();
+        assert!(room.views[1].tracking());
+
+        // Both edit at once, each change marked with its author.
+        caret(&mut room.views[0], 0, 15);
+        room.views[0].insert_text("in full ");
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(1), 17), focus: Pos::new(Path::top(1), 24) });
+        room.views[1].backspace(false);
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(1), 6) });
+        room.views[1].toggle(super::super::Toggle::Bold);
+        room.send(0);
+        room.send(1);
+        room.reorder();
+        room.sync();
+        room.agree();
+        let both = changes(&room.views[0]);
+        assert_eq!(both, changes(&room.views[1]));
+        assert_eq!(
+            both,
+            vec![
+                (crate::RevisionKind::Insertion, "Ann".into(), "in full ".into()),
+                (crate::RevisionKind::Formatting, "Bob".into(), String::new()),
+                (crate::RevisionKind::Deletion, "Bob".into(), "end it.".into()),
+            ]
+        );
+        // The copies save the same marks.
+        let xml = |v: &mut WordView| {
+            let bytes = v.save().unwrap();
+            let pkg = office_core::opc::Package::read(&bytes).unwrap();
+            String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+        };
+        let a = xml(&mut room.views[0]);
+        assert_eq!(a, xml(&mut room.views[1]));
+        assert!(a.contains(r#"w:author="Ann""#) && a.contains(r#"<w:del "#) && a.contains("rPrChange"), "{a}");
+
+        // Accepting one in one copy and rejecting another in the other: both see both.
+        assert_eq!(room.views[1].resolve_revision(0, true), 1);
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revision(2, false), 1);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert_eq!(changes(&room.views[0]), changes(&room.views[1]));
+        assert_eq!(changes(&room.views[0]).iter().map(|c| c.0).collect::<Vec<_>>(), vec![crate::RevisionKind::Formatting]);
+        assert_eq!(room.texts(0), vec!["Payment is due in full on delivery.", "Either party may end it."]);
+
+        // Undo in a shared copy takes its tracked edit back everywhere.
+        caret(&mut room.views[0], 1, 24);
+        room.views[0].insert_text(" Today.");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.texts(1)[1], "Either party may end it.");
     }
 }

@@ -84,7 +84,7 @@ import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
-import { TrackedChangesSection } from './TrackedChanges'
+import { TrackedChangesSection, trackAuthor } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -112,6 +112,8 @@ export default function DocxTab({ tab, active }: EditorProps) {
         commentsChanged.current = false
         docChanged.current = false
         comments.load(commentEditor(editor), tab.bytes)
+        const author = trackAuthor()
+        if (author) editor.setAuthor(author)
         documentReady(tab.id)
       }}
       onError={() => documentFailed(tab.id, 'parse')}
@@ -258,6 +260,16 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           'docx.header': () => openHeaderFooter(editorRef.current, 'header'),
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
           'docx.math': () => openMathModalRef.current(),
+          'docx.track-changes': () => {
+            const ed = editorRef.current
+            if (!ed) return false
+            ed.setTracking(!ed.state.tracking, trackAuthor())
+          },
+          'docx.markup': () => {
+            const ed = editorRef.current
+            if (!ed) return false
+            ed.showMarkup(!ed.state.markup)
+          },
         },
       }),
     [tab.id, comments, commentsChanged],

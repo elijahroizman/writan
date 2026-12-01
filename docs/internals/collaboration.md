@@ -24,6 +24,8 @@ A change made here shows at once and stays pending until the relay sends it back
 
 Before checking, a step can move. A Word splice moves past each splice the relay ordered after its base: down by the blocks they added above it, in the same list or a list that holds it. If one of them replaced the same blocks, the splice is dropped instead. A PowerPoint slide step whose slide moved finds it by its fingerprint. Without this, typing on a line while someone presses Enter above it would be dropped.
 
+Tracked changes in Word travel inside the paragraphs they mark: a run's insertion or deletion is part of the model, and a formatting change is in the run's markup, which goes whole when it's new. Accepting or rejecting a change is a splice of only the top-level blocks it changed, so two people resolving changes in different paragraphs at once both keep theirs. Turning tracking on or off goes as the change's extra (`{ "track": true }`), since it's a document setting outside the undo history.
+
 **The page** (`src/collab/session.ts`) connects an editor's engine to a relay. It sends what `collabTake` returns after every change and passes what arrives to `collabReceive`. In the app every connection goes through Rust (`client.rs`), because the page's content security policy doesn't allow sockets to other machines. In a browser it opens the WebSocket itself.
 
 ## What a change carries

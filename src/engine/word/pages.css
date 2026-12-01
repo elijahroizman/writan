@@ -48,7 +48,10 @@
 .docx-page-content span {
   white-space: pre;
   font-kerning: normal;
-  text-rendering: optimizeLegibility;
+  /* Kerning and ligatures as optimizeLegibility has them, without hinting: hinted glyphs are
+     whole pixels wide on Linux, so a run drawn next to another (a tracked change, a change of
+     font) ends a few pixels from where the engine measured it, doubling or swallowing a space. */
+  text-rendering: geometricPrecision;
 }
 
 .docx-page-content .gr {

@@ -1,6 +1,8 @@
 use super::props::{read_para_props, read_run_props, val};
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
-use crate::model::{Block, Body, BreakKind, Cell, Document, Image, Inline, Kind, Link, Origin, Paragraph, Row, Run, Table};
+use crate::model::{
+    Block, Body, BreakKind, Cell, Change, Document, Image, Inline, Kind, Link, Origin, Paragraph, Row, Run, Table, Tracked,
+};
 use crate::opc::{Package, Properties};
 use crate::units::Emu;
 use crate::xml::{ns, Element, Node};
@@ -129,6 +131,16 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
                     content.push(Inline::Raw { xml: r.clone() });
                 }
             }
+        } else if let Some(runs) = (child.is(ns::W, "ins") || child.is(ns::W, "del")).then(|| tracked_runs(child)).flatten() {
+            for (r, tracked) in runs {
+                let start = content.len();
+                read_text_run(&r, None, &mut content);
+                for inline in &mut content[start..] {
+                    if let Inline::Text(run) = inline {
+                        run.tracked = tracked.clone();
+                    }
+                }
+            }
         } else {
             // Bookmarks, fields, tracked changes, comment marks, equations, content controls…
             content.push(Inline::Raw { xml: child.clone() });
@@ -202,7 +214,13 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
     let origin = Origin::new(r.clone());
     let push = |text: &mut String, out: &mut Vec<Inline>| {
         if !text.is_empty() {
-            out.push(Inline::Text(Run { text: std::mem::take(text), props: props.clone(), link: link.cloned(), origin: origin.clone() }));
+            out.push(Inline::Text(Run {
+                text: std::mem::take(text),
+                props: props.clone(),
+                link: link.cloned(),
+                tracked: Default::default(),
+                origin: origin.clone(),
+            }));
         }
     };
     let mut text = String::new();
@@ -233,8 +251,54 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
     }
     if !text.is_empty() || !any {
         // An empty run still carries formatting someone put there; keep it.
-        out.push(Inline::Text(Run { text, props, link: link.cloned(), origin }));
+        out.push(Inline::Text(Run { text, props, link: link.cloned(), tracked: Default::default(), origin }));
     }
+}
+
+/// The runs in a tracked insertion or deletion (`w:ins`, `w:del`, or a deletion inside an
+/// insertion), each with its marks, when they're all plain text runs; `None` for anything else
+/// (pictures, fields, bookmarks inside), which stays raw markup. A deleted run's `w:delText` is
+/// read as `w:t`; the writer puts it back.
+fn tracked_runs(el: &Element) -> Option<Vec<(Element, Tracked)>> {
+    let mut out = Vec::new();
+    collect_tracked(el, Tracked::default(), &mut out)?;
+    (!out.is_empty()).then_some(out)
+}
+
+fn collect_tracked(el: &Element, mut tracked: Tracked, out: &mut Vec<(Element, Tracked)>) -> Option<()> {
+    let change = Change {
+        id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
+        author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
+        date: el.attr_ns(ns::W, "date").map(str::to_string),
+    };
+    match el.local.as_str() {
+        "ins" if tracked.is_empty() => tracked.inserted = Some(change),
+        "del" if tracked.deleted.is_none() => tracked.deleted = Some(change),
+        _ => return None,
+    }
+    for child in el.elements() {
+        if child.is(ns::W, "del") {
+            collect_tracked(child, tracked.clone(), out)?;
+            continue;
+        }
+        if !child.is(ns::W, "r") {
+            return None;
+        }
+        let mut r = child.clone();
+        if tracked.deleted.is_some() {
+            for c in r.elements_mut() {
+                if c.is(ns::W, "delText") {
+                    c.local = "t".into();
+                }
+            }
+        }
+        let breaks = r.children_named(ns::W, "br").any(|b| matches!(b.attr_ns(ns::W, "type"), Some("page" | "column")));
+        if !is_plain_run(&r) || breaks {
+            return None;
+        }
+        out.push((r, tracked.clone()));
+    }
+    Some(())
 }
 
 fn read_inline_picture(r: &Element, inline: &Element, rels: &PartRels, doc: &mut Document) -> Option<Image> {
