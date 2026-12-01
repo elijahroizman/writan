@@ -16,13 +16,16 @@ function cors(request) {
     origin === "https://writan.pages.dev" ||
     origin.endsWith(".writan.pages.dev") ||
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-  return {
-    "Access-Control-Allow-Origin": allowed ? origin : "null",
+  const headers = {
     "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
+  // An omitted ACAO header denies the response to a browser caller. Never use the literal
+  // string "null": it is a valid opaque origin and would allow sandboxed pages instead.
+  if (allowed) headers["Access-Control-Allow-Origin"] = origin;
+  return headers;
 }
 
 function reply(request, body, status = 200, headers = {}) {
@@ -72,13 +75,37 @@ function validZipPrefix(bytes) {
   return bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
 }
 
+async function readCappedBody(request) {
+  const length = Number(request.headers.get("Content-Length") || 0);
+  if (length > MAX_BODY_BYTES) return { tooLarge: true, bytes: null };
+  if (!request.body) return { tooLarge: false, bytes: new Uint8Array(0) };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      return { tooLarge: true, bytes: null };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return { tooLarge: false, bytes };
+}
+
 async function postReport(request, env) {
   if (!env.REPORTS_BUCKET) return reply(request, { error: "Report storage is not configured." }, 503);
-  const length = Number(request.headers.get("Content-Length") || 0);
-  if (length > MAX_BODY_BYTES) return reply(request, { error: "Report is too large." }, 413);
   if (tooMany(ipOf(request))) return reply(request, { error: "Too many reports from this network." }, 429);
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_BODY_BYTES) return reply(request, { error: "Report is too large." }, 413);
+  const { tooLarge, bytes } = await readCappedBody(request);
+  if (tooLarge || bytes.byteLength === 0) return reply(request, { error: "Report is too large." }, 413);
   if (!validZipPrefix(bytes)) return reply(request, { error: "Expected a zip report." }, 400);
   const id = crypto.randomUUID();
   const key = `reports/${id}.zip`;

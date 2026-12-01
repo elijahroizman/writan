@@ -62,6 +62,33 @@ test('admin token lists, downloads and deletes reports', async () => {
   assert.equal(env.REPORTS_BUCKET.objects.size, 0)
 })
 
+test('denies opaque CORS origins instead of answering null', async () => {
+  const env = envWith()
+  const opaque = await worker.fetch(new Request('https://worker.test/reports', { method: 'OPTIONS', headers: { Origin: 'null' } }), env)
+  assert.equal(opaque.headers.get('Access-Control-Allow-Origin'), null)
+  const pages = await worker.fetch(new Request('https://worker.test/reports', { method: 'OPTIONS', headers: { Origin: 'https://v1.writan.pages.dev' } }), env)
+  assert.equal(pages.headers.get('Access-Control-Allow-Origin'), 'https://v1.writan.pages.dev')
+})
+
+test('stops counting an oversized streamed body without a truthful length', async () => {
+  const env = envWith()
+  const chunks = 45 * 1024 * 1024 + 1
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(chunks))
+      controller.close()
+    },
+  })
+  const req = new Request('https://worker.test/reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/zip', 'CF-Connecting-IP': '9.9.9.9', 'Content-Length': '4' },
+    body: stream,
+    duplex: 'half',
+  })
+  assert.equal((await worker.fetch(req, env)).status, 413)
+  assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+})
+
 test('rate limits repeated posts from one network', async () => {
   const env = envWith()
   let last
