@@ -9,7 +9,7 @@ import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
-import { isMac, isTauri, isWeb } from '../lib/platform'
+import { isMac, isMobile, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
@@ -151,7 +151,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         </header>
         {(!state || state.role === 'host') && (
           <div className="share-body">
-            <TextField label="Your name" value={name} placeholder="How others see you" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
+            <TextField label="Your name" value={name} placeholder="How others see you" autoFocus={!isMobile} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
             {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
@@ -215,7 +215,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           {host && webShown && state.internet && state.code && (
             <div className="share-invite">
               <Link2 size={14} className="share-invite-icon" />
-              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
+              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus={!isMobile} onFocus={(e) => e.currentTarget.select()} />
             </div>
           )}
           {host && state.internet && (
@@ -344,7 +344,7 @@ export function JoinDialog() {
             label={isTauri ? 'Code' : 'Code or link'}
             value={code}
             placeholder={isTauri ? '123 456' : 'ws://…'}
-            autoFocus
+            autoFocus={!isMobile}
             autoComplete="off"
             spellCheck={false}
             inputMode={isTauri ? 'numeric' : 'url'}

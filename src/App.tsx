@@ -119,7 +119,7 @@ function preloadOfficeEditors() {
   })
 }
 
-const SettingsPanel = lazy(() => import('./components/Settings'))
+const SettingsPanel = lazy(() => (platform.isMobile ? import('./mobile/MobileSettings') : import('./components/Settings')))
 // Phones and tablets have their own one-screen welcome: no agents, shortcuts or default apps.
 const SetupScreen = lazy(() => (platform.isMobile ? import('./mobile/MobileWelcome') : import('./components/Setup')))
 const MobileShell = lazy(() => import('./mobile/MobileShell').then((m) => ({ default: m.MobileShell })))

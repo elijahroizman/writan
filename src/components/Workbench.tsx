@@ -110,8 +110,9 @@ export function Workbench({
             <span className="title" title={tab.path ?? tab.title}>
               {tab.title}
             </span>
-            <IconButton label="Hide sidebar (⌘\)" onClick={() => toggleLeft(tab.kind)}>
-              <PanelLeft size={16} />
+            {/* On a phone the sidebar is a sheet, closed like one. */}
+            <IconButton label={isMobile ? 'Close' : 'Hide sidebar (⌘\\)'} onClick={() => toggleLeft(tab.kind)}>
+              {isMobile ? <X size={18} /> : <PanelLeft size={16} />}
             </IconButton>
           </div>
           <div className="sidebar-scroll">{left}</div>
@@ -157,8 +158,8 @@ export function InspectorHeader({ kind, children }: { kind: DocKind; children?: 
   return (
     <div className="sidebar-header inspector-header">
       <div className="title">{children}</div>
-      <IconButton label="Hide inspector (⌥⌘\)" onClick={() => toggleRight(kind)}>
-        <PanelRight size={16} />
+      <IconButton label={isMobile ? 'Close' : 'Hide inspector (⌥⌘\\)'} onClick={() => toggleRight(kind)}>
+        {isMobile ? <X size={18} /> : <PanelRight size={16} />}
       </IconButton>
     </div>
   )

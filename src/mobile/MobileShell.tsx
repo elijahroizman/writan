@@ -1,9 +1,8 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Camera, ChevronRight, Folder, FolderOpen, Hash, MessageSquare, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
+import { BookOpen, Camera, ChevronRight, Folder, FolderOpen, Hash, ListTree, MessageSquare, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
-import { create } from 'zustand'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
 import { basename, dirname } from '../lib/platform'
@@ -13,17 +12,17 @@ import { getEditor, HOME_TAB_ID, useWorkspace, type DocTab } from '../state/work
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
 import { KindIcon, Logo } from '../components/ui'
+import { useMobile } from './store'
 import './mobile.css'
 
 const MobileCamera = lazy(() => import('./MobileCamera'))
 const SharePanel = lazy(() => import('../components/Share').then((m) => ({ default: m.SharePanel })))
 
-/** Whether the side tabs are out, and whether the camera is up. */
-export const useMobile = create<{ side: boolean; camera: boolean }>(() => ({ side: false, camera: false }))
+export { useMobile }
 const setSide = (side: boolean) => useMobile.setState({ side })
 export const openCamera = () => useMobile.setState({ camera: true, side: false })
 
-/** The folder a file is in, as the breadcrumb shows it. Android hands out content URIs, which have none. */
+/** The folder a file is in, as the breadcrumb shows it. */
 function folderOf(path: string | null): string | null {
   // Content URIs (Android) and files read through the system picker (browser:…) have no folder to show.
   if (!path || /^[a-z]+:/i.test(path)) return null
@@ -40,11 +39,38 @@ function KindChip({ kind }: { kind: DocKind }) {
   )
 }
 
+/** Which of the document's sheets is open: its sidebar, its inspector or Share. One at a time. */
+function useOpenSheet(tab: DocTab | undefined): 'left' | 'right' | 'share' | null {
+  const left = useWorkspace((s) => !!tab && s.leftOpen[tab.kind])
+  const right = useWorkspace((s) => !!tab && s.rightOpen[tab.kind])
+  const share = useSharePanel((s) => !!tab && s.tabId === tab.id)
+  return share ? 'share' : right ? 'right' : left ? 'left' : null
+}
+
+/** Closes the document's sheets: its sidebar, inspector and Share. */
+function closeSheets(tab: DocTab) {
+  const ws = useWorkspace.getState()
+  if (ws.leftOpen[tab.kind]) ws.toggleLeft(tab.kind, tab.id)
+  if (ws.rightOpen[tab.kind]) ws.toggleRight(tab.kind, tab.id)
+  if (useSharePanel.getState().tabId) useSharePanel.setState({ tabId: null })
+}
+
+/** Opens one of the document's sheets, closing whichever was open. */
+function openSheet(tab: DocTab, sheet: 'left' | 'right' | 'share', inspectorTab: string | null = null) {
+  closeSheets(tab)
+  const ws = useWorkspace.getState()
+  useMobile.setState({ inspectorTab })
+  if (sheet === 'left') ws.toggleLeft(tab.kind, tab.id)
+  else if (sheet === 'right') ws.toggleRight(tab.kind, tab.id)
+  else useSharePanel.setState({ tabId: tab.id })
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
   const activeId = useWorkspace((s) => s.activeId)
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId))
   const side = useMobile((s) => s.side)
   const camera = useMobile((s) => s.camera)
+  const sheet = useOpenSheet(tab)
   const home = activeId === HOME_TAB_ID || !tab
 
   // Opening a document from the side tabs puts it in front and the tabs away.
@@ -58,7 +84,8 @@ export function MobileShell({ children }: { children: ReactNode }) {
       ) : (
         <>
           <Breadcrumb tab={tab} />
-          <Pill tab={tab} />
+          {/* A sheet takes the pill's place; a tap outside the sheet closes it. */}
+          {sheet ? <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} /> : <Pill tab={tab} />}
           {side && <div className="m-scrim" onClick={() => setSide(false)} />}
           <SideTabs open={side} />
         </>
@@ -79,15 +106,15 @@ function Breadcrumb({ tab }: { tab: DocTab }) {
     <div className="m-crumbs">
       <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide tabs' : 'Show tabs'} onClick={() => setSide(!side)}>
         <span className="m-crumb-toggle" data-on={side || undefined}>
-          <FolderOpen size={17} />
+          <FolderOpen size={18} />
         </span>
         {folder && (
           <>
             <span className="m-crumb-folder">
-              <Folder size={14} />
-              {folder}
+              <Folder size={15} />
+              <span>{folder}</span>
             </span>
-            <ChevronRight size={13} className="m-crumb-sep" />
+            <ChevronRight size={14} className="m-crumb-sep" />
           </>
         )}
         <span className="m-crumb-title">{tab.title}</span>
@@ -107,7 +134,7 @@ function People({ tab }: { tab: DocTab }) {
   const peers = on ? state.peers : []
   return (
     <>
-      <button ref={button} type="button" className="m-people m-glass" aria-label="Share" onClick={() => useSharePanel.setState({ tabId: openFor === tab.id ? null : tab.id })}>
+      <button ref={button} type="button" className="m-people m-glass" aria-label="Share" onClick={() => (openFor === tab.id ? closeSheets(tab) : openSheet(tab, 'share'))}>
         {peers.length ? (
           <span className="m-avatars">
             {peers.slice(0, 3).map((p) => (
@@ -115,7 +142,7 @@ function People({ tab }: { tab: DocTab }) {
             ))}
           </span>
         ) : (
-          <Share size={17} />
+          <Share size={18} />
         )}
       </button>
       {openFor === tab.id && (
@@ -131,34 +158,55 @@ function run(tabId: string, action: string) {
   getEditor(tabId)?.actions?.[action]?.()
 }
 
+interface Tool {
+  label: string
+  icon: ReactNode
+  onClick: () => void
+}
+
+/** The document's own tools in the pill, by kind. */
+function toolsFor(tab: DocTab): Tool[] {
+  const format = { label: 'Format', icon: <span className="m-aa">Aa</span>, onClick: () => openSheet(tab, 'right') }
+  const insert = { label: 'Insert', icon: <Plus size={20} />, onClick: () => openSheet(tab, 'right', 'Insert') }
+  const outline = (label: string) => ({ label, icon: <ListTree size={19} />, onClick: () => openSheet(tab, 'left') })
+  const find = { label: 'Find', icon: <Search size={19} />, onClick: () => getEditor(tab.id)?.find?.() }
+  switch (tab.kind) {
+    case 'docx':
+      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => run(tab.id, 'docx.comment') }]
+    case 'pptx':
+      return [format, insert, outline('Slides'), find]
+    case 'xlsx':
+    case 'csv':
+      return [format, outline('Sheets'), find]
+    case 'pdf':
+      return [{ label: 'Tools', icon: <PenLine size={19} />, onClick: () => openSheet(tab, 'right') }, outline('Pages'), find]
+    case 'md':
+      return [{ label: 'Edit or read', icon: <BookOpen size={19} />, onClick: () => getEditor(tab.id)?.viewMode?.('cycle') }, outline('Outline'), find]
+    default:
+      return [find]
+  }
+}
+
 /** The desktop's floating bar, for a thumb: undo and redo, the document's own tools, and the camera. */
 function Pill({ tab }: { tab: DocTab }) {
-  const ws = useWorkspace.getState()
-  const tools: { label: string; icon: ReactNode; onClick: () => void }[] = []
-  // The inspector holds the desktop's formatting; on a phone it's a sheet.
-  if (tab.kind === 'docx' || tab.kind === 'pptx' || tab.kind === 'xlsx' || tab.kind === 'csv')
-    tools.push({ label: 'Format', icon: <span className="m-aa">Aa</span>, onClick: () => ws.toggleRight(tab.kind, tab.id) })
-  tools.push({ label: 'Pages and outline', icon: <Plus size={19} />, onClick: () => ws.toggleLeft(tab.kind, tab.id) })
-  if (tab.kind === 'docx') tools.push({ label: 'Comment', icon: <MessageSquare size={18} />, onClick: () => run(tab.id, 'docx.comment') })
-  else tools.push({ label: 'Find', icon: <Search size={18} />, onClick: () => getEditor(tab.id)?.find?.() })
   return (
     <div className="m-pill-wrap">
       <div className="m-pill m-glass" role="toolbar" aria-label="Document">
         <button type="button" aria-label="Undo" onClick={() => run(tab.id, 'undo')}>
-          <Undo2 size={18} />
+          <Undo2 size={19} />
         </button>
         <button type="button" aria-label="Redo" onClick={() => run(tab.id, 'redo')}>
-          <Redo2 size={18} />
+          <Redo2 size={19} />
         </button>
         <i className="m-sep" />
-        {tools.map((t) => (
+        {toolsFor(tab).map((t) => (
           <button key={t.label} type="button" aria-label={t.label} onClick={t.onClick}>
             {t.icon}
           </button>
         ))}
         <i className="m-sep" />
         <button type="button" aria-label="Scan" className="m-accent" onClick={openCamera}>
-          <Camera size={18} />
+          <Camera size={19} />
         </button>
       </div>
     </div>
@@ -180,29 +228,35 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
         </span>
       </button>
       <button type="button" className="m-tab-close" aria-label={`Close ${tab.title}`} onClick={() => void useWorkspace.getState().closeTab(tab.id)}>
-        <X size={15} />
+        <X size={17} />
       </button>
     </div>
   )
 }
 
+/** Puts the side tabs away, then does `f`: what it opens shows on its own. */
+const fromSide = (f: () => void) => () => {
+  setSide(false)
+  f()
+}
+
 function Footer() {
   return (
     <div className="m-foot">
-      <button type="button" aria-label="New" onClick={() => useNewFile.getState().setOpen(true)}>
-        <Plus size={19} />
+      <button type="button" aria-label="New" onClick={fromSide(() => useNewFile.getState().setOpen(true))}>
+        <Plus size={20} />
       </button>
-      <button type="button" aria-label="Open" onClick={() => void useWorkspace.getState().openDialog()}>
-        <Folder size={18} />
+      <button type="button" aria-label="Open" onClick={fromSide(() => void useWorkspace.getState().openDialog())}>
+        <Folder size={19} />
       </button>
-      <button type="button" aria-label="Join" onClick={() => showJoinDialog()}>
-        <Hash size={18} />
+      <button type="button" aria-label="Join" onClick={fromSide(() => showJoinDialog())}>
+        <Hash size={19} />
       </button>
       <button type="button" aria-label="Scan" className="m-accent" onClick={openCamera}>
-        <Camera size={18} />
+        <Camera size={19} />
       </button>
-      <button type="button" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
-        <Settings size={18} />
+      <button type="button" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>
+        <Settings size={19} />
       </button>
     </div>
   )
@@ -214,10 +268,10 @@ function SideTabs({ open }: { open: boolean }) {
   const recents = useWorkspace((s) => s.recents)
   const openPaths = new Set(tabs.map((t) => t.path))
   return (
-    <aside className="m-side m-glass" data-open={open || undefined} aria-label="Tabs" inert={!open}>
+    <aside className="m-side" data-open={open || undefined} aria-label="Tabs" inert={!open}>
       <div className="m-side-head">
         <button type="button" className="m-crumb-toggle" data-on aria-label="Hide tabs" onClick={() => setSide(false)}>
-          <FolderOpen size={17} />
+          <FolderOpen size={18} />
         </button>
         <span className="m-side-title">Writan</span>
       </div>
@@ -260,7 +314,7 @@ function prettyName(path: string) {
   return last.replace(/^.*[:/]/, '')
 }
 
-/** Nothing open: the side tabs fill the screen, with New, Open, Join and Scan at the top. */
+/** Nothing open: New, Open, Join and Scan, then recent files. */
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
   const [busy, setBusy] = useState(false)
@@ -288,7 +342,7 @@ function MobileStart() {
         <Logo size={34} />
         <span className="m-start-title">Writan</span>
         <button type="button" className="m-icon-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
-          <Settings size={18} />
+          <Settings size={19} />
         </button>
       </div>
       <div className="m-actions">

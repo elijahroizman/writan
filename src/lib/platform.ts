@@ -14,10 +14,17 @@ export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.pl
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+/**
+ * The phone UI in an ordinary browser, for design reviews and Figma imports (mobile/preview.ts):
+ * `?mobile=ios` or `?mobile=android`. Development and test builds only.
+ */
+const previewParam =
+  (import.meta.env.DEV || !!import.meta.env.VITE_TEST_HOOKS) && typeof location !== 'undefined' ? new URLSearchParams(location.search).get('mobile') : null
+export const isMobilePreview = previewParam === 'ios' || previewParam === 'android'
 /** The app on Android. */
-export const isAndroid = isTauri && /Android/.test(ua)
+export const isAndroid = (isTauri && /Android/.test(ua)) || previewParam === 'android'
 /** The app on iPhone or iPad. An iPad's web view says it's a Mac, so touch tells them apart. */
-export const isIOS = isTauri && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1))
+export const isIOS = (isTauri && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1))) || previewParam === 'ios'
 /** The phone and tablet app, which has its own shell (mobile/MobileShell.tsx) around the same editors. */
 export const isMobile = isAndroid || isIOS
 

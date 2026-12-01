@@ -9,7 +9,7 @@ import { PeerBox, PeerCaret, PeerSelection, together } from '../../collab/cursor
 import { usePlaces } from '../../collab/session'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
-import { isMac } from '../../lib/platform'
+import { isMac, isMobile } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
@@ -48,7 +48,7 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)

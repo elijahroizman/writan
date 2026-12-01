@@ -1,8 +1,14 @@
 // On a phone or tablet the inspector is a sheet, too short to scroll through Text, Paragraph,
 // Insert and the rest. This shows its sections as tabs instead, one at a time. The sections are
 // the desktop's (components/ui.tsx `Section`); a section that appears for the selection (an
-// image, a table) becomes a tab of its own.
+// image, a table) becomes a tab of its own. The tabs never scroll: up to four show, and with more
+// the last place is More, which lists the rest.
+import { ChevronDown } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useMobile } from './store'
+
+/** How many tabs fit side by side on a phone. */
+const SLOTS = 4
 
 /** The top-level sections inside `root`, not the ones nested in another section. */
 function sectionsIn(root: HTMLElement): HTMLElement[] {
@@ -12,7 +18,9 @@ function sectionsIn(root: HTMLElement): HTMLElement[] {
 export function SectionTabs({ children }: { children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [titles, setTitles] = useState<string[]>([])
-  const [active, setActive] = useState(0)
+  // The pill's + opens this sheet on Insert.
+  const [active, setActive] = useState(() => useMobile.getState().inspectorTab)
+  const [more, setMore] = useState(false)
   const activeRef = useRef(active)
   activeRef.current = active
 
@@ -23,7 +31,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       const sections = sectionsIn(el)
       const next = sections.map((s) => s.querySelector('.section-title')?.textContent?.trim() || 'More')
       setTitles((prev) => (prev.length === next.length && prev.every((t, i) => t === next[i]) ? prev : next))
-      const shown = Math.min(activeRef.current, sections.length - 1)
+      const shown = Math.max(0, next.indexOf(activeRef.current ?? ''))
       sections.forEach((s, i) => {
         const hide = i !== shown
         if (s.hidden !== hide) s.hidden = hide
@@ -36,15 +44,38 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     return () => observer.disconnect()
   }, [active])
 
+  const current = titles.includes(active ?? '') ? (active as string) : titles[0]
+  const overflow = titles.length > SLOTS
+  const visible = overflow ? titles.slice(0, SLOTS - 1) : titles
+  const rest = overflow ? titles.slice(SLOTS - 1) : []
+  const pick = (t: string) => {
+    setActive(t)
+    setMore(false)
+  }
   return (
     <div className="sidebar-scroll" data-tabbed="" ref={box}>
       {titles.length > 1 && (
         <div className="m-tabs" role="tablist">
-          {titles.map((t, i) => (
-            <button key={`${t}-${i}`} type="button" role="tab" aria-selected={i === Math.min(active, titles.length - 1)} onClick={() => setActive(i)}>
+          {visible.map((t) => (
+            <button key={t} type="button" role="tab" aria-selected={t === current} onClick={() => pick(t)}>
               {t}
             </button>
           ))}
+          {overflow && (
+            <button type="button" role="tab" aria-selected={rest.includes(current)} aria-expanded={more} onClick={() => setMore(!more)}>
+              {rest.includes(current) ? current : 'More'}
+              <ChevronDown size={14} />
+            </button>
+          )}
+          {more && (
+            <div className="m-tabs-more" role="menu">
+              {rest.map((t) => (
+                <button key={t} type="button" role="menuitem" aria-selected={t === current} onClick={() => pick(t)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {children}

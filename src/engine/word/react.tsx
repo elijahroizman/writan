@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CenterState } from '../../components/ui'
-import { pickImages } from '../../lib/platform'
+import { isMobile, pickImages } from '../../lib/platform'
 import type { WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
@@ -33,7 +33,9 @@ class ZoomStore {
   /** The zoom that fits the page across the view, never above 100%. */
   fit() {
     if (!this.viewWidth) return 1
-    return Math.max(0.25, Math.min(1, (this.viewWidth - 48) / this.pageWidth))
+    // A phone's page runs nearly to the screen's edges; pinch to read closer.
+    const margin = isMobile ? 12 : 48
+    return Math.max(0.25, Math.min(1, (this.viewWidth - margin) / this.pageWidth))
   }
   set(z: number) {
     this.auto = false
