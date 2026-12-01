@@ -395,6 +395,10 @@ export class ReportDirectory {
     return true;
   }
 
+  sweepRateLimits() {
+    this.sql.exec("DELETE FROM rate_limits WHERE ts < ?", Date.now() - POST_WINDOW_MS);
+  }
+
   nextCounter() {
     const rows = this.sql.exec("SELECT value FROM counter WHERE id = 1").toArray();
     const value = Number(rows[0]?.value || 0) + 1;
@@ -453,6 +457,10 @@ export class ReportDirectory {
       const { ip } = await request.json();
       return new Response(null, { status: this.consume(String(ip || "unknown")) ? 204 : 429 });
     }
+    if (request.method === "POST" && url.pathname === "/sweep") {
+      this.sweepRateLimits();
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "POST" && url.pathname === "/file") {
       try {
         const result = await this.fileQueued(await request.json());
@@ -481,6 +489,14 @@ export default {
     return reply(request, { error: "Not found." }, 404);
   },
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(expire(env));
+    const run = (async () => {
+      await expire(env);
+      if (env.REPORT_DIRECTORY) {
+        const stub = await directory(env);
+        await stub.fetch(new Request("https://directory/sweep", { method: "POST" }));
+      }
+    })();
+    ctx.waitUntil(run);
+    await run;
   },
 };

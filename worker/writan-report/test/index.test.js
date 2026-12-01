@@ -96,6 +96,10 @@ function directory() {
         this.filings.push(await request.json())
         return Response.json({ duplicate: false, issueNumber: 42, issueUrl: 'https://github.com/elijahroizman/writan/issues/42', reportNumber: 7 })
       }
+      if (url.pathname === '/sweep') {
+        this.sweeps = (this.sweeps || 0) + 1
+        return new Response(null, { status: 204 })
+      }
       return new Response(null, { status: 404 })
     },
   }
@@ -234,6 +238,7 @@ test('scheduled deletion keeps report files under the thirty-day deadline', asyn
   await worker.scheduled({}, env, { waitUntil: (p) => p })
   assert.equal(env.REPORTS_BUCKET.objects.has(oldKey), false)
   assert.equal(env.REPORTS_BUCKET.objects.has(newKey), true)
+  assert.equal(env.REPORT_DIRECTORY.get().sweeps, 1)
 })
 
 test('rate limits repeated posts from one network before reading more reports', async () => {
@@ -346,6 +351,16 @@ test('queued filings cannot duplicate a first report while GitHub is slow', asyn
   } finally {
     restore()
   }
+})
+
+test('the scheduled directory sweep removes reporter IPs after their rate-limit day', async () => {
+  const { directory } = directoryHarness()
+  const old = Date.now() - 25 * 60 * 60 * 1000
+  directory.sql.exec('INSERT INTO rate_limits (ip, ts) VALUES (?, ?)', 'old.ip', old)
+  directory.sql.exec('INSERT INTO rate_limits (ip, ts) VALUES (?, ?)', 'new.ip', Date.now())
+  directory.sweepRateLimits()
+  const rows = directory.sql.exec('SELECT ip FROM rate_limits').toArray()
+  assert.deepEqual(rows.map((row) => row.ip), ['new.ip'])
 })
 
 test('the directory rate limit is five posts per address in a rolling day', async () => {
