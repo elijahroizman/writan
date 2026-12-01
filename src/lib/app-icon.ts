@@ -1,10 +1,11 @@
 import type { AppIcon } from '../state/settings'
 import { useSettings } from '../state/settings'
-import { isTauri } from './platform'
+import { isMobile, isTauri } from './platform'
 
 /** Applies the saved icon at startup and whenever the choice changes. */
 export function startAppIcon() {
-  if (!isTauri) return
+  // A phone or tablet changes its icon through the system (alternate icons), which comes later.
+  if (!isTauri || isMobile) return
   // Keep quick successive choices in order, including while the native API loads.
   let pending = Promise.resolve()
   const apply = (variant: AppIcon) => {
