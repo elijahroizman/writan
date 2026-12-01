@@ -47,6 +47,10 @@ export interface WordState {
   link: string | null
   linkTag?: string
   mathTag?: string
+  /** Edits are recorded as tracked changes (the document's setting). */
+  tracking: boolean
+  /** Tracked changes show with their marks, not as the text would be with them accepted. */
+  markup: boolean
   page: { current: number; total: number }
 }
 
@@ -57,6 +61,8 @@ export interface Revision {
   author: string
   date?: string
   text: string
+  /** The author's color on the page (`#RRGGBB`). */
+  color: string
 }
 
 export interface Overlay {
@@ -94,6 +100,8 @@ const EMPTY_STATE: WordState = {
   headerFooter: null,
   note: null,
   link: null,
+  tracking: false,
+  markup: true,
   page: { current: 1, total: 1 },
 }
 
@@ -264,6 +272,27 @@ export class WordEngine {
   /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. */
   resolveRevision(index: number, accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevision', index, accept })
+  }
+
+  /** Turns recording tracked changes on or off, as `author` (saved with the document). */
+  setTracking(on: boolean, author: string) {
+    this.run({ cmd: 'setAuthor', name: author })
+    this.run({ cmd: 'setTracking', on })
+  }
+
+  /** Says whose edits these are, for the tracked changes they make. */
+  setAuthor(name: string) {
+    this.run({ cmd: 'setAuthor', name })
+  }
+
+  /** Shows tracked changes with their marks, or the text as it would be with them all accepted. */
+  showMarkup(show: boolean) {
+    this.run({ cmd: 'showMarkup', show })
+  }
+
+  /** Selects a tracked change's text on the page; false if it has nowhere to go. */
+  selectRevision(index: number): boolean {
+    return this.run<boolean>({ cmd: 'selectRevision', index })
   }
 
   /** Brings layout, overlay and state up to date and tells subscribers. */

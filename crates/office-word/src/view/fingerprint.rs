@@ -79,6 +79,7 @@ pub fn paragraph(h: &mut Fnv, p: &Paragraph) {
                 r.text.hash(h);
                 run_props(h, &r.props);
                 r.link.as_ref().map(|l| (&l.url, &l.anchor)).hash(h);
+                r.tracked.hash(h);
                 r.origin.id().hash(h);
             }
             Inline::Break { kind, .. } => (1u8, *kind as u8).hash(h),

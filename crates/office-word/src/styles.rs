@@ -249,7 +249,9 @@ impl Styles {
         }
         over_run(&mut r, direct);
         r.style = direct.style.clone();
-        if let Some(theme) = theme {
+        // A file without a theme of its own (some tools write none) has Office's, as in Word.
+        static OFFICE: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
+        if let Some(theme) = theme.or_else(|| Some(OFFICE.get_or_init(Theme::office))) {
             for f in [&mut r.font, &mut r.font_east_asian, &mut r.font_complex] {
                 if let Some(name) = f.as_deref().and_then(|t| theme.font(t)) {
                     *f = Some(name.to_string());
