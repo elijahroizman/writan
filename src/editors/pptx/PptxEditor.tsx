@@ -547,6 +547,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
+          undo: () => void engine.run({ cmd: 'undo' }),
+          redo: () => void engine.run({ cmd: 'redo' }),
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),

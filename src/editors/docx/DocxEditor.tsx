@@ -244,6 +244,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         },
         print: () => printPages(editorRef.current),
         actions: {
+          undo: () => void editorRef.current?.run({ cmd: 'undo' }),
+          redo: () => void editorRef.current?.run({ cmd: 'redo' }),
           'text.bold': () => runSlot(editorRef.current, 'text.bold'),
           'text.italic': () => runSlot(editorRef.current, 'text.italic'),
           'text.underline': () => runSlot(editorRef.current, 'text.underline'),

@@ -60,8 +60,34 @@ jobs:
           tool: wasm-bindgen@0.2.129
       - run: npm ci
       - name: Xcode project
-        # Until src-tauri/gen/apple is checked in, make it here.
-        run: test -d src-tauri/gen/apple || npx tauri ios init --ci
+        # Until src-tauri/gen/apple is checked in, make it here. Sharing (iroh) reads the network
+        # setup through SystemConfiguration and the DNS servers through libresolv, which the
+        # generated project doesn't link.
+        run: |
+          set -euo pipefail
+          test -d src-tauri/gen/apple || npx tauri ios init --ci
+          python3 -m pip install --quiet --break-system-packages pyyaml
+          python3 - <<'PY'
+          import yaml
+          path = 'src-tauri/gen/apple/project.yml'
+          project = yaml.safe_load(open(path))
+          for name, target in project['targets'].items():
+              if not name.endswith('_iOS'):
+                  continue
+              deps = target.setdefault('dependencies', [])
+              if not any(d.get('sdk') == 'SystemConfiguration.framework' for d in deps):
+                  deps.append({'sdk': 'SystemConfiguration.framework'})
+              base = target.setdefault('settings', {}).setdefault('base', {})
+              flags = base.get('OTHER_LDFLAGS', ['$(inherited)'])
+              if isinstance(flags, str):
+                  flags = flags.split()
+              if '-lresolv' not in flags:
+                  flags.append('-lresolv')
+              base['OTHER_LDFLAGS'] = flags
+              print(name, 'links', deps, flags)
+          yaml.safe_dump(project, open(path, 'w'), sort_keys=False)
+          PY
+          (cd src-tauri/gen/apple && xcodegen generate)
       - name: Build for the simulator
         run: npx tauri ios build --debug --target aarch64-sim --ci
       - name: Find the app
