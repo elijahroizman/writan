@@ -167,7 +167,7 @@ pub fn add_media<S: Step>(doc: &mut Document, replica: Option<&Replica<S>>, cont
 /// while the last one sent hasn't come back.
 pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
     let mut r = v.replica().take()?;
-    stage(v, &mut r);
+    stage_outbox(v, &mut r);
     let mut out = None;
     while let Some(p) = r.pending.front_mut() {
         if p.sent.is_some() {
@@ -197,8 +197,17 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
     out
 }
 
+/// Moves the changes made here into the pending queue without sending one yet. A copy whose
+/// connection is down calls this as each edit happens, so a later conflicting edit doesn't
+/// take unrelated edits down with it when they finally go out one at a time.
+pub fn stage<V: Shared>(v: &mut V) {
+    let Some(mut r) = v.replica().take() else { return };
+    stage_outbox(v, &mut r);
+    *v.replica() = Some(r);
+}
+
 /// Makes the steps in the outbox one pending change, to send in its turn.
-fn stage<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
+fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
     // A change to the layer's own tables (a new header) can come before any step does.
     let extra = v.send_extra();
     if r.outbox.is_empty() && extra.is_null() {
@@ -218,7 +227,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let id = op["id"].as_str().unwrap_or("");
         let base = op["base"].as_u64().unwrap_or(0);
         let mark = v.mark();
-        stage(v, &mut r);
+        stage_outbox(v, &mut r);
         let mut before = Vec::with_capacity(r.pending.len());
         for p in r.pending.iter_mut().rev() {
             let steps = p.applied.take();

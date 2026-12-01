@@ -23,6 +23,7 @@ export interface CollabDoc {
   collabStart(client: string): void
   collabStop(): void
   collabTake(): string | undefined
+  collabStage(): void
   collabReceive(op: string): boolean
   collabPending(): boolean
 }
@@ -317,7 +318,13 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
 
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
-  if (!link.live || !link.engine || link.closed) return
+  if (!link.engine || link.closed) return
+  if (!link.live) {
+    // Offline edits are staged one edit at a time. Left in the engine's outbox, they would
+    // become one change on reconnect, and one conflicting edit could take the rest down with it.
+    if (link.recovering) link.engine.doc.collabStage()
+    return
+  }
   let sent = false
   for (let op = link.engine.doc.collabTake(); op; op = link.engine.doc.collabTake()) {
     const frame = `{"t":"op",${op.slice(1)}`
