@@ -32,7 +32,8 @@ await new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('Vite preview did not start')), 30_000)
   server.stdout.on('data', (chunk) => {
     log += chunk
-    if (/Local:/.test(log)) {
+    // Vite colors its output on CI, which splits the words with escape codes.
+    if (/Local:/.test(log.replace(/\x1b\[[0-9;]*m/g, ''))) {
       clearTimeout(timer)
       resolve()
     }
