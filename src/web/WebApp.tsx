@@ -34,6 +34,8 @@ const RenderReportDialog = lazy(() => import('../components/RenderReportDialog')
 
 export const RELEASES_URL = 'https://github.com/elijahroizman/writan/releases'
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
+/** Inside the iPhone shell, which is already Writan: no Download Writan calls to action. */
+const inIphoneApp = typeof navigator !== 'undefined' && navigator.userAgent.includes('WritaniOS')
 
 /** What the link asks to join: six digits, or in test builds a relay's invite. */
 function targetFromHash(): string | null {
@@ -171,7 +173,7 @@ function Joined({ tabId }: { tabId: string }) {
   }, [tab?.title])
   if (!tab) return <CenterState title="The document closed." />
   return (
-    <div className="app web-app">
+    <div className={`app web-app${inIphoneApp ? ' web-iphone' : ''}`}>
       <header className="titlebar web-bar">
         <Logo size={20} />
         <span className="web-title">
@@ -187,7 +189,7 @@ function Joined({ tabId }: { tabId: string }) {
         <Button className="web-copy" title="Download a copy of the document as it is here" onClick={() => void downloadCopy(tabId)}>
           <FileDown size={14} /> <span className="web-label">Download a copy</span>
         </Button>
-        <DownloadWritan place="top_bar" primary />
+        {!inIphoneApp && <DownloadWritan place="top_bar" primary />}
       </header>
       {over && (
         <div className="collab-banner" role="status">

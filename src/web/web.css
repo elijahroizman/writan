@@ -111,6 +111,17 @@
   white-space: nowrap;
 }
 
+/* The iPhone shell already names the document and its code, so the embedded web shell keeps only
+   the actions someone can use there. */
+.web-iphone .web-bar > svg,
+.web-iphone .web-title {
+  display: none;
+}
+
+.web-iphone .web-bar {
+  justify-content: flex-end;
+}
+
 @media (max-width: 640px) {
   .web-label {
     display: none;
