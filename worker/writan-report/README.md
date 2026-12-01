@@ -6,7 +6,7 @@ Reports are private. The worker validates the zip, stores the document and scree
 
 A SQLite Durable Object keeps the report counter, maps each document's hash to its Linear issue for 30 days so the same document sent again becomes a comment (or a new issue if the old one is done, canceled or deleted), and rate-limits posts to 5 per sender per UTC day. The sender is stored only as an HMAC of the IP address and the date, keyed with the `IP_HASH_KEY` secret, and those rows are swept the next day. Neither the Durable Object nor a restored copy of its storage holds an address. The worker refuses uploads until `IP_HASH_KEY` is set. The upload's answer is the same for a new report and a duplicate.
 
-The worker chooses each Linear issue's id before creating it and records it as unconfirmed. Until Linear confirms it, the next copy of the document asks again with the same id, so a lost or slow answer can't make two issues. Files are deleted on failure only when nothing carrying their links reached Linear; otherwise they stay until retention.
+The worker chooses each Linear issue's id before creating it and records it as unconfirmed. While Linear shows no issue with that id, the next copy of the document (within the map's 30 days) asks again with the same id, so a lost answer doesn't make two issues. On a failure before any request carrying a report's links went to Linear, its files are deleted; after one, they stay until retention, since Linear may hold the links whatever it answered.
 
 ## Staying on the free tier
 

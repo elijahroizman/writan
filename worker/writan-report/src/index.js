@@ -382,6 +382,8 @@ async function expire(env) {
 const EXPIRE_BATCH = 400
 
 /** Linear answered, and its answer says the request did nothing. */
+// Callers that sent a report's links don't trust this: a GraphQL error can follow a committed
+// mutation. It only clears cached Linear ids and marks lookups that changed nothing.
 class LinearRefused extends Error {}
 
 /** Thrown by `file` when nothing that carries this report's links can have reached Linear. */
@@ -399,13 +401,17 @@ async function linear(env, query, variables = {}) {
     throw new Error('Linear could not be reached.')
   }
   const json = await res.json().catch(() => null)
-  const empty = !json?.data || Object.values(json.data).every((value) => value == null)
-  // Only an answer with errors and no data at all is a refusal; anything else is uncertain.
-  if (empty && json?.errors?.length && res.status < 500) {
-    if (json.errors.some((e) => /not found/i.test(e.message || ''))) return { notFound: true }
-    throw new LinearRefused(`Linear refused the request (${res.status}).`)
+  if (!json) throw new Error(`Linear answered ${res.status}.`)
+  const errors = json.errors || []
+  const empty = !json.data || Object.values(json.data).every((value) => value == null)
+  if (errors.length) {
+    // Only the queried entity itself being missing (an error on the top-level field) is "not
+    // found"; a missing nested object is just an error.
+    if (empty && errors.some((e) => /not found/i.test(e.message || '') && (e.path?.length ?? 1) <= 1)) return { notFound: true }
+    if (empty && res.status < 500) throw new LinearRefused(`Linear refused the request (${res.status}).`)
+    throw new Error(`Linear answered ${res.status} with errors.`)
   }
-  if (!res.ok || empty || json.errors?.length) throw new Error(`Linear answered ${res.status}.`)
+  if (!res.ok) throw new Error(`Linear answered ${res.status}.`)
   return json.data
 }
 
@@ -536,11 +542,12 @@ export class ReportDirectory {
     return target
   }
 
-  /** Whether a report's issue is still one to add to: not deleted, done or canceled. */
-  async issueOpen(issueId) {
+  /** 'missing', 'closed' (deleted, archived, done or canceled) or 'open', for adding to. */
+  async issueState(issueId) {
     const data = await linear(this.env, 'query($id: String!) { issue(id: $id) { trashed archivedAt state { type } } }', { id: issueId })
-    if (data.notFound || !data.issue || data.issue.trashed || data.issue.archivedAt) return false
-    return !['completed', 'canceled', 'duplicate'].includes(data.issue.state?.type)
+    if (data.notFound || !data.issue) return 'missing'
+    if (data.issue.trashed || data.issue.archivedAt) return 'closed'
+    return ['completed', 'canceled', 'duplicate'].includes(data.issue.state?.type) ? 'closed' : 'open'
   }
 
   async file(input) {
@@ -548,22 +555,26 @@ export class ReportDirectory {
     try {
       return await this.fileOnce(input, () => (sent = true))
     } catch (err) {
-      if (!sent || err instanceof NotFiled) throw new NotFiled(err instanceof Error ? err.message : String(err))
+      // Once a request carrying the report's links went out, Linear may hold them whatever it
+      // answered, so the files stay until retention. Before that, nothing links them.
+      if (!sent) throw new NotFiled(err instanceof Error ? err.message : String(err))
+      if (err instanceof LinearRefused) this.sql.exec('DELETE FROM settings WHERE key LIKE ?', 'linear:%')
       throw err
     }
   }
 
   /** Files one report. `sending()` is called just before a request that carries its links. */
   async fileOnce(input, sending) {
-    if (!this.env.LINEAR_API_KEY) throw new NotFiled('Linear is not configured.')
-    if (!/^[0-9a-f]{64}$/.test(input.hash) || typeof input.markdown !== 'string') throw new NotFiled('Invalid report filing.')
+    if (!this.env.LINEAR_API_KEY) throw new Error('Linear is not configured.')
+    if (!/^[0-9a-f]{64}$/.test(input.hash) || typeof input.markdown !== 'string') throw new Error('Invalid report filing.')
     const { teamId, labelId } = await this.linearTarget()
     const now = Date.now()
     const existing = this.sql
       .exec('SELECT issue_id, number, confirmed FROM linear_issues WHERE hash = ? AND team_id = ? AND created_at >= ?', input.hash, teamId, now - EXPIRE_AFTER_MS)
       .toArray()[0]
-    if (existing && (await this.issueOpen(existing.issue_id))) {
-      if (!existing.confirmed) this.sql.exec('UPDATE linear_issues SET confirmed = 1 WHERE hash = ? AND team_id = ?', input.hash, teamId)
+    const state = existing ? await this.issueState(existing.issue_id) : 'missing'
+    if (existing && state === 'open') {
+      this.sql.exec('UPDATE linear_issues SET confirmed = 1 WHERE hash = ? AND team_id = ?', input.hash, teamId)
       sending()
       const data = await linear(
         this.env,
@@ -573,41 +584,29 @@ export class ReportDirectory {
       if (data.notFound || !data.commentCreate?.success) throw new Error('Linear did not confirm the comment.')
       return { duplicate: true, number: Number(existing.number) }
     }
-    // The issue's id is chosen here and recorded before asking Linear. Until Linear confirms it,
-    // a retry asks again with the same id, so a lost or slow answer can't lead to two issues.
-    const pending = existing && !existing.confirmed
+    // The issue's id is chosen here and recorded before asking Linear. While Linear shows no issue
+    // with it, a retry asks again with the same id, so a lost answer can't lead to two issues. An
+    // id Linear shows as closed was used, so the document gets a new issue with a new id.
+    const pending = existing && !existing.confirmed && state === 'missing'
     const issueId = pending ? existing.issue_id : crypto.randomUUID()
     const number = pending ? Number(existing.number) : this.nextNumber()
-    if (!pending) {
-      this.sql.exec(
-        'INSERT OR REPLACE INTO linear_issues (hash, team_id, issue_id, number, confirmed, created_at) VALUES (?, ?, ?, ?, 0, ?)',
-        input.hash,
-        teamId,
-        issueId,
-        number,
-        now,
-      )
-    }
+    this.sql.exec(
+      'INSERT OR REPLACE INTO linear_issues (hash, team_id, issue_id, number, confirmed, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+      input.hash,
+      teamId,
+      issueId,
+      number,
+      now,
+    )
     const title = `Rendering report ${String(number).padStart(4, '0')} · ${String(input.app)} · ${String(input.os)}`
     sending()
-    let data
-    try {
-      data = await linear(
-        this.env,
-        'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { id } } }',
-        { input: { id: issueId, teamId, labelIds: [labelId], title, description: input.markdown } },
-      )
-    } catch (err) {
-      // A refused first try created nothing, so the id is free again. A refused retry may mean
-      // the first try did create it, so the mapping stays for the next copy to find.
-      if (err instanceof LinearRefused && !pending) {
-        this.sql.exec('DELETE FROM linear_issues WHERE hash = ? AND team_id = ? AND issue_id = ?', input.hash, teamId, issueId)
-        throw new NotFiled(err.message)
-      }
-      throw err
-    }
+    const data = await linear(
+      this.env,
+      'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { id } } }',
+      { input: { id: issueId, teamId, labelIds: [labelId], title, description: input.markdown } },
+    )
     if (data.issueCreate?.issue?.id !== issueId) throw new Error('Linear did not confirm the issue.')
-    this.sql.exec('UPDATE linear_issues SET confirmed = 1 WHERE hash = ? AND team_id = ? AND issue_id = ?', input.hash, teamId, issueId)
+    this.sql.exec('UPDATE linear_issues SET confirmed = 1, created_at = ? WHERE hash = ? AND team_id = ? AND issue_id = ?', Date.now(), input.hash, teamId, issueId)
     return { duplicate: false, number }
   }
 
