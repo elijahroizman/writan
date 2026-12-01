@@ -2,7 +2,7 @@
 // selection, and drawing blocks of cells.
 
 import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, holdEngine, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine, timer } from '../load'
 import type { PaintItem, PaintStyle } from '../paint'
 import { itemsHtml, MediaCache, StyleSheet } from '../paint'
 import { BASE_FONTS } from '../preload'
@@ -219,12 +219,17 @@ export class SheetsEngine {
     const release = holdEngine()
     let e: SheetsEngine | undefined
     try {
+      const t = timer()
       const engine = await loadEngine()
+      t('engine')
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       await preloadFonts(BASE_FONTS)
+      t('fonts')
       const doc = new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow())
+      t('read')
       e = new SheetsEngine(doc, release)
       e.refresh()
+      t('state')
       if (e.sheets[e.state.sheet]?.hidden) {
         const visible = e.sheets.findIndex((s) => !s.hidden)
         if (visible >= 0) e.run({ cmd: 'select', sheet: visible, anchor: [0, 0], focus: [0, 0] })
