@@ -9,7 +9,7 @@ A rendering report is how someone can send a document that renders wrongly. It i
 `lib/renderReport.ts` prepares the report locally:
 
 1. `prepareSave()` commits pending editor input, then `getBytes()` reads the document exactly as it is in the editor. Unsaved documents can be reported too; no save to disk is needed.
-2. `html2canvas` draws the active `EditorSlot` element (`data-report-tab`) at up to 2x. The element is only the document view, not the titlebar or other tabs, so other file names stay out of the screenshot. Live collaborator carets, selections, boxes and name tags are skipped as collaboration presence rather than document rendering.
+2. `html2canvas` draws the active `EditorSlot` element (`data-report-tab`) at up to 2x. The element is only the document view, not the titlebar or other tabs, so other file names stay out of the screenshot. Live collaborator carets, selections, boxes, location dots and name tags are skipped as collaboration presence rather than document rendering.
 3. The dialog shows the screenshot and lists exactly what will be sent: the document file (shown by name and size), the screenshot, and metadata. It does not include the file's folder path.
 4. Only the dialog's **Send report** button zips the pieces with `jszip` and calls `sendRenderReport`. The zip contains `document.<extension>`, `screenshot.png` and `report.json`. Compression is `STORE`: Office files and PNGs are already compressed, and the visible package is easier to inspect.
 
