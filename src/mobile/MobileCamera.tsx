@@ -7,12 +7,13 @@ import { useEffect, useRef, useState } from 'react'
 export default function MobileCamera({ onClose }: { onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null)
   const [facing, setFacing] = useState<'environment' | 'user'>('environment')
-  const [failed, setFailed] = useState(false)
+  /** Why there's no picture: no camera (a simulator), or not allowed. */
+  const [failed, setFailed] = useState<'none' | 'denied' | null>(null)
 
   useEffect(() => {
     let stream: MediaStream | null = null
     let stopped = false
-    setFailed(false)
+    setFailed(null)
     navigator.mediaDevices
       ?.getUserMedia({ video: { facingMode: facing }, audio: false })
       .then((s) => {
@@ -20,8 +21,8 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
         stream = s
         if (video.current) video.current.srcObject = s
       })
-      .catch(() => setFailed(true))
-    if (!navigator.mediaDevices) setFailed(true)
+      .catch((err: unknown) => setFailed(err instanceof DOMException && err.name === 'NotFoundError' ? 'none' : 'denied'))
+    if (!navigator.mediaDevices) setFailed('none')
     return () => {
       stopped = true
       stream?.getTracks().forEach((t) => t.stop())
@@ -37,7 +38,7 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
   return (
     <div className="m-camera" role="dialog" aria-label="Camera">
       <video ref={video} autoPlay playsInline muted />
-      {failed && <p className="m-camera-note">Writan can’t use the camera. Allow it in Settings.</p>}
+      {failed && <p className="m-camera-note">{failed === 'none' ? 'This device has no camera.' : 'Writan can’t use the camera. Allow it in Settings.'}</p>}
       <div className="m-reticle" aria-hidden="true">
         <i />
         <i />

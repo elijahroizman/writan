@@ -800,3 +800,23 @@
   order: -1;
   flex: none;
 }
+
+/* WebKit draws a <video> on a layer of its own; the camera's controls go above it. */
+.m-camera > :not(video) {
+  z-index: 1;
+  transform: translateZ(0);
+}
+
+/* Share is a sheet at the bottom rather than a popover under its button. */
+:root[data-mobile] .share-panel {
+  position: fixed;
+  left: 8px !important;
+  right: 8px;
+  top: auto !important;
+  bottom: calc(var(--m-bottom) + 12px);
+  width: auto;
+  max-width: none;
+  max-height: calc(100% - var(--m-top) - var(--m-bottom) - 32px) !important;
+  border-radius: var(--m-radius);
+  z-index: 70;
+}
