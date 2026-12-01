@@ -9,7 +9,9 @@ const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const RETENTION_DELETE_MS = RETENTION_MS - 24 * 60 * 60 * 1000;
 const POST_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_POSTS_PER_IP = 5;
-const MAX_NOTE_CHARS = 2000;
+const MAX_NOTE_CHARS = 1000;
+const MAX_DOCUMENT_BYTES = 35 * 1024 * 1024;
+const MAX_METADATA_BYTES = 64 * 1024;
 const FIXED_LABELS = [
   "render-report",
   "needs-triage",
@@ -194,10 +196,14 @@ async function parseReport(bytes) {
   const documentName = [...entries.keys()].find((name) => /^document\.[A-Za-z0-9]{1,12}$/.test(name));
   const document = documentName ? entries.get(documentName) : null;
   if (!metaBytes || !screenshot || !document) throw new Error("The report zip is missing a required file.");
+  if (metaBytes.byteLength > MAX_METADATA_BYTES) throw new Error("The report metadata is too large.");
   if (!png(screenshot)) throw new Error("The report screenshot is not a PNG.");
   const metadata = JSON.parse(new TextDecoder().decode(metaBytes));
   if (metadata.schema !== 1 || metadata.purpose !== "rendering-report") throw new Error("The report metadata is invalid.");
-  if (!document.byteLength || metadata.documentBytes !== document.byteLength) throw new Error("The report document is invalid.");
+  if (!document.byteLength || document.byteLength > MAX_DOCUMENT_BYTES || metadata.documentBytes !== document.byteLength) throw new Error("The report document is invalid.");
+  if (metadata.appVersion !== undefined && (typeof metadata.appVersion !== "string" || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/.test(metadata.appVersion))) {
+    throw new Error("The report version is invalid.");
+  }
   const documentSha256 = await sha256(document);
   if (metadata.documentSha256 && metadata.documentSha256 !== documentSha256) throw new Error("The report document hash is invalid.");
   const extension = documentName.slice(documentName.lastIndexOf(".") + 1).toLowerCase();
@@ -305,7 +311,13 @@ function objectResponse(request, stored, type, downloadName) {
   const headers = { "Content-Type": type, ...cors(request) };
   if (downloadName) {
     const fallback = downloadName.replace(/[^\x20-\x7e]/g, "_");
-    headers["Content-Disposition"] = `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
+    let encoded = fallback;
+    try {
+      encoded = encodeURIComponent(downloadName);
+    } catch {
+      // A lone surrogate cannot be percent-encoded; the ASCII fallback is still a valid name.
+    }
+    headers["Content-Disposition"] = `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
   }
   return new Response(stored.body, { headers });
 }
