@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Minus, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify, toggleMaximize } from '../lib/platform'
+import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -346,7 +346,7 @@ export function TitleBar() {
       >
         <Plus size={16} />
       </IconButton>
-      <div className="titlebar-spacer" data-tauri-drag-region onDoubleClick={() => isLinux && isTauri && void toggleMaximize()} />
+      <div className="titlebar-spacer" data-tauri-drag-region />
       <ChatButton />
       <ShareButton />
       <AutosaveChip />
