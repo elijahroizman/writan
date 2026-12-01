@@ -22,6 +22,17 @@ pub struct Hollow<'a> {
 /// Parses `bytes`, leaving out the content of the root's first child named `local` (or of the
 /// root itself, for `None`).
 pub fn parse_hollow<'a>(bytes: &'a [u8], local: Option<&str>) -> Result<Hollow<'a>, String> {
+    hollow(bytes, local, false)
+}
+
+/// [`parse_hollow`], taking the element's end to be the last end tag with its name instead of
+/// reading through its content to find it. That is only right when the content is well formed,
+/// so the caller must read all of it, and on any error call [`parse_hollow`] and read again.
+pub fn parse_hollow_guessed<'a>(bytes: &'a [u8], local: Option<&str>) -> Result<Hollow<'a>, String> {
+    hollow(bytes, local, true)
+}
+
+fn hollow<'a>(bytes: &'a [u8], local: Option<&str>, guess: bool) -> Result<Hollow<'a>, String> {
     let text = super::parse::decode(bytes)?;
     let target_depth = if local.is_some() { 1 } else { 0 };
     let mut reader = NsReader::from_str(&text);
@@ -51,7 +62,19 @@ pub fn parse_hollow<'a>(bytes: &'a [u8], local: Option<&str>) -> Result<Hollow<'
         match event {
             Event::Start(s) => {
                 if depth == target_depth && open_at.is_none() && span.is_none() && name_matches(s.name().0.as_bytes()) {
-                    open_at = Some(reader.buffer_position() as usize);
+                    // Skip the content in one go: it's nearly all of a big part, and nothing in
+                    // it changes how the rest resolves.
+                    let start = reader.buffer_position() as usize;
+                    if guess {
+                        let end_tag = format!("</{}>", s.name().0);
+                        if let Some(end) = text[start..].rfind(&end_tag) {
+                            span = Some((start, start + end));
+                            break;
+                        }
+                    }
+                    let inner = reader.read_to_end(s.name()).map_err(|e| e.to_string())?;
+                    span = Some((inner.start as usize, inner.end as usize));
+                    continue;
                 }
                 depth += 1;
             }
