@@ -105,16 +105,24 @@ const COLOR_PROPS = [
   'stroke',
 ]
 
+const CLONE_COLOR_ATTR = 'data-render-report-color-fix'
+
 interface CloneColorFix {
+  element: HTMLElement
   index: number
   styles: [string, string][]
 }
 
-/** Computed color(srgb) values to apply as rgba() inline styles in html2canvas' clone. */
-function cloneColorFixes(target: HTMLElement): CloneColorFix[] {
+/**
+ * Marks original elements whose computed color(srgb) values need rgba() inline styles in
+ * html2canvas' clone. Positions in the clone are unreliable: html2canvas may insert nodes of
+ * its own while cloning spellcheck or other overlay content, so the clone lookup uses these
+ * attributes rather than child indexes. `clearCloneColorMarks` removes them again.
+ */
+function markCloneColorFixes(target: HTMLElement): CloneColorFix[] {
   const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
   const fixes: CloneColorFix[] = []
-  elements.forEach((el, index) => {
+  for (const el of elements) {
     const computed = getComputedStyle(el)
     const styles: [string, string][] = []
     for (const prop of COLOR_PROPS) {
@@ -123,18 +131,25 @@ function cloneColorFixes(target: HTMLElement): CloneColorFix[] {
       const fixed = rgbaColors(value)
       if (fixed !== value) styles.push([prop, fixed])
     }
-    if (styles.length) fixes.push({ index, styles })
-  })
+    if (!styles.length) continue
+    const fix = { element: el, index: fixes.length, styles }
+    el.setAttribute(CLONE_COLOR_ATTR, String(fix.index))
+    fixes.push(fix)
+  }
   return fixes
+}
+
+function clearCloneColorMarks(fixes: CloneColorFix[]) {
+  for (const fix of fixes) fix.element.removeAttribute(CLONE_COLOR_ATTR)
 }
 
 function applyCloneColorFixes(documentClone: Document, tabId: string, fixes: CloneColorFix[]) {
   if (!fixes.length) return
   const target = documentClone.querySelector<HTMLElement>(reportSelector(tabId))
   if (!target) return
-  const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
   for (const fix of fixes) {
-    const el = elements[fix.index]
+    const selector = `[${CLONE_COLOR_ATTR}="${fix.index}"]`
+    const el = target.matches(selector) ? target : target.querySelector<HTMLElement>(selector)
     if (!el) continue
     for (const [prop, value] of fix.styles) el.style.setProperty(prop, value)
   }
@@ -162,17 +177,22 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
   }
 
   const target = editorElement(tabId)
-  const colorFixes = cloneColorFixes(target)
+  const colorFixes = markCloneColorFixes(target)
   // Scale 2 matches a Retina screen and keeps small text legible; larger screenshots cost memory
   // without helping reproduce the layout.
   const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-  const canvas = await html2canvas(target, {
-    scale,
-    backgroundColor: rgbaColors(getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor),
-    logging: false,
-    useCORS: true,
-    onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorFixes),
-  })
+  let canvas: HTMLCanvasElement
+  try {
+    canvas = await html2canvas(target, {
+      scale,
+      backgroundColor: rgbaColors(getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor),
+      logging: false,
+      useCORS: true,
+      onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorFixes),
+    })
+  } finally {
+    clearCloneColorMarks(colorFixes)
+  }
   const screenshot = await canvasPng(canvas)
   return {
     tabId,
