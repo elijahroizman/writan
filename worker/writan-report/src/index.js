@@ -12,7 +12,6 @@ const CRON_INTERVAL_MS = 60 * 60 * 1000
 const EXPIRE_AFTER_MS = RETENTION_DAYS * DAY_MS - CRON_INTERVAL_MS
 
 const MAX_BODY_BYTES = 45 * 1024 * 1024
-const POST_WINDOW_MS = DAY_MS
 const MAX_POSTS_PER_IP = 5
 const MAX_NOTE_CHARS = 1000
 const MAX_DOCUMENT_BYTES = 35 * 1024 * 1024
@@ -209,13 +208,20 @@ function plainNote(note) {
   return `${fence}\n${text}\n${fence}`
 }
 
+/** Puts a file name in a code span, where Linear reads no links, mentions or formatting. */
+function codeSpan(text) {
+  const longestRun = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length))
+  const ticks = '`'.repeat(longestRun + 1)
+  return `${ticks} ${text} ${ticks}`
+}
+
 /** The Markdown for a Linear issue description or a duplicate's comment. */
 export function reportMarkdown({ version, os, bytes, note, fileName, screenshotUrl, documentUrl, expires }) {
   const day = new Date(expires).toISOString().slice(0, 10)
   return [
     `**Writan version:** ${version}`,
     `**OS:** ${os}`,
-    `**File:** ${fileName.replace(/[\\`*_[\]<>#|~]/g, '\\$&')} (${formatBytes(bytes)})`,
+    `**File:** ${codeSpan(fileName)} (${formatBytes(bytes)})`,
     '',
     "**Reporter's note:**",
     plainNote(note),
@@ -232,18 +238,40 @@ function directory(env) {
 
 const fileKeys = (key) => [`reports/${key}/document`, `reports/${key}/screenshot.png`]
 
-async function deleteFiles(env, key) {
-  await env.REPORTS_BUCKET.delete(fileKeys(key))
+async function deleteFiles(env, keys) {
+  await env.REPORTS_BUCKET.delete(keys.flatMap(fileKeys))
 }
 
 async function ask(stub, path, body) {
   return stub.fetch(new Request(`https://directory${path}`, { method: 'POST', body: JSON.stringify(body ?? {}) }))
 }
 
+/**
+ * The rate limiter's name for an address: an HMAC of it and today's date, keyed with a worker
+ * secret. The Durable Object never stores the address itself, so neither it nor a restored copy
+ * of its storage can give it back, and one day's names can't be linked to the next.
+ */
+async function senderId(env, request) {
+  const day = new Date().toISOString().slice(0, 10)
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.IP_HASH_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${day}|${ipOf(request)}`))
+  return { id: hex(new Uint8Array(mac)), day }
+}
+
+/** Gives back a report's room only once its files are really gone. */
+async function abandon(env, stub, key) {
+  try {
+    await deleteFiles(env, [key])
+    await ask(stub, '/forget', { keys: [key] })
+  } catch {
+    // The files stay booked and retention deletes them.
+  }
+}
+
 async function postReport(request, env) {
-  if (!env.REPORTS_BUCKET || !env.REPORT_DIRECTORY) return reply(request, { error: 'Report storage is not configured.' }, 503)
+  if (!env.REPORTS_BUCKET || !env.REPORT_DIRECTORY || !env.IP_HASH_KEY) return reply(request, { error: 'Report storage is not configured.' }, 503)
   const stub = directory(env)
-  const limited = await ask(stub, '/consume', { ip: ipOf(request) })
+  const limited = await ask(stub, '/consume', await senderId(env, request))
   if (limited.status === 429) return reply(request, { error: 'Too many reports from this network.' }, 429)
   const { tooLarge, bytes } = await readCappedBody(request)
   if (tooLarge || bytes.byteLength === 0) return reply(request, { error: 'Report is too large.' }, 413)
@@ -269,8 +297,7 @@ async function postReport(request, env) {
     })
     await env.REPORTS_BUCKET.put(screenshotKey, report.screenshot, { httpMetadata: { contentType: 'image/png' } })
   } catch {
-    await deleteFiles(env, key).catch(() => {})
-    await ask(stub, '/release', { key }).catch(() => {})
+    await abandon(env, stub, key)
     return reply(request, { error: 'The report could not be stored.' }, 500)
   }
 
@@ -285,16 +312,16 @@ async function postReport(request, env) {
     documentUrl: `${origin}/files/${key}/document`,
     expires: Date.now() + RETENTION_DAYS * DAY_MS,
   })
-  const filed = await stub
-    .fetch(new Request('https://directory/file', { method: 'POST', body: JSON.stringify({ hash: report.hash, app: report.app, os: report.os, markdown }) }))
-    .catch(() => null)
+  const filed = await ask(stub, '/file', { hash: report.hash, app: report.app, os: report.os, markdown }).catch(() => null)
   if (!filed?.ok) {
-    await deleteFiles(env, key).catch(() => {})
-    await ask(stub, '/release', { key }).catch(() => {})
+    // When Linear may have taken the issue after all, its links must keep working.
+    const { uncertain } = filed ? await filed.json().catch(() => ({ uncertain: true })) : { uncertain: true }
+    if (!uncertain) await abandon(env, stub, key)
     return reply(request, { error: 'The report could not be filed.' }, 502)
   }
-  const { number, duplicate } = await filed.json()
-  return reply(request, { number, duplicate }, 201)
+  // The same answer whether or not the document was reported before, so sending a copy of a
+  // document can't tell anyone whether someone else reported it.
+  return reply(request, { ok: true }, 201)
 }
 
 function fileResponse(stored, type, downloadName) {
@@ -323,7 +350,8 @@ const notFound = () => new Response('Not found.', { status: 404, headers: { 'Con
 
 async function reportFile(env, key, part) {
   if (!env.REPORTS_BUCKET || !env.REPORT_DIRECTORY) return notFound()
-  // Only keys the directory holds reach R2, so made-up links cost no R2 operations.
+  // Only live keys the directory holds reach R2: made-up links cost no R2 operations, and a link
+  // stops working at retention even if deleting its files failed.
   const known = await ask(directory(env), '/known', { key })
   if (!known.ok) return notFound()
   const stored = await env.REPORTS_BUCKET.get(`reports/${key}/${part}`)
@@ -332,34 +360,50 @@ async function reportFile(env, key, part) {
   return fileResponse(stored, 'application/octet-stream', stored.customMetadata?.fileName || 'document')
 }
 
-/** Deletes report files that have reached the retention limit. */
+/**
+ * Deletes the files of reports that reached retention, then lets the directory forget them. A
+ * failed delete leaves them booked, so the next run tries again. The bucket's lifecycle rule
+ * (README) deletes anything this misses.
+ */
 async function expire(env) {
-  if (!env.REPORTS_BUCKET) return
-  const cutoff = Date.now() - EXPIRE_AFTER_MS
-  let cursor
-  do {
-    const page = await env.REPORTS_BUCKET.list({ prefix: 'reports/', limit: 1000, cursor })
-    const old = page.objects.filter((obj) => new Date(obj.uploaded).getTime() < cutoff)
-    if (old.length) await env.REPORTS_BUCKET.delete(old.map((obj) => obj.key))
-    cursor = page.truncated ? page.cursor : undefined
-  } while (cursor)
+  if (!env.REPORTS_BUCKET || !env.REPORT_DIRECTORY) return
+  const stub = directory(env)
+  for (;;) {
+    const { keys } = await (await ask(stub, '/expired')).json()
+    if (!keys.length) return
+    await deleteFiles(env, keys)
+    await ask(stub, '/forget', { keys })
+    if (keys.length < EXPIRE_BATCH) return
+  }
 }
 
+const EXPIRE_BATCH = 400
+
+/** A definite answer from Linear: it got the request and refused or couldn't find something. */
+class LinearRefused extends Error {}
+
 async function linear(env, query, variables = {}) {
-  const res = await fetch(LINEAR_API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: env.LINEAR_API_KEY, 'User-Agent': 'writan-report-worker' },
-    body: JSON.stringify({ query, variables }),
-  })
+  let res
+  try {
+    res = await fetch(LINEAR_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: env.LINEAR_API_KEY, 'User-Agent': 'writan-report-worker' },
+      body: JSON.stringify({ query, variables }),
+    })
+  } catch {
+    throw new Error('Linear could not be reached.')
+  }
   const json = await res.json().catch(() => null)
   if (json?.errors?.some((e) => /not found/i.test(e.message || ''))) return { notFound: true }
+  if (json?.errors?.length && res.status < 500) throw new LinearRefused(`Linear refused the request (${res.status}).`)
   if (!res.ok || !json?.data || json.errors?.length) throw new Error(`Linear answered ${res.status}.`)
   return json.data
 }
 
 /**
- * The atomic report counter, the document-hash → Linear issue map for duplicates, and the per-IP
- * rate limit. Filings are serialized so two copies of a new document can't both become issues.
+ * The report counter, the document → Linear issue map for duplicates, the booking of R2 space,
+ * and the per-sender rate limit. Filings are serialized so two copies of a new document can't
+ * both become issues.
  */
 export class ReportDirectory {
   constructor(ctx, env) {
@@ -369,52 +413,77 @@ export class ReportDirectory {
     this.queue = Promise.resolve()
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`
+        DROP TABLE IF EXISTS reports;
+        DROP TABLE IF EXISTS rate_limits;
         CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS reports (
-          hash TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS issues (
+          hash TEXT NOT NULL,
+          team_id TEXT NOT NULL,
           issue_id TEXT NOT NULL,
           number INTEGER NOT NULL,
-          created_at INTEGER NOT NULL
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (hash, team_id)
         );
-        CREATE TABLE IF NOT EXISTS rate_limits (ip TEXT NOT NULL, ts INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS issues_by_age ON issues (created_at);
+        CREATE TABLE IF NOT EXISTS senders (id TEXT NOT NULL, day TEXT NOT NULL, ts INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS senders_by_id ON senders (id);
+        CREATE INDEX IF NOT EXISTS senders_by_day ON senders (day);
         CREATE TABLE IF NOT EXISTS files (key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS files_by_age ON files (created_at);
+        CREATE TABLE IF NOT EXISTS attempts (ts INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS attempts_by_time ON attempts (ts);
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       `)
     })
   }
 
-  consume(ip) {
-    const now = Date.now()
-    this.sql.exec('DELETE FROM rate_limits WHERE ts < ?', now - POST_WINDOW_MS)
-    const rows = this.sql.exec('SELECT COUNT(*) AS c FROM rate_limits WHERE ip = ?', ip).toArray()
+  /** Counts one post from a sender; the id is already an HMAC of the address and the day. */
+  consume(id, day, now = Date.now()) {
+    if (!/^[0-9a-f]{64}$/.test(id)) return false
+    const rows = this.sql.exec('SELECT COUNT(*) AS c FROM senders WHERE id = ?', id).toArray()
     if (Number(rows[0]?.c || 0) >= MAX_POSTS_PER_IP) return false
-    this.sql.exec('INSERT INTO rate_limits (ip, ts) VALUES (?, ?)', ip, now)
+    this.sql.exec('INSERT INTO senders (id, day, ts) VALUES (?, ?, ?)', id, String(day), now)
     return true
   }
 
-  /** Sweeps addresses after their rate-limit day and forgets files retention has deleted. */
+  /** Hourly: forgets yesterday's senders, old write attempts and duplicate mappings past retention. */
   sweep(now = Date.now()) {
-    this.sql.exec('DELETE FROM rate_limits WHERE ts < ?', now - POST_WINDOW_MS)
-    this.sql.exec('DELETE FROM files WHERE created_at < ?', now - EXPIRE_AFTER_MS)
+    const today = new Date(now).toISOString().slice(0, 10)
+    this.sql.exec('DELETE FROM senders WHERE day < ?', today)
+    this.sql.exec('DELETE FROM attempts WHERE ts < ?', now - DAY_MS)
+    this.sql.exec('DELETE FROM issues WHERE created_at < ?', now - EXPIRE_AFTER_MS)
   }
 
-  /** Books room for one report's files, or refuses once the day's or the bucket's budget is spent. */
+  /**
+   * Books room for one report's files. Every booking counts against the day's 100 for good, even
+   * if the upload fails, so failures can't buy extra R2 writes. Stored bytes are only given back
+   * once the files are deleted.
+   */
   reserve(key, bytes, now = Date.now()) {
     if (!/^[0-9a-f]{64}$/.test(key) || !(bytes > 0)) return false
-    this.sweep(now)
-    const today = Number(this.sql.exec('SELECT COUNT(*) AS c FROM files WHERE created_at >= ?', now - DAY_MS).toArray()[0]?.c || 0)
+    const today = Number(this.sql.exec('SELECT COUNT(*) AS c FROM attempts WHERE ts >= ?', now - DAY_MS).toArray()[0]?.c || 0)
+    if (today >= MAX_REPORTS_PER_DAY) return false
     const stored = Number(this.sql.exec('SELECT COALESCE(SUM(bytes), 0) AS b FROM files').toArray()[0]?.b || 0)
-    if (today >= MAX_REPORTS_PER_DAY || stored + bytes > MAX_STORED_BYTES) return false
+    if (stored + bytes > MAX_STORED_BYTES) return false
+    this.sql.exec('INSERT INTO attempts (ts) VALUES (?)', now)
     this.sql.exec('INSERT INTO files (key, bytes, created_at) VALUES (?, ?, ?)', key, bytes, now)
     return true
   }
 
-  release(key) {
-    this.sql.exec('DELETE FROM files WHERE key = ?', key)
+  /** Called only after the files are deleted from R2. */
+  forget(keys) {
+    for (const key of keys) this.sql.exec('DELETE FROM files WHERE key = ?', String(key))
   }
 
-  known(key) {
-    return this.sql.exec('SELECT 1 FROM files WHERE key = ?', key).toArray().length > 0
+  expired(now = Date.now()) {
+    return this.sql
+      .exec('SELECT key FROM files WHERE created_at < ? ORDER BY created_at LIMIT ?', now - EXPIRE_AFTER_MS, EXPIRE_BATCH)
+      .toArray()
+      .map((row) => row.key)
+  }
+
+  known(key, now = Date.now()) {
+    return this.sql.exec('SELECT 1 FROM files WHERE key = ? AND created_at >= ?', key, now - EXPIRE_AFTER_MS).toArray().length > 0
   }
 
   nextNumber() {
@@ -435,7 +504,7 @@ export class ReportDirectory {
     if (cached) return JSON.parse(cached)
     const { teams } = await linear(this.env, 'query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }', { key: teamKey })
     const teamId = teams?.nodes?.[0]?.id
-    if (!teamId) throw new Error(`Linear has no team ${teamKey}.`)
+    if (!teamId) throw new LinearRefused(`Linear has no team ${teamKey}.`)
     const { issueLabels } = await linear(
       this.env,
       'query($name: String!) { issueLabels(filter: { name: { eq: $name } }) { nodes { id team { id } } } }',
@@ -449,7 +518,7 @@ export class ReportDirectory {
         { input: { name: LINEAR_LABEL, color: '#e5484d', teamId } },
       )
       labelId = created.issueLabelCreate?.issueLabel?.id
-      if (!labelId) throw new Error('Linear did not create the label.')
+      if (!labelId) throw new LinearRefused('Linear did not create the label.')
     }
     const target = { teamId, labelId }
     this.sql.exec('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', `linear:${teamKey}`, JSON.stringify(target))
@@ -464,35 +533,44 @@ export class ReportDirectory {
   }
 
   async file(input) {
-    if (!this.env.LINEAR_API_KEY) throw new Error('Linear is not configured.')
-    if (!/^[0-9a-f]{64}$/.test(input.hash) || typeof input.markdown !== 'string') throw new Error('Invalid report filing.')
-    const existing = this.sql.exec('SELECT issue_id, number FROM reports WHERE hash = ?', input.hash).toArray()[0]
+    if (!this.env.LINEAR_API_KEY) throw new LinearRefused('Linear is not configured.')
+    if (!/^[0-9a-f]{64}$/.test(input.hash) || typeof input.markdown !== 'string') throw new LinearRefused('Invalid report filing.')
+    const { teamId, labelId } = await this.linearTarget()
+    const existing = this.sql.exec('SELECT issue_id, number FROM issues WHERE hash = ? AND team_id = ?', input.hash, teamId).toArray()[0]
     if (existing && (await this.issueOpen(existing.issue_id))) {
       const data = await linear(
         this.env,
         'mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }',
         { input: { issueId: existing.issue_id, body: `**Reported again.**\n\n${input.markdown}` } },
       )
-      if (data.notFound || !data.commentCreate?.success) throw new Error('Linear did not add the comment.')
+      if (data.notFound || !data.commentCreate?.success) throw new LinearRefused('Linear did not add the comment.')
       return { duplicate: true, number: Number(existing.number) }
     }
-    const { teamId, labelId } = await this.linearTarget()
+    // The issue's id is chosen here and recorded before asking Linear. If Linear creates the
+    // issue but its answer is lost, the next copy of this document finds that issue and comments
+    // on it rather than opening a second one.
+    const issueId = crypto.randomUUID()
     const number = this.nextNumber()
-    const title = `Rendering report ${String(number).padStart(4, '0')} · ${String(input.app)} · ${String(input.os)}`
-    const data = await linear(
-      this.env,
-      'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { id } } }',
-      { input: { teamId, labelIds: [labelId], title, description: input.markdown } },
-    )
-    const issueId = data.issueCreate?.issue?.id
-    if (!issueId) throw new Error('Linear did not create the issue.')
     this.sql.exec(
-      'INSERT OR REPLACE INTO reports (hash, issue_id, number, created_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO issues (hash, team_id, issue_id, number, created_at) VALUES (?, ?, ?, ?, ?)',
       input.hash,
+      teamId,
       issueId,
       number,
       Date.now(),
     )
+    const title = `Rendering report ${String(number).padStart(4, '0')} · ${String(input.app)} · ${String(input.os)}`
+    try {
+      const data = await linear(
+        this.env,
+        'mutation($input: IssueCreateInput!) { issueCreate(input: $input) { issue { id } } }',
+        { input: { id: issueId, teamId, labelIds: [labelId], title, description: input.markdown } },
+      )
+      if (data.notFound || !data.issueCreate?.issue?.id) throw new LinearRefused('Linear did not create the issue.')
+    } catch (err) {
+      if (err instanceof LinearRefused) this.sql.exec('DELETE FROM issues WHERE hash = ? AND team_id = ? AND issue_id = ?', input.hash, teamId, issueId)
+      throw err
+    }
     return { duplicate: false, number }
   }
 
@@ -505,31 +583,29 @@ export class ReportDirectory {
   async fetch(request) {
     const url = new URL(request.url)
     if (request.method !== 'POST') return Response.json({ error: 'Not found.' }, { status: 404 })
-    if (url.pathname === '/consume') {
-      const { ip } = await request.json()
-      return new Response(null, { status: this.consume(String(ip || 'unknown')) ? 204 : 429 })
-    }
-    if (url.pathname === '/sweep') {
-      this.sweep()
-      return new Response(null, { status: 204 })
-    }
-    if (url.pathname === '/reserve') {
-      const { key, bytes } = await request.json()
-      return new Response(null, { status: this.reserve(String(key), Number(bytes)) ? 204 : 507 })
-    }
-    if (url.pathname === '/release') {
-      this.release(String((await request.json()).key))
-      return new Response(null, { status: 204 })
-    }
-    if (url.pathname === '/known') {
-      return new Response(null, { status: this.known(String((await request.json()).key)) ? 204 : 404 })
-    }
-    if (url.pathname === '/file') {
-      try {
-        return Response.json(await this.fileQueued(await request.json()))
-      } catch (err) {
-        return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 })
-      }
+    const body = await request.json().catch(() => ({}))
+    switch (url.pathname) {
+      case '/consume':
+        return new Response(null, { status: this.consume(String(body.id), String(body.day)) ? 204 : 429 })
+      case '/sweep':
+        this.sweep()
+        return new Response(null, { status: 204 })
+      case '/reserve':
+        return new Response(null, { status: this.reserve(String(body.key), Number(body.bytes)) ? 204 : 507 })
+      case '/forget':
+        this.forget(Array.isArray(body.keys) ? body.keys : [])
+        return new Response(null, { status: 204 })
+      case '/expired':
+        return Response.json({ keys: this.expired() })
+      case '/known':
+        return new Response(null, { status: this.known(String(body.key)) ? 204 : 404 })
+      case '/file':
+        try {
+          return Response.json(await this.fileQueued(body))
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          return Response.json({ error: message, uncertain: !(err instanceof LinearRefused) }, { status: 502 })
+        }
     }
     return Response.json({ error: 'Not found.' }, { status: 404 })
   }
