@@ -111,7 +111,7 @@ async function checkPort() {
     probe.listen(port, host)
     await listening
   } catch (error) {
-    throw new Error(`Preview port ${port} is unavailable; stop the existing server first.`, { cause: error })
+    throw new Error(`Preview port ${port} is unavailable; stop the existing server or set WRITAN_PORT.`, { cause: error })
   } finally {
     if (probe.listening) await new Promise((resolve) => probe.close(resolve))
   }

@@ -3,6 +3,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -16,6 +17,17 @@ if (!existsSync(new URL('../dist/index.html', import.meta.url))) {
 }
 const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
 if (generated.status) process.exit(generated.status)
+
+// Measure only our own preview: another checkout's server on the port would answer too.
+const probe = createServer()
+try {
+  probe.listen(port, host)
+  await once(probe, 'listening')
+} catch (error) {
+  throw new Error(`Preview port ${port} is unavailable; stop the existing server or set WRITAN_PORT.`, { cause: error })
+} finally {
+  if (probe.listening) await new Promise((resolve) => probe.close(resolve))
+}
 
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'], { cwd: root, stdio: 'ignore' })
 const stop = () => {
