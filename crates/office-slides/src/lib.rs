@@ -981,6 +981,15 @@ pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
     seqs.first().map(|seq| sequence_steps(seq, None)).unwrap_or_default()
 }
 
+fn has_frame(frames: &[Frame], id: u32) -> bool {
+    frames.iter().any(|frame| {
+        frame.id == id || match &frame.content {
+            FrameContent::Group { frames } => has_frame(frames, id),
+            _ => false,
+        }
+    })
+}
+
 /// The animations clicks on their trigger shapes play, in slide order.
 pub fn interactive_animation_steps(slide: &Slide) -> Vec<AnimationStep> {
     let mut seqs = Vec::new();
@@ -996,6 +1005,7 @@ pub fn interactive_animation_steps(slide: &Slide) -> Vec<AnimationStep> {
                 .find_map(|c| c.descendant(ns::P, "spTgt")?.attr("spid")?.parse::<u32>().ok());
             sequence_steps(seq, trigger)
         })
+        .filter(|step| step.trigger.is_some_and(|id| has_frame(&slide.frames, id)))
         .collect()
 }
 

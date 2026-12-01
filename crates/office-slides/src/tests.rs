@@ -304,6 +304,9 @@ fn animation_steps_follow_the_main_sequence() {
     assert_eq!(triggered.len(), 1);
     assert_eq!(triggered[0].trigger, Some(3));
     assert_eq!(triggered[0].effects, vec![fx(3, "entr", 10, 0, 0, 500)]);
+    let mut without_trigger = slides_of(&doc)[0].clone();
+    without_trigger.frames.retain(|frame| frame.id != 3);
+    assert!(interactive_animation_steps(&without_trigger).is_empty(), "deleting the trigger drops its sequence");
     assert!(animation_steps(&slides_of(&deck(vec![slide(vec![])]))[0]).is_empty());
 }
 
