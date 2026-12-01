@@ -8,7 +8,7 @@ Reports are titled `Render report 0042 · Word · Windows` with labels `render-r
 
 ## Deploying
 
-Create a fine-grained GitHub token with Issues read/write access to `elijahroizman/writan`, then:
+Create a fine-grained GitHub token with Issues read/write access to `elijahroizman/writan` for a dedicated bot account or GitHub App, never the maintainer's personal token, then:
 
 ```sh
 cd worker/writan-report
