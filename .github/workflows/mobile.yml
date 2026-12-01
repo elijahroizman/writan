@@ -1,0 +1,81 @@
+name: Mobile
+
+# Builds the iPhone and iPad app for the iOS simulator, for testing on a simulator.
+# There is no signing and nothing is published.
+on:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'crates/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/mobile.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    name: iOS simulator app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,wasm32-unknown-unknown
+      - name: Restore the document engine
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
+      - name: Use the restored document engine
+        if: steps.engine.outputs.cache-hit == 'true'
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: ios-sim
+          workspaces: |
+            src-tauri
+            crates
+      # The CLI's version must match the wasm-bindgen crate's (crates/office-wasm/Cargo.toml).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.129
+      - run: npm ci
+      - name: Xcode project
+        # Until src-tauri/gen/apple is checked in, make it here.
+        run: test -d src-tauri/gen/apple || npx tauri ios init --ci
+      - name: Build for the simulator
+        run: npx tauri ios build --debug --target aarch64-sim --ci
+      - name: Find the app
+        id: app
+        run: |
+          set -euo pipefail
+          app=$(find src-tauri/gen/apple/build ~/Library/Developer/Xcode/DerivedData -type d -name '*.app' -path '*iphonesimulator*' 2>/dev/null | head -1)
+          [ -n "$app" ] || app=$(find src-tauri/gen/apple/build -type d -name '*.app' | head -1)
+          [ -n "$app" ] || { echo "no .app was built" >&2; exit 1; }
+          echo "built $app"
+          mkdir -p out
+          ditto -c -k --keepParent "$app" out/Writan-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: writan-ios-simulator
+          path: out/Writan-simulator.zip
+          retention-days: 7
