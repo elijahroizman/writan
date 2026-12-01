@@ -46,8 +46,8 @@ Each commit message ends with a `Co-Authored-By:` trailer for the model that wro
 
 ## Releases
 
-- Cut a nightly only when the maintainer asks for one: `gh workflow run nightly.yml --ref main`. Add `-f notes="…"` to say what to try in it.
-- A stable release follows [docs/internals/releasing.md](docs/internals/releasing.md).
+- Cut a nightly only when the maintainer asks for one, with exactly `gh workflow run nightly.yml --ref main`. A nightly's notes are only what the workflow generates from the merged PRs. Never pass `-f notes`, and never edit a nightly's release title or notes afterwards, not even to add a line like "Try: …" or "Notes: …". The `notes` input is the maintainer's alone.
+- A stable release follows [docs/internals/releasing.md](docs/internals/releasing.md). Stable releases are the only releases whose notes an agent may write or edit.
 
 ## Fonts on Linux
 
