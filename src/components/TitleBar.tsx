@@ -1,13 +1,13 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Plus, Save, SaveOff, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FolderOpen, History, LayoutGrid, Minus, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
+import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify, toggleMaximize } from '../lib/platform'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
 import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
-import { pickSplit } from '../App'
+import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/session'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
@@ -84,12 +84,122 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
 
 const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getState().closeGroup(group) : useWorkspace.getState().closeTab(id))
 
+
+/** Linux has no system menu bar or native caption once the window is frameless. These controls
+ * keep the same one-strip chrome as a Mac, with the menu commands still discoverable. */
+function LinuxMenuButton({ label, open, setOpen }: { label: string; open: boolean; setOpen: (at: { x: number; y: number } | null) => void }) {
+  return (
+    <button
+      type="button"
+      className={`linux-menu-button ${open ? 'open' : ''}`}
+      onClick={(e) => {
+        if (open) setOpen(null)
+        else {
+          const r = e.currentTarget.getBoundingClientRect()
+          setOpen({ x: r.left, y: r.bottom + 6 })
+        }
+      }}
+    >
+      {label}
+    </button>
+  )
+}
+
+function LinuxWindowControls() {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const win = getCurrentWindow()
+      setMaximized(await win.isMaximized())
+      unlisten = await win.onResized(async () => setMaximized(await win.isMaximized()))
+    })
+    return () => unlisten?.()
+  }, [])
+  const win = async () => (await import('@tauri-apps/api/window')).getCurrentWindow()
+  return (
+    <div className="window-controls">
+      <IconButton label="Minimize" className="window-control" onClick={() => void win().then((w) => w.minimize())}>
+        <Minus size={15} />
+      </IconButton>
+      <IconButton label={maximized ? 'Restore' : 'Maximize'} className="window-control" onClick={() => void win().then((w) => w.toggleMaximize())}>
+        <Square size={12} />
+      </IconButton>
+      <IconButton label="Close" className="window-control window-close" onClick={() => void win().then((w) => w.close())}>
+        <X size={15} />
+      </IconButton>
+    </div>
+  )
+}
+
+function commandItem(id: string, label: string, separatorBefore = false) {
+  return {
+    label,
+    shortcut: keysFor(id),
+    disabled: !commandAvailable(id),
+    separatorBefore,
+    onSelect: () => void runCommand(id),
+  }
+}
+
+function linuxMenuItems() {
+  return {
+    file: [
+      commandItem('new-tab', 'New Tab'),
+      commandItem('duplicate-tab', 'Duplicate Tab'),
+      commandItem('new', 'New…'),
+      commandItem('open', 'Open…'),
+      commandItem('open-folder', 'Open Folder…'),
+      commandItem('close-folder', 'Close Folder'),
+      commandItem('save', 'Save', true),
+      commandItem('save-as', 'Save As…'),
+      commandItem('revert', 'Reload from Disk'),
+      commandItem('version-history', 'Version History…'),
+      commandItem('convert-file', 'Convert File…', true),
+      commandItem('edit-as-word', 'Edit PDF as Word Document'),
+      commandItem('ocr-document', 'Recognize Text (OCR)…'),
+      commandItem('copy-markdown', 'Copy as Markdown (for LLMs)'),
+      commandItem('export-markdown', 'Export as Markdown (.md)'),
+      commandItem('export-pdf', 'Export as PDF'),
+      commandItem('bundle-pdf', 'Bundle Open Files to PDF…'),
+      commandItem('print', 'Print…', true),
+      commandItem('reveal', revealLabel, true),
+      commandItem('close-tab', 'Close Tab', true),
+      commandItem('reopen-tab', 'Reopen Closed Tab'),
+      commandItem('settings', 'Settings…', true),
+      commandItem('quit', 'Exit'),
+    ],
+    view: [
+      commandItem('command-palette', 'Command Palette…'),
+      commandItem('view-read', 'Preview Only', true),
+      commandItem('view-split', 'Source and Preview'),
+      commandItem('view-write', 'Source Only'),
+      commandItem('view-cycle', 'Next View'),
+      commandItem('toggle-explorer', 'Toggle Folder', true),
+      commandItem('split-view', 'Split View'),
+      commandItem('toggle-left', 'Toggle Sidebar'),
+      commandItem('toggle-right', 'Toggle Inspector'),
+      commandItem('zoom-in', 'Zoom In', true),
+      commandItem('zoom-out', 'Zoom Out'),
+      commandItem('zoom-reset', 'Actual Size'),
+      commandItem('focus-mode', 'Focus Mode', true),
+      commandItem('typewriter', 'Typewriter Scrolling'),
+      commandItem('focus-dim', 'Dim Other Paragraphs'),
+      commandItem('toggle-theme', 'Toggle Light/Dark', true),
+      commandItem('change-theme', 'Change Theme…'),
+      commandItem('toggle-fullscreen', 'Full Screen', true),
+    ],
+    help: [commandItem('check-updates', 'Check for Updates…'), commandItem('join-shared', 'Join a Shared Document…')],
+  }
+}
+
 export function TitleBar() {
   const tabs = useWorkspace((s) => s.tabs)
   const activeId = useWorkspace((s) => s.activeId)
   const split = useWorkspace((s) => s.split)
   const { activate, closeTab, moveTab, newDocument, openDialog, duplicateTab, closeOthers, splitWith } = useWorkspace.getState()
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const [appMenu, setAppMenu] = useState<{ kind: 'file' | 'view' | 'help'; x: number; y: number } | null>(null)
   const plugins = usePlugins((s) => s.enabled)
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -168,7 +278,14 @@ export function TitleBar() {
   }, [activate, moveTab])
 
   return (
-    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${fullscreen ? 'fullscreen' : ''}`} data-tauri-drag-region>
+    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${isLinux && isTauri ? 'linux' : ''} ${fullscreen ? 'fullscreen' : ''}`} data-tauri-drag-region>
+      {isLinux && isTauri && (
+        <div className="linux-menubar">
+          <LinuxMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
+          <LinuxMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
+          <LinuxMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
+        </div>
+      )}
       <div className="tabs" role="tablist" data-tauri-drag-region>
         <div
           role="tab"
@@ -229,11 +346,13 @@ export function TitleBar() {
       >
         <Plus size={16} />
       </IconButton>
-      <div className="titlebar-spacer" data-tauri-drag-region />
+      <div className="titlebar-spacer" data-tauri-drag-region onDoubleClick={() => isLinux && isTauri && void toggleMaximize()} />
       <ChatButton />
       <ShareButton />
       <AutosaveChip />
       <UpdateButton />
+      {isLinux && isTauri && <LinuxWindowControls />}
+      {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={linuxMenuItems()[appMenu.kind]} />}
       {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
         <PopoverMenu
           anchor={tabMenu}

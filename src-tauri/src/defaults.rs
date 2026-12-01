@@ -297,14 +297,111 @@ fn set_defaults<R: Runtime>(app: &AppHandle<R>, _exts: &[String]) -> Result<SetD
     })
 }
 
-// ── Elsewhere (Linux dev builds)
+// ── Linux
 
-#[cfg(not(any(target_os = "macos", windows)))]
+/// MIME type for each extension, kept in sync with `src-tauri/tauri.conf.json` by the unit
+/// test below. Linux desktop entries are registered against MIME types rather than extensions.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
+    (
+        "docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    (
+        "pptx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+    ("ppt", "application/vnd.ms-powerpoint"),
+    (
+        "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ),
+    ("csv", "text/csv"),
+    ("pdf", "application/pdf"),
+    ("md", "text/markdown"),
+    ("markdown", "text/markdown"),
+    ("txt", "text/plain"),
+    ("tex", "text/x-tex"),
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("heic", "image/heic"),
+    ("heif", "image/heif"),
+    ("webp", "image/webp"),
+    ("avif", "image/avif"),
+    ("gif", "image/gif"),
+    ("bmp", "image/bmp"),
+    ("tif", "image/tiff"),
+    ("tiff", "image/tiff"),
+    ("ico", "image/vnd.microsoft.icon"),
+    ("svg", "image/svg+xml"),
+    ("emf", "image/emf"),
+    ("wmf", "image/wmf"),
+];
+
+#[cfg(target_os = "linux")]
+fn linux_desktop_file<R: Runtime>(app: &AppHandle<R>) -> String {
+    format!(
+        "{}.desktop",
+        app.config().product_name.as_deref().unwrap_or("Writan")
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_mime_type(ext: &str) -> Option<&'static str> {
+    LINUX_FILE_ASSOCIATIONS
+        .iter()
+        .find_map(|&(e, mime)| e.eq_ignore_ascii_case(ext).then_some(mime))
+}
+
+#[cfg(target_os = "linux")]
+fn is_default<R: Runtime>(app: &AppHandle<R>, ext: &str) -> Option<bool> {
+    let mime = linux_mime_type(ext)?;
+    let output = std::process::Command::new("xdg-mime")
+        .args(["query", "default", mime])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim() == linux_desktop_file(app))
+}
+
+#[cfg(target_os = "linux")]
+fn set_defaults<R: Runtime>(app: &AppHandle<R>, exts: &[String]) -> Result<SetDefaults, String> {
+    let mimes: std::collections::BTreeSet<&str> =
+        exts.iter().filter_map(|ext| linux_mime_type(ext)).collect();
+    if mimes.is_empty() {
+        return Err("Writan doesn't know those file types.".into());
+    }
+    let desktop_file = linux_desktop_file(app);
+    let failed: Vec<&str> = mimes
+        .into_iter()
+        .filter(|mime| {
+            std::process::Command::new("xdg-mime")
+                .args(["default", desktop_file.as_str(), mime])
+                .status()
+                .map(|status| !status.success())
+                .unwrap_or(true)
+        })
+        .collect();
+    if !failed.is_empty() {
+        return Err(format!(
+            "Couldn't make Writan the default for {}.",
+            failed.join(", ")
+        ));
+    }
+    Ok(SetDefaults {
+        opened_settings: false,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn is_default<R: Runtime>(_app: &AppHandle<R>, _ext: &str) -> Option<bool> {
     None
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn set_defaults<R: Runtime>(_app: &AppHandle<R>, _exts: &[String]) -> Result<SetDefaults, String> {
     Err("Setting default apps isn't supported on this system.".into())
 }
@@ -330,5 +427,25 @@ mod tests {
             }
         }
         assert_eq!(WINDOWS_FILE_ASSOCIATIONS.len(), expected.len());
+    }
+
+    #[test]
+    fn linux_file_associations_match_tauri_config() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let associations = conf["bundle"]["fileAssociations"].as_array().unwrap();
+        let mut expected = Vec::new();
+        for assoc in associations {
+            let Some(mime) = assoc["mimeType"].as_str() else {
+                continue;
+            };
+            for ext in assoc["ext"].as_array().unwrap() {
+                let ext = ext.as_str().unwrap();
+                expected.push((ext.to_string(), mime.to_string()));
+                assert_eq!(linux_mime_type(ext), Some(mime));
+                assert_eq!(linux_mime_type(&ext.to_uppercase()), Some(mime));
+            }
+        }
+        assert_eq!(LINUX_FILE_ASSOCIATIONS.len(), expected.len());
     }
 }
