@@ -3,7 +3,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -18,22 +17,32 @@ if (!existsSync(new URL('../dist/index.html', import.meta.url))) {
 const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
 if (generated.status) process.exit(generated.status)
 
-// Measure only our own preview: another checkout's server on the port would answer too.
-const probe = createServer()
-try {
-  probe.listen(port, host)
-  await once(probe, 'listening')
-} catch (error) {
-  throw new Error(`Preview port ${port} is unavailable; stop the existing server or set WRITAN_PORT.`, { cause: error })
-} finally {
-  if (probe.listening) await new Promise((resolve) => probe.close(resolve))
-}
-
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'], { cwd: root, stdio: 'ignore' })
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'], {
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
 const stop = () => {
   if (!server.killed) server.kill('SIGKILL')
 }
 process.on('exit', stop)
+// Measure only our own preview: wait until this Vite says it's listening. With --strictPort it
+// exits instead when the port is taken, and another checkout's server there would answer too.
+let log = ''
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('Vite preview did not start')), 30_000)
+  server.stdout.on('data', (chunk) => {
+    log += chunk
+    if (/Local:/.test(log)) {
+      clearTimeout(timer)
+      resolve()
+    }
+  })
+  server.stderr.on('data', (chunk) => (log += chunk))
+  server.once('exit', (code) => {
+    clearTimeout(timer)
+    reject(new Error(`Vite preview exited (${code}); is port ${port} in use? Set WRITAN_PORT to another port.\n${log}`))
+  })
+})
 try {
   const deadline = Date.now() + 30_000
   for (;;) {
