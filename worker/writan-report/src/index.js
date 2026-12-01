@@ -5,6 +5,9 @@
 
 const MAX_BODY_BYTES = 45 * 1024 * 1024;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+// The cron runs once a day. Deleting at 29 days keeps the public no-later-than-30-days
+// promise even for a report stored just after the previous run.
+const RETENTION_DELETE_MS = RETENTION_MS - 24 * 60 * 60 * 1000;
 const POST_WINDOW_MS = 60 * 60 * 1000;
 const MAX_POSTS_PER_IP = 10;
 
@@ -161,7 +164,7 @@ async function deleteReport(request, env, id) {
 
 async function expire(env) {
   if (!env.REPORTS_BUCKET) return;
-  const cutoff = Date.now() - RETENTION_MS;
+  const cutoff = Date.now() - RETENTION_DELETE_MS;
   let cursor;
   do {
     const page = await env.REPORTS_BUCKET.list({ prefix: "reports/", limit: 1000, cursor });
