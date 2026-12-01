@@ -28,6 +28,8 @@ async function openDialog(page) {
   await palette.getByText('This document looks wrong…', { exact: true }).click()
   await page.locator('.render-report-dialog').waitFor()
   await page.getByRole('button', { name: 'Send report' }).waitFor({ state: 'visible' })
+  // The Send button is visible while disabled; the preview means capture and its cleanup finished.
+  await page.locator('.render-report-preview img').waitFor()
 }
 
 const sent = (page) => page.evaluate(() => window.sentReports.length)
@@ -93,7 +95,14 @@ try {
   await openDialog(page)
   assert.equal(await sent(page), 1, 'preparing a workbook report sends nothing')
   check('a workbook with a selected cell prepares its report preview', true)
-  assert.equal(await page.locator('[data-render-report-color-fix]').count(), 0, 'temporary clone color marks leave the document DOM')
+  const leftoverMarks = await page.evaluate(() => {
+    let count = 0
+    for (const el of document.querySelectorAll('*')) {
+      for (const attr of el.attributes) if (attr.name.startsWith('data-render-report-color-fix-')) count++
+    }
+    return count
+  })
+  assert.equal(leftoverMarks, 0, 'temporary clone color marks leave the document DOM')
   await page.getByRole('button', { name: 'Cancel' }).click()
   assert.equal(await sent(page), 1, 'cancelling the workbook report sends nothing')
 } finally {

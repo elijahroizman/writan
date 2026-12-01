@@ -105,7 +105,7 @@ const COLOR_PROPS = [
   'stroke',
 ]
 
-const CLONE_COLOR_ATTR = 'data-render-report-color-fix'
+const CLONE_COLOR_ATTR_PREFIX = 'data-render-report-color-fix'
 
 interface CloneColorFix {
   element: HTMLElement
@@ -113,15 +113,26 @@ interface CloneColorFix {
   styles: [string, string][]
 }
 
+interface CloneColorMarks {
+  token: string
+  fixes: CloneColorFix[]
+}
+
+let cloneColorMarkRun = 0
+
 /**
  * Marks original elements whose computed color(srgb) values need rgba() inline styles in
  * html2canvas' clone. Positions in the clone are unreliable: html2canvas may insert nodes of
  * its own while cloning spellcheck or other overlay content, so the clone lookup uses these
- * attributes rather than child indexes. `clearCloneColorMarks` removes them again.
+ * attributes rather than child indexes. Each capture gets its own attribute name so overlapping
+ * captures cannot overwrite or clear one another's marks. `clearCloneColorMarks` removes them
+ * again, including copies made when a live overlay re-renders itself while capture is in flight.
  */
-function markCloneColorFixes(target: HTMLElement): CloneColorFix[] {
+function markCloneColorFixes(target: HTMLElement): CloneColorMarks {
   const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
   const fixes: CloneColorFix[] = []
+  const token = `r${++cloneColorMarkRun}`
+  const attr = `${CLONE_COLOR_ATTR_PREFIX}-${token}`
   for (const el of elements) {
     const computed = getComputedStyle(el)
     const styles: [string, string][] = []
@@ -133,22 +144,24 @@ function markCloneColorFixes(target: HTMLElement): CloneColorFix[] {
     }
     if (!styles.length) continue
     const fix = { element: el, index: fixes.length, styles }
-    el.setAttribute(CLONE_COLOR_ATTR, String(fix.index))
+    el.setAttribute(attr, String(fix.index))
     fixes.push(fix)
   }
-  return fixes
+  return { token, fixes }
 }
 
-function clearCloneColorMarks(fixes: CloneColorFix[]) {
-  for (const fix of fixes) fix.element.removeAttribute(CLONE_COLOR_ATTR)
+function clearCloneColorMarks(marks: CloneColorMarks) {
+  const attr = `${CLONE_COLOR_ATTR_PREFIX}-${marks.token}`
+  for (const fix of marks.fixes) fix.element.removeAttribute(attr)
+  for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr)
 }
 
-function applyCloneColorFixes(documentClone: Document, tabId: string, fixes: CloneColorFix[]) {
-  if (!fixes.length) return
+function applyCloneColorFixes(documentClone: Document, tabId: string, marks: CloneColorMarks) {
+  if (!marks.fixes.length) return
   const target = documentClone.querySelector<HTMLElement>(reportSelector(tabId))
   if (!target) return
-  for (const fix of fixes) {
-    const selector = `[${CLONE_COLOR_ATTR}="${fix.index}"]`
+  for (const fix of marks.fixes) {
+    const selector = `[${CLONE_COLOR_ATTR_PREFIX}-${marks.token}="${fix.index}"]`
     const el = target.matches(selector) ? target : target.querySelector<HTMLElement>(selector)
     if (!el) continue
     for (const [prop, value] of fix.styles) el.style.setProperty(prop, value)
@@ -177,7 +190,7 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
   }
 
   const target = editorElement(tabId)
-  const colorFixes = markCloneColorFixes(target)
+  const colorMarks = markCloneColorFixes(target)
   // Scale 2 matches a Retina screen and keeps small text legible; larger screenshots cost memory
   // without helping reproduce the layout.
   const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
@@ -192,10 +205,10 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
       // caret tags carry names. Peer selections/boxes are ephemeral too, so none of it belongs
       // in a privacy-minimized report.
       ignoreElements: (el) => el instanceof Element && !!el.closest('.peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots'),
-      onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorFixes),
+      onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorMarks),
     })
   } finally {
-    clearCloneColorMarks(colorFixes)
+    clearCloneColorMarks(colorMarks)
   }
   const screenshot = await canvasPng(canvas)
   return {
