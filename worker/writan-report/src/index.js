@@ -405,9 +405,9 @@ async function linear(env, query, variables = {}) {
   const errors = json.errors || []
   const empty = !json.data || Object.values(json.data).every((value) => value == null)
   if (errors.length) {
-    // Only the queried entity itself being missing (an error on the top-level field) is "not
-    // found"; a missing nested object is just an error.
-    if (empty && errors.some((e) => /not found/i.test(e.message || '') && (e.path?.length ?? 1) <= 1)) return { notFound: true }
+    // Only the queried entity itself being missing (an error on the top-level field, in an answer
+    // that isn't a server error) is "not found"; anything else is just an error.
+    if (res.status < 500 && empty && errors.some((e) => /not found/i.test(e.message || '') && (e.path?.length ?? 1) <= 1)) return { notFound: true }
     if (empty && res.status < 500) throw new LinearRefused(`Linear refused the request (${res.status}).`)
     throw new Error(`Linear answered ${res.status} with errors.`)
   }

@@ -111,7 +111,7 @@ function sqlAdapter() {
  * what existing issues look like; `lose` makes issueCreate succeed but lose its answer; `refuse`
  * answers every call with a GraphQL error and `down` with a 500.
  */
-function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0, refuseCreate = false, partialCreate = false, nullCreate = false, nestedMissing = false, hidden = false, teamId = 'team-1', existingIds = [], closedIds = [] } = {}) {
+function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0, refuseCreate = false, partialCreate = false, nullCreate = false, nestedMissing = false, lookupDown = false, hidden = false, teamId = 'team-1', existingIds = [], closedIds = [] } = {}) {
   const calls = []
   const issues = []
   const original = globalThis.fetch
@@ -138,6 +138,7 @@ function linearMock({ state = 'unstarted', label = true, refuse = false, down = 
     }
     if (query.includes('commentCreate')) return data({ commentCreate: { success: true } })
     if (query.includes('issue(')) {
+      if (lookupDown) return Response.json({ data: null, errors: [{ message: 'Not found', path: ['issue'] }] }, { status: 500 })
       if (nestedMissing) return Response.json({ data: null, errors: [{ message: 'Entity not found: WorkflowState', path: ['issue', 'state'] }] }, { status: 400 })
       if (closedIds.includes(variables.id)) return data({ issue: { trashed: true, archivedAt: null, state: { type: 'unstarted' } } })
       const exists = !hidden && (issues.some((i) => i.id === variables.id) || existingIds.includes(variables.id) || state !== 'unstarted')
@@ -396,6 +397,23 @@ test('a confirmed retry starts the map entry’s thirty days again', async () =>
   const [row] = env.REPORT_DIRECTORY.directory.sql.exec('SELECT confirmed, created_at FROM linear_issues').toArray()
   assert.equal(row.confirmed, 1)
   assert.ok(row.created_at > Date.now() - 60_000)
+})
+
+test('a server error saying not found leaves the duplicate map alone', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({}, async (linear) => {
+    await worker.fetch(post(await reportZip()), env)
+    firstId = linear.issues[0].id
+  })
+  await withLinear({ lookupDown: true }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 502)
+    assert.equal(linear.of('issueCreate').length, 0)
+  })
+  await withLinear({ existingIds: [firstId] }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '3.3.3.3'), env)).status, 201)
+    assert.equal(linear.of('commentCreate')[0].variables.input.issueId, firstId)
+  })
 })
 
 test('a missing nested object is not read as a missing issue', async () => {
