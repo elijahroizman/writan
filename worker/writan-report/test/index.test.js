@@ -111,7 +111,7 @@ function sqlAdapter() {
  * what existing issues look like; `lose` makes issueCreate succeed but lose its answer; `refuse`
  * answers every call with a GraphQL error and `down` with a 500.
  */
-function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0 } = {}) {
+function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0, refuseCreate = false, partialCreate = false, hidden = false, teamId = 'team-1', existingIds = [] } = {}) {
   const calls = []
   const issues = []
   const original = globalThis.fetch
@@ -122,18 +122,22 @@ function linearMock({ state = 'unstarted', label = true, refuse = false, down = 
     const data = (value) => Response.json({ data: value })
     if (down) return new Response('{}', { status: 500 })
     if (refuse) return Response.json({ data: null, errors: [{ message: 'Argument Validation Error' }] }, { status: 400 })
-    if (query.includes('teams(')) return data({ teams: { nodes: [{ id: 'team-1' }] } })
+    if (query.includes('teams(')) return data({ teams: { nodes: [{ id: teamId }] } })
     if (query.includes('issueLabels(')) return data({ issueLabels: { nodes: label ? [{ id: 'label-1', team: null }] : [] } })
     if (query.includes('issueLabelCreate')) return data({ issueLabelCreate: { issueLabel: { id: 'label-new' } } })
     if (query.includes('issueCreate')) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+      if (refuseCreate || [...existingIds, ...issues.map((i) => i.id)].includes(variables.input.id)) {
+        return Response.json({ data: null, errors: [{ message: 'Argument Validation Error' }] }, { status: 400 })
+      }
       issues.push(variables.input)
       if (lose) throw new TypeError('fetch failed')
+      if (partialCreate) return Response.json({ data: { issueCreate: { issue: { id: variables.input.id } } }, errors: [{ message: 'Webhook delivery failed' }] })
       return data({ issueCreate: { issue: { id: variables.input.id } } })
     }
     if (query.includes('commentCreate')) return data({ commentCreate: { success: true } })
     if (query.includes('issue(')) {
-      const exists = issues.some((i) => i.id === variables.id) || state !== 'unstarted'
+      const exists = !hidden && (issues.some((i) => i.id === variables.id) || existingIds.includes(variables.id) || state !== 'unstarted')
       if (state === 'missing' || !exists) return Response.json({ data: null, errors: [{ message: 'Entity not found: Issue' }] }, { status: 400 })
       if (state === 'trashed') return data({ issue: { trashed: true, archivedAt: null, state: { type: 'unstarted' } } })
       return data({ issue: { trashed: false, archivedAt: null, state: { type: state } } })
@@ -266,13 +270,16 @@ for (const state of ['completed', 'canceled', 'trashed', 'missing']) {
 
 test('duplicates only join issues in the team reports go to now', async () => {
   const env = envWith()
-  await withLinear({}, async () => worker.fetch(post(await reportZip()), env))
-  env.REPORT_DIRECTORY.directory.env.LINEAR_TEAM_KEY = 'NEW'
+  let first
   await withLinear({}, async (linear) => {
-    linear.issues.push({ id: 'ignored' })
+    await worker.fetch(post(await reportZip()), env)
+    first = linear.issues[0].id
+  })
+  env.REPORT_DIRECTORY.directory.env.LINEAR_TEAM_KEY = 'NEW'
+  await withLinear({ teamId: 'team-2', existingIds: [first] }, async (linear) => {
     await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
-    assert.equal(linear.of('commentCreate').length, 0)
-    assert.equal(linear.of('issueCreate').length, 1)
+    assert.equal(linear.of('commentCreate').length, 0, 'the old team’s open issue is left alone')
+    assert.equal(linear.issues[0].teamId, 'team-2')
   })
 })
 
@@ -280,9 +287,9 @@ test('the duplicate map is forgotten at retention', () =>
   withLinear({}, async () => {
     const env = envWith()
     await worker.fetch(post(await reportZip()), env)
-    assert.equal(count(env, 'issues'), 1)
+    assert.equal(count(env, 'linear_issues'), 1)
     env.REPORT_DIRECTORY.directory.sweep(Date.now() + 30 * DAY)
-    assert.equal(count(env, 'issues'), 0)
+    assert.equal(count(env, 'linear_issues'), 0)
   }))
 
 test('queued filings cannot make two issues while Linear is slow', () =>
@@ -302,7 +309,7 @@ test('a report Linear refuses leaves no files behind and gives the space back', 
       assert.equal(res.status, 502)
       assert.equal(env.REPORTS_BUCKET.objects.size, 0)
       assert.equal(count(env, 'files'), 0)
-      assert.equal(count(env, 'issues'), 0)
+      assert.equal(count(env, 'linear_issues'), 0)
     })
   }
   const env = envWith()
@@ -333,12 +340,66 @@ test('when Linear may have taken the issue, its links keep working and a retry c
   })
 })
 
-test('a Linear outage keeps the files too, since the outcome is unknown', () =>
+test('a Linear outage before anything is sent deletes the files and frees their space', () =>
   withLinear({ down: true }, async () => {
     const env = envWith()
     assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
-    assert.equal(env.REPORTS_BUCKET.objects.size, 2)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+    assert.equal(count(env, 'files'), 0)
   }))
+
+test('a refused issue creation deletes the files and frees the id', () =>
+  withLinear({ refuseCreate: true }, async (linear) => {
+    const env = envWith()
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
+    assert.equal(linear.of('issueCreate').length, 1)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+    assert.equal(count(env, 'linear_issues'), 0)
+  }))
+
+test('an issue answer with errors alongside data keeps the files', () =>
+  withLinear({ partialCreate: true }, async () => {
+    const env = envWith()
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2)
+    assert.equal(count(env, 'linear_issues'), 1)
+  }))
+
+test('a retry before the lost issue is visible asks again with the same id, never making two', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({ lose: true }, async (linear) => {
+    await worker.fetch(post(await reportZip()), env)
+    firstId = linear.issues[0].id
+  })
+  // Linear created it, but it isn't readable yet.
+  await withLinear({ hidden: true, existingIds: [firstId] }, async (linear) => {
+    const res = await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
+    assert.equal(res.status, 502)
+    assert.deepEqual(linear.of('issueCreate').map((c) => c.variables.input.id), [firstId], 'the same id, which Linear refuses as taken')
+    assert.equal(linear.issues.length, 0)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 4, 'both sends keep their files')
+  })
+  await withLinear({ existingIds: [firstId] }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '3.3.3.3'), env)).status, 201)
+    assert.equal(linear.of('commentCreate')[0].variables.input.issueId, firstId)
+    assert.equal(linear.of('issueCreate').length, 0)
+  })
+})
+
+test('an unconfirmed issue that never got made is created with its original id', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({ lose: true }, async (linear) => {
+    await worker.fetch(post(await reportZip()), env)
+    firstId = linear.issues[0].id
+  })
+  await withLinear({}, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 201)
+    assert.equal(linear.issues[0].id, firstId)
+    assert.equal(linear.issues[0].title, 'Rendering report 0001 · Word · Windows')
+  })
+})
 
 test('a failed delete keeps the space booked', () =>
   withLinear({ refuse: true }, async () => {
@@ -443,7 +504,7 @@ test('rate limits five posts per network a day without storing the address', () 
     assert.equal(last.status, 429)
     assert.equal((await worker.fetch(post(zip, '2.2.2.2'), env)).status, 201)
     const rows = env.REPORT_DIRECTORY.directory.sql.exec('SELECT id, day FROM senders').toArray()
-    assert.ok(rows.every((r) => /^[0-9a-f]{64}$/.test(r.id) && !r.id.includes('203')))
+    assert.ok(rows.every((r) => /^[0-9a-f]{64}$/.test(r.id)))
     const stored = JSON.stringify(env.REPORT_DIRECTORY.directory.sql.exec('SELECT * FROM senders').toArray())
     assert.ok(!stored.includes('203.0.113.9'))
     env.REPORT_DIRECTORY.directory.sweep(Date.now() + DAY)
@@ -488,4 +549,20 @@ test('never stores more than 5 GB at once', () => {
   assert.equal(dir.reserve('b'.repeat(64), 1), false, 'full until files are really deleted')
   dir.forget(['0'.repeat(64)])
   assert.equal(dir.reserve('b'.repeat(64), 1), true)
+})
+
+test('cleanup stops when the directory cannot forget deleted files', async () => {
+  const env = envWith()
+  const dir = env.REPORT_DIRECTORY.directory
+  dir.reserve('a'.repeat(64), 10, Date.now() - 31 * DAY)
+  const fetch = dir.fetch.bind(dir)
+  let expiredCalls = 0
+  dir.fetch = async (request) => {
+    const path = new URL(request.url).pathname
+    if (path === '/expired') expiredCalls++
+    if (path === '/forget') return new Response(null, { status: 500 })
+    return fetch(request)
+  }
+  await assert.rejects(worker.scheduled({}, env, { waitUntil: (p) => p }))
+  assert.equal(expiredCalls, 1)
 })
