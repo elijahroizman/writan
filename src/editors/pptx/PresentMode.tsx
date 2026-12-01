@@ -66,10 +66,10 @@ export function PresentMode({
   const steps = current?.s.animations ?? NO_STEPS
   const triggerSteps = current?.s.triggeredAnimations ?? NO_STEPS
   const playedTriggerSteps = playedTriggers.map(({ at }) => triggerSteps[at]).filter((step): step is AnimationStep => !!step)
-  const pendingTriggerSteps = triggerSteps.filter((_, at) => !playedTriggers.some((played) => played.at === at))
   // Played triggers stay where their click happened in the main build; pending ones still hide
   // their entrance targets without taking clicks of their own.
-  const playbackSteps = (() => {
+  const playbackSteps = useMemo(() => {
+    const pendingTriggerSteps = triggerSteps.filter((_, at) => !playedTriggers.some((played) => played.at === at))
     const out: AnimationStep[] = []
     let cursor = 0
     playedTriggers.forEach(({ at, afterDone }) => {
@@ -80,7 +80,7 @@ export function PresentMode({
     })
     out.push(...steps.slice(cursor), ...pendingTriggerSteps)
     return out
-  })()
+  }, [steps, triggerSteps, playedTriggers])
   const playbackDone = build.done + playedTriggerSteps.length
   const rememberTriggers = (slide: SlideInfo | undefined, played: { at: number; afterDone: number }[]) => {
     if (slide) triggerCacheRef.current.set(slide.id, played)
@@ -108,7 +108,7 @@ export function PresentMode({
   )
   const jump = (next: number) => {
     rememberTriggers(current?.s, playedTriggers)
-    setPlayedTriggers(triggerCacheRef.current.get(order[next].s.id) ?? [])
+    setPlayedTriggers((triggerCacheRef.current.get(order[next].s.id) ?? []).filter(({ afterDone }) => afterDone <= 0))
     setSwap((s) => ({ from: -1, run: s.run + 1 }))
     setPos(next)
     setBuild({ done: 0, play: false })
