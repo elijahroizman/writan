@@ -294,7 +294,9 @@ const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
 export async function pickFiles(): Promise<OpenedFile[]> {
   // The web view hands a phone's or tablet's file picker its own way (Files on iOS, the system
   // picker on Android), with each file's name and bytes. Saving back to it needs a native picker.
-  if (!isTauri || isMobile) return pickFilesInBrowser(!isMobile)
+  // Android's picker reads `accept` as MIME types and hides what it can't match, so it gets no filter.
+  // iOS matches the extensions, and with them goes straight to Files instead of offering Photos first.
+  if (!isTauri || isMobile) return pickFilesInBrowser(!isAndroid)
   const { open } = await dialog()
   const picked = await open({
     multiple: true,
@@ -321,7 +323,6 @@ function pickFilesInBrowser(filter = true): Promise<OpenedFile[]> {
     input.type = 'file'
     // A phone's picker selects one file with a tap; with several allowed, a tap only marks it.
     input.multiple = !isMobile
-    // Android's picker reads `accept` as MIME types and hides files it can't match, so a phone shows every file.
     if (filter) input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
     input.onchange = async () => {
       const files = Array.from(input.files ?? [])

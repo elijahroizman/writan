@@ -5,7 +5,8 @@ import type { DocKind } from '../lib/kinds'
 import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
-import { shortcut } from '../lib/platform'
+import { isMobile, shortcut } from '../lib/platform'
+import { SectionTabs } from '../mobile/SectionTabs'
 import { Button, DocBadge, IconButton } from './ui'
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
@@ -139,7 +140,8 @@ export function Workbench({
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label="Inspector">
-          <div className="sidebar-scroll">{right}</div>
+          {/* A phone's inspector is a sheet: its sections are tabs rather than a long scroll. */}
+          {isMobile ? <SectionTabs>{right}</SectionTabs> : <div className="sidebar-scroll">{right}</div>}
           <Resizer side="right" />
         </aside>
       )}
