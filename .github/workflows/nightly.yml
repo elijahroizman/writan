@@ -118,14 +118,27 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
     secrets: inherit
 
-  web:
-    # The web build for links to shared documents, at this nightly's own address (web.yml).
+  web-build:
+    # The web build for links to shared documents (web.yml), built alongside the desktop builds
+    # and published by the next job only once they all pass.
     name: Web
-    needs: [prepare, build]
+    needs: prepare
     if: inputs.publish
     uses: ./.github/workflows/web.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
+      deploy: false
+    secrets: inherit
+
+  web:
+    # Puts that build at this nightly's own address, once every desktop build passed.
+    name: Web
+    needs: [prepare, build, web-build]
+    if: inputs.publish
+    uses: ./.github/workflows/web.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      prebuilt: true
     secrets: inherit
 
   publish:
