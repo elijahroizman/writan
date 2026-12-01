@@ -89,6 +89,12 @@
   text-align: left;
 }
 
+.web-code-label {
+  color: var(--fg-faint);
+  font-size: 12px;
+  padding-left: 2px;
+}
+
 .web-code input {
   text-align: center;
   letter-spacing: 0.08em;

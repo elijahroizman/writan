@@ -150,8 +150,11 @@ function Landing() {
         <h1>Writan</h1>
         <p className="muted">Open the link someone sent you to edit their document with them, right here in your browser.</p>
         <form className="web-code" onSubmit={submit}>
+          <label className="web-code-label" htmlFor="web-code-input">
+            Have a code instead?
+          </label>
           <TextField
-            label="Have a code instead?"
+            id="web-code-input"
             value={code}
             placeholder="Six-digit code"
             inputMode="numeric"
