@@ -18,10 +18,11 @@ use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
 /// Whether two blocks are the same, markup kept from the file included (which the model's
-/// comparison leaves out).
+/// comparison leaves out). Origins count by identity: a hyperlink's wrapper is found by its
+/// runs' origins, so a copy of one isn't the same.
 fn same_block(a: &Block, b: &Block) -> bool {
     fn origin(a: &Origin, b: &Origin) -> bool {
-        a.id() == b.id() || a.get() == b.get()
+        a.id() == b.id()
     }
     if a != b {
         return false;
@@ -1532,14 +1533,39 @@ impl WordView {
         let after = self.body().to_vec();
         // Only the blocks that changed, so another copy resolving a change elsewhere at the
         // same time keeps its own.
-        let same = |a: &Block, b: &Block| same_block(a, b);
-        let first = before.iter().zip(&after).take_while(|(a, b)| same(a, b)).count();
-        let last = before[first..].iter().rev().zip(after[first..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
-        let removed = before[first..before.len() - last].to_vec();
-        let inserted = after[first..after.len() - last].to_vec();
-        if !removed.is_empty() || !inserted.is_empty() {
+        let mut splices = Vec::new();
+        if before.len() == after.len() {
+            // Each stretch of changed blocks on its own, so typing in a block between two that
+            // changed doesn't stand in the way.
+            let mut i = 0;
+            while i < before.len() {
+                if same_block(&before[i], &after[i]) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < before.len() && !same_block(&before[i], &after[i]) {
+                    i += 1;
+                }
+                splices.push(Splice {
+                    container: Vec::new(),
+                    index: start as u32,
+                    removed: before[start..i].to_vec(),
+                    inserted: after[start..i].to_vec(),
+                });
+            }
+        } else {
+            let first = before.iter().zip(&after).take_while(|(a, b)| same_block(a, b)).count();
+            let last = before[first..].iter().rev().zip(after[first..].iter().rev()).take_while(|(a, b)| same_block(a, b)).count();
+            let removed = before[first..before.len() - last].to_vec();
+            let inserted = after[first..after.len() - last].to_vec();
+            if !removed.is_empty() || !inserted.is_empty() {
+                splices.push(Splice { container: Vec::new(), index: first as u32, removed, inserted });
+            }
+        }
+        if !splices.is_empty() {
             let sel = self.clamp(self.sel.clone());
-            self.record(vec![Splice { container: Vec::new(), index: first as u32, removed, inserted }], Some(sel), None);
+            self.record(splices, Some(sel), None);
         }
         count
     }

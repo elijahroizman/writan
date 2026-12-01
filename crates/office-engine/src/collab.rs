@@ -257,8 +257,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     let others: Vec<(bool, &V::Step)> = since(&r.recent, p.base, &r.client);
                     apply(v, sent, &mut r.media, Some(&others))
                 }
+                // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
-                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>() });
+                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>(), "extra": p.extra.clone() });
                     let past: Vec<(bool, &V::Step)> = moved.iter().map(|s| (false, s)).chain(earlier.iter().map(|s| (true, s))).collect();
                     apply(v, &body, &mut r.media, Some(&past))
                 }),

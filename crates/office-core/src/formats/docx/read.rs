@@ -101,7 +101,11 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
         }
         if child.is(ns::W, "r") {
             read_run(child, None, rels, doc, &mut content);
-        } else if child.is(ns::W, "hyperlink") && child.elements().all(|r| r.is(ns::W, "r") && is_plain_run(r)) {
+        } else if child.is(ns::W, "hyperlink")
+            && child
+                .elements()
+                .all(|r| (r.is(ns::W, "r") && is_plain_run(r)) || ((r.is(ns::W, "ins") || r.is(ns::W, "del")) && tracked_runs(r).is_some()))
+        {
             let link = Link {
                 url: rel_attr(child, "id").and_then(|id| rels.url(id)),
                 anchor: child.attr_ns(ns::W, "anchor").map(str::to_string),
@@ -113,7 +117,20 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
             }
             for r in child.elements() {
                 let start = content.len();
-                read_run(r, Some(&link), rels, doc, &mut content);
+                if r.is(ns::W, "r") {
+                    read_run(r, Some(&link), rels, doc, &mut content);
+                } else {
+                    // Text inserted or deleted inside the link.
+                    for (tr, tracked) in tracked_runs(r).unwrap_or_default() {
+                        let at = content.len();
+                        read_text_run(&tr, Some(&link), &mut content);
+                        for inline in &mut content[at..] {
+                            if let Inline::Text(run) = inline {
+                                run.tracked = tracked.clone();
+                            }
+                        }
+                    }
+                }
                 for inline in &content[start..] {
                     if let Inline::Text(run) = inline {
                         let key = std::sync::Arc::as_ptr(run.origin.0.as_ref().unwrap()) as usize;

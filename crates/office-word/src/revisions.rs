@@ -103,6 +103,13 @@ pub fn list(doc: &Document) -> Vec<Revision> {
     collect(doc).into_iter().map(|f| f.revision).collect()
 }
 
+/// Every revision in some blocks, in order.
+pub fn list_in(blocks: &[Block]) -> Vec<Revision> {
+    let mut out = Vec::new();
+    list_blocks(blocks, &mut Vec::new(), &mut out);
+    out.into_iter().map(|f| f.revision).collect()
+}
+
 /// Every revision in the document's body with where it is, in [`list`]'s order.
 pub fn list_placed(doc: &Document) -> Vec<(Revision, Option<Place>)> {
     collect(doc).into_iter().map(|f| (f.revision, f.place)).collect()
@@ -307,10 +314,10 @@ pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usi
     if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
         return Ok(0);
     }
-    let target = revision.id.clone();
-    if target.is_empty() {
+    if revision.id.is_empty() {
         return Ok(0);
     }
+    let target = Target { id: &revision.id, author: &revision.author, date: revision.date.as_deref() };
     let mut found = false;
     if let office_core::model::Body::Flow { blocks } = &mut doc.body {
         retag_blocks(blocks, &target, &mut found);
@@ -410,17 +417,38 @@ fn join_runs(p: &mut Paragraph) {
     p.content = out;
 }
 
-fn retag_origin(origin: &mut Origin, target: &str, found: &mut bool) {
+/// Which revision the selective resolver leaves showing: Word's id, and its author and date, as
+/// two shared copies can give different changes the same id.
+struct Target<'a> {
+    id: &'a str,
+    author: &'a str,
+    date: Option<&'a str>,
+}
+
+impl Target<'_> {
+    fn is(&self, el: &Element) -> bool {
+        el.attr_ns(ns::W, "id") == Some(self.id)
+            && el.attr_ns(ns::W, "author").unwrap_or("") == self.author
+            && el.attr_ns(ns::W, "date") == self.date
+    }
+}
+
+/// Retags an origin's revision marks, replacing it only when it has some: an origin is shared
+/// by identity (a hyperlink's wrapper is found by its runs' origins), and one with nothing to
+/// hide stays the one it was.
+fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool) {
     let Some(el) = origin.get() else { return };
     let mut copy = el.clone();
     retag_xml(&mut copy, target, found);
-    *origin = Origin::new(copy);
+    if copy != *el {
+        *origin = Origin::new(copy);
+    }
 }
 
-fn retag_xml(el: &mut Element, target: &str, found: &mut bool) {
+fn retag_xml(el: &mut Element, target: &Target, found: &mut bool) {
     let move_range = matches!(el.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd");
     if kind_of(el).is_some() || move_range {
-        if !move_range && el.attr_ns(ns::W, "id") == Some(target) {
+        if !move_range && target.is(el) {
             *found = true;
         } else {
             el.local = format!("{HIDDEN}{}", el.local);
@@ -431,7 +459,7 @@ fn retag_xml(el: &mut Element, target: &str, found: &mut bool) {
     }
 }
 
-fn retag_blocks(blocks: &mut [Block], target: &str, found: &mut bool) {
+fn retag_blocks(blocks: &mut [Block], target: &Target, found: &mut bool) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
@@ -464,7 +492,9 @@ fn restore_origin(origin: &mut Origin) {
     let Some(el) = origin.get() else { return };
     let mut copy = el.clone();
     restore_xml(&mut copy);
-    *origin = Origin::new(copy);
+    if copy != *el {
+        *origin = Origin::new(copy);
+    }
 }
 
 fn restore_xml(el: &mut Element) {
@@ -541,15 +571,43 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
                 // A paragraph mark that goes (deleted and accepted, inserted and rejected) joins
                 // the paragraph to the next, which gives the joined one its formatting.
                 let goes = mark_goes(p, accept);
-                if mark_change(p).is_some() {
-                    *count += 1;
-                }
+                let (ins, del) = mark_changes(p);
+                *count += ins as usize + del as usize;
                 if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
-                    let Block::Paragraph(p) = blocks.remove(i) else { unreachable!() };
+                    let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
                     if let Block::Paragraph(n) = &mut blocks[i] {
-                        let mut content = p.content;
-                        content.append(&mut n.content);
-                        n.content = content;
+                        if ins && !accept && !del {
+                            // An inserted paragraph mark rejected: the paragraph it was added
+                            // to (a heading Enter was pressed after) keeps its properties, and
+                            // takes the next one's mark changes, being its end now.
+                            strip_mark(&mut p);
+                            let marks: Vec<Element> = n
+                                .origin
+                                .get()
+                                .and_then(|o| o.child(ns::W, "pPr"))
+                                .and_then(|ppr| ppr.child(ns::W, "rPr"))
+                                .map(|rpr| rpr.elements().filter(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).cloned().collect())
+                                .unwrap_or_default();
+                            if !marks.is_empty() {
+                                let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+                                let ppr = o.child_or_insert(ns::W, "pPr");
+                                if ppr.child(ns::W, "rPr").is_none() {
+                                    ppr.place(Element::new(ns::W, "rPr"), office_core::formats::docx::PPR);
+                                }
+                                let rpr = ppr.child_mut(ns::W, "rPr").unwrap();
+                                for m in marks {
+                                    rpr.place(m, office_core::formats::docx::RPR);
+                                }
+                                p.origin = Origin::new(o);
+                                p.mark = Some(p.mark.clone().unwrap_or_default());
+                            }
+                            p.content.append(&mut n.content);
+                            *n = p;
+                        } else {
+                            let mut content = p.content;
+                            content.append(&mut n.content);
+                            n.content = content;
+                        }
                     }
                     continue;
                 }
@@ -571,17 +629,23 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
     Ok(())
 }
 
-fn mark_change(p: &Paragraph) -> Option<&str> {
-    let rpr = p.origin.get()?.child(ns::W, "pPr")?.child(ns::W, "rPr")?;
-    rpr.elements().find(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).map(|e| e.local.as_str())
+/// Whether a paragraph's mark was inserted, and whether it was deleted (both, when one author
+/// deleted a mark another inserted).
+fn mark_changes(p: &Paragraph) -> (bool, bool) {
+    let Some(rpr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "rPr")) else {
+        return (false, false);
+    };
+    (rpr.child(ns::W, "ins").is_some(), rpr.child(ns::W, "del").is_some())
 }
 
+/// The mark goes when its deletion is accepted or its insertion rejected.
 fn mark_goes(p: &Paragraph, accept: bool) -> bool {
-    matches!((mark_change(p), accept), (Some("del"), true) | (Some("ins"), false))
+    let (ins, del) = mark_changes(p);
+    (del && accept) || (ins && !accept)
 }
 
 fn strip_mark(p: &mut Paragraph) {
-    if mark_change(p).is_none() {
+    if mark_changes(p) == (false, false) {
         return;
     }
     let mut o = p.origin.get().unwrap().clone();
