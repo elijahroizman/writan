@@ -983,10 +983,11 @@ pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
 
 fn has_frame(frames: &[Frame], id: u32) -> bool {
     frames.iter().any(|frame| {
-        frame.id == id || match &frame.content {
-            FrameContent::Group { frames } => has_frame(frames, id),
-            _ => false,
-        }
+        frame.id == id
+            || match &frame.content {
+                FrameContent::Group { frames } => has_frame(frames, id),
+                _ => false,
+            }
     })
 }
 
