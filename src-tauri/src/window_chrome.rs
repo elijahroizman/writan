@@ -20,8 +20,9 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawMenuBar, GetClientRect, GetMenuBarInfo, GetMenuItemInfoW, GetWindowRect, HMENU,
-    MENUBARINFO, MENUITEMINFOW, MIIM_STRING, OBJID_MENU, WM_NCACTIVATE, WM_NCPAINT,
+    DrawMenuBar, GetClientRect, GetMenu, GetMenuBarInfo, GetMenuItemInfoW, GetWindowLongPtrW,
+    GetWindowRect, SetMenu, GWL_STYLE, HMENU, MENUBARINFO, MENUITEMINFOW, MIIM_STRING, OBJID_MENU,
+    WM_NCACTIVATE, WM_NCPAINT, WM_WINDOWPOSCHANGED, WS_OVERLAPPEDWINDOW,
 };
 
 const WM_UAHDRAWMENU: u32 = 0x0091;
@@ -53,6 +54,8 @@ struct Colors {
 }
 
 static COLORS: Mutex<Option<Colors>> = Mutex::new(None);
+/// The menu detached while its window is fullscreen: `(window, menu)` as raw handles.
+static HIDDEN_MENU: Mutex<Option<(isize, isize)>> = Mutex::new(None);
 
 fn colors() -> Option<Colors> {
     *COLORS.lock().unwrap_or_else(|e| e.into_inner())
@@ -154,6 +157,11 @@ unsafe extern "system" fn subclass_proc(
             draw_item(&mut *(lparam.0 as *mut UahDrawMenuItem), colors);
             LRESULT(0)
         }
+        WM_WINDOWPOSCHANGED => {
+            let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+            sync_menu_visibility(hwnd);
+            result
+        }
         WM_NCPAINT | WM_NCACTIVATE => {
             let result = DefSubclassProc(hwnd, msg, wparam, lparam);
             // Windows draws a light line under the menu bar; paint it over.
@@ -186,6 +194,53 @@ unsafe extern "system" fn subclass_proc(
             result
         }
         _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Borderless fullscreen still leaves a Win32 menu attached, where it draws as a light strip
+/// across the top. Detach it while the window is fullscreen and put the same handle back after.
+unsafe fn sync_menu_visibility(hwnd: HWND) {
+    let hwnd_raw = hwnd.0 as isize;
+    let chrome = WS_OVERLAPPEDWINDOW.0 as isize;
+    let fullscreen = GetWindowLongPtrW(hwnd, GWL_STYLE) & chrome != chrome;
+    let menu = GetMenu(hwnd);
+    let menu_raw = menu.0 as isize;
+
+    let action = {
+        let mut hidden = HIDDEN_MENU.lock().unwrap_or_else(|e| e.into_inner());
+        if fullscreen {
+            if menu_raw == 0 {
+                None
+            } else {
+                *hidden = Some((hwnd_raw, menu_raw));
+                Some((true, 0))
+            }
+        } else if menu_raw == 0 {
+            let restore = match *hidden {
+                Some((hidden_hwnd, hidden_menu)) if hidden_hwnd == hwnd_raw => Some(hidden_menu),
+                _ => None,
+            };
+            if restore.is_some() {
+                *hidden = None;
+            }
+            restore.map(|menu| (false, menu))
+        } else {
+            if matches!(*hidden, Some((hidden_hwnd, _)) if hidden_hwnd == hwnd_raw) {
+                *hidden = None;
+            }
+            None
+        }
+    };
+
+    match action {
+        Some((true, _)) => {
+            let _ = SetMenu(hwnd, None);
+        }
+        Some((false, menu_raw)) => {
+            let _ = SetMenu(hwnd, Some(HMENU(menu_raw as _)));
+            let _ = DrawMenuBar(hwnd);
+        }
+        None => {}
     }
 }
 
