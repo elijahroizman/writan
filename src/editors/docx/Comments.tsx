@@ -69,6 +69,8 @@ export class CommentStore {
   active: string | null = null
   /** Threads whose text can no longer be found; they keep their place but don't paint. */
   lost = new Set<string>()
+  /** Whether a comment mutation requires package serialization on every later save. */
+  private touched = false
   /** Records one undoable operation in the editor's history; set while a document editor is open. */
   recorder?: (payload: string) => void
   /** Serialized comments as they were when opened or last saved. */
@@ -104,6 +106,7 @@ export class CommentStore {
   }
 
   private edited(editor: Editor | null) {
+    this.touched = true
     this.editVersion++
     this.onEdit(this.isDirty())
     if (editor) this.paint(editor)
@@ -116,6 +119,7 @@ export class CommentStore {
     this.deleted.clear()
     this.draft = null
     this.saved = keyOf([], new Set())
+    this.touched = false
     this.loading = (async () => {
       if (!original || !editor.hasComments()) return
       // Read from original when paragraph ids already exist; fall back to the engine's save so
@@ -392,6 +396,7 @@ export class CommentStore {
       }
     }
     if (!changed) return
+    this.touched = true
     this.editVersion++
     this.onEdit(this.isDirty())
     if (editor) this.relocate(editor)
@@ -416,7 +421,7 @@ export class CommentStore {
   /** The saved document with the threads written in. */
   async write(editor: Editor, bytes: Uint8Array) {
     await this.loading
-    if (!this.isDirty()) return bytes
+    if (!this.touched) return bytes
     this.relocate(editor)
     return writeComments(bytes, this.threads, this.deleted)
   }

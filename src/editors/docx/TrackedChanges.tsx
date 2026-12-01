@@ -42,14 +42,14 @@ export function TrackedChangesSection() {
             <span className="revision-kind">{LABEL[r.kind]}</span>
             {r.author && <span className="revision-author">{r.author}</span>}
             {r.text && <span className="revision-text" title={r.text}>{r.text}</span>}
-            <span className="revision-actions">
+            {r.kind !== 'movedFrom' && r.kind !== 'movedTo' && <span className="revision-actions">
               <IconButton label={`Accept ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(true, i)}>
                 <Check size={12} />
               </IconButton>
               <IconButton label={`Reject ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(false, i)}>
                 <X size={12} />
               </IconButton>
-            </span>
+            </span>}
           </li>
         ))}
       </ul>

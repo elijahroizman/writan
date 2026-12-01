@@ -150,8 +150,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }, [editor, comments])
   useEffect(() => {
     if (!editor) return
+    let last = editor.state.dirty || commentsChanged.current
     return editor.subscribe(() => {
-      useWorkspace.getState().markDirty(tab.id, editor.state.dirty || commentsChanged.current)
+      const next = editor.state.dirty || commentsChanged.current
+      if (next === last) return
+      last = next
+      useWorkspace.getState().markDirty(tab.id, next)
     })
   }, [editor, tab.id, commentsChanged])
   const zoomRef = useRef(zoom)
