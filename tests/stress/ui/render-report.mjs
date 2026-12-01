@@ -93,6 +93,7 @@ try {
   await openDialog(page)
   assert.equal(await sent(page), 1, 'preparing a workbook report sends nothing')
   check('a workbook with a selected cell prepares its report preview', true)
+  assert.equal(await page.locator('[data-render-report-color-fix]').count(), 0, 'temporary clone color marks leave the document DOM')
   await page.getByRole('button', { name: 'Cancel' }).click()
   assert.equal(await sent(page), 1, 'cancelling the workbook report sends nothing')
 } finally {
