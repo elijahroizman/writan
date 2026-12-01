@@ -1724,6 +1724,9 @@ button.section-title:hover {
   border-radius: 10px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .menu-item {
