@@ -1,8 +1,65 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import JSZip from 'jszip'
 import worker, { ReportDirectory } from '../src/index.js'
 import { DatabaseSync } from 'node:sqlite'
+
+function crc32(bytes) {
+  let crc = 0xffffffff
+  for (const byte of bytes) {
+    crc ^= byte
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+function part(length, write) {
+  const out = Buffer.alloc(length)
+  write(out)
+  return out
+}
+
+function storedZip(entries) {
+  const chunks = []
+  const central = []
+  let offset = 0
+  for (const [name, data] of entries) {
+    const fileName = Buffer.from(name)
+    const body = Buffer.from(data)
+    const crc = crc32(body)
+    const local = part(30 + fileName.length, (out) => {
+      out.writeUInt32LE(0x04034b50, 0)
+      out.writeUInt32LE(20, 4)
+      out.writeUInt32LE(crc, 14)
+      out.writeUInt32LE(body.length, 18)
+      out.writeUInt32LE(body.length, 22)
+      out.writeUInt16LE(fileName.length, 26)
+      fileName.copy(out, 30)
+    })
+    chunks.push(local, body)
+    central.push(part(46 + fileName.length, (out) => {
+      out.writeUInt32LE(0x02014b50, 0)
+      out.writeUInt32LE(20, 4)
+      out.writeUInt32LE(20, 6)
+      out.writeUInt32LE(crc, 16)
+      out.writeUInt32LE(body.length, 20)
+      out.writeUInt32LE(body.length, 24)
+      out.writeUInt16LE(fileName.length, 28)
+      out.writeUInt32LE(offset, 42)
+      fileName.copy(out, 46)
+    }))
+    offset += local.length + body.length
+  }
+  const directory = Buffer.concat(central)
+  const end = part(22, (out) => {
+    out.writeUInt32LE(0x06054b50, 0)
+    out.writeUInt16LE(entries.size, 8)
+    out.writeUInt16LE(entries.size, 10)
+    out.writeUInt32LE(directory.length, 12)
+    out.writeUInt32LE(offset, 16)
+  })
+  return new Uint8Array(Buffer.concat([...chunks, directory, end]))
+}
+
 
 function bucket() {
   const objects = new Map()
@@ -61,7 +118,6 @@ function envWith(extra = {}) {
 }
 
 async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder().encode('document contents'), kind = 'docx', platform = 'windows', badHash = false } = {}) {
-  const zip = new JSZip()
   const metadata = {
     schema: 1,
     purpose: 'rendering-report',
@@ -75,10 +131,11 @@ async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder
     screenshot: { file: 'screenshot.png', width: 100, height: 80, bytes: 8 },
   }
   if (badHash) metadata.documentSha256 = '0'.repeat(64)
-  zip.file('report.json', JSON.stringify(metadata))
-  zip.file('document.docx', bytes)
-  zip.file('screenshot.png', Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]))
-  return zip.generateAsync({ type: 'uint8array', compression: 'STORE' })
+  return storedZip(new Map([
+    ['report.json', new TextEncoder().encode(JSON.stringify(metadata))],
+    ['document.docx', bytes],
+    ['screenshot.png', Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])],
+  ]))
 }
 
 const post = (body, ip = '1.1.1.1') =>
