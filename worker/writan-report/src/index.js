@@ -116,11 +116,22 @@ async function postReport(request, env) {
   return reply(request, { id }, 201);
 }
 
+async function listAll(env) {
+  const objects = [];
+  let cursor;
+  do {
+    const page = await env.REPORTS_BUCKET.list({ prefix: "reports/", limit: 1000, cursor });
+    objects.push(...page.objects);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return objects;
+}
+
 async function listReports(request, env) {
-  const objects = await env.REPORTS_BUCKET.list({ prefix: "reports/", limit: 100 });
-  objects.objects.sort((a, b) => new Date(b.uploaded).getTime() - new Date(a.uploaded).getTime());
+  const objects = await listAll(env);
+  objects.sort((a, b) => new Date(b.uploaded).getTime() - new Date(a.uploaded).getTime());
   return reply(request, {
-    reports: objects.objects.map((obj) => ({
+    reports: objects.map((obj) => ({
       id: keyId(obj.key),
       key: obj.key,
       size: obj.size,
