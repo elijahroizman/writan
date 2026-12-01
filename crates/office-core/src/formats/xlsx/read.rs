@@ -222,8 +222,9 @@ fn read_rows(
     duplicate: &[bool],
     budget: &mut TextBudget,
 ) -> Result<Vec<SheetRow>, String> {
-    // Plain names only mean SpreadsheetML when it's the default namespace.
-    let default_x = scope.iter().any(|a| a.prefix.is_none() && a.local == "xmlns" && ns::same(&a.value, ns::X));
+    // Plain names only mean SpreadsheetML when it's the default namespace (the last declaration,
+    // as the element parser takes it).
+    let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| ns::same(&a.value, ns::X));
     let mut cur = Cursor::new(content);
     let mut rows = Vec::new();
     let mut next_row = 0u32;
@@ -239,6 +240,11 @@ fn read_rows(
             // does there. (Named entities pass there too.)
             Event::GeneralRef(r) => {
                 r.resolve_char_ref().map_err(|e| format!("invalid character reference: {e}"))?;
+                continue;
+            }
+            // A declaration or doctype where it can't be: whatever the element path makes of it.
+            Event::Decl(_) | Event::DocType(_) => {
+                stream::parse_all_in(&content[start..cur.pos()], scope)?;
                 continue;
             }
             _ => continue,
@@ -673,10 +679,13 @@ mod tests {
             ]
         };
         // Transitional and Strict SpreadsheetML.
-        let scopes = [scope_in(ns::X), scope_in(ns::strict(ns::X))];
+        // A second default declaration wins, as the element parser takes it.
+        let mut overridden = scope_in(ns::X);
+        overridden.push(Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: "urn:other".into() });
+        let scopes = [scope_in(ns::X), scope_in(ns::strict(ns::X)), overridden];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for case in 0..6000 {
-            let scope = &scopes[case % 2];
+            let scope = &scopes[case % scopes.len()];
             let mut content = String::new();
             for r in 1..=rng.pick(&["1", "2", "3", "5"]).parse::<u32>().unwrap() {
                 let open = rng.pick(ROW_OPEN).replace("{r}", &r.to_string());
@@ -700,6 +709,9 @@ mod tests {
                     "&bogus;",
                     "\u{FEFF}",
                     "\u{FEFF}\u{FEFF}\u{20ac}x",
+                    r#"<?xml encoding="UTF-8"?>"#,
+                    r#"<?xml version="1.0"?>"#,
+                    "<!DOCTYPE x>",
                 ]));
             }
             let expected = by_elements(&content, scope, &strings, &duplicate);
