@@ -6,11 +6,13 @@ This page lists everything Writan sends over the internet and why. If something 
 
 ## Rendering reports
 
-If a document looks wrong, **File → This Document Looks Wrong…** in the app, or **Looks wrong** when editing a shared document in a browser, can file a public GitHub issue with a copy of that document and a screenshot of its document view so the problem can be reproduced.
+If a document looks wrong, **File → This Document Looks Wrong…** in the app, or **Looks wrong** when editing a shared document in a browser, can send Writan's developer a copy of that document and a screenshot of its document view so the problem can be reproduced. The report is private. It is not published anywhere.
 
-A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, the small technical details that would be sent, and a place for your note. It says clearly that the document, screenshot, file name and note will be public. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
+A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, the small technical details that would be sent, and a place for your note. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
 
-Anyone can see the public issue and the linked report files. Beyond the document's own contents, file name and your note, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections, location dots and name tags are left out of the screenshot. The report service uses the sender's IP address only to rate-limit abuse, keeps that address for about a day, does not put it in the report or issue, and deletes report files no later than 30 days after they are sent. The public GitHub issue itself can remain after the files expire.
+The report goes to Writan's report service on [Cloudflare](https://www.cloudflare.com), which stores the document and screenshot privately and deletes them 30 days after they are sent. The service files the report in Writan's private issue tracker, [Linear](https://linear.app), with your note, the file name and size, Writan's version and your system type, and private links to the document and screenshot that stop working when the files are deleted. That entry stays in the tracker while the problem is worked on.
+
+Beyond the document's own contents, file name and your note, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections, location dots and name tags are left out of the screenshot. The report service uses the sender's IP address only to limit abuse, keeps that address for about a day, and does not put it in the report.
 
 ## Usage data
 
