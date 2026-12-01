@@ -256,53 +256,52 @@ function prettyName(path: string) {
   return last.replace(/^.*[:/]/, '')
 }
 
-/** Nothing open: the side tabs fill the screen, with New, Open, Join and Scan at the top. */
+/** Nothing open: one card, like the welcome, with Open first and New, Join and Scan under it.
+ * Recent files follow in a card of their own; with none, the card sits in the middle. */
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
   const [busy, setBusy] = useState(false)
-  const actions = [
-    { label: 'New', icon: <Plus size={22} />, run: () => useNewFile.getState().setOpen(true) },
-    {
-      label: 'Open',
-      icon: <Folder size={21} />,
-      run: async () => {
-        if (busy) return
-        setBusy(true)
-        try {
-          await useWorkspace.getState().openDialog()
-        } finally {
-          setBusy(false)
-        }
-      },
-    },
-    { label: 'Join', icon: <Hash size={21} />, run: () => showJoinDialog() },
-    { label: 'Scan', icon: <Camera size={21} />, run: openCamera, accent: true },
-  ]
+  const open = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await useWorkspace.getState().openDialog()
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
-    <div className="m-start">
-      <div className="m-start-head">
-        <Logo size={34} />
-        <span className="m-start-title">Writan</span>
-        <button type="button" className="m-icon-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
+    <div className="m-start" data-empty={recents.length ? undefined : ''}>
+      <div className="m-start-card">
+        <button type="button" className="m-start-settings" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
           <Settings size={18} />
         </button>
-      </div>
-      <div className="m-actions">
-        {actions.map((a) => (
-          <button key={a.label} type="button" className="m-action" data-accent={a.accent || undefined} onClick={() => void a.run()}>
-            {a.icon}
-            <span>{a.label}</span>
+        <Logo size={52} />
+        <h1 className="m-start-title">Writan</h1>
+        <button type="button" className="m-open" onClick={() => void open()}>
+          <FolderOpen size={19} />
+          Open
+        </button>
+        <div className="m-actions">
+          <button type="button" className="m-action" onClick={() => useNewFile.getState().setOpen(true)}>
+            <Plus size={20} />
+            <span>New</span>
           </button>
-        ))}
+          <button type="button" className="m-action" onClick={() => showJoinDialog()}>
+            <Hash size={19} />
+            <span>Join</span>
+          </button>
+          <button type="button" className="m-action" data-accent onClick={openCamera}>
+            <Camera size={19} />
+            <span>Scan</span>
+          </button>
+        </div>
       </div>
-      <div className="m-start-scroll">
-        {recents.length ? (
+      {recents.length > 0 && (
+        <div className="m-start-card m-start-recent">
           <RecentList recents={recents.slice(0, 30)} />
-        ) : (
-          <p className="m-empty">Documents you open show up here. Open one from Files, or join one someone shares with you.</p>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
-

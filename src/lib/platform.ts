@@ -319,7 +319,8 @@ function pickFilesInBrowser(filter = true): Promise<OpenedFile[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
-    input.multiple = true
+    // A phone's picker selects one file with a tap; with several allowed, a tap only marks it.
+    input.multiple = !isMobile
     // Android's picker reads `accept` as MIME types and hides files it can't match, so a phone shows every file.
     if (filter) input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
     input.onchange = async () => {
