@@ -111,7 +111,7 @@ function sqlAdapter() {
  * what existing issues look like; `lose` makes issueCreate succeed but lose its answer; `refuse`
  * answers every call with a GraphQL error and `down` with a 500.
  */
-function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0, refuseCreate = false, partialCreate = false, hidden = false, teamId = 'team-1', existingIds = [] } = {}) {
+function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0, refuseCreate = false, partialCreate = false, nullCreate = false, nestedMissing = false, hidden = false, teamId = 'team-1', existingIds = [], closedIds = [] } = {}) {
   const calls = []
   const issues = []
   const original = globalThis.fetch
@@ -132,11 +132,14 @@ function linearMock({ state = 'unstarted', label = true, refuse = false, down = 
       }
       issues.push(variables.input)
       if (lose) throw new TypeError('fetch failed')
+      if (nullCreate) return Response.json({ data: null, errors: [{ message: 'Internal error', path: ['issueCreate', 'issue', 'id'] }] })
       if (partialCreate) return Response.json({ data: { issueCreate: { issue: { id: variables.input.id } } }, errors: [{ message: 'Webhook delivery failed' }] })
       return data({ issueCreate: { issue: { id: variables.input.id } } })
     }
     if (query.includes('commentCreate')) return data({ commentCreate: { success: true } })
     if (query.includes('issue(')) {
+      if (nestedMissing) return Response.json({ data: null, errors: [{ message: 'Entity not found: WorkflowState', path: ['issue', 'state'] }] }, { status: 400 })
+      if (closedIds.includes(variables.id)) return data({ issue: { trashed: true, archivedAt: null, state: { type: 'unstarted' } } })
       const exists = !hidden && (issues.some((i) => i.id === variables.id) || existingIds.includes(variables.id) || state !== 'unstarted')
       if (state === 'missing' || !exists) return Response.json({ data: null, errors: [{ message: 'Entity not found: Issue' }] }, { status: 400 })
       if (state === 'trashed') return data({ issue: { trashed: true, archivedAt: null, state: { type: 'unstarted' } } })
@@ -348,14 +351,62 @@ test('a Linear outage before anything is sent deletes the files and frees their 
     assert.equal(count(env, 'files'), 0)
   }))
 
-test('a refused issue creation deletes the files and frees the id', () =>
+test('a refused issue creation keeps the files, since Linear may hold them, and forgets cached ids', () =>
   withLinear({ refuseCreate: true }, async (linear) => {
     const env = envWith()
     assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
     assert.equal(linear.of('issueCreate').length, 1)
-    assert.equal(env.REPORTS_BUCKET.objects.size, 0)
-    assert.equal(count(env, 'linear_issues'), 0)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2)
+    assert.equal(count(env, 'settings'), 0, 'team and label are looked up again next time')
   }))
+
+test('an empty answer with an execution error after the create keeps the files and the id', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({ nullCreate: true }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
+    firstId = linear.issues[0].id
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2)
+  })
+  await withLinear({ existingIds: [firstId] }, async (linear) => {
+    await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
+    assert.equal(linear.of('commentCreate')[0].variables.input.issueId, firstId)
+  })
+})
+
+test('a pending issue Linear shows as closed gets a fresh issue with a new id', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({ lose: true }, async (linear) => {
+    await worker.fetch(post(await reportZip()), env)
+    firstId = linear.issues[0].id
+  })
+  await withLinear({ closedIds: [firstId], existingIds: [firstId] }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 201)
+    assert.notEqual(linear.issues[0].id, firstId)
+    assert.equal(linear.issues[0].title, 'Rendering report 0002 · Word · Windows')
+  })
+})
+
+test('a confirmed retry starts the map entry’s thirty days again', async () => {
+  const env = envWith()
+  await withLinear({ lose: true }, async () => worker.fetch(post(await reportZip()), env))
+  env.REPORT_DIRECTORY.directory.sql.exec('UPDATE linear_issues SET created_at = ?', Date.now() - 29 * DAY)
+  await withLinear({}, async () => worker.fetch(post(await reportZip(), '2.2.2.2'), env))
+  const [row] = env.REPORT_DIRECTORY.directory.sql.exec('SELECT confirmed, created_at FROM linear_issues').toArray()
+  assert.equal(row.confirmed, 1)
+  assert.ok(row.created_at > Date.now() - 60_000)
+})
+
+test('a missing nested object is not read as a missing issue', async () => {
+  const env = envWith()
+  await withLinear({}, async () => worker.fetch(post(await reportZip()), env))
+  await withLinear({ nestedMissing: true }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 502)
+    assert.equal(linear.of('issueCreate').length, 0, 'no duplicate issue')
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2, 'nothing was sent, so the second send’s files went')
+  })
+})
 
 test('an issue answer with errors alongside data keeps the files', () =>
   withLinear({ partialCreate: true }, async () => {
