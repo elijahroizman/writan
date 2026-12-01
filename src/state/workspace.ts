@@ -454,10 +454,15 @@ const defaultPanels = {
 }
 
 const savedPanels = load<Partial<typeof defaultPanels>>(STORAGE.panels, {})
+// A phone only has room for the shared document itself. Once the person opens a panel there,
+// that choice is saved like any other.
+const narrowWeb = platform.isWeb && typeof matchMedia !== 'undefined' && matchMedia('(max-width: 700px)').matches
+const panelDefaults = (panels: Record<DocKind, boolean>) =>
+  Object.fromEntries(Object.entries(panels).map(([kind, open]) => [kind, open && !narrowWeb])) as Record<DocKind, boolean>
 // Kinds added since the panels were last saved take their defaults.
 const initialPanels = {
-  left: { ...defaultPanels.left, ...savedPanels.left },
-  right: { ...defaultPanels.right, ...savedPanels.right },
+  left: { ...panelDefaults(defaultPanels.left), ...savedPanels.left },
+  right: { ...panelDefaults(defaultPanels.right), ...savedPanels.right },
 }
 const systemTheme = (): Theme => (typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
 

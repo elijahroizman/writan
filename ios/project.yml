@@ -1,0 +1,54 @@
+name: Writan
+options:
+  bundleIdPrefix: com.eliroizman
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+targets:
+  Writan:
+    type: application
+    platform: iOS
+    sources:
+      - path: Writan
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.eliroizman.writan
+        PRODUCT_NAME: Writan
+        INFOPLIST_FILE: Writan/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+  WritanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: WritanTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.eliroizman.writan.tests
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Writan
+
+schemes:
+  Writan:
+    build:
+      targets:
+        Writan: all
+    test:
+      targets:
+        - WritanTests

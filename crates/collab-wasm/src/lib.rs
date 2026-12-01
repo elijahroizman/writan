@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr};
 use n0_future::time::timeout;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -128,6 +128,28 @@ fn error(message: impl Into<String>) -> JsError {
     JsError::new(&message.into())
 }
 
+/// The address as WebKit can dial it. iroh quite rightly publishes fully-qualified relay names
+/// (`relay.example.com.`), but WebKit's TLS stack doesn't accept a trailing dot in the WebSocket
+/// host, even though it names the same server. Chromium does. Strip it only for the browser's
+/// dial; the directory keeps the canonical address.
+fn browser_addr(addr: &EndpointAddr) -> EndpointAddr {
+    let mut normalized = EndpointAddr::new(addr.id);
+    for transport in &addr.addrs {
+        let mut insert = transport.clone();
+        if let TransportAddr::Relay(relay) = transport {
+            let mut url = url::Url::from(relay.clone());
+            let trimmed = url.host_str().and_then(|host| host.strip_suffix('.')).filter(|host| !host.is_empty()).map(str::to_owned);
+            if let Some(host) = trimmed {
+                if url.set_host(Some(&host)).is_ok() {
+                    insert = TransportAddr::Relay(RelayUrl::from(url));
+                }
+            }
+        }
+        normalized.addrs.insert(insert);
+    }
+    normalized
+}
+
 /// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`. `waiting` is
 /// called once the host has been asked; the promise resolves once they let this copy in. After
 /// that `on_text` gets each relay message, and `on_closed` why the connection ended, once.
@@ -189,7 +211,7 @@ async fn admit(
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
     let unreachable = |e: String| format!("Couldn’t reach the person sharing: {e}");
     let (conn, send, mut recv) = timeout(HANDSHAKE, async {
-        let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(e.to_string()))?;
+        let conn = endpoint.connect(browser_addr(&entry.addr), ALPN).await.map_err(|e| unreachable(e.to_string()))?;
         let (mut send, recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
         let join = Join { session: &entry.session, key: &entry.key, name };
         write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await?;
