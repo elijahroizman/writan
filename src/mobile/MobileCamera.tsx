@@ -1,19 +1,36 @@
 // Writan's camera. For now it only shows what the camera sees: reading the dots a desktop
 // document will carry, to join it, comes later. The native camera (Swift and Kotlin) replaces
 // this web view preview when it lands.
-import { SwitchCamera, X, Zap } from 'lucide-react'
+import { SwitchCamera, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+
+/** The viewfinder's four corners, drawn as one picture so WebKit paints them over the video. */
+function Reticle() {
+  const r = 10
+  const l = 30
+  const corner = (d: string) => <path d={d} fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+  return (
+    <svg className="m-reticle" viewBox="0 0 200 200" aria-hidden="true">
+      {corner(`M2 ${l} V${r + 2} Q2 2 ${r + 2} 2 H${l}`)}
+      {corner(`M${200 - l} 2 H${198 - r} Q198 2 198 ${r + 2} V${l}`)}
+      {corner(`M2 ${200 - l} V${198 - r} Q2 198 ${r + 2} 198 H${l}`)}
+      {corner(`M${200 - l} 198 H${198 - r} Q198 198 198 ${198 - r} V${200 - l}`)}
+    </svg>
+  )
+}
 
 export default function MobileCamera({ onClose }: { onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null)
   const [facing, setFacing] = useState<'environment' | 'user'>('environment')
   /** Why there's no picture: no camera (a simulator), or not allowed. */
   const [failed, setFailed] = useState<'none' | 'denied' | null>(null)
+  const [playing, setPlaying] = useState(false)
 
   useEffect(() => {
     let stream: MediaStream | null = null
     let stopped = false
     setFailed(null)
+    setPlaying(false)
     navigator.mediaDevices
       ?.getUserMedia({ video: { facingMode: facing }, audio: false })
       .then((s) => {
@@ -37,20 +54,12 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="m-camera" role="dialog" aria-label="Camera">
-      <video ref={video} autoPlay playsInline muted />
+      <video ref={video} autoPlay playsInline muted onPlaying={() => setPlaying(true)} />
+      {playing && <Reticle />}
       {failed && <p className="m-camera-note">{failed === 'none' ? 'This device has no camera.' : 'Writan can’t use the camera. Allow it in Settings.'}</p>}
-      <div className="m-reticle" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-        <i />
-      </div>
       <div className="m-camera-top">
         <button type="button" className="m-round m-glass" aria-label="Close" onClick={onClose}>
           <X size={20} />
-        </button>
-        <button type="button" className="m-round m-glass" aria-label="Flash">
-          <Zap size={18} />
         </button>
       </div>
       <div className="m-camera-bottom">

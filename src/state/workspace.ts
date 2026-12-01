@@ -1138,7 +1138,8 @@ export function pruneRecents() {
 let lastPersistedSession: string | null = null
 /** Remember which files were open so the next launch picks up where you left off. */
 export function persistSession() {
-  if (!sessionRestored) return
+  // Several previews of the phone UI run side by side in one browser; none restores another's tabs.
+  if (!sessionRestored || platform.isMobilePreview) return
   const { tabs, activeId } = useWorkspace.getState()
   const paths = tabs.filter((t) => t.path && !t.path.startsWith('browser:')).map((t) => t.path as string)
   const active = tabs.find((t) => t.id === activeId)?.path ?? null
@@ -1152,6 +1153,7 @@ export function persistSession() {
 }
 
 export async function restoreSession() {
+  if (platform.isMobilePreview) return
   try {
     await reopen(initialSession)
   } finally {

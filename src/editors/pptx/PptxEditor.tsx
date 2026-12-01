@@ -493,7 +493,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   // ── Speaker notes
-  const [notesOpen, setNotesOpen] = useState(true)
+  const [notesOpen, setNotesOpen] = useState(!platform.isMobile)
 
   // ── Find across every slide's text.
   const findQuery = useRef('')

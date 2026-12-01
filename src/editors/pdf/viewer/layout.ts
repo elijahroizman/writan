@@ -1,4 +1,5 @@
 import type { PageInfo } from '../engine/protocol'
+import { isMobile } from '../../../lib/platform'
 
 /** CSS pixels per PDF point at 100% (pages show at their real size on a 96 dpi screen). */
 export const CSS_UNITS = 96 / 72
@@ -9,7 +10,8 @@ const MAX_AUTO_ZOOM = 1.25
 
 const PAD_TOP = 24
 const GAP = 16
-const SIDE = 24
+/** Space beside the pages: less on a phone, where a page runs nearly to the screen's edges. */
+const SIDE = isMobile ? 6 : 24
 /** Room for the floating zoom bar under the last page. */
 const PAD_BOTTOM = 112
 

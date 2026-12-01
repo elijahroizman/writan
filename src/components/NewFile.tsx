@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isMobile } from '../lib/platform'
 import { useNewFile } from '../state/modals'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useWorkspace } from '../state/workspace'
@@ -56,7 +57,7 @@ export function NewFilePicker() {
               type="button"
               role="option"
               aria-selected={i === index}
-              className={`new-file-item ${i === index ? 'on' : ''}`}
+              className={`new-file-item ${i === index && !isMobile ? 'on' : ''}`}
               onMouseEnter={() => setIndex(i)}
               onClick={() => pick(k)}
             >
@@ -65,7 +66,7 @@ export function NewFilePicker() {
                 <strong>{k.title}</strong>
                 <span className="muted">{k.hint}</span>
               </span>
-              {i < 9 && <Kbd keys={String(i + 1)} />}
+              {i < 9 && !isMobile && <Kbd keys={String(i + 1)} />}
             </button>
           ))}
         </div>

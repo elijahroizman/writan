@@ -13,12 +13,22 @@ export default function MobileWelcome() {
   const choice = useAnalytics((s) => s.choice)
   const [usage, setUsage] = useState(() => analyticsShownOn(choice))
   const start = () => {
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
     if (name.trim()) setDisplayName(name.trim())
     setAnalytics(usage)
     useSetup.getState().finish()
   }
   return (
-    <div className="m-welcome" role="dialog" aria-label="Welcome to Writan">
+    // A form, so Start and the keyboard's Done both submit it.
+    <form
+      className="m-welcome"
+      role="dialog"
+      aria-label="Welcome to Writan"
+      onSubmit={(e) => {
+        e.preventDefault()
+        start()
+      }}
+    >
       <div className="m-welcome-hero">
         <Logo size={92} />
         <h1>Writan</h1>
@@ -27,7 +37,7 @@ export default function MobileWelcome() {
       <div className="m-welcome-fields">
         <label className="m-row">
           <span>Your name</span>
-          <input value={name} placeholder="How others see you" autoComplete="name" onChange={(e) => setName(e.target.value)} />
+          <input value={name} placeholder="How others see you" autoComplete="name" autoCapitalize="words" enterKeyHint="done" onChange={(e) => setName(e.target.value)} />
         </label>
         <p className="m-hint">People see it when you edit a document together.</p>
         <label className="m-row">
@@ -36,9 +46,11 @@ export default function MobileWelcome() {
         </label>
         <p className="m-hint">File types and timings only. Never your documents, file names or anything you type.</p>
       </div>
-      <button type="button" className="m-welcome-start" onClick={start}>
+      {/* Pressing Start mustn't first move the focus: that would close the keyboard, move the
+          button and lose the tap. */}
+      <button type="submit" className="m-welcome-start" onPointerDown={(e) => e.preventDefault()}>
         Start
       </button>
-    </div>
+    </form>
   )
 }
