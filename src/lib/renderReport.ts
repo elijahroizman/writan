@@ -50,11 +50,94 @@ function fileNameOf(tab: DocTab, extension: string): string {
   return tab.title.toLowerCase().endsWith(`.${extension}`) ? tab.title : `${tab.title}.${extension}`
 }
 
-function editorElement(tabId: string): HTMLElement {
+function reportSelector(tabId: string): string {
   const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(tabId) : tabId.replace(/"/g, '\\"')
-  const el = document.querySelector<HTMLElement>(`.views [data-report-tab="${escaped}"]`)
+  return `.views [data-report-tab="${escaped}"]`
+}
+
+function editorElement(tabId: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(reportSelector(tabId))
   if (!el) throw new Error('The document view is not on screen.')
   return el
+}
+
+
+// Chromium resolves color-mix() to color(srgb …). html2canvas' CSS parser predates that
+// notation and rejects the whole capture, so those computed colors are rewritten to rgba()
+// in the clone. Only color(srgb) is needed for Writan's color-mix() use; ordinary hex/rgb
+// values already pass through unchanged.
+function colorChannel(value: string): number {
+  if (value === 'none') return 0
+  const n = parseFloat(value)
+  return Math.max(0, Math.min(255, Math.round(value.endsWith('%') ? n * 2.55 : n * 255)))
+}
+
+function alphaChannel(value: string | undefined): number {
+  if (!value || value === 'none') return 1
+  const n = parseFloat(value)
+  return Math.max(0, Math.min(1, value.endsWith('%') ? n / 100 : n))
+}
+
+function rgbColor(_match: string, r: string, g: string, b: string, a?: string): string {
+  const alpha = Math.round(alphaChannel(a) * 1000) / 1000
+  const channels = `${colorChannel(r)}, ${colorChannel(g)}, ${colorChannel(b)}`
+  return alpha >= 1 ? `rgb(${channels})` : `rgba(${channels}, ${alpha})`
+}
+
+function rgbaColors(value: string): string {
+  return value.replace(/color\(srgb\s+([^\s)]+)\s+([^\s)]+)\s+([^\s)]+)(?:\s*\/\s*([^\s)]+))?\)/gi, rgbColor)
+}
+
+const COLOR_PROPS = [
+  'color',
+  'background-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'outline-color',
+  'text-decoration-color',
+  'column-rule-color',
+  'caret-color',
+  'box-shadow',
+  'text-shadow',
+  'fill',
+  'stroke',
+]
+
+interface CloneColorFix {
+  index: number
+  styles: [string, string][]
+}
+
+/** Computed color(srgb) values to apply as rgba() inline styles in html2canvas' clone. */
+function cloneColorFixes(target: HTMLElement): CloneColorFix[] {
+  const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
+  const fixes: CloneColorFix[] = []
+  elements.forEach((el, index) => {
+    const computed = getComputedStyle(el)
+    const styles: [string, string][] = []
+    for (const prop of COLOR_PROPS) {
+      const value = computed.getPropertyValue(prop)
+      if (!value.includes('color(')) continue
+      const fixed = rgbaColors(value)
+      if (fixed !== value) styles.push([prop, fixed])
+    }
+    if (styles.length) fixes.push({ index, styles })
+  })
+  return fixes
+}
+
+function applyCloneColorFixes(documentClone: Document, tabId: string, fixes: CloneColorFix[]) {
+  if (!fixes.length) return
+  const target = documentClone.querySelector<HTMLElement>(reportSelector(tabId))
+  if (!target) return
+  const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
+  for (const fix of fixes) {
+    const el = elements[fix.index]
+    if (!el) continue
+    for (const [prop, value] of fix.styles) el.style.setProperty(prop, value)
+  }
 }
 
 async function canvasPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
@@ -79,14 +162,16 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
   }
 
   const target = editorElement(tabId)
+  const colorFixes = cloneColorFixes(target)
   // Scale 2 matches a Retina screen and keeps small text legible; larger screenshots cost memory
   // without helping reproduce the layout.
   const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
   const canvas = await html2canvas(target, {
     scale,
-    backgroundColor: getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor,
+    backgroundColor: rgbaColors(getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor),
     logging: false,
     useCORS: true,
+    onclone: (documentClone) => applyCloneColorFixes(documentClone, tabId, colorFixes),
   })
   const screenshot = await canvasPng(canvas)
   return {
