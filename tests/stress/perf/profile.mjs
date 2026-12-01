@@ -6,7 +6,15 @@ import { launch, open } from '../ui/harness.mjs'
 
 const file = process.argv.slice(2).find((a) => !a.startsWith('--'))
 const out = process.argv.find((a) => a.startsWith('--out='))?.slice(6)
-const ready = { docx: '.docx-page-content span', xlsx: '.sg-cells > *', pptx: '.slide-canvas, .pp-stage canvas, canvas', pdf: '.pdf-page canvas, canvas', md: '.cm-content' }
+// What shows once each kind of file has drawn, in the open tab.
+const active = '.view[data-active="true"]'
+const ready = {
+  docx: `${active} .docx-page-content span`,
+  xlsx: `${active} .sg-cells > *`,
+  pptx: `${active} .sc-slide .slide-surface > *`,
+  pdf: `${active} .page[data-loaded="true"] canvas.page-base`,
+  md: `${active} .cm-content`,
+}
 const kind = file.split('.').pop().toLowerCase()
 
 const { browser, page, context } = await launch({ tauri: true, init: () => localStorage.setItem('workspace.engineTiming', '1') })
