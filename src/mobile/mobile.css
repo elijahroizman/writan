@@ -1,0 +1,713 @@
+/* The phone and tablet shell (MobileShell.tsx), and how the desktop's editors and dialogs sit
+   in it. Everything is scoped to :root[data-mobile], which main.tsx sets on iOS and Android. */
+
+:root[data-mobile] {
+  --m-top: env(safe-area-inset-top, 0px);
+  --m-bottom: env(safe-area-inset-bottom, 0px);
+  /* Space the breadcrumb and the pill take over a document. */
+  --m-crumb-space: calc(var(--m-top) + 58px);
+  --m-pill-space: calc(var(--m-bottom) + 70px);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+:root[data-mobile] body {
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:root[data-mobile] input,
+:root[data-mobile] textarea,
+:root[data-mobile] [contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.m-shell {
+  position: fixed;
+  inset: 0;
+  background: var(--canvas);
+  color: var(--fg);
+  overflow: hidden;
+}
+
+.m-views {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.3s;
+}
+
+.m-views > .views {
+  flex: 1;
+}
+
+.m-shell[data-side] .m-views {
+  transform: translateX(min(340px, calc(100vw - 56px)));
+  filter: brightness(0.45);
+}
+
+.m-shell[data-home] .m-views {
+  visibility: hidden;
+}
+
+/* Glass that matches the desktop's floating pill. */
+.m-glass {
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--shadow-pop);
+  color: var(--fg);
+  border: 0;
+}
+
+.m-shell button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ── Breadcrumb ── */
+.m-crumbs {
+  position: fixed;
+  top: calc(var(--m-top) + 8px);
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.m-crumbs > * {
+  pointer-events: auto;
+}
+
+.m-crumb {
+  height: 42px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px 0 6px;
+  border-radius: 14px;
+  font-size: 14px;
+}
+
+.m-crumb-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: var(--field);
+  color: var(--fg);
+}
+
+.m-crumb-toggle[data-on] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.m-crumb-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.m-crumb-sep {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.m-crumb-title {
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-people {
+  flex: none;
+  height: 42px;
+  min-width: 42px;
+  padding: 0 9px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+}
+
+.m-avatars {
+  display: flex;
+}
+
+.m-avatars > * + * {
+  margin-left: -7px;
+}
+
+/* ── Pill ── */
+.m-pill-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--m-bottom) + 12px);
+  display: flex;
+  justify-content: center;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.m-pill {
+  pointer-events: auto;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 5px;
+  border-radius: 24px;
+}
+
+.m-pill button,
+.m-foot button {
+  width: 42px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 20px;
+  background: none;
+}
+
+.m-pill button:active,
+.m-foot button:active,
+.m-tab-main:active,
+.m-file:active,
+.m-action:active {
+  background: var(--press);
+}
+
+.m-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--line);
+}
+
+.m-shell .m-accent {
+  color: var(--accent);
+}
+
+.m-aa {
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+/* ── Side tabs ── */
+.m-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+}
+
+.m-side {
+  position: fixed;
+  top: calc(var(--m-top) + 8px);
+  bottom: calc(var(--m-bottom) + 12px);
+  left: 10px;
+  width: min(330px, calc(100vw - 66px));
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 22px;
+  background: var(--panel);
+  transform: translateX(calc(-100% - 24px));
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-side[data-open] {
+  transform: none;
+}
+
+.m-side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 4px;
+}
+
+.m-side-title {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.m-side-scroll,
+.m-start-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-label {
+  display: flex;
+  justify-content: space-between;
+  padding: 14px 8px 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.m-tab {
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+}
+
+.m-tab[data-active] {
+  background: var(--tab-active);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.m-tab-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+}
+
+.m-kind {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+}
+
+.m-tab-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.m-tab-name,
+.m-file-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-tab-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.m-live {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.m-tab-close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--fg-faint);
+}
+
+.m-file {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+}
+
+.m-file .m-kind {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.m-file-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.m-file-where {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.m-foot {
+  display: flex;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.m-foot button {
+  flex: 1;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--field);
+}
+
+/* ── Nothing open ── */
+.m-start {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--m-top) + 14px) 16px calc(var(--m-bottom) + 10px);
+  background: var(--chrome);
+}
+
+.m-start-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+}
+
+.m-start-title {
+  flex: 1;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.m-icon-btn {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 11px;
+  background: var(--field);
+}
+
+.m-actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin: 16px 0 6px;
+}
+
+.m-action {
+  height: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 13px;
+}
+
+.m-action[data-accent] {
+  color: var(--accent);
+}
+
+.m-empty {
+  margin: 24px 8px;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* ── Camera ── */
+.m-camera {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: #000;
+  color: #fff;
+}
+
+.m-camera video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m-camera-note {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  top: 45%;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 14px;
+}
+
+.m-camera-top,
+.m-camera-bottom {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  justify-content: space-between;
+}
+
+.m-camera-top {
+  top: calc(var(--m-top) + 12px);
+}
+
+.m-camera-bottom {
+  bottom: calc(var(--m-bottom) + 24px);
+  justify-content: flex-end;
+}
+
+.m-round {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(30, 30, 30, 0.6);
+}
+
+.m-reticle {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 180px;
+  height: 180px;
+  margin: -90px 0 0 -90px;
+}
+
+.m-reticle i {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border: 3px solid rgba(255, 255, 255, 0.85);
+}
+
+.m-reticle i:nth-child(1) { left: 0; top: 0; border-right: 0; border-bottom: 0; border-radius: 9px 0 0 0; }
+.m-reticle i:nth-child(2) { right: 0; top: 0; border-left: 0; border-bottom: 0; border-radius: 0 9px 0 0; }
+.m-reticle i:nth-child(3) { left: 0; bottom: 0; border-right: 0; border-top: 0; border-radius: 0 0 0 9px; }
+.m-reticle i:nth-child(4) { right: 0; bottom: 0; border-left: 0; border-top: 0; border-radius: 0 0 9px 0; }
+
+/* ── The desktop's editors inside the shell ── */
+
+/* The shell has its own breadcrumb and pill. */
+:root[data-mobile] .canvas-toggles,
+:root[data-mobile] .canvas-bar,
+:root[data-mobile] .sidebar-resizer,
+:root[data-mobile] .sidebar-header > .icon-btn {
+  display: none !important;
+}
+
+/* Documents start below the breadcrumb and scroll past the pill. */
+:root[data-mobile] .canvas {
+  padding-top: var(--m-crumb-space);
+}
+
+/* The sidebar and inspector are sheets that float above the home bar. */
+:root[data-mobile] .workbench > .pane.left,
+:root[data-mobile] .workbench > .pane.right {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(var(--m-bottom) + 12px);
+  width: auto !important;
+  max-height: min(62vh, 560px);
+  z-index: 60;
+  border: 0;
+  border-radius: 26px;
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+/* Dialogs are sheets too. */
+:root[data-mobile] .modal-backdrop {
+  align-items: flex-end;
+  padding: calc(var(--m-top) + 8px) 8px calc(var(--m-bottom) + 12px);
+}
+
+:root[data-mobile] .modal-backdrop > * {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 26px;
+}
+
+:root[data-mobile] .settings {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+  width: 100%;
+  height: 100%;
+}
+
+:root[data-mobile] .settings-nav {
+  flex-direction: row;
+  overflow-x: auto;
+  padding: 12px;
+}
+
+:root[data-mobile] .settings-nav h2 {
+  display: none;
+}
+
+/* Find sits under the breadcrumb. */
+:root[data-mobile] .find-bar {
+  top: calc(var(--m-crumb-space) + 4px);
+}
+
+/* ── Welcome (first launch) ── */
+.m-welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--m-top) + 24px) 20px calc(var(--m-bottom) + 20px);
+  background: radial-gradient(120% 55% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 62%), var(--chrome);
+  color: var(--fg);
+  overflow-y: auto;
+}
+
+.m-welcome-hero {
+  margin-top: 9vh;
+  text-align: center;
+}
+
+.m-welcome-hero h1 {
+  margin: 16px 0 0;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.m-welcome-hero p {
+  margin: 8px auto 0;
+  max-width: 30ch;
+  color: var(--fg-muted);
+  font-size: 15.5px;
+  line-height: 1.45;
+}
+
+.m-welcome-fields {
+  margin-top: auto;
+  padding-top: 32px;
+}
+
+.m-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 50px;
+  margin-top: 10px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 15.5px;
+}
+
+.m-row > span {
+  color: var(--fg);
+}
+
+.m-row input:not([type]) {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: right;
+  outline: none;
+}
+
+.m-hint {
+  margin: 6px 16px 0;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.m-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 50px;
+  height: 30px;
+  margin: 0;
+  border-radius: 15px;
+  background: var(--field);
+  position: relative;
+  transition: background 0.2s;
+}
+
+.m-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 0.2s;
+}
+
+.m-switch:checked {
+  background: var(--success);
+}
+
+.m-switch:checked::after {
+  transform: translateX(20px);
+}
+
+.m-welcome-start {
+  margin-top: 22px;
+  height: 52px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font: 600 16px/1 inherit;
+  font-family: inherit;
+}

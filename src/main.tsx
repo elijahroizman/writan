@@ -12,13 +12,15 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './lib/updater'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWeb, isWindows } from './lib/platform'
+import { isMobile, isTauri, isWeb, isWindows } from './lib/platform'
 import { stopWindowZoom } from './lib/pinch'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
 import './styles/app.css'
 
+// Phones and tablets get their own shell around the editors (mobile/MobileShell.tsx).
+if (isMobile) document.documentElement.dataset.mobile = innerWidth >= 700 && innerHeight >= 700 ? 'tablet' : 'phone'
 startAppearance()
 startAppIcon()
 if (isTauri && isWindows) stopWindowZoom()

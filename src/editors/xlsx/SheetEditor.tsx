@@ -486,6 +486,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
+          undo: () => void engine.run({ cmd: 'undo' }),
+          redo: () => void engine.run({ cmd: 'redo' }),
           'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { bold: !engine.cell?.bold } }),
           'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { italic: !engine.cell?.italic } }),
           'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { underline: !engine.cell?.underline } }),

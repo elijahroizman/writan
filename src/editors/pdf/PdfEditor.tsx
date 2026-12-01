@@ -385,6 +385,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const undo = useCallback(() => run(async () => void (await history.current.undo(), refreshDirty())), [run, refreshDirty])
   const redo = useCallback(() => run(async () => void (await history.current.redo(), refreshDirty())), [run, refreshDirty])
+  // For the shell's undo and redo buttons (the phone's pill), which outlive these callbacks.
+  const historyRef = useRef({ undo, redo })
+  historyRef.current = { undo, redo }
 
   // ── Page operations: in place in PDFium, so they're instant even on big files.
   const keyAt = (index: number) => storeRef.current!.pages[index].key
@@ -1159,6 +1162,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         print: async () => {
           const s = storeRef.current
           if (s) await printPdf(s)
+        },
+        actions: {
+          undo: () => void historyRef.current.undo(),
+          redo: () => void historyRef.current.redo(),
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps

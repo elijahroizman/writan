@@ -13,6 +13,13 @@ export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
+const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+/** The app on Android. */
+export const isAndroid = isTauri && /Android/.test(ua)
+/** The app on iPhone or iPad. An iPad's web view says it's a Mac, so touch tells them apart. */
+export const isIOS = isTauri && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1))
+/** The phone and tablet app, which has its own shell (mobile/MobileShell.tsx) around the same editors. */
+export const isMobile = isAndroid || isIOS
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
@@ -285,7 +292,9 @@ export async function pathExists(path: string): Promise<boolean> {
 const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
 
 export async function pickFiles(): Promise<OpenedFile[]> {
-  if (!isTauri) return pickFilesInBrowser()
+  // The web view hands a phone's or tablet's file picker its own way (Files on iOS, the system
+  // picker on Android), with each file's name and bytes. Saving back to it needs a native picker.
+  if (!isTauri || isMobile) return pickFilesInBrowser(!isMobile)
   const { open } = await dialog()
   const picked = await open({
     multiple: true,
@@ -306,12 +315,13 @@ export async function pickPaths(): Promise<string[]> {
   return invoke<string[]>('pick_paths', { extensions: ALL_EXTENSIONS })
 }
 
-function pickFilesInBrowser(): Promise<OpenedFile[]> {
+function pickFilesInBrowser(filter = true): Promise<OpenedFile[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.multiple = true
-    input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
+    // Android's picker reads `accept` as MIME types and hides files it can't match, so a phone shows every file.
+    if (filter) input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
     input.onchange = async () => {
       const files = Array.from(input.files ?? [])
       resolve(await Promise.all(files.map(fileToOpened)))

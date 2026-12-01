@@ -742,7 +742,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openDialog: async () => {
-      if (!platform.isTauri) return get().openFiles(await platform.pickFiles())
+      if (!platform.isTauri || platform.isMobile) return get().openFiles(await platform.pickFiles())
       // Documents open in tabs, a folder in the sidebar.
       await get().openPaths(await platform.pickPaths())
     },
