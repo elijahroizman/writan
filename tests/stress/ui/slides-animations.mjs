@@ -19,21 +19,30 @@ const effect = (spid, cls, preset, subtype, nodeType, dur, para) =>
 const group = (delay, ...effects) => `<p:par>${ctn(++n, 'fill="hold"', `${at(delay)}<p:childTnLst>${effects.join('')}</p:childTnLst>`)}</p:par>`
 const click = (...groups) => `<p:par>${ctn(++n, 'fill="hold"', `${at('indefinite')}<p:childTnLst>${groups.join('')}</p:childTnLst>`)}</p:par>`
 // Click 1 fades in box 2, then box 3 flies up after it; click 2 fades box 4 out; clicks 3 and 4
-// build list 20 a paragraph at a time.
+// build list 20 a paragraph at a time. Clicking box 6 fades box 7 in through its own trigger sequence.
+const trigger =
+  `<p:seq concurrent="1" nextAc="seek">${ctn(++n, 'dur="indefinite" nodeType="interactiveSeq"', `<p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="30"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst>` +
+    click(group(0, effect(31, 'entr', 10, 0, 'clickEffect', 350))) +
+    `</p:childTnLst>`)}</p:seq>`
 const timing =
   `<p:timing><p:tnLst><p:par>${ctn(1, 'dur="indefinite" restart="never" nodeType="tmRoot"', `<p:childTnLst><p:seq concurrent="1" nextAc="seek">${ctn(2, 'dur="indefinite" nodeType="mainSeq"', `<p:childTnLst>` +
     click(group(0, effect(2, 'entr', 10, 0, 'clickEffect', 400)), group(400, effect(3, 'entr', 2, 4, 'afterEffect', 300))) +
     click(group(0, effect(4, 'exit', 10, 0, 'clickEffect', 300))) +
     click(group(0, effect(20, 'entr', 10, 0, 'clickEffect', 300, 0))) +
     click(group(0, effect(20, 'entr', 10, 0, 'clickEffect', 300, 1))) +
-    `</p:childTnLst>`)}</p:seq></p:childTnLst>`)}</p:par></p:tnLst></p:timing>`
+    `</p:childTnLst>`)}</p:seq>${trigger}</p:childTnLst>`)}</p:par></p:tnLst></p:timing>`
 
 const zip = await JSZip.loadAsync(readFileSync(`${S}/S1-pptx-evil-links.pptx`))
 const slide = await zip.file('ppt/slides/slide1.xml').async('string')
 const list =
   '<p:sp><p:nvSpPr><p:cNvPr id="20" name="List"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="274320" y="3200400"/><a:ext cx="5486400" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
   '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>First point</a:t></a:r></a:p><a:p><a:r><a:t>Second point</a:t></a:r></a:p></p:txBody></p:sp>'
-zip.file('ppt/slides/slide1.xml', slide.replace('</p:spTree>', `${list}</p:spTree>`).replace('</p:sld>', `${timing}</p:sld>`))
+const shape = (id, name, x, y, cx, cy, color, text) =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></p:spPr>` +
+  `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+const triggerBox = shape(30, 'Trigger', 7315200, 4389120, 1371600, 548640, '4472C4', 'Trigger')
+const triggeredBox = shape(31, 'Triggered', 3657600, 1828800, 1828800, 914400, '70AD47', 'Triggered')
+zip.file('ppt/slides/slide1.xml', slide.replace('</p:spTree>', `${list}${triggerBox}${triggeredBox}</p:spTree>`).replace('</p:sld>', `${timing}</p:sld>`))
 mkdirSync('/tmp/writan-stress', { recursive: true })
 const deck = '/tmp/writan-stress/slides-animations.pptx'
 writeFileSync(deck, await zip.generateAsync({ type: 'nodebuffer' }))
@@ -61,6 +70,35 @@ try {
 
   let s = await shown()
   check('frames that enter later are hidden when the slide comes up', same(s.shown, [4, 5]), JSON.stringify(s))
+  const triggerState = () =>
+    page.evaluate(() => {
+      const surface = [...document.querySelectorAll('.present .slide-surface')].at(-1)
+      const box = (id) => surface.querySelector(`:scope > [data-id="${id}"]`)
+      return {
+        shown: [30, 31].filter((id) => box(id) && getComputedStyle(box(id)).visibility !== 'hidden'),
+        animating: [30, 31].some((id) => box(id)?.getAnimations().length),
+      }
+    })
+  let t = await triggerState()
+  check('a shape-triggered entrance starts hidden without taking a slideshow click', same(t.shown, [30]), JSON.stringify(t))
+  await page.evaluate(() => {
+    const surface = [...document.querySelectorAll('.present .slide-surface')].at(-1)
+    surface.innerHTML = surface.innerHTML
+  })
+  await page.waitForTimeout(100)
+  t = await triggerState()
+  check('redrawing the slide keeps the triggered target hidden', same(t.shown, [30]), JSON.stringify(t))
+  const triggerPoint = await page.evaluate(() => {
+    const r = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="30"]').getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+  })
+  await page.mouse.click(triggerPoint.x, triggerPoint.y)
+  await page.waitForTimeout(120)
+  t = await triggerState()
+  check('clicking the trigger shape plays its own animation', t.animating && same(t.shown, [30, 31]), JSON.stringify(t))
+  await page.waitForTimeout(500)
+  t = await triggerState()
+  check('the triggered animation holds its final state', same(t.shown, [30, 31]) && !t.animating, JSON.stringify(t))
   // Box 2 has a link, but while it's hidden a click on it plays the next step instead.
   const hiddenBox = await page.evaluate(() => {
     const r = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="2"]').getBoundingClientRect()

@@ -202,6 +202,15 @@ enum Cmd {
     ResolveRevisions {
         accept: bool,
     },
+    /// Accepts (`accept`) or rejects the tracked change at `index`; answers how many marks went.
+    ResolveRevision {
+        index: usize,
+        accept: bool,
+    },
+    /// Records a host-owned change in undo history; the payload is opaque to the engine.
+    RecordExternal {
+        payload: String,
+    },
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -283,12 +292,6 @@ impl WordDoc {
         json(&self.view.page_sizes())
     }
 
-    /// Whether only a prefix of the document has been laid out.
-    #[wasm_bindgen(js_name = isProgressive)]
-    pub fn is_progressive(&self) -> bool {
-        self.progressive
-    }
-
     fn paint_inner(&mut self, page: usize, force: bool, track: bool) -> String {
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, page);
@@ -316,12 +319,6 @@ impl WordDoc {
     #[wasm_bindgen(js_name = paintStandalone)]
     pub fn paint_standalone(&mut self, page: usize) -> String {
         self.paint_inner(page, true, false)
-    }
-
-    /// Send every paint style again with the next page drawn.
-    #[wasm_bindgen(js_name = resendStyles)]
-    pub fn resend_styles(&mut self) {
-        self.view.resend_styles();
     }
 
     /// The caret and selection on the pages.
@@ -546,6 +543,12 @@ impl WordDoc {
     /// The body's tracked changes: `[{ kind, author, date?, text }]`.
     pub fn revisions(&self) -> String {
         json(&self.view.revisions())
+    }
+
+    /// Host-owned payloads returned by the last undo/redo, clearing them.
+    #[wasm_bindgen(js_name = takeExternalSteps)]
+    pub fn take_external_steps(&mut self) -> String {
+        json(&self.view.take_external_steps())
     }
 
     pub fn dirty(&self) -> bool {
@@ -849,6 +852,11 @@ impl WordDoc {
             }
             Cmd::DeleteBlocks { container, from, to } => serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok")),
             Cmd::ResolveRevisions { accept } => serde_json::json!(v.resolve_revisions(accept)),
+            Cmd::ResolveRevision { index, accept } => serde_json::json!(v.resolve_revision(index, accept)),
+            Cmd::RecordExternal { payload } => {
+                v.record_external(payload);
+                serde_json::Value::Null
+            }
             Cmd::Select { anchor, focus } => {
                 let blocks = v.current_blocks().to_vec();
                 let conv = |(path, units): (Vec<u32>, u32)| {

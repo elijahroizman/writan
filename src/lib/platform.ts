@@ -275,14 +275,6 @@ export async function pickFolder(): Promise<string | null> {
   return typeof picked === 'string' ? picked : null
 }
 
-/** A file's size and modified time, to tell later whether something else changed it. Null in the browser, or when there's no file. */
-export async function fileStamp(path: string): Promise<string | null> {
-  if (!isTauri || path.startsWith('browser:')) return null
-  const { invoke } = await core()
-  const info = await invoke<{ exists: boolean; size: number; modifiedMs: number }>('path_info', { path })
-  return info.exists ? `${info.size}:${info.modifiedMs}` : null
-}
-
 export async function pathExists(path: string): Promise<boolean> {
   if (!isTauri) return browserFiles.has(path) || !!fsFake()?.isDir(path)
   const { invoke } = await core()
@@ -553,12 +545,6 @@ export async function toggleFullscreen(): Promise<void> {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   const win = getCurrentWindow()
   await win.setFullscreen(!(await win.isFullscreen()))
-}
-
-export async function startWindowDrag(): Promise<void> {
-  if (!isTauri) return
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
-  await getCurrentWindow().startDragging()
 }
 
 export async function toggleMaximize(): Promise<void> {

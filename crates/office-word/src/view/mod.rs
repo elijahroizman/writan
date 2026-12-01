@@ -54,6 +54,9 @@ pub enum WStep {
         before: office_core::model::Origin,
         after: office_core::model::Origin,
     },
+    /// A change owned by the host rather than the document model (Word comments). The payload is
+    /// opaque here; the host applies its inverse when undo returns it. These steps never sync.
+    External(String),
 }
 
 impl Step for WStep {
@@ -162,6 +165,8 @@ pub struct WordView {
     pub(crate) replica: Option<office_engine::collab::Replica<WStep>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
+    /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
+    pub(crate) external_steps: Vec<String>,
 }
 
 /// What changed in the body since it was last laid out, so a layout pass can keep every other
@@ -321,6 +326,7 @@ impl WordView {
             others_changed: false,
             replica: None,
             collab_extra: Vec::new(),
+            external_steps: Vec::new(),
         };
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
@@ -738,11 +744,6 @@ impl WordView {
         let out = display::styles_since(&self.styles, self.styles_sent);
         self.styles_sent = self.styles.len();
         out
-    }
-
-    /// The host lost its styles (a new painter): send them all again.
-    pub fn resend_styles(&mut self) {
-        self.styles_sent = 0;
     }
 
     // ---- positions on pages ----

@@ -16,8 +16,8 @@ const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurat
 /**
  * Full-screen slideshow. Arrow keys, space or a click advance; esc ends. Clicking an object
  * with a link opens it, and video links play right on the slide. Moving forward plays the
- * slide's animations a click at a time, then the next slide's transition, and a slide set to
- * advance after a time does so.
+ * slide's animations a click at a time, clicking a trigger shape plays its own animation,
+ * then the next slide's transition, and a slide set to advance after a time does so.
  */
 export function PresentMode({
   engine,
@@ -37,10 +37,13 @@ export function PresentMode({
   const [box, setBox] = useState({ width: window.innerWidth, height: window.innerHeight })
   // How many of the slide's animation steps have played, and whether the last one plays now.
   const [build, setBuild] = useState({ done: 0, play: false })
+  // The interactive sequences already played on this slide, with the main-build position their click happened at.
+  const [playedTriggers, setPlayedTriggers] = useState<{ at: number; afterDone: number }[]>([])
   const stageRef = useRef<HTMLDivElement>(null)
   const exitRef = useRef(onExit)
   exitRef.current = onExit
   const elementsCacheRef = useRef(new Map<string, Element[]>())
+  const triggerCacheRef = useRef(new Map<string, { at: number; afterDone: number }[]>())
 
   useEffect(() => track('feature_used', { feature: 'present_slides', kind: 'pptx' }), [])
 
@@ -61,30 +64,58 @@ export function PresentMode({
 
   const current = order[pos]
   const steps = current?.s.animations ?? NO_STEPS
+  const triggerSteps = current?.s.triggeredAnimations ?? NO_STEPS
+  const playedTriggerSteps = playedTriggers.map(({ at }) => triggerSteps[at]).filter((step): step is AnimationStep => !!step)
+  // Played triggers stay where their click happened in the main build; pending ones still hide
+  // their entrance targets without taking clicks of their own.
+  const playbackSteps = useMemo(() => {
+    const pendingTriggerSteps = triggerSteps.filter((_, at) => !playedTriggers.some((played) => played.at === at))
+    const out: AnimationStep[] = []
+    let cursor = 0
+    playedTriggers.forEach(({ at, afterDone }) => {
+      out.push(...steps.slice(cursor, afterDone))
+      const step = triggerSteps[at]
+      if (step) out.push(step)
+      cursor = afterDone
+    })
+    out.push(...steps.slice(cursor), ...pendingTriggerSteps)
+    return out
+  }, [steps, triggerSteps, playedTriggers])
+  const playbackDone = build.done + playedTriggerSteps.length
+  const rememberTriggers = (slide: SlideInfo | undefined, played: { at: number; afterDone: number }[]) => {
+    if (slide) triggerCacheRef.current.set(slide.id, played)
+  }
   const finish = useCallback(() => exitRef.current(order[pos]?.i ?? startIndex), [order, pos, startIndex])
   const go = useCallback(
     (delta: number) => {
       setVideo(null)
       if (delta > 0 && build.done < steps.length) return setBuild({ done: build.done + 1, play: true })
       const back = delta < 0 ? stepBack(steps, build.done) : null
-      if (back != null) return setBuild({ done: back, play: false })
+      if (back != null) {
+        setPlayedTriggers(playedTriggers.filter(({ afterDone }) => afterDone <= back))
+        return setBuild({ done: back, play: false })
+      }
       const next = Math.min(order.length - 1, Math.max(0, pos + delta))
       if (next === pos) return
+      rememberTriggers(current?.s, playedTriggers)
+      setPlayedTriggers(triggerCacheRef.current.get(order[next].s.id) ?? [])
       setSwap((s) => ({ from: delta > 0 ? pos : -1, run: s.run + 1 }))
       setPos(next)
       // Going back shows the slide before as it was left.
       setBuild({ done: delta > 0 ? 0 : (order[next].s.animations?.length ?? 0), play: false })
     },
-    [order, pos, build.done, steps],
+    [order, pos, build.done, steps, current?.s, playedTriggers],
   )
   const jump = (next: number) => {
+    rememberTriggers(current?.s, playedTriggers)
+    setPlayedTriggers((triggerCacheRef.current.get(order[next].s.id) ?? []).filter(({ afterDone }) => afterDone <= 0))
     setSwap((s) => ({ from: -1, run: s.run + 1 }))
     setPos(next)
     setBuild({ done: 0, play: false })
   }
 
   // The time until what's playing has finished: the step that just played, or the transition.
-  const settling = build.play ? stepDuration(steps[build.done - 1]) : build.done === 0 && swap.from >= 0 ? resolveDuration(current?.s) : 0
+  const settling = build.play ? stepDuration(playbackSteps[playbackDone - 1]) : build.done === 0 && swap.from >= 0 ? resolveDuration(current?.s) : 0
 
   // Steps set to start with or after the previous one play by themselves.
   useEffect(() => {
@@ -158,7 +189,8 @@ export function PresentMode({
       if (elementsCacheRef.current.size > 32) elementsCacheRef.current.clear()
       elementsCacheRef.current.set(cacheKey, elements)
     }
-    const hit = linkedAt(elements, x, y, hiddenAfter(steps, build.done))
+    const hidden = hiddenAfter(playbackSteps, playbackDone)
+    const hit = linkedAt(elements, x, y, hidden)
     const url = hit?.link?.url
     if (hit && url) {
       const videoLink = parseVideoLink(url)
@@ -167,6 +199,15 @@ export function PresentMode({
       } else {
         void platform.openExternal(url)
       }
+      return
+    }
+    const triggers = new Map(triggerSteps.flatMap((step, at) => (step.trigger == null ? [] : [[String(step.trigger), at]])))
+    const triggerHit = triggerAt(elements, x, y, hidden, new Set(triggers.keys()))
+    if (triggerHit) {
+      const at = triggers.get(triggerHit.id)
+      if (at == null || playedTriggers.some((played) => played.at === at)) return
+      setPlayedTriggers([...playedTriggers, { at, afterDone: build.done }])
+      setBuild({ done: build.done, play: true })
       return
     }
     if (video) setVideo(null)
@@ -191,7 +232,7 @@ export function PresentMode({
               )
             }
             incoming={
-              <Steps key={current.s.id} engine={engine} steps={steps} done={build.done} play={build.play}>
+              <Steps key={current.s.id} engine={engine} steps={playbackSteps} done={playbackDone} play={build.play}>
                 <SlideImage engine={engine} index={current.i} revision={current.s.revision} width={width} lazy={false} />
               </Steps>
             }
@@ -209,10 +250,20 @@ export function PresentMode({
 /** A drawn slide shown as it is after `done` animation steps, with step `done` playing if `play`. */
 function Steps({ engine, steps, done, play, children }: { engine: SlidesEngine; steps: readonly AnimationStep[]; done: number; play: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Media finishing inside the slide redraws its HTML, dropping the visibility styles. Counting
+  // those redraws applies the animation state to the fresh frames without restarting other renders.
+  const [drawing, setDrawing] = useState(0)
+  useEffect(() => {
+    const surface = ref.current?.querySelector('.slide-surface')
+    if (!surface) return
+    const observer = new MutationObserver(() => setDrawing((n) => n + 1))
+    observer.observe(surface, { childList: true })
+    return () => observer.disconnect()
+  }, [])
   useLayoutEffect(() => {
     if (!ref.current || !steps.length) return
     return showSteps(ref.current, steps, done, play, engine)
-  }, [engine, steps, done, play])
+  }, [engine, steps, done, play, drawing])
   return (
     <div ref={ref} style={{ display: 'contents' }}>
       {children}
@@ -220,18 +271,32 @@ function Steps({ engine, steps, done, play, children }: { engine: SlidesEngine; 
   )
 }
 
-/** Linked frames are hit in paint order, using their rotated bounds; frames an animation hides aren't. */
-function linkedAt(elements: readonly Element[], x: number, y: number, hidden: ReadonlySet<string>): Element | undefined {
+/** Whether `x,y` is inside a frame, accounting for its rotation. */
+function inside(el: Element, x: number, y: number): boolean {
+  const angle = -el.rotation * Math.PI / 180
+  const dx = x - el.x - el.width / 2
+  const dy = y - el.y - el.height / 2
+  const lx = dx * Math.cos(angle) - dy * Math.sin(angle)
+  const ly = dx * Math.sin(angle) + dy * Math.cos(angle)
+  return Math.abs(lx) <= el.width / 2 && Math.abs(ly) <= el.height / 2
+}
+
+/** Frames are hit in paint order; frames an animation hides aren't. */
+function hitAt(elements: readonly Element[], x: number, y: number, hidden: ReadonlySet<string>, pick: (el: Element) => boolean): Element | undefined {
   for (const el of [...elements].reverse()) {
     if (hidden.has(el.id)) continue
-    const child = el.children && linkedAt(el.children, x, y, hidden)
+    const child = el.children && hitAt(el.children, x, y, hidden, pick)
     if (child) return child
-    if (!el.link?.url) continue
-    const angle = -el.rotation * Math.PI / 180
-    const dx = x - el.x - el.width / 2
-    const dy = y - el.y - el.height / 2
-    const lx = dx * Math.cos(angle) - dy * Math.sin(angle)
-    const ly = dx * Math.sin(angle) + dy * Math.cos(angle)
-    if (Math.abs(lx) <= el.width / 2 && Math.abs(ly) <= el.height / 2) return el
+    if (pick(el) && inside(el, x, y)) return el
   }
+}
+
+/** Linked frames are hit in paint order, using their rotated bounds. */
+function linkedAt(elements: readonly Element[], x: number, y: number, hidden: ReadonlySet<string>): Element | undefined {
+  return hitAt(elements, x, y, hidden, (el) => !!el.link?.url)
+}
+
+/** Trigger frames are hit in paint order, using their rotated bounds. */
+function triggerAt(elements: readonly Element[], x: number, y: number, hidden: ReadonlySet<string>, ids: ReadonlySet<string>): Element | undefined {
+  return hitAt(elements, x, y, hidden, (el) => ids.has(el.id))
 }

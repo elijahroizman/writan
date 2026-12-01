@@ -126,7 +126,7 @@ const CHART_SERIES: &str = r#"<c:ser>
     </c:numCache></c:numRef></c:val>
   </c:ser>"#;
 
-fn chart_items(paint: &SlidePaint) -> &[Item] {
+fn chart_items(paint: &SlidePaint) -> Vec<Item> {
     let frame = paint
         .items
         .iter()
@@ -138,10 +138,17 @@ fn chart_items(paint: &SlidePaint) -> &[Item] {
             _ => None,
         })
         .unwrap();
-    match frame.as_slice() {
-        [Item::Group { clip: true, items, .. }] => items,
-        _ => frame,
+    fn flattened(items: &[Item], out: &mut Vec<Item>) {
+        for item in items {
+            match item {
+                Item::Group { clip: true, items, .. } => flattened(items, out),
+                _ => out.push(item.clone()),
+            }
+        }
     }
+    let mut out = Vec::new();
+    flattened(frame, &mut out);
+    out
 }
 
 #[test]
@@ -379,7 +386,7 @@ fn imported_columns_show_cached_values_and_categories() {
         .collect();
     assert_eq!(bars.len(), 2);
     assert!((bars[0] / bars[1] - 19.0).abs() < 0.05);
-    let labels = texts(items);
+    let labels = texts(&items);
     assert!(labels.contains(&"April".to_string()));
     assert!(labels.contains(&"June".to_string()));
 }
@@ -401,7 +408,7 @@ fn imported_scatter_without_x_values_uses_point_numbers() {
         .collect();
     assert_eq!(xs.len(), 2);
     assert!(xs[1] - xs[0] > 300.0);
-    let labels = texts(items);
+    let labels = texts(&items);
     assert_eq!(&labels[labels.len() - 2..], ["1", "3"]);
 }
 
@@ -424,7 +431,7 @@ fn imported_scatter_plots_blank_y_as_zero_when_requested() {
             })
             .collect();
         assert_eq!(markers.len(), count);
-        assert_eq!(texts(items).iter().any(|t| t == "100"), mode == "zero");
+        assert_eq!(texts(&items).iter().any(|t| t == "100"), mode == "zero");
         if mode == "zero" {
             assert!(markers[1].0 > markers[0].0 && markers[1].1 > markers[0].1);
         }
@@ -450,19 +457,131 @@ fn imported_line_uses_the_saved_blank_cell_mode() {
 }
 
 #[test]
+fn imported_axis_bounds_scale_the_preview() {
+    let series = r#"<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="2"/>
+      <c:pt idx="0"><c:v>95</c:v></c:pt><c:pt idx="1"><c:v>93</c:v></c:pt>
+    </c:numCache></c:numRef></c:val></c:ser>"#;
+    let groups =
+        format!(r#"<c:lineChart>{series}</c:lineChart><c:valAx><c:scaling><c:max val="100"/><c:min val="90"/></c:scaling></c:valAx>"#);
+    let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let p = view.paint(&mut FixedMeasurer::default(), 0);
+    let items = chart_items(&p);
+    let labels = texts(&items);
+    assert!(labels.contains(&"90".to_string()));
+    assert!(labels.contains(&"100".to_string()));
+    let line = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Path { d, stroke: Some(_), .. } => Some(d.as_str()),
+            _ => None,
+        })
+        .expect("chart line");
+    assert!(line.matches('L').count() >= 1, "{line}");
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            Item::Line { x1, x2, y1, y2, .. } if (y1 - y2).abs() < 0.01 && (x2 - x1).abs() > 100.0 && *y1 < 300.0
+        )),
+        "horizontal axis stays inside the chart: {:?}",
+        items
+    );
+}
+
+#[test]
+fn imported_axis_orientation_reverses_the_preview() {
+    let series = r#"<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="2"/>
+      <c:pt idx="0"><c:v>95</c:v></c:pt><c:pt idx="1"><c:v>93</c:v></c:pt>
+    </c:numCache></c:numRef></c:val></c:ser>"#;
+    let y_positions = |orientation: &str| {
+        let groups = format!(
+            r#"<c:lineChart>{series}</c:lineChart><c:valAx><c:scaling><c:orientation val="{orientation}"/><c:max val="100"/><c:min val="90"/></c:scaling></c:valAx>"#
+        );
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let p = view.paint(&mut FixedMeasurer::default(), 0);
+        let line = chart_items(&p)
+            .iter()
+            .find_map(|i| match i {
+                Item::Path { d, stroke: Some(_), .. } => Some(d.clone()),
+                _ => None,
+            })
+            .expect("chart line");
+        let nums: Vec<f64> = line.split(['M', 'L', ' ']).filter_map(|s| s.parse().ok()).collect();
+        (nums[1], nums[3])
+    };
+    let (normal_first, normal_second) = y_positions("minMax");
+    let (reversed_first, reversed_second) = y_positions("maxMin");
+    assert!(normal_first < normal_second);
+    assert!(reversed_first > reversed_second);
+}
+
+#[test]
+fn reversed_scatter_x_axis_reverses_its_endpoint_labels() {
+    let groups = r#"<c:scatterChart><c:ser>
+      <c:xVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>100</c:v></c:pt></c:numLit></c:xVal>
+      <c:yVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>4</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numLit></c:yVal>
+      </c:ser><c:axId val="10"/><c:axId val="20"/></c:scatterChart>
+      <c:valAx><c:axId val="10"/><c:scaling><c:orientation val="maxMin"/></c:scaling></c:valAx>
+      <c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/></c:scaling></c:valAx>"#;
+    let mut view = SlidesView::open(&chart_deck(groups, false)).unwrap();
+    let p = view.paint(&mut FixedMeasurer::default(), 0);
+    let labels = texts(&chart_items(&p));
+    assert_eq!(&labels[labels.len() - 2..], ["100", "1"]);
+}
+
+#[test]
+fn fixed_axis_bounds_clip_out_of_range_columns_to_the_plot() {
+    let series = r#"<c:ser><c:val><c:numRef><c:numCache><c:ptCount val="2"/>
+      <c:pt idx="0"><c:v>95</c:v></c:pt><c:pt idx="1"><c:v>93</c:v></c:pt>
+    </c:numCache></c:numRef></c:val></c:ser>"#;
+    let groups = format!(
+        r#"<c:barChart><c:barDir val="col"/>{series}</c:barChart><c:valAx><c:scaling><c:max val="100"/><c:min val="90"/></c:scaling></c:valAx>"#
+    );
+    let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let p = view.paint(&mut FixedMeasurer::default(), 0);
+    let frame = p
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Group { id: Some(id), items, .. } if id == "20" => Some(items),
+            _ => None,
+        })
+        .unwrap();
+    let chart = match frame.as_slice() {
+        [Item::Group { clip: true, items, .. }] => items,
+        _ => frame,
+    };
+    let plot = chart
+        .iter()
+        .find_map(|item| match item {
+            Item::Group { clip: true, w, h, items, .. } => Some((w, h, items)),
+            _ => None,
+        })
+        .expect("clipped plot group");
+    assert!(plot.0 < &400.0 && plot.1 < &300.0);
+    assert!(
+        plot.2.iter().any(|item| matches!(item, Item::Rect { h, .. } if h > plot.1)),
+        "zero baseline continues past the clip: {:?}",
+        plot.2
+    );
+}
+
+#[test]
 fn unsupported_or_unavailable_charts_keep_the_placeholder() {
     let malformed = CHART_SERIES.replace(r#"idx="2""#, r#"idx="18446744073709551615""#);
     for (groups, external) in [
         ("<c:radarChart/>".to_string(), false),
         (format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:valAx><c:scaling><c:logBase val="10"/></c:scaling></c:valAx>"#), false),
-        (format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:valAx><c:scaling><c:max val="4"/></c:scaling></c:valAx>"#), false),
+        (
+            format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:catAx><c:scaling><c:orientation val="maxMin"/></c:scaling></c:catAx>"#),
+            false,
+        ),
         (format!("<c:doughnutChart>{malformed}</c:doughnutChart>"), false),
         (String::new(), true),
     ] {
         let mut view = SlidesView::open(&chart_deck(&groups, external)).unwrap();
         let mut host = FixedMeasurer::default();
         let p = view.paint(&mut host, 0);
-        assert!(matches!(chart_items(&p), [Item::Path { dash: "dash", .. }]));
+        assert!(matches!(chart_items(&p).as_slice(), [Item::Path { dash: "dash", .. }]));
     }
 }
 

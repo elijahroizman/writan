@@ -5,7 +5,7 @@ import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } f
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
 import type { Appearance, ThemeDef } from '../lib/themes'
 import { orbBackground, themeFile } from '../lib/themes'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
@@ -413,7 +413,7 @@ function DefaultAppsRow() {
       column
       bare
       label="Default apps"
-      hint={isMac ? 'Double-clicking these files in Finder opens them in Writan.' : 'Windows asks you to confirm each one in Settings › Default apps.'}
+      hint={isMac ? 'Double-clicking these files in Finder opens them in Writan.' : isLinux ? 'Double-clicking these files in your file manager opens them in Writan.' : 'Windows asks you to confirm each one in Settings › Default apps.'}
     >
       {loading && (
         <p className="settings-hint" role="status">

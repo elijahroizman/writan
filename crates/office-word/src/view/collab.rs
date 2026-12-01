@@ -33,6 +33,7 @@ impl WStep {
                 Splice { container: s.container.clone(), index: s.index, removed: s.inserted.clone(), inserted: s.removed.clone() },
             ),
             WStep::Origin { block, before, after } => WStep::Origin { block: *block, before: after.clone(), after: before.clone() },
+            WStep::External(payload) => WStep::External(payload.clone()),
         }
     }
 }
@@ -163,7 +164,8 @@ impl WordView {
     /// Notes steps made here for sending, when shared.
     pub(crate) fn shared_made(&mut self, steps: &[WStep]) {
         if let Some(r) = &mut self.replica {
-            r.made(steps.iter().cloned());
+            // Host-owned steps (comments) are local to this copy: they are not document content.
+            r.made(steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
         }
     }
 
@@ -307,6 +309,8 @@ impl Shared for WordView {
                 "before": fingerprint(&origin_xml(before)),
                 "after": origin_xml(after),
             }),
+            // Never sent: shared_made filters these out. Null is only a satisfier for exhaustive matching.
+            WStep::External(_) => Value::Null,
         }
     }
 

@@ -184,6 +184,124 @@ button {
   padding-left: 10px;
 }
 
+.titlebar.linux {
+  padding-right: 4px;
+}
+
+.linux-menubar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin-right: 4px;
+}
+
+.linux-menu-button {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.linux-menu-button:hover,
+.linux-menu-button.open {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.window-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 5px;
+}
+
+.window-controls .window-control {
+  width: 32px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+
+.window-close:hover {
+  background: var(--danger);
+  color: white;
+}
+
+.linux-resize {
+  position: fixed;
+  z-index: 400;
+  touch-action: none;
+}
+
+.linux-resize-north,
+.linux-resize-south {
+  left: 10px;
+  right: 10px;
+  height: 6px;
+}
+
+.linux-resize-east,
+.linux-resize-west {
+  top: 10px;
+  bottom: 10px;
+  width: 6px;
+}
+
+.linux-resize-north {
+  top: 0;
+  cursor: ns-resize;
+}
+
+.linux-resize-south {
+  bottom: 0;
+  cursor: ns-resize;
+}
+
+.linux-resize-east {
+  right: 0;
+  cursor: ew-resize;
+}
+
+.linux-resize-west {
+  left: 0;
+  cursor: ew-resize;
+}
+
+.linux-resize-northeast,
+.linux-resize-southeast,
+.linux-resize-southwest,
+.linux-resize-northwest {
+  width: 12px;
+  height: 12px;
+  z-index: 401;
+}
+
+.linux-resize-northeast {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.linux-resize-southeast {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+
+.linux-resize-southwest {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.linux-resize-northwest {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
 .tabs {
   display: flex;
   align-items: center;
@@ -1292,12 +1410,6 @@ button.section-title:hover {
   flex-direction: column;
 }
 
-.canvas-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
 /* Floating pill at the bottom of the canvas (zoom, page, view mode). */
 .canvas-bar {
   position: absolute;
@@ -1606,6 +1718,9 @@ button.section-title:hover {
   border-radius: 10px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .menu-item {
@@ -5778,4 +5893,107 @@ fieldset.welcome-choice legend {
 .agent-logo.generic {
   background: var(--press);
   color: var(--fg-muted);
+}
+
+/* The consented rendering-report dialog (components/RenderReportDialog.tsx). */
+.render-report-dialog {
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100vh - 72px);
+  overflow: auto;
+  padding: 18px;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+}
+.render-report-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.render-report-head svg {
+  color: var(--accent);
+  flex: none;
+  margin-top: 2px;
+}
+.render-report-head h2,
+.render-report-facts h3,
+.render-report-sent h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.render-report-head p,
+.render-report-facts p,
+.render-report-sent p {
+  margin: 0;
+  font-size: 13px;
+}
+.render-report-preview {
+  margin: 14px 0;
+  max-height: 300px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.render-report-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.render-report-facts {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+.render-report-facts ul {
+  margin: 6px 0 8px 18px;
+  padding: 0;
+  font-size: 13px;
+}
+.render-report-facts li + li {
+  margin-top: 3px;
+}
+.render-report-note-label {
+  display: block;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.render-report-note {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+.render-report-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.render-report-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.render-report-error {
+  color: var(--danger);
+  font-size: 13px;
+  margin: 12px 0 0;
+}
+.render-report-status {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.render-report-sent {
+  margin-top: 14px;
 }

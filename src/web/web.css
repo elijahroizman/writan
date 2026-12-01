@@ -126,7 +126,8 @@
 }
 
 .web-download,
-.web-copy {
+.web-copy,
+.web-report {
   display: inline-flex;
   align-items: center;
   gap: 6px;
