@@ -171,6 +171,7 @@ private struct ScannerScreen: View {
 private struct DocumentScreen: View {
     let link: SharedDocumentLink
     let onScanAnother: () -> Void
+    @State private var confirmScan = false
 
     var body: some View {
         DocumentWebView(url: link.webURL)
@@ -178,7 +179,9 @@ private struct DocumentScreen: View {
             .ignoresSafeArea(edges: .bottom)
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 12) {
-                    Button(action: onScanAnother) {
+                    Button {
+                        confirmScan = true
+                    } label: {
                         Label("Scan", systemImage: "qrcode.viewfinder")
                             .font(.subheadline.weight(.semibold))
                     }
@@ -198,6 +201,12 @@ private struct DocumentScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(.bar)
+            }
+            .alert("Scan another document?", isPresented: $confirmScan) {
+                Button("Cancel", role: .cancel) {}
+                Button("Scan", role: .destructive, action: onScanAnother)
+            } message: {
+                Text("Changes that have not reached the computer sharing this document can be lost.")
             }
     }
 
