@@ -121,13 +121,13 @@ function envWith(extra = {}) {
   }
 }
 
-async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder().encode('document contents'), kind = 'docx', platform = 'windows', badHash = false } = {}) {
+async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder().encode('document contents'), kind = 'docx', platform = 'windows', badHash = false, version = '1.2.3', metadataPadding = 0 } = {}) {
   const metadata = {
     schema: 1,
     purpose: 'rendering-report',
     fileName: 'broken.docx',
     kind,
-    appVersion: '1.2.3',
+    appVersion: version,
     platform,
     language: 'en-AU',
     documentBytes: bytes.length,
@@ -135,6 +135,7 @@ async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder
     screenshot: { file: 'screenshot.png', width: 100, height: 80, bytes: 8 },
   }
   if (badHash) metadata.documentSha256 = '0'.repeat(64)
+  if (metadataPadding) metadata.padding = 'x'.repeat(metadataPadding)
   return storedZip(new Map([
     ['report.json', new TextEncoder().encode(JSON.stringify(metadata))],
     ['document.docx', bytes],
@@ -185,6 +186,15 @@ test('rejects invalid zip reports and mismatched document hashes', async () => {
   const env = envWith()
   assert.equal((await worker.fetch(post(new Uint8Array([1, 2, 3, 4])), env)).status, 400)
   assert.equal((await worker.fetch(post(await reportZip({ badHash: true }), '3.3.3.3'), env)).status, 400)
+  assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+})
+
+test('rejects misleading versions and oversized metadata before filing', async () => {
+  const env = envWith()
+  const badVersion = await reportZip({ version: '1.0.0\n\n```' })
+  assert.equal((await worker.fetch(post(badVersion, '4.4.4.4'), env)).status, 400)
+  const padded = await reportZip({ metadataPadding: 70 * 1024 })
+  assert.equal((await worker.fetch(post(padded, '5.5.5.5'), env)).status, 400)
   assert.equal(env.REPORTS_BUCKET.objects.size, 0)
 })
 
