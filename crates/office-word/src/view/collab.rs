@@ -1098,4 +1098,54 @@ mod tests {
         room.agree();
         assert!(room.views[0].tracking() && room.views[1].tracking());
     }
+
+    #[test]
+    fn an_edit_after_a_lost_one_and_a_toggle_is_kept() {
+        let mut room = Room::new(&["One", "Two", "Three"], 2);
+        room.views[0].set_tracking(true);
+        room.sync();
+        room.views[0].set_tracking(false);
+        caret(&mut room.views[0], 1, 3);
+        room.views[0].insert_text("?");
+        room.send(0);
+        room.views[0].set_tracking(true);
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.reorder();
+        // The conflicting edit arrives; then this copy types elsewhere before its own comes back.
+        let first = room.queue.remove(0);
+        for v in &mut room.views {
+            v.collab_receive(&first);
+        }
+        caret(&mut room.views[0], 2, 5);
+        room.views[0].insert_text("Z");
+        room.sync();
+        room.agree();
+        assert_eq!(room.texts(0)[2], "ThreeZ");
+        assert!(room.views[0].tracking() && room.views[1].tracking());
+    }
+
+    #[test]
+    fn accepting_many_joins_and_typing_after_them_both_count() {
+        let mut body = String::new();
+        for i in 0..70 {
+            body.push_str(&format!(
+                r#"<w:p><w:pPr><w:rPr><w:del w:id="{}" w:author="X"/></w:rPr></w:pPr><w:r><w:t>p{i}</w:t></w:r></w:p>"#,
+                i + 1
+            ));
+        }
+        body.push_str(r#"<w:p><w:r><w:t>end</w:t></w:r></w:p><w:p><w:r><w:t>middle</w:t></w:r></w:p><w:p><w:ins w:id="99" w:author="X"><w:r><w:t>last</w:t></w:r></w:ins></w:p>"#);
+        let mut room = marked_room(&body);
+        caret(&mut room.views[1], 71, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revisions(true), 71);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty());
+        assert_eq!(room.texts(0).len(), 3);
+        assert_eq!(room.texts(0)[1], "middle!");
+    }
 }

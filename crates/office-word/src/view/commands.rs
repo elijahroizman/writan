@@ -24,7 +24,13 @@ fn same_block(a: &Block, b: &Block) -> bool {
     fn origin(a: &Origin, b: &Origin) -> bool {
         a.id() == b.id()
     }
-    if a != b {
+    // Origins first: a block that changed has a new one, and comparing them is cheap.
+    let quick = match (a, b) {
+        (Block::Paragraph(x), Block::Paragraph(y)) => origin(&x.origin, &y.origin) && x.content.len() == y.content.len(),
+        (Block::Table(x), Block::Table(y)) => origin(&x.origin, &y.origin) && x.rows.len() == y.rows.len(),
+        _ => true,
+    };
+    if !quick || a != b {
         return false;
     }
     match (a, b) {
@@ -1549,7 +1555,7 @@ impl WordView {
             }
             // The nearest pair that's the same again, the stretch of `after` no longer than
             // the stretch of `before` it replaces.
-            let sync = (i + 1..before.len().min(i + 64)).find_map(|k| {
+            let sync = (i + 1..before.len().min(i + 4096)).find_map(|k| {
                 let ahead = &after[j..after.len().min(j + 1 + (k - i))];
                 ahead.iter().position(|b| same_block(&before[k], b)).map(|d| (k, j + d))
             });

@@ -255,6 +255,11 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 // Its steps are gone (now, or when an earlier arrival undid it), but what it
                 // set (a setting turned back on) still holds here: it's still to be sent, on
                 // its own.
+                // A change of nothing but that never depends on what was lost.
+                None if old.as_ref().is_some_and(|s| s.is_empty()) => {
+                    v.take_extra(&p.extra);
+                    Some(Vec::new())
+                }
                 None if lost || old.is_none() => {
                     v.take_extra(&p.extra);
                     None
