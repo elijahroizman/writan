@@ -497,11 +497,7 @@ fn put_notes(doc: &mut Document, part: String, paragraphs: Vec<Paragraph>) {
 /// Part names for copies of slides `indexes`, with the speaker notes of each slide that has
 /// them stored under its copy's name. A copy of a slide without notes needs no name, and the
 /// copies' notes are their own however either slide's change.
-pub fn copy_notes(doc: &mut Document, indexes: &[usize]) -> Vec<Option<String>> {
-    copy_notes_in(doc, indexes, None)
-}
-
-/// `copy_notes`, naming the copies' parts `seed`-wise (see [`free_part_in`]).
+/// Names the copies' parts `seed`-wise (see [`free_part_in`]).
 pub(crate) fn copy_notes_in(doc: &mut Document, indexes: &[usize], seed: Option<&str>) -> Vec<Option<String>> {
     let mut named = Vec::new();
     indexes
@@ -847,6 +843,9 @@ pub struct AnimationStep {
     /// Starts without a click: the step's first effect is "with" or "after previous".
     pub auto: bool,
     pub effects: Vec<Effect>,
+    /// The frame whose click starts it, for an interactive sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<u32>,
 }
 
 /// One animation effect on a frame.
@@ -937,18 +936,9 @@ pub fn animates_paragraphs(slide: &Slide, frame: u32) -> bool {
     slide.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some_and(|t| walk(t, &frame.to_string()))
 }
 
-/// The animations a slide plays as it's presented, one step per click, from its main sequence.
-/// Animations a click on a shape triggers are left out.
-pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
-    fn main_seq(el: &Element) -> Option<&Element> {
-        if el.is(ns::P, "seq") {
-            if let Some(ctn) = el.child(ns::P, "cTn").filter(|c| c.attr("nodeType") == Some("mainSeq")) {
-                return Some(ctn);
-            }
-        }
-        el.elements().find_map(main_seq)
-    }
-    let Some(seq) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")).and_then(main_seq) else { return Vec::new() };
+/// The steps one sequence time node holds. `trigger` is the frame whose click starts an
+/// interactive sequence, and `None` for the slide's main sequence.
+fn sequence_steps(seq: &Element, trigger: Option<u32>) -> Vec<AnimationStep> {
     child_ctns(seq)
         .filter_map(|group| {
             let mut found = Vec::new();
@@ -961,8 +951,58 @@ pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
                     .child(ns::P, "stCondLst")
                     .is_some_and(|l| l.children_named(ns::P, "cond").all(|c| c.attr("delay") != Some("indefinite"))),
             };
-            Some(AnimationStep { auto, effects: found.into_iter().map(|(e, _)| e).collect() })
+            Some(AnimationStep { auto, effects: found.into_iter().map(|(e, _)| e).collect(), trigger })
         })
+        .collect()
+}
+
+fn sequences<'a>(el: &'a Element, node_type: &str, out: &mut Vec<&'a Element>) {
+    if el.is(ns::P, "seq") {
+        if let Some(ctn) = el.child(ns::P, "cTn").filter(|c| c.attr("nodeType") == Some(node_type)) {
+            out.push(ctn);
+        }
+    }
+    for e in el.elements() {
+        sequences(e, node_type, out);
+    }
+}
+
+/// The animations a slide plays as it's presented, one step per click, from its main sequence.
+/// Animations a click on a shape triggers are in [`interactive_animation_steps`].
+pub fn animation_steps(slide: &Slide) -> Vec<AnimationStep> {
+    let mut seqs = Vec::new();
+    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
+        sequences(timing, "mainSeq", &mut seqs);
+    }
+    seqs.first().map(|seq| sequence_steps(seq, None)).unwrap_or_default()
+}
+
+fn has_frame(frames: &[Frame], id: u32) -> bool {
+    frames.iter().any(|frame| {
+        frame.id == id
+            || match &frame.content {
+                FrameContent::Group { frames } => has_frame(frames, id),
+                _ => false,
+            }
+    })
+}
+
+/// The animations clicks on their trigger shapes play, in slide order.
+pub fn interactive_animation_steps(slide: &Slide) -> Vec<AnimationStep> {
+    let mut seqs = Vec::new();
+    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
+        sequences(timing, "interactiveSeq", &mut seqs);
+    }
+    seqs.into_iter()
+        .flat_map(|seq| {
+            let trigger = seq
+                .child(ns::P, "stCondLst")
+                .into_iter()
+                .flat_map(|l| l.children_named(ns::P, "cond"))
+                .find_map(|c| c.descendant(ns::P, "spTgt")?.attr("spid")?.parse::<u32>().ok());
+            sequence_steps(seq, trigger)
+        })
+        .filter(|step| step.trigger.is_some_and(|id| has_frame(&slide.frames, id)))
         .collect()
 }
 

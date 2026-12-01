@@ -39,6 +39,7 @@ import { appLaunched, startAnalytics } from './lib/analytics/usage'
 import { dimming, useFocus } from './state/focus'
 import { chooseFolder, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
+import { useRenderReport } from './state/renderReport'
 import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
@@ -55,7 +56,31 @@ const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) =>
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
+
+type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
+
+const LINUX_RESIZE_EDGES: LinuxResizeDirection[] = ['North', 'East', 'South', 'West']
+const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 'SouthWest', 'NorthWest']
+
+/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it. */
+function LinuxResizeHandles() {
+  if (!platform.isTauri || !platform.isLinux) return null
+  const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
+    e.preventDefault()
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
+  }
+  const handle = (direction: LinuxResizeDirection) => (
+    <div key={direction} className={`linux-resize linux-resize-${direction.toLowerCase()}`} onMouseDown={start(direction)} />
+  )
+  return (
+    <>
+      {LINUX_RESIZE_EDGES.map(handle)}
+      {LINUX_RESIZE_CORNERS.map(handle)}
+    </>
+  )
+}
 
 export type { EditorProps } from './components/EditorSlot'
 
@@ -378,6 +403,9 @@ export async function runCommand(id: string) {
     case 'version-history':
       showVersionHistory()
       break
+    case 'report-render':
+      if (ws.activeId !== HOME_TAB_ID) useRenderReport.getState().open(ws.activeId)
+      break
     case 'share':
       showSharePanel()
       break
@@ -571,6 +599,7 @@ export function commandAvailable(command: string) {
     case 'install-update':
       return false
     case 'version-history':
+    case 'report-render':
       return !!tab
     case 'share':
       return !!tab && canShare(tab.id)
@@ -607,6 +636,7 @@ export default function App() {
   const historyOpen = useVersionHistory((s) => !!s.tabId)
   const themeEditorOpen = useThemeEditor((s) => !!s.session)
   const shareJoining = useSharePanel((s) => s.joining)
+  const renderReportOpen = useRenderReport((s) => !!s.tabId)
   const texOffer = useTex((s) => s.offer)
   const texRemoval = useTex((s) => !!s.removal)
   const focus = useFocus((s) => s.on)
@@ -848,6 +878,11 @@ export default function App() {
           <JoinDialog />
         </Suspense>
       )}
+      {renderReportOpen && (
+        <Suspense fallback={null}>
+          <RenderReportDialog />
+        </Suspense>
+      )}
       <Arrivals />
       <Dialogs />
       {dropHover && (
@@ -855,6 +890,7 @@ export default function App() {
           <div className="pill">Drop to open</div>
         </div>
       )}
+      <LinuxResizeHandles />
     </div>
   )
 }

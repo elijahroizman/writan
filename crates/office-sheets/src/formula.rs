@@ -529,52 +529,54 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
     Ok(out.iter().enumerate().filter(|(i, (t, _))| *t != Tok::Space || significant(*i)).map(|(_, t)| t.clone()).collect())
 }
 
+/// One end of a reference (`$A$1`, `A`, `1`) at `i`, and how many bytes it takes.
+pub(crate) fn ref_part(s: &[u8], mut i: usize) -> Option<(RefPart, usize)> {
+    let start = i;
+    let col_abs = s.get(i) == Some(&b'$');
+    if col_abs {
+        i += 1;
+    }
+    let cs = i;
+    while i < s.len() && s[i].is_ascii_alphabetic() {
+        i += 1;
+    }
+    let col = if i > cs && i - cs <= 3 {
+        Some(s[cs..i].iter().fold(0u32, |n, c| n * 26 + (c.to_ascii_uppercase() - b'A' + 1) as u32) - 1)
+    } else if i == cs {
+        None
+    } else {
+        return None;
+    };
+    let row_abs = s.get(i) == Some(&b'$');
+    let ri = if row_abs { i + 1 } else { i };
+    let mut j = ri;
+    while j < s.len() && s[j].is_ascii_digit() {
+        j += 1;
+    }
+    let row = if j > ri { std::str::from_utf8(&s[ri..j]).ok()?.parse::<u32>().ok().filter(|r| *r >= 1).map(|r| r - 1) } else { None };
+    if j > ri {
+        i = j;
+    } else if row_abs {
+        return None;
+    }
+    if col.is_none() && row.is_none() || col.is_some_and(|c| c > 16_383) || row.is_some_and(|r| r > 1_048_575) {
+        return None;
+    }
+    Some((RefPart { row, col, row_abs: row_abs && row.is_some(), col_abs: col_abs && col.is_some() }, i - start))
+}
+
 /// A reference at `at`: `A1`, `$A$1`, `A1:B2`, `A:C`, `1:3`. Not when it's a function's name
 /// (`LOG10(`), or runs on into a longer name.
 fn reference(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, usize)> {
-    fn part(s: &[u8], mut i: usize) -> Option<(RefPart, usize)> {
-        let start = i;
-        let col_abs = s.get(i) == Some(&b'$');
-        if col_abs {
-            i += 1;
-        }
-        let cs = i;
-        while i < s.len() && s[i].is_ascii_alphabetic() {
-            i += 1;
-        }
-        let col = if i > cs && i - cs <= 3 {
-            Some(s[cs..i].iter().fold(0u32, |n, c| n * 26 + (c.to_ascii_uppercase() - b'A' + 1) as u32) - 1)
-        } else if i == cs {
-            None
-        } else {
-            return None;
-        };
-        let row_abs = s.get(i) == Some(&b'$');
-        let ri = if row_abs { i + 1 } else { i };
-        let mut j = ri;
-        while j < s.len() && s[j].is_ascii_digit() {
-            j += 1;
-        }
-        let row = if j > ri { std::str::from_utf8(&s[ri..j]).ok()?.parse::<u32>().ok().filter(|r| *r >= 1).map(|r| r - 1) } else { None };
-        if j > ri {
-            i = j;
-        } else if row_abs {
-            return None;
-        }
-        if col.is_none() && row.is_none() || col.is_some_and(|c| c > 16_383) || row.is_some_and(|r| r > 1_048_575) {
-            return None;
-        }
-        Some((RefPart { row, col, row_abs: row_abs && row.is_some(), col_abs: col_abs && col.is_some() }, i - start))
-    }
     let s = src.as_bytes();
-    let (first, n1) = part(s, at)?;
+    let (first, n1) = ref_part(s, at)?;
     // Not a function (LOG10()), a sheet name (Q1!), or a prefix of a longer name.
     let ends_ref = |end| !src[end..].chars().next().is_some_and(|c| c.is_alphanumeric() || matches!(c, '(' | '!' | '_' | '.' | '\\' | '$'));
     let mut len = n1;
     let mut end = None;
     if let Some(tail) = src[at + len..].trim_start().strip_prefix(':') {
         let second_at = src.len() - tail.trim_start().len();
-        if let Some((second, n2)) = part(s, second_at).filter(|(_, n)| ends_ref(second_at + n)) {
+        if let Some((second, n2)) = ref_part(s, second_at).filter(|(_, n)| ends_ref(second_at + n)) {
             // Both ends must be the same kind: cells, whole columns or whole rows.
             let kind = |p: &RefPart| (p.row.is_some(), p.col.is_some());
             if kind(&first) == kind(&second) {
@@ -852,7 +854,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn write_part(p: &RefPart) -> String {
+pub(crate) fn write_part(p: &RefPart) -> String {
     let mut s = String::new();
     if let Some(c) = p.col {
         if p.col_abs {

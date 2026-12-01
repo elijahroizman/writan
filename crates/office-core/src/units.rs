@@ -42,9 +42,6 @@ impl Emu {
     pub fn points(self) -> f64 {
         self.0 as f64 / Self::PER_POINT as f64
     }
-    pub fn inches(self) -> f64 {
-        self.0 as f64 / Self::PER_INCH as f64
-    }
     pub fn pixels(self) -> f64 {
         self.0 as f64 / Self::PER_PIXEL as f64
     }

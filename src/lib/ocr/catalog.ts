@@ -24,10 +24,6 @@ export function getPackMeta(code: string): OcrPackMeta | undefined {
   return OCR_PACK_CATALOG.find((pack) => pack.code === code)
 }
 
-export function isRtlPack(code: string): boolean {
-  return getPackMeta(code)?.rtl ?? false
-}
-
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`

@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "linux", allow(dead_code))]
 //! The native menu bar. Every custom item emits a `menu` event carrying its id;
 //! the frontend routes it to the active tab. Standard Edit items (undo, copy,
 //! paste…) are predefined so they go straight to the focused text field.
@@ -64,6 +65,11 @@ pub fn set_menu_shortcuts<R: Runtime>(
     app: AppHandle<R>,
     shortcuts: Shortcuts,
 ) -> Result<(), String> {
+    // Linux's commands are in the web tab strip, which reads the same shortcut store itself;
+    // attaching a GTK menu would add back the window band it removed.
+    if cfg!(target_os = "linux") {
+        return Ok(());
+    }
     let menu = build_with(&app, &shortcuts).map_err(|e| e.to_string())?;
     app.set_menu(menu).map_err(|e| e.to_string())?;
     #[cfg(windows)]
@@ -126,6 +132,13 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             keys,
             "version-history",
             "Version History…",
+            None,
+        )?)
+        .item(&item(
+            app,
+            keys,
+            "report-render",
+            "This Document Looks Wrong…",
             None,
         )?)
         .separator()

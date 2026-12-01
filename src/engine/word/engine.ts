@@ -3,7 +3,7 @@
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
 import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, holdEngine, loadEngine } from '../load'
+import { expectKind, holdEngine, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import { MediaCache, StyleSheet } from '../paint'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
@@ -52,6 +52,7 @@ export interface WordState {
 
 /** A tracked change in the body. */
 export interface Revision {
+  id: string
   kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row'
   author: string
   date?: string
@@ -97,19 +98,6 @@ const EMPTY_STATE: WordState = {
 }
 
 let sheets = 0
-
-/** Phase timings for opening, logged when localStorage `workspace.engineTiming` is set. */
-function timer() {
-  const on = typeof localStorage !== 'undefined' && localStorage.getItem('workspace.engineTiming')
-  let last = performance.now()
-  return (label: string) => {
-    if (!on) return
-    const now = performance.now()
-    console.info(`[engine] ${label}: ${(now - last).toFixed(1)} ms`)
-    last = now
-  }
-}
-
 
 export class WordEngine {
   /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
@@ -234,13 +222,19 @@ export class WordEngine {
     for (const f of this.visiblePageListeners) f()
   }
 
+  /** Handles host-owned undo payloads (comments). Set by the document editor. */
+  externalSteps?: (payloads: string[], direction: 'undo' | 'redo') => void
+
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const overlayOnly = cmd.cmd === 'setMarks'
     if (!overlayOnly) this.finishProgressive()
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
+    let external: string[] = []
+    if ((cmd.cmd === 'undo' || cmd.cmd === 'redo') && out === true) external = JSON.parse(this.doc.takeExternalSteps()) as string[]
     if (overlayOnly && this.progressive) this.refreshOverlay()
     else this.refresh()
+    if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
     return out
   }
 
@@ -265,6 +259,11 @@ export class WordEngine {
   /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. */
   resolveRevisions(accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevisions', accept })
+  }
+
+  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. */
+  resolveRevision(index: number, accept: boolean): number {
+    return this.run<number>({ cmd: 'resolveRevision', index, accept })
   }
 
   /** Brings layout, overlay and state up to date and tells subscribers. */
