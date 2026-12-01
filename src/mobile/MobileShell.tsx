@@ -192,6 +192,9 @@ function Footer() {
       <button type="button" aria-label="New" onClick={() => useNewFile.getState().setOpen(true)}>
         <Plus size={19} />
       </button>
+      <button type="button" aria-label="Open" onClick={() => void useWorkspace.getState().openDialog()}>
+        <Folder size={18} />
+      </button>
       <button type="button" aria-label="Join" onClick={() => showJoinDialog()}>
         <Hash size={18} />
       </button>
