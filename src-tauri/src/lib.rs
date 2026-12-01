@@ -1,25 +1,37 @@
+// Modules marked `desktop` drive things a phone or tablet doesn't have: menus, the command
+// line, default apps, updates, TeX, agents on this computer and the system's spell checker.
+#[cfg(desktop)]
 mod agents;
 mod analytics;
 mod cli;
 /// Public so `examples/collab_relay.rs` can run the relay without the app.
 pub mod collab;
+#[cfg(desktop)]
 mod defaults;
 mod files;
 mod history;
+#[cfg(desktop)]
 mod icon;
 // Helpers below are called from the macOS launch path. Other targets still
 // compile them so the tests run, and nothing else references them.
+#[cfg(desktop)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launch_services;
+#[cfg(desktop)]
 mod menu;
 pub mod ocr;
+#[cfg(desktop)]
 mod open_dialog;
 mod plugins;
+#[cfg(desktop)]
 mod quit;
 mod render_report;
+#[cfg(desktop)]
 mod spelling;
+#[cfg(desktop)]
 mod tex;
 mod themes;
+#[cfg(desktop)]
 mod update;
 #[cfg(windows)]
 mod window_chrome;
@@ -166,20 +178,26 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Windows and Linux start a second copy for `writan notes.md` (or the older `workspace` command) or a double-click; it hands
     // its paths to this one and quits. (A Mac sends them to the running app itself.)
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(desktop, not(target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         queue_open(app, cli::paths_from_args(&args, &cwd));
     }));
     // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
     // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(desktop, not(target_os = "linux")))]
     let builder = builder.menu(menu::build);
-    let app = builder
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+    // Window sizes, updates and restarting are desktop things. A phone's app store updates it.
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .on_menu_event(|app, event| {
+            let _ = app.emit("menu", event.id().0.as_str());
+        });
+    let app = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(PendingOpens(Mutex::new(cli_paths)))
         // Reading plugin files is disk I/O: answer off the thread that asked.
         .register_asynchronous_uri_scheme_protocol("wsplugin", |ctx, request, responder| {
@@ -214,9 +232,6 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            let _ = app.emit("menu", event.id().0.as_str());
-        })
         .invoke_handler(tauri::generate_handler![
             files::read_file,
             files::write_file,
@@ -234,21 +249,35 @@ pub fn run() {
             take_pending_opens,
             analytics::analytics_send,
             render_report::render_report_send,
+            #[cfg(desktop)]
             cli::cli_status,
+            #[cfg(desktop)]
             cli::cli_install,
+            #[cfg(desktop)]
             cli::cli_uninstall,
             quit_app,
+            #[cfg(desktop)]
             update::release_notes,
+            #[cfg(desktop)]
             update::check_update,
+            #[cfg(desktop)]
             update::relaunch_in_place,
+            #[cfg(desktop)]
             update::linux_package,
+            #[cfg(desktop)]
             update::package_upgrade,
+            #[cfg(desktop)]
             menu::set_menu_shortcuts,
+            #[cfg(desktop)]
             open_dialog::pick_paths,
+            #[cfg(desktop)]
             spelling::spell_check,
+            #[cfg(desktop)]
             spelling::spell_suggest,
+            #[cfg(desktop)]
             spelling::spell_learn,
             set_window_chrome,
+            #[cfg(desktop)]
             icon::set_app_icon,
             plugins::installed_plugins,
             plugins::install_plugin,
@@ -258,13 +287,21 @@ pub fn run() {
             ocr::ocr_cancel_download,
             ocr::ocr_remove_pack,
             ocr::ocr_read_pack,
+            #[cfg(desktop)]
             tex::tex_status,
+            #[cfg(desktop)]
             tex::tex_compile,
+            #[cfg(desktop)]
             tex::tex_forget,
+            #[cfg(desktop)]
             tex::tex_install,
+            #[cfg(desktop)]
             tex::tex_uninstall_method,
+            #[cfg(desktop)]
             tex::tex_uninstall,
+            #[cfg(desktop)]
             defaults::default_apps,
+            #[cfg(desktop)]
             defaults::set_default_apps,
             collab::collab_share,
             collab::collab_unshare,
@@ -282,10 +319,15 @@ pub fn run() {
             collab::collab_network_settings,
             collab::agents_enable,
             collab::agents_disable,
+            #[cfg(desktop)]
             agents::agents_installed,
+            #[cfg(desktop)]
             agents::agents_install_mcp,
+            #[cfg(desktop)]
             agents::agents_install_skill,
+            #[cfg(desktop)]
             agents::agents_remove,
+            #[cfg(desktop)]
             agents::agents_sync,
             themes::themes_read,
             themes::theme_background,
