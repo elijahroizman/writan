@@ -58,8 +58,9 @@ const all = [
   'tests/stress/ui/slides-keyboard.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
 ]
-const shard = process.argv.find((a) => a.startsWith('--shard='))?.slice(8).split('/').map(Number)
-if (shard && !(shard.length === 2 && shard.every(Number.isInteger) && shard[0] >= 1 && shard[0] <= shard[1])) {
+const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
+const shard = shardArg?.split('/').map(Number)
+if (shardArg !== undefined && !(/^\d{1,3}\/\d{1,3}$/.test(shardArg) && shard[0] >= 1 && shard[0] <= shard[1])) {
   throw new Error('--shard=<k>/<n>, whole numbers with 1 ≤ k ≤ n')
 }
 const scripts = shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
