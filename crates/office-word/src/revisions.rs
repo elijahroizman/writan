@@ -180,9 +180,17 @@ const HIDDEN: &str = "writanHidden";
 /// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
 /// change split across several places.
 pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usize> {
-    let Some(target) = list(doc).get(index).map(|r| r.id.clone()).filter(|id| !id.is_empty()) else {
+    let revisions = list(doc);
+    let Some(revision) = revisions.get(index) else { return Ok(0) };
+    // The two halves of a move have different ids but are one logical edit. Until they can be
+    // resolved together, leave them to Accept all/Reject all rather than duplicating or dropping text.
+    if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
         return Ok(0);
-    };
+    }
+    let target = revision.id.clone();
+    if target.is_empty() {
+        return Ok(0);
+    }
     let mut found = false;
     if let office_core::model::Body::Flow { blocks } = &mut doc.body {
         retag_blocks(blocks, &target, &mut found);
@@ -208,8 +216,9 @@ fn retag_origin(origin: &mut Origin, target: &str, found: &mut bool) {
 }
 
 fn retag_xml(el: &mut Element, target: &str, found: &mut bool) {
-    if kind_of(el).is_some() {
-        if el.attr_ns(ns::W, "id") == Some(target) {
+    let move_range = matches!(el.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd");
+    if kind_of(el).is_some() || move_range {
+        if !move_range && el.attr_ns(ns::W, "id") == Some(target) {
             *found = true;
         } else {
             el.local = format!("{HIDDEN}{}", el.local);
