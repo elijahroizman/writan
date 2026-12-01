@@ -653,6 +653,15 @@
   padding: calc(var(--m-crumb-space) + 8px) 20px var(--m-pill-space);
 }
 
+/* The source starts below the breadcrumb and ends above the pill, like the page. */
+:root[data-mobile] .md-source .cm-scroller {
+  padding: 0;
+}
+
+:root[data-mobile] .md-source .cm-content {
+  padding: calc(var(--m-crumb-space) + 8px) 20px var(--m-pill-space);
+}
+
 /* ── Sheets ── */
 
 /* The sidebar, the inspector and Share are one shape: a sheet 12px from the sides, above the home
@@ -678,6 +687,18 @@
   background: var(--panel);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
+}
+
+:root[data-mobile] .share-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: var(--m-control);
+  height: var(--m-control);
+}
+
+:root[data-mobile] .share-panel .share-head h2 {
+  padding-right: 40px;
 }
 
 :root[data-mobile] .share-panel {

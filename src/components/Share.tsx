@@ -1,7 +1,7 @@
 // Sharing a document, over the internet in the app and on the network in a browser: the title
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
-import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
+import { Check, Copy, Link2, LogIn, RefreshCw, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
@@ -266,6 +266,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   return createPortal(
     <div ref={panel} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
       {body}
+      {/* On a phone Share is a sheet like the others, closed with the same X. */}
+      {isMobile && (
+        <button type="button" className="icon-btn share-close" aria-label="Close" onClick={close}>
+          <X size={18} />
+        </button>
+      )}
     </div>,
     document.body,
   )

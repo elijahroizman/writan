@@ -3,12 +3,14 @@
 
 import { BookOpen, Columns2, SquarePen } from 'lucide-react'
 import type { ViewMode } from '../plugins/api'
+import { isMobile } from '../lib/platform'
 import { withKeys } from '../state/shortcuts'
 import { Segmented } from './ui'
 
 export type { ViewMode }
 
-const ORDER: ViewMode[] = ['read', 'split', 'write']
+// A phone is too narrow for source and preview side by side, so it goes between reading and the source.
+const ORDER: ViewMode[] = isMobile ? ['read', 'write'] : ['read', 'split', 'write']
 
 export const DEFAULT_VIEW_LABELS: Record<ViewMode, string> = { read: 'Read', split: 'Edit with preview', write: 'Edit source' }
 
@@ -18,7 +20,7 @@ export function nextView(current: ViewMode, command: ViewMode | 'cycle'): ViewMo
 }
 
 /** A document opens to read; a new one opens with its source showing. */
-export const initialView = (hasBytes: boolean): ViewMode => (hasBytes ? 'read' : 'split')
+export const initialView = (hasBytes: boolean): ViewMode => (hasBytes ? 'read' : isMobile ? 'write' : 'split')
 
 export function ViewSwitch({ mode, setMode, labels = DEFAULT_VIEW_LABELS }: { mode: ViewMode; setMode: (mode: ViewMode) => void; labels?: Record<ViewMode, string> }) {
   return (
