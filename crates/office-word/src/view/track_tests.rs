@@ -508,3 +508,74 @@ fn pasting_copied_changes_pastes_plain_text() {
     v.paste(&text, Some(&json));
     assert_eq!(v.revisions().len(), 2, "{:?}", v.revisions());
 }
+
+#[test]
+fn accepting_a_change_keeps_a_link_whose_run_has_a_change_of_its_own() {
+    let body = r#"<w:p><w:hyperlink w:anchor="top" w:tgtFrame="_blank"><w:r><w:rPr><w:i/><w:rPrChange w:id="1" w:author="Ann"><w:rPr/></w:rPrChange></w:rPr><w:t>link</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="5" w:author="Ann"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    assert_eq!(v.resolve_revision(1, true), 1);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains(r#"w:tgtFrame="_blank""#) && xml.contains(r#"<w:rPrChange w:id="1""#) && !xml.contains(r#"w:id="5""#), "{xml}");
+}
+
+#[test]
+fn ids_stay_apart_across_links_and_in_the_saved_file() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r><w:hyperlink w:anchor="top"><w:r><w:t>linked</w:t></w:r></w:hyperlink></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.set_tracking(true);
+    v.set_author("Ann");
+    select(&mut v, 0, 2, 9);
+    v.backspace(false);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    let mut ids = revision_ids(&xml);
+    assert_eq!(ids.len(), 2, "{xml}");
+    ids.dedup();
+    assert_eq!(ids.len(), 2, "{xml}");
+
+    // Two changes that came with one id (two copies picked it at once) are saved apart.
+    let body = r#"<w:p><w:ins w:id="4" w:author="Ann"><w:r><w:t>one</w:t></w:r></w:ins></w:p><w:p><w:ins w:id="4" w:author="Bob"><w:r><w:t>two</w:t></w:r></w:ins></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    let ids = revision_ids(&xml);
+    assert_eq!(ids.len(), 2, "{xml}");
+    assert_ne!(ids[0], ids[1], "{xml}");
+}
+
+#[test]
+fn rejecting_one_inserted_mark_keeps_the_next() {
+    let mut v = tracked(&["ABC"]);
+    caret(&mut v, 0, 1);
+    v.enter();
+    caret(&mut v, 1, 1);
+    v.enter();
+    assert_eq!(marked(&v), vec!["A", "B", "C"]);
+    assert_eq!(v.revisions().len(), 2);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert_eq!(marked(&v), vec!["AB", "C"]);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Paragraph, "Ann".into(), String::new())]);
+    v.resolve_revisions(false);
+    assert_eq!(marked(&v), vec!["ABC"]);
+}
+
+#[test]
+fn bold_on_an_empty_paragraph_is_tracked() {
+    let mut v = tracked(&["Text", ""]);
+    caret(&mut v, 1, 0);
+    v.toggle(Toggle::Bold);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Formatting, "Ann".into(), String::new())]);
+    v.resolve_revisions(false);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(!xml.contains("<w:b/>") && !xml.contains("rPrChange"), "{xml}");
+}
+
+#[test]
+fn pasting_an_insertion_with_markup_inside_pastes_no_changes() {
+    let body = r#"<w:p><w:ins w:id="7" w:author="Bob"><w:bookmarkStart w:id="0" w:name="b"/><w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="Bob"><w:rPr/></w:rPrChange></w:rPr><w:t>new</w:t></w:r><w:bookmarkEnd w:id="0"/></w:ins></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let before = v.revisions().len();
+    v.select_all();
+    let (text, json) = v.copy();
+    caret(&mut v, 0, 0);
+    v.paste(&text, Some(&json));
+    assert_eq!(v.revisions().len(), before, "{:?}", v.revisions());
+}

@@ -388,6 +388,11 @@ impl Shared for WordView {
                 }
             }
         }
+        // A toggle made here and not sent yet is the latest word on it here, whatever older
+        // change was just done again.
+        if let Some(on) = self.collab_extra.iter().rev().find_map(|e| e["track"].as_bool()) {
+            self.take_tracking(on);
+        }
         if changed {
             // Only another copy's change does anything here: this copy's own was done already.
             self.others_changed = true;
@@ -1053,6 +1058,44 @@ mod tests {
         room.deliver();
         assert!(room.views[0].tracking());
         room.sync();
+        assert!(room.views[0].tracking() && room.views[1].tracking());
+    }
+
+    #[test]
+    fn accepting_all_that_joins_paragraphs_and_typing_between_both_count() {
+        let body = r#"<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="X"/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p><w:p><w:r><w:t>middle</w:t></w:r></w:p><w:p><w:ins w:id="2" w:author="X"><w:r><w:t>four</w:t></w:r></w:ins></w:p>"#;
+        let mut room = marked_room(body);
+        caret(&mut room.views[1], 2, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revisions(true), 2);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty());
+        assert_eq!(room.texts(0), vec!["onetwo", "middle!", "four"]);
+    }
+
+    #[test]
+    fn a_toggle_queued_behind_a_change_that_lost_still_holds() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        room.views[0].set_tracking(true);
+        room.sync();
+        // Off, with an edit to the second paragraph, sent; then back on, queued.
+        room.views[0].set_tracking(false);
+        caret(&mut room.views[0], 1, 3);
+        room.views[0].insert_text("?");
+        room.send(0);
+        room.views[0].set_tracking(true);
+        // The other copy's edit to the same paragraph gets to the relay first.
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.reorder();
+        room.deliver();
+        assert!(room.views[0].tracking());
+        room.sync();
+        room.agree();
         assert!(room.views[0].tracking() && room.views[1].tracking());
     }
 }

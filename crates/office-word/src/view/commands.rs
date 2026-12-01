@@ -1533,36 +1533,43 @@ impl WordView {
         let after = self.body().to_vec();
         // Only the blocks that changed, so another copy resolving a change elsewhere at the
         // same time keeps its own.
-        let mut splices = Vec::new();
-        if before.len() == after.len() {
-            // Each stretch of changed blocks on its own, so typing in a block between two that
-            // changed doesn't stand in the way.
-            let mut i = 0;
-            while i < before.len() {
-                if same_block(&before[i], &after[i]) {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < before.len() && !same_block(&before[i], &after[i]) {
-                    i += 1;
-                }
-                splices.push(Splice {
-                    container: Vec::new(),
-                    index: start as u32,
-                    removed: before[start..i].to_vec(),
-                    inserted: after[start..i].to_vec(),
-                });
+        // Each stretch of changed blocks on its own, so typing in a block between two that
+        // changed doesn't stand in the way. Resolving only takes blocks away (a paragraph whose
+        // mark goes, a table whose rows all go), so after a stretch the two line up again a few
+        // blocks on.
+        // Recorded last first, so each one's place is where it was in the body before: the
+        // ones above it haven't changed yet. That's the frame another copy's changes are in.
+        let mut stretches = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < before.len() && j < after.len() {
+            if same_block(&before[i], &after[j]) {
+                i += 1;
+                j += 1;
+                continue;
             }
-        } else {
-            let first = before.iter().zip(&after).take_while(|(a, b)| same_block(a, b)).count();
-            let last = before[first..].iter().rev().zip(after[first..].iter().rev()).take_while(|(a, b)| same_block(a, b)).count();
-            let removed = before[first..before.len() - last].to_vec();
-            let inserted = after[first..after.len() - last].to_vec();
-            if !removed.is_empty() || !inserted.is_empty() {
-                splices.push(Splice { container: Vec::new(), index: first as u32, removed, inserted });
-            }
+            // The nearest pair that's the same again, the stretch of `after` no longer than
+            // the stretch of `before` it replaces.
+            let sync = (i + 1..before.len().min(i + 64)).find_map(|k| {
+                let ahead = &after[j..after.len().min(j + 1 + (k - i))];
+                ahead.iter().position(|b| same_block(&before[k], b)).map(|d| (k, j + d))
+            });
+            let (k, l) = sync.unwrap_or((before.len(), after.len()));
+            stretches.push((i, k, j, l));
+            (i, j) = (k, l);
         }
+        if i < before.len() || j < after.len() {
+            stretches.push((i, before.len(), j, after.len()));
+        }
+        let splices: Vec<Splice> = stretches
+            .into_iter()
+            .rev()
+            .map(|(i, k, j, l)| Splice {
+                container: Vec::new(),
+                index: i as u32,
+                removed: before[i..k].to_vec(),
+                inserted: after[j..l].to_vec(),
+            })
+            .collect();
         if !splices.is_empty() {
             let sel = self.clamp(self.sel.clone());
             self.record(splices, Some(sel), None);

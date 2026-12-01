@@ -319,18 +319,19 @@ pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usi
     }
     let target = Target { id: &revision.id, author: &revision.author, date: revision.date.as_deref() };
     let mut found = false;
+    let mut saved = Saved::new();
     if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-        retag_blocks(blocks, &target, &mut found);
+        retag_blocks(blocks, &target, &mut found, &mut saved);
     }
     if !found {
         if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-            restore_blocks(blocks);
+            restore_blocks(blocks, &mut saved);
         }
         return Ok(0);
     }
     let result = resolve(doc, accept, false);
     if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-        restore_blocks(blocks);
+        restore_blocks(blocks, &mut saved);
     }
     result
 }
@@ -436,12 +437,17 @@ impl Target<'_> {
 /// Retags an origin's revision marks, replacing it only when it has some: an origin is shared
 /// by identity (a hyperlink's wrapper is found by its runs' origins), and one with nothing to
 /// hide stays the one it was.
-fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool) {
+/// Origins as they were before retagging, by the retagged copy's identity.
+type Saved = std::collections::HashMap<usize, Origin>;
+
+fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool, saved: &mut Saved) {
     let Some(el) = origin.get() else { return };
     let mut copy = el.clone();
     retag_xml(&mut copy, target, found);
     if copy != *el {
+        let original = origin.clone();
         *origin = Origin::new(copy);
+        saved.insert(origin.id(), original);
     }
 }
 
@@ -459,27 +465,27 @@ fn retag_xml(el: &mut Element, target: &Target, found: &mut bool) {
     }
 }
 
-fn retag_blocks(blocks: &mut [Block], target: &Target, found: &mut bool) {
+fn retag_blocks(blocks: &mut [Block], target: &Target, found: &mut bool, saved: &mut Saved) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
-                retag_origin(&mut p.origin, target, found);
+                retag_origin(&mut p.origin, target, found, saved);
                 for inline in &mut p.content {
                     match inline {
                         Inline::Raw { xml } => retag_xml(xml, target, found),
-                        Inline::Text(run) => retag_origin(&mut run.origin, target, found),
-                        Inline::Break { origin, .. } => retag_origin(origin, target, found),
-                        Inline::Image(image) => retag_origin(&mut image.origin, target, found),
+                        Inline::Text(run) => retag_origin(&mut run.origin, target, found, saved),
+                        Inline::Break { origin, .. } => retag_origin(origin, target, found, saved),
+                        Inline::Image(image) => retag_origin(&mut image.origin, target, found, saved),
                     }
                 }
             }
             Block::Table(t) => {
-                retag_origin(&mut t.origin, target, found);
+                retag_origin(&mut t.origin, target, found, saved);
                 for row in &mut t.rows {
-                    retag_origin(&mut row.origin, target, found);
+                    retag_origin(&mut row.origin, target, found, saved);
                     for cell in &mut row.cells {
-                        retag_origin(&mut cell.origin, target, found);
-                        retag_blocks(&mut cell.blocks, target, found);
+                        retag_origin(&mut cell.origin, target, found, saved);
+                        retag_blocks(&mut cell.blocks, target, found, saved);
                     }
                 }
             }
@@ -488,7 +494,13 @@ fn retag_blocks(blocks: &mut [Block], target: &Target, found: &mut bool) {
     }
 }
 
-fn restore_origin(origin: &mut Origin) {
+fn restore_origin(origin: &mut Origin, saved: &mut Saved) {
+    // Untouched since it was retagged: the very origin it was, as the hyperlink a run is in is
+    // found by its origin's identity.
+    if let Some(original) = saved.remove(&origin.id()) {
+        *origin = original;
+        return;
+    }
     let Some(el) = origin.get() else { return };
     let mut copy = el.clone();
     restore_xml(&mut copy);
@@ -506,27 +518,27 @@ fn restore_xml(el: &mut Element) {
     }
 }
 
-fn restore_blocks(blocks: &mut [Block]) {
+fn restore_blocks(blocks: &mut [Block], saved: &mut Saved) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
-                restore_origin(&mut p.origin);
+                restore_origin(&mut p.origin, saved);
                 for inline in &mut p.content {
                     match inline {
                         Inline::Raw { xml } => restore_xml(xml),
-                        Inline::Text(run) => restore_origin(&mut run.origin),
-                        Inline::Break { origin, .. } => restore_origin(origin),
-                        Inline::Image(image) => restore_origin(&mut image.origin),
+                        Inline::Text(run) => restore_origin(&mut run.origin, saved),
+                        Inline::Break { origin, .. } => restore_origin(origin, saved),
+                        Inline::Image(image) => restore_origin(&mut image.origin, saved),
                     }
                 }
             }
             Block::Table(t) => {
-                restore_origin(&mut t.origin);
+                restore_origin(&mut t.origin, saved);
                 for row in &mut t.rows {
-                    restore_origin(&mut row.origin);
+                    restore_origin(&mut row.origin, saved);
                     for cell in &mut row.cells {
-                        restore_origin(&mut cell.origin);
-                        restore_blocks(&mut cell.blocks);
+                        restore_origin(&mut cell.origin, saved);
+                        restore_blocks(&mut cell.blocks, saved);
                     }
                 }
             }
@@ -586,7 +598,13 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
                                 .get()
                                 .and_then(|o| o.child(ns::W, "pPr"))
                                 .and_then(|ppr| ppr.child(ns::W, "rPr"))
-                                .map(|rpr| rpr.elements().filter(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).cloned().collect())
+                                .map(|rpr| {
+                                    // A mark hidden while another change resolves goes along too.
+                                    let mark = |e: &&Element| {
+                                        e.in_ns(ns::W) && matches!(e.local.strip_prefix(HIDDEN).unwrap_or(&e.local), "ins" | "del")
+                                    };
+                                    rpr.elements().filter(mark).cloned().collect()
+                                })
                                 .unwrap_or_default();
                             if !marks.is_empty() {
                                 let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
@@ -595,8 +613,9 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
                                     ppr.place(Element::new(ns::W, "rPr"), office_core::formats::docx::PPR);
                                 }
                                 let rpr = ppr.child_mut(ns::W, "rPr").unwrap();
-                                for m in marks {
-                                    rpr.place(m, office_core::formats::docx::RPR);
+                                // First in the mark's properties, as Word's schema has them.
+                                for m in marks.into_iter().rev() {
+                                    rpr.children.insert(0, office_core::xml::Node::Element(m));
                                 }
                                 p.origin = Origin::new(o);
                                 p.mark = Some(p.mark.clone().unwrap_or_default());
@@ -657,6 +676,27 @@ fn strip_mark(p: &mut Paragraph) {
 }
 
 fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: bool, count: &mut usize) -> Result<()> {
+    // The paragraph mark's formatting change: what an empty paragraph shows.
+    if let Some(change) = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "rPrChange"])).cloned() {
+        *count += 1;
+        let mut o = p.origin.get().unwrap().clone();
+        let rpr = o.child_mut(ns::W, "pPr").and_then(|ppr| ppr.child_mut(ns::W, "rPr")).unwrap();
+        if accept {
+            rpr.remove_children(ns::W, "rPrChange");
+        } else {
+            // The old formatting back, after the mark's own insertion or deletion.
+            let mut children: Vec<Node> = rpr
+                .children
+                .iter()
+                .filter(|n| matches!(n, Node::Element(e) if e.is(ns::W, "ins") || e.is(ns::W, "del")))
+                .cloned()
+                .collect();
+            children.extend(change.child(ns::W, "rPr").map(|r| r.children.clone()).unwrap_or_default());
+            rpr.children = children;
+            p.mark = Some(read_run_props(rpr));
+        }
+        p.origin = Origin::new(o);
+    }
     // The paragraph's own formatting change.
     if let Some(change) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "pPrChange")).cloned() {
         *count += 1;
@@ -831,4 +871,42 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
         }
     }
     Ok(())
+}
+
+/// Gives every revision element in `root` an id of its own, renumbering the second and later
+/// of any that share one. Returns whether it changed anything.
+pub(crate) fn unique_ids(root: &mut Element) -> bool {
+    fn is_revision(e: &Element) -> bool {
+        e.in_ns(ns::W)
+            && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge")
+                || e.local.ends_with("Change"))
+    }
+    fn max(e: &Element, m: &mut u64) {
+        if is_revision(e) {
+            if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.parse::<u64>().ok()) {
+                *m = (*m).max(n);
+            }
+        }
+        e.elements().for_each(|c| max(c, m));
+    }
+    fn fix(e: &mut Element, seen: &mut std::collections::HashSet<String>, next: &mut u64, changed: &mut bool) {
+        if is_revision(e) {
+            if let Some(id) = e.attr_ns(ns::W, "id").map(str::to_string) {
+                if !seen.insert(id) {
+                    *next += 1;
+                    e.set_attr(ns::W, "id", next.to_string());
+                    seen.insert(next.to_string());
+                    *changed = true;
+                }
+            }
+        }
+        for c in e.elements_mut() {
+            fix(c, seen, next, changed);
+        }
+    }
+    let mut next = 0;
+    max(root, &mut next);
+    let mut changed = false;
+    fix(root, &mut Default::default(), &mut next, &mut changed);
+    changed
 }
