@@ -69,8 +69,8 @@ export function onWebWaiting(f: () => void): () => void {
   return () => void waitingListeners.delete(f)
 }
 
-/** Joins the `writan-p2p://` invite `url` as `name`, once the person sharing lets this copy in. */
-export async function connectWeb(url: string, name: string, events: TransportEvents): Promise<{ transport: Transport; token: string; seat: string }> {
+/** Joins the `writan-p2p://` invite `url` as `name`, once the person sharing lets this copy in. A reconnect uses the seat it already had (`as.resume`), which needs no new approval. */
+export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
   if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
   const entry = fromBase64Url(url.slice(P2P.length))
   const m = await load()
@@ -78,6 +78,8 @@ export async function connectWeb(url: string, name: string, events: TransportEve
   const guest = await m.join(
     entry,
     name,
+    as?.seat ?? null,
+    as?.resume ?? false,
     () => waitingListeners.forEach((f) => f()),
     (text: string) => {
       if (!done) events.message(text)
