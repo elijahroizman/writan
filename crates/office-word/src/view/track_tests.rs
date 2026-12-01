@@ -108,8 +108,7 @@ fn deleting_with_tracking_on_keeps_the_text_marked_deleted() {
         xml.contains(r#"<w:del w:id="1" w:author="Ann" w:date="2026-12-01T09:30:00Z"><w:r><w:delText>30</w:delText></w:r></w:del>"#),
         "{xml}"
     );
-    // A new change gets an id no other has (ids may skip; Word doesn't mind).
-    assert!(xml.contains(r#"<w:ins w:id="3" w:author="Ann""#), "{xml}");
+    assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ann""#), "{xml}");
 
     // Delete moves past text it marks; a selection typed over is deleted, then typed after.
     let mut v = tracked(&["one two three"]);
@@ -380,4 +379,132 @@ fn selecting_a_revision_goes_to_its_text() {
     let sel = v.selection().clone();
     assert_eq!((sel.anchor, sel.focus), (Pos::new(Path::top(1), 7), Pos::new(Path::top(1), 12)));
     assert!(!v.select_revision(5));
+}
+
+fn markup_bytes(body: &str) -> Vec<u8> {
+    let bytes = doc_bytes(&[]);
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let text = text.replacen("<w:body>", &format!("<w:body>{body}"), 1);
+    pkg.replace("word/document.xml", text.into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// Every `w:id` on a revision element in some saved markup.
+fn revision_ids(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in ["<w:ins ", "<w:del ", "<w:rPrChange "] {
+        for (at, _) in xml.match_indices(tag) {
+            let rest = &xml[at..];
+            if let Some(i) = rest.find("w:id=\"") {
+                let rest = &rest[i + 6..];
+                out.push(rest[..rest.find('"').unwrap()].to_string());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_revision_element_has_its_own_id() {
+    let mut v = tracked(&["Alpha", "Beta", "Gamma"]);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 2), focus: Pos::new(Path::top(2), 2) });
+    v.delete_forward(false);
+    select(&mut v, 2, 3, 5);
+    v.toggle(Toggle::Bold);
+    caret(&mut v, 2, 0);
+    v.insert_text("x");
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    let mut ids = revision_ids(&xml);
+    assert_eq!(ids.len(), 7, "{xml}");
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 7, "{xml}");
+}
+
+#[test]
+fn accepting_a_change_leaves_links_elsewhere_as_they_were() {
+    let body = r#"<w:p><w:hyperlink w:anchor="top" w:tgtFrame="_blank"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="5" w:author="Ann"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    assert_eq!(v.resolve_revision(0, true), 1);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains(r#"w:tgtFrame="_blank""#) && !xml.contains("rPrChange"), "{xml}");
+    assert!(v.undo());
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains(r#"w:tgtFrame="_blank""#) && xml.contains("rPrChange"), "{xml}");
+}
+
+#[test]
+fn tracked_edits_inside_a_link_survive_saving() {
+    let body = r#"<w:p><w:hyperlink w:anchor="top"><w:r><w:t>linked</w:t></w:r></w:hyperlink></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.set_tracking(true);
+    v.set_author("Ann");
+    select(&mut v, 0, 1, 3);
+    v.backspace(false);
+    assert_eq!(v.revisions().len(), 1);
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert!(xml.contains("<w:hyperlink") && xml.contains("<w:delText>in</w:delText>"), "{xml}");
+    let mut again = WordView::open(&bytes).unwrap();
+    assert_eq!(kinds(&again), vec![(RevisionKind::Deletion, "Ann".into(), "in".into())]);
+    assert_eq!(again.resolve_revision(0, true), 1);
+    assert_eq!(marked(&again), vec!["lked"]);
+    let xml = part(&again.save().unwrap(), "word/document.xml");
+    assert!(xml.contains(r#"<w:hyperlink w:anchor="top"><w:r><w:t>l</w:t></w:r><w:r><w:t>ked</w:t></w:r></w:hyperlink>"#), "{xml}");
+}
+
+#[test]
+fn rejecting_paragraph_marks_puts_the_paragraphs_back() {
+    // Bob splits a paragraph; Ann deletes the mark Bob inserted. Rejecting everything leaves
+    // the one paragraph it was.
+    let mut v = tracked(&["Original"]);
+    v.set_author("Bob");
+    caret(&mut v, 0, 3);
+    v.enter();
+    v.set_author("Ann");
+    caret(&mut v, 1, 0);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Ori", "ginal"]);
+    assert_eq!(v.revisions().len(), 2);
+    v.resolve_revisions(false);
+    assert_eq!(marked(&v), vec!["Original"]);
+    // Accepting everything joins them too: the mark was inserted, then deleted.
+    assert!(v.undo());
+    v.resolve_revisions(true);
+    assert_eq!(marked(&v), vec!["Original"]);
+
+    // Enter after a heading, rejected: the heading stays a heading.
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.set_tracking(true);
+    caret(&mut v, 0, 5);
+    v.enter();
+    v.insert_text("Body");
+    v.resolve_revisions(false);
+    assert_eq!(marked(&v), vec!["Title"]);
+    let Block::Paragraph(p) = &v.body()[0] else { unreachable!() };
+    assert_eq!(p.props.style.as_deref(), Some("Heading1"));
+}
+
+#[test]
+fn rejecting_bold_takes_it_off_the_paragraph_mark_too() {
+    let mut v = tracked(&["abc"]);
+    select(&mut v, 0, 0, 3);
+    v.toggle(Toggle::Bold);
+    v.resolve_revisions(false);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(!xml.contains("<w:b/>"), "{xml}");
+}
+
+#[test]
+fn pasting_copied_changes_pastes_plain_text() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="7" w:author="Bob"><w:bookmarkStart w:id="0" w:name="b"/><w:r><w:t>new</w:t></w:r><w:bookmarkEnd w:id="0"/></w:ins><w:r><w:rPr><w:b/><w:rPrChange w:id="8" w:author="Bob"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    assert_eq!(v.revisions().len(), 2);
+    select(&mut v, 0, 0, 12);
+    let (text, json) = v.copy();
+    caret(&mut v, 0, 0);
+    v.paste(&text, Some(&json));
+    assert_eq!(v.revisions().len(), 2, "{:?}", v.revisions());
 }
