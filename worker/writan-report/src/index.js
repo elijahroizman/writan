@@ -15,6 +15,8 @@ const MAX_METADATA_BYTES = 64 * 1024;
 const FIXED_LABELS = [
   "render-report",
   "needs-triage",
+  "confirmed",
+  "wont-fix",
   "word",
   "powerpoint",
   "excel",
