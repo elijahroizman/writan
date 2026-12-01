@@ -184,6 +184,124 @@ button {
   padding-left: 10px;
 }
 
+.titlebar.linux {
+  padding-right: 4px;
+}
+
+.linux-menubar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin-right: 4px;
+}
+
+.linux-menu-button {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.linux-menu-button:hover,
+.linux-menu-button.open {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.window-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: 5px;
+}
+
+.window-controls .window-control {
+  width: 32px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+
+.window-close:hover {
+  background: var(--danger);
+  color: white;
+}
+
+.linux-resize {
+  position: fixed;
+  z-index: 400;
+  touch-action: none;
+}
+
+.linux-resize-north,
+.linux-resize-south {
+  left: 10px;
+  right: 10px;
+  height: 6px;
+}
+
+.linux-resize-east,
+.linux-resize-west {
+  top: 10px;
+  bottom: 10px;
+  width: 6px;
+}
+
+.linux-resize-north {
+  top: 0;
+  cursor: ns-resize;
+}
+
+.linux-resize-south {
+  bottom: 0;
+  cursor: ns-resize;
+}
+
+.linux-resize-east {
+  right: 0;
+  cursor: ew-resize;
+}
+
+.linux-resize-west {
+  left: 0;
+  cursor: ew-resize;
+}
+
+.linux-resize-northeast,
+.linux-resize-southeast,
+.linux-resize-southwest,
+.linux-resize-northwest {
+  width: 12px;
+  height: 12px;
+  z-index: 401;
+}
+
+.linux-resize-northeast {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.linux-resize-southeast {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+
+.linux-resize-southwest {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.linux-resize-northwest {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
 .tabs {
   display: flex;
   align-items: center;

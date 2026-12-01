@@ -57,6 +57,29 @@ const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ de
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 
+type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
+
+const LINUX_RESIZE_EDGES: LinuxResizeDirection[] = ['North', 'East', 'South', 'West']
+const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 'SouthWest', 'NorthWest']
+
+/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it. */
+function LinuxResizeHandles() {
+  if (!platform.isTauri || !platform.isLinux) return null
+  const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
+    e.preventDefault()
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
+  }
+  const handle = (direction: LinuxResizeDirection) => (
+    <div key={direction} className={`linux-resize linux-resize-${direction.toLowerCase()}`} onMouseDown={start(direction)} />
+  )
+  return (
+    <>
+      {LINUX_RESIZE_EDGES.map(handle)}
+      {LINUX_RESIZE_CORNERS.map(handle)}
+    </>
+  )
+}
+
 export type { EditorProps } from './components/EditorSlot'
 
 
@@ -855,6 +878,7 @@ export default function App() {
           <div className="pill">Drop to open</div>
         </div>
       )}
+      <LinuxResizeHandles />
     </div>
   )
 }
