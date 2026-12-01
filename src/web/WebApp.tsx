@@ -8,8 +8,8 @@
 // their Share panel, joined through the same directory and connection as the app's Join. A test
 // can give a standalone relay's invite instead (#ws://…/v1/<session>?token=…).
 
-import { Download, FileDown } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Download, FileDown, FileWarning } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { ChatButton } from '../components/AgentChat'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
@@ -25,9 +25,12 @@ import { KINDS } from '../lib/kinds'
 import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } from '../state/analytics'
 import type { Scope } from '../state/shortcuts'
 import { engineKeysOf, keysFromEvent, movedBuiltIn, shortcutFor } from '../state/shortcuts'
+import { useRenderReport } from '../state/renderReport'
 import { getEditor, useWorkspace } from '../state/workspace'
 import { ANALYTICS_COOKIE, getCookie, NAME_COOKIE, setCookie } from './cookies'
 import './web.css'
+
+const RenderReportDialog = lazy(() => import('../components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 
 export const RELEASES_URL = 'https://github.com/elijahroizman/writan/releases'
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
@@ -153,6 +156,7 @@ type Phase = { at: 'joining'; asked: boolean } | { at: 'failed'; message: string
 function Joined({ tabId }: { tabId: string }) {
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === tabId))
   const share = useCollab((s) => s[tabId])
+  const reportOpen = useRenderReport((s) => !!s.tabId)
   const live = share?.status === 'live' || share?.status === 'connecting'
   // Leaving removes the share; the host stopping or the connection dropping keeps it, with why.
   const over = !live
@@ -177,6 +181,9 @@ function Joined({ tabId }: { tabId: string }) {
         <div className="titlebar-spacer" />
         {live && <ChatButton />}
         {live && <ShareButton />}
+        <Button className="web-report" title="Report a rendering problem with this document" onClick={() => useRenderReport.getState().open(tabId)}>
+          <FileWarning size={14} /> <span className="web-label">Looks wrong</span>
+        </Button>
         <Button className="web-copy" title="Download a copy of the document as it is here" onClick={() => void downloadCopy(tabId)}>
           <FileDown size={14} /> <span className="web-label">Download a copy</span>
         </Button>
@@ -192,6 +199,11 @@ function Joined({ tabId }: { tabId: string }) {
           <EditorSlot tab={tab} active />
         </div>
       </div>
+      {reportOpen && (
+        <Suspense fallback={null}>
+          <RenderReportDialog />
+        </Suspense>
+      )}
     </div>
   )
 }

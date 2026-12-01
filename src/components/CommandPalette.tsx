@@ -18,6 +18,7 @@ import {
   Eye,
   FileOutput,
   FilePen,
+  FileWarning,
   FilePlus,
   FileStack,
   FileText,
@@ -136,6 +137,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'close-tab': X,
   'reopen-tab': RotateCcw,
   'version-history': History,
+  'report-render': FileWarning,
   share: Users,
   'join-shared': LogIn,
   'duplicate-tab': Copy,
@@ -217,10 +219,11 @@ const COMMAND_KEYWORDS: Record<string, string> = {
   'export-markdown': 'llm ai markdown md docx convert',
   'export-pdf': 'convert print render document',
   'bundle-pdf': 'merge combine join tabs pdf all open files',
+  'report-render': 'bug wrong broken render rendering layout screenshot report problem feedback',
 }
 
 /** Commands that only work on a document. From Home they show greyed out, so searching for one explains itself. */
-const NEEDS_DOCUMENT = new Set(['share', 'save', 'save-as', 'revert', 'convert-file', 'edit-as-word', 'copy-markdown', 'export-markdown', 'export-pdf', 'bundle-pdf', 'print', 'close-tab', 'duplicate-tab', 'version-history', 'find', 'replace', 'split-view', 'toggle-left', 'toggle-right', 'zoom-in', 'zoom-out', 'zoom-reset', 'focus-mode', 'typewriter', 'focus-dim'])
+const NEEDS_DOCUMENT = new Set(['share', 'save', 'save-as', 'revert', 'convert-file', 'edit-as-word', 'copy-markdown', 'export-markdown', 'export-pdf', 'bundle-pdf', 'print', 'report-render', 'close-tab', 'duplicate-tab', 'version-history', 'find', 'replace', 'split-view', 'toggle-left', 'toggle-right', 'zoom-in', 'zoom-out', 'zoom-reset', 'focus-mode', 'typewriter', 'focus-dim'])
 
 const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'general', label: 'General' },

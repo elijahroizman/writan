@@ -39,6 +39,7 @@ import { appLaunched, startAnalytics } from './lib/analytics/usage'
 import { dimming, useFocus } from './state/focus'
 import { chooseFolder, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
+import { useRenderReport } from './state/renderReport'
 import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
@@ -55,6 +56,7 @@ const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) =>
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 
 type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
@@ -401,6 +403,9 @@ export async function runCommand(id: string) {
     case 'version-history':
       showVersionHistory()
       break
+    case 'report-render':
+      if (ws.activeId !== HOME_TAB_ID) useRenderReport.getState().open(ws.activeId)
+      break
     case 'share':
       showSharePanel()
       break
@@ -594,6 +599,7 @@ export function commandAvailable(command: string) {
     case 'install-update':
       return false
     case 'version-history':
+    case 'report-render':
       return !!tab
     case 'share':
       return !!tab && canShare(tab.id)
@@ -630,6 +636,7 @@ export default function App() {
   const historyOpen = useVersionHistory((s) => !!s.tabId)
   const themeEditorOpen = useThemeEditor((s) => !!s.session)
   const shareJoining = useSharePanel((s) => s.joining)
+  const renderReportOpen = useRenderReport((s) => !!s.tabId)
   const texOffer = useTex((s) => s.offer)
   const texRemoval = useTex((s) => !!s.removal)
   const focus = useFocus((s) => s.on)
@@ -869,6 +876,11 @@ export default function App() {
       {shareJoining && (
         <Suspense fallback={null}>
           <JoinDialog />
+        </Suspense>
+      )}
+      {renderReportOpen && (
+        <Suspense fallback={null}>
+          <RenderReportDialog />
         </Suspense>
       )}
       <Arrivals />
