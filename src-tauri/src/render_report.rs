@@ -59,7 +59,7 @@ pub async fn render_report_send(request: Request<'_>) -> Result<serde_json::Valu
     }
     let body = bytes.clone();
     let text = tauri::async_runtime::spawn_blocking(move || {
-        let mut response = crate::files::http_agent()
+        let mut response = crate::files::download_agent()
             .post(&url)
             .header("User-Agent", "Writan")
             .header("Content-Type", "application/zip")
