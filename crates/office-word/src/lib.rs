@@ -230,6 +230,15 @@ impl Layer for Words {
             pkg.put_xml(&part, &xml, SETTINGS_TYPE);
             pkg.relate(&main, kind::SETTINGS, &part)?;
         }
+        // Word wants each revision element's id to be its own. Copies sharing a document can
+        // happen on the same id, and text and links split one change in two elements.
+        if !revisions::list(doc).is_empty() {
+            let mut xml = pkg.xml(&main)?;
+            if revisions::unique_ids(&mut xml.root) {
+                let ty = pkg.content_type(&main).unwrap_or(types::DOCX_MAIN).to_string();
+                pkg.put_xml(&main, &xml, &ty);
+            }
+        }
         stories::write_headers(doc, pkg, &word.headers, &word.read.0)?;
         stories::write_notes(doc, pkg, &word.notes, &word.read.1)?;
         stories::write_comments(doc, pkg, &word.comments, &word.read.2)?;

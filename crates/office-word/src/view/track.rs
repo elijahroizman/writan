@@ -211,17 +211,27 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
     let i = text::boundary(p, a);
     let j = text::boundary(p, b);
     let author = ids.author.clone();
-    let inserted = |k: usize| match p.content.get(k) {
-        Some(Inline::Text(r)) if r.tracked.deleted.is_none() => r.tracked.inserted.clone().filter(|c| c.author == author),
+    let inserted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
+        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.tracked.deleted.is_none() && r.link == l.link => {
+            r.tracked.inserted.clone().filter(|c| c.author == author)
+        }
         _ => None,
     };
     let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(_)));
-    let before = i.checked_sub(1).and_then(inserted);
-    let after = if whole { inserted(j) } else { None };
+    let before = i.checked_sub(1).and_then(|k| inserted(k, i));
+    let after = if whole && j > i { inserted(j, j - 1) } else { None };
     let mut s = Stretches { author: &author, current: before.or(after) };
+    let mut link = None;
     for inline in &mut p.content[i..j] {
         match inline {
-            Inline::Text(r) => r.tracked = Tracked { inserted: Some(s.change(ids)), deleted: None },
+            Inline::Text(r) => {
+                // Text in a link and out of it are in different elements, each its own change.
+                if link.as_ref().is_some_and(|l| *l != r.link) {
+                    s.breaks();
+                }
+                link = Some(r.link.clone());
+                r.tracked = Tracked { inserted: Some(s.change(ids)), deleted: None }
+            }
             _ => s.breaks(),
         }
     }
@@ -237,8 +247,8 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
     let i = text::boundary(p, a);
     let mut end = text::boundary(p, b);
     let author = ids.author.clone();
-    let deleted = |k: usize| match p.content.get(k) {
-        Some(Inline::Text(r)) => r.tracked.deleted.clone().filter(|c| c.author == author),
+    let deleted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
+        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.link == l.link => r.tracked.deleted.clone().filter(|c| c.author == author),
         _ => None,
     };
     let kept = |x: &Inline| match x {
@@ -247,13 +257,20 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
         _ => false,
     };
     let whole = !p.content[i..end].iter().any(kept);
-    let before = i.checked_sub(1).and_then(deleted);
-    let after = if whole { deleted(end) } else { None };
+    let before = i.checked_sub(1).and_then(|k| deleted(k, i));
+    let after = if whole && end > i { deleted(end, end - 1) } else { None };
     let mut s = Stretches { author: &author, current: before.or(after) };
     let mut removed = 0;
     let mut k = i;
+    let mut link = None;
     while k < end {
         let n = text::inline_len(&p.content[k]);
+        if let Inline::Text(r) = &p.content[k] {
+            if link.as_ref().is_some_and(|l| *l != r.link) {
+                s.breaks();
+            }
+            link = Some(r.link.clone());
+        }
         let goes = match &mut p.content[k] {
             Inline::Text(r) if r.tracked.deleted.is_some() => {
                 s.breaks();
@@ -294,9 +311,31 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
 /// mark keeps its formatting, which a change record there couldn't be rejected from.
 fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, theme: &office_core::drawing::Theme) -> bool {
     let mut changed = false;
-    if !new.content.is_empty() && new.mark != old.mark {
-        new.mark = old.mark.clone();
-        changed = true;
+    if new.mark != old.mark {
+        if text::len(new) > 0 {
+            new.mark = old.mark.clone();
+            changed = true;
+        } else if new.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "rPrChange"])).is_none() {
+            // An empty paragraph shows its mark's formatting: that change is recorded there.
+            let mut o = new.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+            let had = o.path(ns::W, &["pPr", "rPr"]).cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+            let mut old_rpr = Element::new(ns::W, "rPr");
+            old_rpr.children = had
+                .children
+                .iter()
+                .filter(|n| !matches!(n, Node::Element(e) if e.is(ns::W, "ins") || e.is(ns::W, "del")))
+                .cloned()
+                .collect();
+            patch_run_props(&old.mark.clone().unwrap_or_default(), &mut old_rpr, theme);
+            let mut now = had;
+            patch_run_props(&new.mark.clone().unwrap_or_default(), &mut now, theme);
+            now.place(change_element("rPrChange", &ids.take()).with_child(old_rpr), RPR);
+            let ppr = o.child_or_insert(ns::W, "pPr");
+            ppr.clear(ns::W, &["rPr"]);
+            ppr.place(now, office_core::formats::docx::PPR);
+            new.origin = Origin::new(o);
+            changed = true;
+        }
     }
     let mut at = 0;
     for inline in &mut new.content {
@@ -617,6 +656,15 @@ impl WordView {
                             i => vec![i],
                         })
                         .collect();
+                    fn unformat(e: &mut Element) {
+                        e.remove_children(ns::W, "rPrChange");
+                        e.elements_mut().for_each(unformat);
+                    }
+                    for i in &mut p.content {
+                        if let Inline::Raw { xml } = i {
+                            unformat(xml);
+                        }
+                    }
                     for r in p.runs_mut() {
                         r.tracked = Tracked::default();
                         let has = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "rPrChange"])).is_some();

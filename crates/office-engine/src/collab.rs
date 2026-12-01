@@ -252,6 +252,13 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let mut lost = false;
         for (p, old) in r.pending.iter_mut().zip(before) {
             p.applied = match &p.sent {
+                // Its steps are gone (now, or when an earlier arrival undid it), but what it
+                // set (a setting turned back on) still holds here: it's still to be sent, on
+                // its own.
+                None if lost || old.is_none() => {
+                    v.take_extra(&p.extra);
+                    None
+                }
                 _ if lost => None,
                 Some(sent) => {
                     let others: Vec<(bool, &V::Step)> = since(&r.recent, p.base, &r.client);
