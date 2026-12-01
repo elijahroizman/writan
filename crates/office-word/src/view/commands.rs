@@ -461,6 +461,7 @@ impl WordView {
         let steps = vec![WStep::External(payload)];
         self.shared_made(&steps);
         self.history.record(steps, before.clone(), before, None);
+        self.stale = true;
     }
 
     /// Host-owned step payloads from the last successful undo or redo.
