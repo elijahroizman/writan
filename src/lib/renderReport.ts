@@ -27,7 +27,7 @@ export interface PreparedRenderReport {
 
 interface TestHooks {
   url?: string
-  send?: (zip: Uint8Array) => Promise<{ id?: string } | null | undefined> | { id?: string } | null | undefined
+  send?: (zip: Uint8Array) => Promise<{ issueUrl?: string } | null | undefined> | { issueUrl?: string } | null | undefined
 }
 
 const testHooks = () =>
@@ -233,7 +233,7 @@ function platformName(): string {
 }
 
 /** Packs the document, screenshot and their metadata into one zip for upload. */
-export async function renderReportZip(report: PreparedRenderReport): Promise<Uint8Array> {
+export async function renderReportZip(report: PreparedRenderReport, note: string): Promise<Uint8Array> {
   const zip = new JSZip()
   const metadata = {
     schema: 1,
@@ -244,6 +244,7 @@ export async function renderReportZip(report: PreparedRenderReport): Promise<Uin
     platform: platformName(),
     language: navigator.language || 'other',
     documentBytes: report.bytes.length,
+    note,
     screenshot: { file: 'screenshot.png', width: report.screenshotWidth, height: report.screenshotHeight, bytes: report.screenshot.length },
   }
   zip.file('report.json', JSON.stringify(metadata, null, 2))
@@ -252,19 +253,19 @@ export async function renderReportZip(report: PreparedRenderReport): Promise<Uin
   return zip.generateAsync({ type: 'uint8array', compression: 'STORE' })
 }
 
-async function parseResponse(res: Response): Promise<{ id?: string }> {
+async function parseResponse(res: Response): Promise<{ issueUrl?: string }> {
   if (!res.ok) throw new Error(`The report service answered ${res.status}.`)
-  return (await res.json().catch(() => ({}))) as { id?: string }
+  return (await res.json().catch(() => ({}))) as { issueUrl?: string }
 }
 
 /** Sends one already-consented report zip. Never call this before the dialog's Send button. */
-export async function sendRenderReport(zipBytes: Uint8Array): Promise<{ id?: string }> {
+export async function sendRenderReport(zipBytes: Uint8Array): Promise<{ issueUrl?: string }> {
   const hook = testHooks()?.send
   if (hook) return (await hook(zipBytes)) ?? {}
   const url = `${renderReportUrl()}/reports`
   if (isTauri) {
     const { invoke } = await import('@tauri-apps/api/core')
-    return await invoke<{ id?: string }>('render_report_send', zipBytes, { headers: { 'x-url': url } })
+    return await invoke<{ issueUrl?: string }>('render_report_send', zipBytes, { headers: { 'x-url': url } })
   }
   const res = await fetch(url, {
     method: 'POST',

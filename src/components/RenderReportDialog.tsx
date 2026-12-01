@@ -1,15 +1,16 @@
 import { FileWarning, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { openExternal } from '../lib/platform'
 import { prepareRenderReport, renderReportZip, sendRenderReport, type PreparedRenderReport } from '../lib/renderReport'
 import { useRenderReport } from '../state/renderReport'
 import { formatVersionSize } from '../state/modals'
-import { Button, Modal } from './ui'
+import { Button, LinkButton, Modal } from './ui'
 
 type Phase =
   | { name: 'preparing' }
   | { name: 'ready'; report: PreparedRenderReport }
   | { name: 'sending'; report: PreparedRenderReport }
-  | { name: 'sent'; id?: string }
+  | { name: 'sent'; issueUrl?: string }
   | { name: 'error'; message: string; report?: PreparedRenderReport }
 
 /** The consent dialog for a rendering report: a local preview first, upload only after Send. */
@@ -17,11 +18,13 @@ export function RenderReportDialog() {
   const tabId = useRenderReport((s) => s.tabId)
   const close = useRenderReport((s) => s.close)
   const [phase, setPhase] = useState<Phase>({ name: 'preparing' })
+  const [note, setNote] = useState('')
 
   useEffect(() => {
     if (!tabId) return
     let alive = true
     setPhase({ name: 'preparing' })
+    setNote('')
     prepareRenderReport(tabId)
       .then((report) => alive && setPhase({ name: 'ready', report }))
       .catch((err) => alive && setPhase({ name: 'error', message: err instanceof Error ? err.message : String(err) }))
@@ -39,9 +42,9 @@ export function RenderReportDialog() {
   const send = async (report: PreparedRenderReport) => {
     setPhase({ name: 'sending', report })
     try {
-      const zip = await renderReportZip(report)
+      const zip = await renderReportZip(report, note.trim())
       const result = await sendRenderReport(zip)
-      setPhase({ name: 'sent', id: result.id })
+      setPhase({ name: 'sent', issueUrl: result.issueUrl })
     } catch (err) {
       setPhase({ name: 'error', report, message: err instanceof Error ? err.message : String(err) })
     }
@@ -57,7 +60,7 @@ export function RenderReportDialog() {
           <FileWarning size={20} />
           <div>
             <h2 id="render-report-title">This document looks wrong</h2>
-            <p className="muted">Send Writan’s developer a copy so the rendering bug can be reproduced.</p>
+            <p className="muted">Send Writan’s developer a public copy so the rendering bug can be reproduced.</p>
           </div>
         </div>
 
@@ -79,18 +82,32 @@ export function RenderReportDialog() {
                   This screenshot of the document view ({report.screenshotWidth} × {report.screenshotHeight})
                 </li>
                 <li>Writan’s version, document type, file size, system type and language</li>
+                <li>Your note below</li>
               </ul>
               <p>
-                No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
+                The document, screenshot, file name and note will be public in a GitHub issue. Anyone can see them. No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
               </p>
             </div>
+            <label className="render-report-note-label">
+              What looks wrong? This note is public too.
+              <textarea
+                className="render-report-note"
+                value={note}
+                maxLength={1000}
+                rows={3}
+                placeholder="Example: the table columns overlap on page 2"
+                disabled={phase.name === 'sending'}
+                onChange={(event) => setNote(event.target.value)}
+              />
+            </label>
           </>
         )}
 
         {phase.name === 'sent' && (
           <div className="render-report-sent" role="status">
             <h3>Report sent</h3>
-            <p>Thank you — the document and screenshot were sent for debugging.{phase.id ? ` Report ${phase.id}.` : ''}</p>
+            <p>Thank you. The document and screenshot were filed in a public GitHub issue.</p>
+            {phase.issueUrl && <p><LinkButton onClick={() => void openExternal(phase.issueUrl!)}>Open the GitHub issue</LinkButton></p>}
           </div>
         )}
         {phase.name === 'error' && phase.report && <p className="render-report-error" role="alert">{phase.message}</p>}

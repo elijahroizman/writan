@@ -3,12 +3,21 @@ main = "src/index.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
-# Private by default: only the bearer-token admin endpoints can read or delete objects.
+# R2 itself stays private; the worker serves report files at the public links it files in the
+# consented public GitHub issue.
 [[r2_buckets]]
 binding = "REPORTS_BUCKET"
 bucket_name = "writan-render-reports"
 
-# Reports are deleted after 30 days; objects can also be removed immediately with
+[[durable_objects.bindings]]
+name = "REPORT_DIRECTORY"
+class_name = "ReportDirectory"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReportDirectory"]
+
+# Report files are deleted after 30 days; they can also be removed immediately with
 # DELETE /reports/<id> and the admin token.
 [triggers]
 crons = ["17 4 * * *"]

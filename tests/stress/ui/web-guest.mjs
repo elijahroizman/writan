@@ -24,7 +24,7 @@ const b = await launch({
     window.__renderReportTest = {
       send: (zip) => {
         window.sentReports.push([...zip])
-        return { id: '00000000-0000-4000-8000-000000000002' }
+        return { issueUrl: 'https://github.com/elijahroizman/writan/issues/43' }
       },
     }
   },
@@ -101,12 +101,16 @@ try {
   await b.page.getByRole('button', { name: 'Looks wrong' }).click()
   await b.page.locator('.render-report-dialog').waitFor()
   await b.page.getByRole('button', { name: 'Send report' }).waitFor({ state: 'visible' })
+  await b.page.locator('.render-report-preview img').waitFor()
   check('preparing the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)
   check('the web report names the document', /\.docx/.test(await b.page.locator('.render-report-facts').innerText()), await b.page.locator('.render-report-facts').innerText())
+  check('the web report says the issue is public', (await b.page.locator('.render-report-facts').innerText()).includes('public in a GitHub issue'))
   if (shots) await b.page.locator('.render-report-dialog').screenshot({ path: `${shots}/web-report.png` })
   await b.page.getByRole('button', { name: 'Cancel' }).click()
   check('cancelling the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)
   await b.page.getByRole('button', { name: 'Looks wrong' }).click()
+  await b.page.locator('.render-report-preview img').waitFor()
+  await b.page.locator('.render-report-note').fill('Guest layout is shifted.')
   await b.page.getByRole('button', { name: 'Send report' }).click()
   await b.page.locator('.render-report-sent').waitFor()
   check('only the web report’s Send uploads', (await b.page.evaluate(() => window.sentReports.length)) === 1)
