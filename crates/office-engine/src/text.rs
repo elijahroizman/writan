@@ -62,7 +62,13 @@ pub fn boundary(p: &mut Paragraph, offset: u32) -> usize {
                     cut -= 1;
                 }
                 let tail = run.text.split_off(cut);
-                let second = Run { text: tail, props: run.props.clone(), link: run.link.clone(), origin: run.origin.clone() };
+                let second = Run {
+                    text: tail,
+                    props: run.props.clone(),
+                    link: run.link.clone(),
+                    tracked: run.tracked.clone(),
+                    origin: run.origin.clone(),
+                };
                 p.content.insert(i + 1, Inline::Text(second));
                 return i + 1;
             }
@@ -162,7 +168,10 @@ pub fn insert_text(p: &mut Paragraph, offset: u32, text: &str, props: Option<&Ru
     for i in 0..p.content.len() {
         let n = inline_len(&p.content[i]);
         if let Inline::Text(run) = &mut p.content[i] {
-            if at <= offset && offset <= at + n && run.props == props && run.link == link && (offset < at + n || link.is_none()) {
+            // Text in a tracked change is left alone: new text gets its own run, and the Word
+            // layer marks it as tracking says.
+            let joins = run.props == props && run.link == link && run.tracked.is_empty();
+            if at <= offset && offset <= at + n && joins && (offset < at + n || link.is_none()) {
                 let mut cut = (offset - at) as usize;
                 while !run.text.is_char_boundary(cut) {
                     cut -= 1;
@@ -204,7 +213,9 @@ fn tidy(p: &mut Paragraph, at: usize) {
     let mut i = lo;
     while i + 1 < p.content.len() && i <= at {
         let join = match (&p.content[i], &p.content[i + 1]) {
-            (Inline::Text(a), Inline::Text(b)) => a.props == b.props && a.link == b.link && a.origin.id() == b.origin.id(),
+            (Inline::Text(a), Inline::Text(b)) => {
+                a.props == b.props && a.link == b.link && a.tracked == b.tracked && a.origin.id() == b.origin.id()
+            }
             _ => false,
         };
         if join {

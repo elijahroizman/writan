@@ -26,8 +26,8 @@ pub use sheet::{format_number, CellRef, Range, Sheet, SheetCell, SheetRow, Value
 pub use slide::{Frame, FrameContent, Placeholder, Slide, SlideSize, TextBody};
 pub use table::{Cell, Row, Table};
 pub use text::{
-    underline_from_drawingml, underline_to_drawingml, Align, Baseline, BreakKind, Inline, LineSpacing, Link, ParaProps, Paragraph, Run,
-    RunProps, Strike,
+    underline_from_drawingml, underline_to_drawingml, Align, Baseline, BreakKind, Change, Inline, LineSpacing, Link, ParaProps, Paragraph,
+    Run, RunProps, Strike, Tracked,
 };
 
 use crate::drawing::Theme;

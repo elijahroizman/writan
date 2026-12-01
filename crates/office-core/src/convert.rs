@@ -244,6 +244,7 @@ fn split_paragraph(p: Paragraph, max_height: i64) -> impl Iterator<Item = Paragr
                                 text: run.text[start..at].into(),
                                 props: run.props.clone(),
                                 link: run.link.clone(),
+                                tracked: run.tracked.clone(),
                                 origin: Origin::default(),
                             }));
                         }

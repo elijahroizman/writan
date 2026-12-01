@@ -252,13 +252,26 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let mut lost = false;
         for (p, old) in r.pending.iter_mut().zip(before) {
             p.applied = match &p.sent {
+                // Its steps are gone (now, or when an earlier arrival undid it), but what it
+                // set (a setting turned back on) still holds here: it's still to be sent, on
+                // its own.
+                // A change of nothing but that never depends on what was lost.
+                None if old.as_ref().is_some_and(|s| s.is_empty()) => {
+                    v.take_extra(&p.extra);
+                    Some(Vec::new())
+                }
+                None if lost || old.is_none() => {
+                    v.take_extra(&p.extra);
+                    None
+                }
                 _ if lost => None,
                 Some(sent) => {
                     let others: Vec<(bool, &V::Step)> = since(&r.recent, p.base, &r.client);
                     apply(v, sent, &mut r.media, Some(&others))
                 }
+                // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
-                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>() });
+                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>(), "extra": p.extra.clone() });
                     let past: Vec<(bool, &V::Step)> = moved.iter().map(|s| (false, s)).chain(earlier.iter().map(|s| (true, s))).collect();
                     apply(v, &body, &mut r.media, Some(&past))
                 }),

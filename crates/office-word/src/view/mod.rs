@@ -11,6 +11,7 @@ pub mod math;
 mod paginate;
 pub mod resolve;
 mod state;
+mod track;
 
 use std::collections::HashMap;
 
@@ -167,6 +168,14 @@ pub struct WordView {
     pub(crate) collab_extra: Vec<serde_json::Value>,
     /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
     pub(crate) external_steps: Vec<String>,
+    /// Whose edits these are, for the tracked changes they make (see `track`).
+    pub(crate) author: String,
+    /// The time now, for the tracked changes edits make; the host sets it.
+    pub(crate) now: Option<String>,
+    /// A document setting outside the undo history (tracking changes) changed since saving.
+    pub(crate) settings_changed: bool,
+    /// The id the next tracked change gets, once worked out (0 before).
+    pub(crate) next_change_id: std::cell::Cell<u64>,
 }
 
 /// What changed in the body since it was last laid out, so a layout pass can keep every other
@@ -327,6 +336,10 @@ impl WordView {
             replica: None,
             collab_extra: Vec::new(),
             external_steps: Vec::new(),
+            author: String::new(),
+            now: None,
+            settings_changed: false,
+            next_change_id: Default::default(),
         };
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
@@ -342,11 +355,12 @@ impl WordView {
     pub fn mark_saved(&mut self) {
         self.saved = self.history.version();
         self.others_changed = false;
+        self.settings_changed = false;
     }
 
     /// Changed since it was opened or last saved.
     pub fn is_dirty(&self) -> bool {
-        self.history.version() != self.saved || self.others_changed
+        self.history.version() != self.saved || self.others_changed || self.settings_changed
     }
 
     // ---- stories ----
@@ -733,6 +747,10 @@ impl WordView {
             (p.top, p.bottom),
             &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
         );
+        if !self.specs.hide_markup {
+            // Word's change bars: a line in the margin beside each line with a tracked change.
+            change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
+        }
         paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items);
         self.paint_footnotes(host, &p, &mut items);
         self.paint_notes(host, &p, &p.endnotes, p.endnotes_y, &mut items);
@@ -989,6 +1007,88 @@ impl WordView {
             Some(StoryKind::Footer)
         } else {
             None
+        }
+    }
+}
+
+/// The stretches of a paragraph's flat text with tracked changes in them. A paragraph mark's
+/// change is the empty stretch at the end.
+fn changed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
+    let changed = |el: &office_core::xml::Element| {
+        el.in_ns(ns::W) && matches!(el.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo") || el.descendant(ns::W, "rPrChange").is_some()
+    };
+    let mut out = Vec::new();
+    let len = text::len(p);
+    if let Some(ppr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")) {
+        if ppr.child(ns::W, "pPrChange").is_some() {
+            out.push((0, len));
+        }
+        if ppr.child(ns::W, "rPr").is_some_and(|r| r.child(ns::W, "ins").is_some() || r.child(ns::W, "del").is_some()) {
+            out.push((len, len));
+        }
+    }
+    let mut at = 0;
+    for inline in &p.content {
+        let n = text::inline_len(inline);
+        let hit = match inline {
+            Inline::Text(r) => !r.tracked.is_empty() || r.origin.get().is_some_and(|o| o.path(ns::W, &["rPr", "rPrChange"]).is_some()),
+            Inline::Raw { xml } => changed(xml),
+            _ => false,
+        };
+        if hit {
+            match out.last_mut() {
+                Some(last) if last.1 == at && last.0 < last.1 => last.1 = at + n,
+                _ => out.push((at, at + n)),
+            }
+        }
+        at += n;
+    }
+    out
+}
+
+/// Change bars at page x `bar_x` beside the lines of `flow` (drawn at `y`) with tracked changes,
+/// within `rows` of the flow.
+fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f64, f64), out: &mut Vec<Item>) {
+    let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
+    for b in &flow.blocks[start..] {
+        if b.top_y() >= rows.1 + 0.01 {
+            break;
+        }
+        match b {
+            BlockBox::Para(pb) => {
+                let Some(p) = pos::para(blocks, &pb.path) else { continue };
+                let ranges = changed_ranges(p);
+                if ranges.is_empty() {
+                    continue;
+                }
+                for line in &pb.layout.lines {
+                    let top = pb.y + line.top;
+                    if top >= rows.1 - 0.01 || top + line.height <= rows.0 + 0.01 {
+                        continue;
+                    }
+                    let hit =
+                        ranges.iter().any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
+                    if hit {
+                        let (y1, y2) = (display::r(y + top), display::r(y + top + line.height));
+                        out.push(Item::Line {
+                            x1: display::r(bar_x),
+                            y1,
+                            x2: display::r(bar_x),
+                            y2,
+                            color: "#6b6b6b".into(),
+                            w: 1.0,
+                            dash: "solid",
+                        });
+                    }
+                }
+            }
+            BlockBox::Table(t) => {
+                for cell in &t.cells {
+                    let off = t.y + cell.y + cell.content_y;
+                    change_bars(blocks, &cell.content, bar_x, y + off, (rows.0 - off, rows.1 - off), out);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1501,6 +1601,8 @@ mod timing {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod track_tests;
 
 /// Where a page's footnotes start: under the body, at the bottom of the text area.
 fn footnotes_y(p: &Page) -> f64 {

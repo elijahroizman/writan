@@ -172,7 +172,12 @@ pub fn read_para_props(ppr: &Element) -> ParaProps {
 // ---- writing ----
 
 /// The children of `w:rPr`, in schema order.
-const RPR: &[&[&str]] = &[
+pub const RPR: &[&[&str]] = &[
+    // A paragraph mark's tracked insertion or deletion comes first, its formatting change last.
+    &["ins"],
+    &["del"],
+    &["moveFrom"],
+    &["moveTo"],
     &["rStyle"],
     &["rFonts"],
     &["b"],
@@ -212,6 +217,7 @@ const RPR: &[&[&str]] = &[
     &["eastAsianLayout"],
     &["specVanish"],
     &["oMath"],
+    &["rPrChange"],
 ];
 
 /// The children of `w:pPr`, in schema order.

@@ -58,6 +58,18 @@ fn story_from(s: &str) -> Option<StoryId> {
     }
 }
 
+/// What a step replaced, to check it's still there: the blocks as the model has them, and the
+/// tracked changes in them, since a formatting change accepted or rejected changes only markup
+/// the model's own comparison leaves out.
+fn blocks_fingerprint(blocks: &[Block]) -> String {
+    let changes: Vec<(crate::RevisionKind, String, String, Option<String>)> =
+        crate::revisions::list_in(blocks).into_iter().map(|r| (r.kind, r.id, r.author, r.date)).collect();
+    if changes.is_empty() {
+        return fingerprint(blocks);
+    }
+    format!("{}{}", fingerprint(blocks), fingerprint(&changes))
+}
+
 fn origin_xml(o: &Origin) -> Value {
     o.get().map(|e| Value::String(e.to_xml_string())).unwrap_or(Value::Null)
 }
@@ -232,7 +244,7 @@ impl WordView {
             }
         }
         let list = pos::blocks_at(self.blocks(story), &container)?;
-        let fits = |i: i64| i >= 0 && (i as usize) + n <= list.len() && fingerprint(&list[i as usize..i as usize + n]) == before;
+        let fits = |i: i64| i >= 0 && (i as usize) + n <= list.len() && blocks_fingerprint(&list[i as usize..i as usize + n]) == before;
         let index = if n == 0 {
             index.clamp(0, list.len() as i64)
         } else if known {
@@ -295,7 +307,7 @@ impl Shared for WordView {
                 "at": s.container,
                 "index": s.index,
                 "n": s.removed.len(),
-                "before": fingerprint(&s.removed),
+                "before": blocks_fingerprint(&s.removed),
                 "after": send_content(&s.removed, &s.inserted),
             }),
             WStep::Origin { block, before, after } => json!({
@@ -366,12 +378,20 @@ impl Shared for WordView {
             if let Some(id) = e["style"].as_str() {
                 changed |= crate::ensure_style(&mut self.doc, id);
             }
+            if let Some(on) = e["track"].as_bool() {
+                self.take_tracking(on);
+            }
             if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
                 if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
                     self.add_story(section as usize, if kind == "footer" { StoryKind::Footer } else { StoryKind::Header });
                     changed = true;
                 }
             }
+        }
+        // A toggle made here and not sent yet is the latest word on it here, whatever older
+        // change was just done again.
+        if let Some(on) = self.collab_extra.iter().rev().find_map(|e| e["track"].as_bool()) {
+            self.take_tracking(on);
         }
         if changed {
             // Only another copy's change does anything here: this copy's own was done already.
@@ -903,5 +923,229 @@ mod tests {
         room.sync();
         room.agree();
         assert!(word(&room.views[1].doc).unwrap().styles.get("Title").is_some());
+    }
+
+    /// Each copy's tracked changes: (kind, author, text).
+    fn changes(v: &WordView) -> Vec<(crate::RevisionKind, String, String)> {
+        v.revisions().into_iter().map(|r| (r.kind, r.author, r.text)).collect()
+    }
+
+    #[test]
+    fn tracked_changes_and_accepting_them_reach_the_other_copies() {
+        let mut room = Room::new(&["Payment is due on delivery.", "Either party may end it."], 2);
+        room.views[0].set_author("Ann");
+        room.views[1].set_author("Bob");
+        // Turning tracking on is the document's setting: the other copy follows.
+        room.views[0].set_tracking(true);
+        room.sync();
+        assert!(room.views[1].tracking());
+
+        // Both edit at once, each change marked with its author.
+        caret(&mut room.views[0], 0, 15);
+        room.views[0].insert_text("in full ");
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(1), 17), focus: Pos::new(Path::top(1), 24) });
+        room.views[1].backspace(false);
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(1), 6) });
+        room.views[1].toggle(super::super::Toggle::Bold);
+        room.send(0);
+        room.send(1);
+        room.reorder();
+        room.sync();
+        room.agree();
+        let both = changes(&room.views[0]);
+        assert_eq!(both, changes(&room.views[1]));
+        assert_eq!(
+            both,
+            vec![
+                (crate::RevisionKind::Insertion, "Ann".into(), "in full ".into()),
+                (crate::RevisionKind::Formatting, "Bob".into(), String::new()),
+                (crate::RevisionKind::Deletion, "Bob".into(), "end it.".into()),
+            ]
+        );
+        // The copies save the same marks.
+        let xml = |v: &mut WordView| {
+            let bytes = v.save().unwrap();
+            let pkg = office_core::opc::Package::read(&bytes).unwrap();
+            String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+        };
+        let a = xml(&mut room.views[0]);
+        assert_eq!(a, xml(&mut room.views[1]));
+        assert!(a.contains(r#"w:author="Ann""#) && a.contains(r#"<w:del "#) && a.contains("rPrChange"), "{a}");
+
+        // Accepting one in one copy and rejecting another in the other: both see both.
+        assert_eq!(room.views[1].resolve_revision(0, true), 1);
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revision(2, false), 1);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert_eq!(changes(&room.views[0]), changes(&room.views[1]));
+        assert_eq!(changes(&room.views[0]).iter().map(|c| c.0).collect::<Vec<_>>(), vec![crate::RevisionKind::Formatting]);
+        assert_eq!(room.texts(0), vec!["Payment is due in full on delivery.", "Either party may end it."]);
+
+        // Undo in a shared copy takes its tracked edit back everywhere.
+        caret(&mut room.views[0], 1, 24);
+        room.views[0].insert_text(" Today.");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.texts(1)[1], "Either party may end it.");
+    }
+
+    /// A shared copy with two Word paragraphs of markup.
+    fn marked_room(body: &str) -> Room {
+        let bytes = bytes(&[]);
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let text = text.replacen("<w:body>", &format!("<w:body>{body}"), 1);
+        pkg.replace("word/document.xml", text.into_bytes()).unwrap();
+        let b = pkg.to_bytes().unwrap();
+        let views = (0..2)
+            .map(|i| {
+                let mut v = WordView::open(&b).unwrap();
+                v.collab_start(&format!("c{i}"));
+                v
+            })
+            .collect();
+        Room { views, seq: 0, queue: Vec::new() }
+    }
+
+    #[test]
+    fn undoing_an_accepted_change_leaves_anothers_decision_alone() {
+        let body = r#"<w:p><w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="X"><w:rPr/></w:rPrChange></w:rPr><w:t>one</w:t></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r><w:r><w:rPr><w:i/><w:rPrChange w:id="2" w:author="X"><w:rPr/></w:rPrChange></w:rPr><w:t>two</w:t></w:r></w:p>"#;
+        let mut room = marked_room(body);
+        assert_eq!(room.views[0].resolve_revision(0, true), 1);
+        room.sync();
+        assert_eq!(room.views[1].resolve_revision(0, true), 1);
+        room.sync();
+        // Ann's undo would bring back Bob's decision too: it no longer fits, so nothing changes.
+        room.views[0].undo();
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty(), "{:?}", changes(&room.views[0]));
+        assert!(changes(&room.views[1]).is_empty());
+    }
+
+    #[test]
+    fn accepting_all_and_typing_between_the_changes_both_count() {
+        let body = r#"<w:p><w:ins w:id="1" w:author="X"><w:r><w:t>one</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>middle</w:t></w:r></w:p><w:p><w:del w:id="2" w:author="X"><w:r><w:delText>three</w:delText></w:r></w:del></w:p>"#;
+        let mut room = marked_room(body);
+        caret(&mut room.views[1], 1, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revisions(true), 2);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty());
+        assert_eq!(room.texts(0), vec!["one", "middle!", ""]);
+    }
+
+    #[test]
+    fn turning_tracking_back_on_holds_while_others_edit() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        room.views[0].set_tracking(true);
+        room.sync();
+        room.views[0].set_tracking(false);
+        room.send(0);
+        room.views[0].set_tracking(true);
+        // Someone else's edit arrives before the relay has the first toggle back.
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.reorder();
+        room.deliver();
+        assert!(room.views[0].tracking());
+        room.sync();
+        assert!(room.views[0].tracking() && room.views[1].tracking());
+    }
+
+    #[test]
+    fn accepting_all_that_joins_paragraphs_and_typing_between_both_count() {
+        let body = r#"<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="X"/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p><w:p><w:r><w:t>middle</w:t></w:r></w:p><w:p><w:ins w:id="2" w:author="X"><w:r><w:t>four</w:t></w:r></w:ins></w:p>"#;
+        let mut room = marked_room(body);
+        caret(&mut room.views[1], 2, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revisions(true), 2);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty());
+        assert_eq!(room.texts(0), vec!["onetwo", "middle!", "four"]);
+    }
+
+    #[test]
+    fn a_toggle_queued_behind_a_change_that_lost_still_holds() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        room.views[0].set_tracking(true);
+        room.sync();
+        // Off, with an edit to the second paragraph, sent; then back on, queued.
+        room.views[0].set_tracking(false);
+        caret(&mut room.views[0], 1, 3);
+        room.views[0].insert_text("?");
+        room.send(0);
+        room.views[0].set_tracking(true);
+        // The other copy's edit to the same paragraph gets to the relay first.
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.reorder();
+        room.deliver();
+        assert!(room.views[0].tracking());
+        room.sync();
+        room.agree();
+        assert!(room.views[0].tracking() && room.views[1].tracking());
+    }
+
+    #[test]
+    fn an_edit_after_a_lost_one_and_a_toggle_is_kept() {
+        let mut room = Room::new(&["One", "Two", "Three"], 2);
+        room.views[0].set_tracking(true);
+        room.sync();
+        room.views[0].set_tracking(false);
+        caret(&mut room.views[0], 1, 3);
+        room.views[0].insert_text("?");
+        room.send(0);
+        room.views[0].set_tracking(true);
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.reorder();
+        // The conflicting edit arrives; then this copy types elsewhere before its own comes back.
+        let first = room.queue.remove(0);
+        for v in &mut room.views {
+            v.collab_receive(&first);
+        }
+        caret(&mut room.views[0], 2, 5);
+        room.views[0].insert_text("Z");
+        room.sync();
+        room.agree();
+        assert_eq!(room.texts(0)[2], "ThreeZ");
+        assert!(room.views[0].tracking() && room.views[1].tracking());
+    }
+
+    #[test]
+    fn accepting_many_joins_and_typing_after_them_both_count() {
+        let mut body = String::new();
+        for i in 0..70 {
+            body.push_str(&format!(
+                r#"<w:p><w:pPr><w:rPr><w:del w:id="{}" w:author="X"/></w:rPr></w:pPr><w:r><w:t>p{i}</w:t></w:r></w:p>"#,
+                i + 1
+            ));
+        }
+        body.push_str(r#"<w:p><w:r><w:t>end</w:t></w:r></w:p><w:p><w:r><w:t>middle</w:t></w:r></w:p><w:p><w:ins w:id="99" w:author="X"><w:r><w:t>last</w:t></w:r></w:ins></w:p>"#);
+        let mut room = marked_room(&body);
+        caret(&mut room.views[1], 71, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        assert_eq!(room.views[0].resolve_revisions(true), 71);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert!(changes(&room.views[0]).is_empty());
+        assert_eq!(room.texts(0).len(), 3);
+        assert_eq!(room.texts(0)[1], "middle!");
     }
 }

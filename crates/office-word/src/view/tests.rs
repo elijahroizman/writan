@@ -124,6 +124,17 @@ fn texts(v: &WordView) -> Vec<String> {
         .collect()
 }
 
+/// The body's paragraphs as they read with tracked deletions left out.
+fn shown(v: &WordView) -> Vec<String> {
+    v.blocks(StoryId::Body)
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => p.runs().filter(|r| r.tracked.deleted.is_none()).map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
 #[test]
 fn opens_lays_out_and_paints() {
     let mut host = FixedMeasurer::default();
@@ -877,7 +888,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
     assert_eq!(v.revisions().len(), 3);
     assert_eq!(v.resolve_revision(0, true), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(shown(&v)[0], "Keep newbold");
     assert_eq!(
         v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(),
         vec![crate::RevisionKind::Deletion, crate::RevisionKind::Formatting]
@@ -891,7 +902,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
 
     assert_eq!(v.resolve_revision(1, false), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(shown(&v)[0], "Keep newbold");
     assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Deletion]);
     let xml = saved_body(&mut v);
     assert!(!xml.contains("rPrChange") && !xml.contains("<w:b/>"), "{xml}");
@@ -899,7 +910,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
     assert_eq!(v.revisions().len(), 2);
     assert_eq!(v.resolve_revision(0, false), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newoldbold");
+    assert_eq!(shown(&v)[0], "Keep newoldbold");
     assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Formatting]);
 }
 
