@@ -82,6 +82,19 @@ try {
   const png = await zip.file('screenshot.png').async('uint8array')
   assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
   check('send once uploads exact document, screenshot and minimal metadata', true)
+
+  // Workbook selections use color-mix(); Chromium computes that as color(srgb …), which
+  // html2canvas doesn't understand unless the clone is normalized.
+  await page.getByRole('button', { name: 'Done' }).click()
+  await page.getByRole('tab', { name: 'Home' }).click()
+  await page.getByRole('button', { name: /New workbook/ }).first().click()
+  await page.waitForFunction(() => window.__sheets)
+  await page.locator('.view[data-active=true] .sg-sel').waitFor()
+  await openDialog(page)
+  assert.equal(await sent(page), 1, 'preparing a workbook report sends nothing')
+  check('a workbook with a selected cell prepares its report preview', true)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(await sent(page), 1, 'cancelling the workbook report sends nothing')
 } finally {
   await done(browser, logs)
 }
