@@ -6,7 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
-import { isMac, openExternal, shortcut } from '../../lib/platform'
+import { isMac, isMobile, openExternal, shortcut } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
@@ -18,7 +18,8 @@ import { spellingAt, watchSpelling } from './spelling'
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
 const GAP = 16
-const SIDE = 24
+/** Space beside the pages: on a phone, the same as the fit in react.tsx leaves, so a page is centred. */
+const SIDE = isMobile ? 6 : 24
 /** Pages this far beyond the screen stay drawn; further ones are dropped. */
 const KEEP = 3
 
