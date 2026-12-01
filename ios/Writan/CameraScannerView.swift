@@ -44,6 +44,8 @@ final class ScannerPreviewView: UIView, AVCaptureMetadataOutputObjectsDelegate {
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "writan.camera.session")
     private var configured = false
+    private var lastReportedText: String?
+    private var lastReportedAt = Date.distantPast
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -134,7 +136,12 @@ final class ScannerPreviewView: UIView, AVCaptureMetadataOutputObjectsDelegate {
               object.type == .qr,
               let text = object.stringValue,
               !text.isEmpty else { return }
-        if session.isRunning { session.stopRunning() }
+        // Keep scanning after a code that isn't Writan's. A valid code replaces this view; an
+        // invalid one only shows its error, and stopping the camera here would strand that scan.
+        let now = Date()
+        if text == lastReportedText && now.timeIntervalSince(lastReportedAt) < 2 { return }
+        lastReportedText = text
+        lastReportedAt = now
         DispatchQueue.main.async { [weak self] in
             self?.onCode?(text)
         }
