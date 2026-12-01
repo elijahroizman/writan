@@ -86,9 +86,10 @@ const stored = (page, key) => page.evaluate((k) => localStorage.getItem(k), key)
     await page.evaluate(() => window.__analytics.flushAnalytics())
     const event = await page.evaluate(() => window.sent.find((e) => e.event === 'onboarding_finished')?.properties)
     check('onboarding_finished is sent', !!event, JSON.stringify(event))
+    const expectsDefaults = await page.evaluate(() => /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent))
     check(
       'it says Skip was used, three pages were seen, and the channel picked',
-      event?.skipped === true && event.steps_seen === 3 && event.steps_total === 5 && event.channel === 'nightly' && event.agents_connected === 0 && event.upgraded === false,
+      event?.skipped === true && event.steps_seen === 3 && event.steps_total === (expectsDefaults ? 6 : 5) && event.channel === 'nightly' && event.agents_connected === 0 && event.upgraded === false,
       JSON.stringify(event),
     )
 
@@ -142,7 +143,8 @@ const stored = (page, key) => page.evaluate((k) => localStorage.getItem(k), key)
       }
       await page.getByRole('button', { name: /^(Get started|Next)/ }).click()
     }
-    check('the pages come in order', pages.join(',') === 'welcome,collab,agents,extras', pages.join(','))
+    const expectsDefaults = await page.evaluate(() => /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent))
+    check('the pages come in order', pages.join(',') === `welcome,collab,agents,extras${expectsDefaults ? ',defaults' : ''}`, pages.join(','))
     const usage = page.getByRole('switch', { name: 'Help make Writan better' })
     if ((await usage.getAttribute('aria-checked')) === 'true') await usage.click()
     await page.getByRole('radio', { name: /Stable/ }).check()

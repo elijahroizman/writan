@@ -5,7 +5,7 @@ import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
-import { cliStatus, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
+import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
 import { useAi } from '../state/ai'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
@@ -479,7 +479,7 @@ function DefaultsStep({ dots, skip, onBack, onDone }: { dots: ReactNode; skip: R
         <p id="welcome-body" className="muted">
           {isMac
             ? 'Tick the file types Writan should open when you double-click them in Finder.'
-            : 'Tick the file types Writan should open when you double-click them. Windows asks you to confirm in its Settings.'}
+            : isLinux ? 'Tick the file types Writan should open when you double-click them in your file manager.' : 'Tick the file types Writan should open when you double-click them. Windows asks you to confirm in its Settings.'}
         </p>
         <div className="setup-defaults">
           {kinds.map((k) => (
