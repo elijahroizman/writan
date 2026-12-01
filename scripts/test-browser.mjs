@@ -26,6 +26,7 @@ const all = [
   'tests/stress/ui/pdf-vector-export.mjs',
   'tests/stress/native/save-conflict.mjs',
   'tests/stress/ui/session.mjs',
+  'tests/stress/ui/share-phone.mjs',
   'tests/stress/ui/pdf-select-drag-down.mjs',
   'tests/stress/ui/onboarding.mjs',
   'tests/stress/ui/version-history.mjs',

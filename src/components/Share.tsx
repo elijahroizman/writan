@@ -2,12 +2,14 @@
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
 import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import qrcode from 'qrcode-generator'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
+import { phoneLink } from '../collab/phoneLink'
 import { webLink } from '../collab/webLink'
 import { isMac, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
@@ -38,6 +40,21 @@ function NetworkNote({ state }: { state: Network }) {
 
 
 const Avatar = PeerAvatar
+
+/** The QR code an iPhone camera can open in Writan's mobile app. Rendered large enough for a Retina screen. */
+function PhoneQr({ value }: { value: string }) {
+  const src = useMemo(() => {
+    const qr = qrcode(0, 'M')
+    qr.addData(value)
+    qr.make()
+    return `data:image/svg+xml;utf8,${encodeURIComponent(qr.createSvgTag(1, 1))}`
+  }, [value])
+  return (
+    <div className="share-phone-qr">
+      <img src={src} width="132" height="132" alt="iPhone code for this shared document" />
+    </div>
+  )
+}
 
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
@@ -210,6 +227,15 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               <Button onClick={() => void copy('web')}>
                 {copied === 'web' ? <Check size={14} /> : <Link2 size={14} />} {copied === 'web' ? 'Copied' : 'Copy link'}
               </Button>
+            </div>
+          )}
+          {host && state.internet && state.code && (
+            <div className="share-phone">
+              <PhoneQr value={phoneLink(state.code)} />
+              <span className="share-phone-text">
+                <strong>On your iPhone</strong>
+                Open the camera and point it here. The same document opens in the Writan app.
+              </span>
             </div>
           )}
           {host && webShown && state.internet && state.code && (

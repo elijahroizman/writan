@@ -5557,6 +5557,48 @@ fieldset.welcome-choice legend {
   flex-shrink: 0;
 }
 
+.share-phone {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.share-phone-qr {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 140px;
+  height: 140px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.share-phone-qr img {
+  display: block;
+  width: 132px;
+  height: 132px;
+}
+
+.share-phone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.share-phone-text strong {
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .share-code-meta .share-link {
   flex-shrink: 0;
   font-size: 11.5px;

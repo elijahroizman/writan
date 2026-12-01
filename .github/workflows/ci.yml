@@ -29,6 +29,7 @@ jobs:
       packaging: ${{ steps.filter.outputs.packaging }}
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
+      ios: ${{ steps.filter.outputs.ios }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,6 +65,10 @@ jobs:
               - '.github/workflows/ci.yml'
             workers:
               - 'worker/**'
+              - '.github/workflows/ci.yml'
+            ios:
+              - 'ios/**'
+              - 'scripts/ios-test.sh'
               - '.github/workflows/ci.yml'
             frontend:
               - 'src/**'
@@ -420,9 +425,20 @@ jobs:
           persist-credentials: false
       - run: node scripts/check-nightly.mjs
 
+  ios:
+    name: iPhone app test
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.ios == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: scripts/ios-test.sh
+
   ci:
     name: ci
-    needs: [changes, engine, engine-samples, engine-windows, app, app-native, frontend, web, workers, packaging, release]
+    needs: [changes, engine, engine-samples, engine-windows, app, app-native, frontend, web, workers, packaging, release, ios]
     if: always()
     runs-on: ubuntu-24.04
     steps:
