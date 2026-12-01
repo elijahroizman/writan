@@ -89,6 +89,18 @@ test('stops counting an oversized streamed body without a truthful length', asyn
   assert.equal(env.REPORTS_BUCKET.objects.size, 0)
 })
 
+test('scheduled deletion keeps reports under the public thirty-day deadline', async () => {
+  const env = envWith()
+  const day = 24 * 60 * 60 * 1000
+  const oldKey = 'reports/00000000-0000-4000-8000-0000000000aa.zip'
+  const newKey = 'reports/00000000-0000-4000-8000-0000000000bb.zip'
+  env.REPORTS_BUCKET.objects.set(oldKey, { key: oldKey, body: new Uint8Array(), size: 0, uploaded: new Date(Date.now() - 29 * day - 60_000) })
+  env.REPORTS_BUCKET.objects.set(newKey, { key: newKey, body: new Uint8Array(), size: 0, uploaded: new Date(Date.now() - 28 * day) })
+  await worker.scheduled({}, env, { waitUntil: (p) => p })
+  assert.equal(env.REPORTS_BUCKET.objects.has(oldKey), false)
+  assert.equal(env.REPORTS_BUCKET.objects.has(newKey), true)
+})
+
 test('rate limits repeated posts from one network', async () => {
   const env = envWith()
   let last
