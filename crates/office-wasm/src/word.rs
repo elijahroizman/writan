@@ -292,12 +292,6 @@ impl WordDoc {
         json(&self.view.page_sizes())
     }
 
-    /// Whether only a prefix of the document has been laid out.
-    #[wasm_bindgen(js_name = isProgressive)]
-    pub fn is_progressive(&self) -> bool {
-        self.progressive
-    }
-
     fn paint_inner(&mut self, page: usize, force: bool, track: bool) -> String {
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, page);
@@ -325,12 +319,6 @@ impl WordDoc {
     #[wasm_bindgen(js_name = paintStandalone)]
     pub fn paint_standalone(&mut self, page: usize) -> String {
         self.paint_inner(page, true, false)
-    }
-
-    /// Send every paint style again with the next page drawn.
-    #[wasm_bindgen(js_name = resendStyles)]
-    pub fn resend_styles(&mut self) {
-        self.view.resend_styles();
     }
 
     /// The caret and selection on the pages.

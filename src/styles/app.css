@@ -1410,12 +1410,6 @@ button.section-title:hover {
   flex-direction: column;
 }
 
-.canvas-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
 /* Floating pill at the bottom of the canvas (zoom, page, view mode). */
 .canvas-bar {
   position: absolute;
