@@ -115,7 +115,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }, [])
 
   useEffect(() => {
-    if (active && mode !== 'read') viewRef.current?.focus()
+    // A phone brings the keyboard up on focus, so there the source waits for a tap.
+    if (active && mode !== 'read' && !platform.isMobile) viewRef.current?.focus()
   }, [active, mode])
 
   /** Keep the preview roughly aligned with the editor in split view. */
