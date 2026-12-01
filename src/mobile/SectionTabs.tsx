@@ -67,15 +67,16 @@ export function SectionTabs({ children }: { children: ReactNode }) {
               <ChevronDown size={14} />
             </button>
           )}
-          {more && (
-            <div className="m-tabs-more" role="menu">
-              {rest.map((t) => (
-                <button key={t} type="button" role="menuitem" aria-selected={t === current} onClick={() => pick(t)}>
-                  {t}
-                </button>
-              ))}
-            </div>
-          )}
+        </div>
+      )}
+      {/* In the sheet's flow, not over it: the sheet grows to fit the list. */}
+      {more && (
+        <div className="m-tabs-more" role="menu">
+          {rest.map((t) => (
+            <button key={t} type="button" role="menuitem" aria-selected={t === current} onClick={() => pick(t)}>
+              {t}
+            </button>
+          ))}
         </div>
       )}
       {children}

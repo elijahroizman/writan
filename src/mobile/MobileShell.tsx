@@ -19,8 +19,16 @@ const MobileCamera = lazy(() => import('./MobileCamera'))
 const SharePanel = lazy(() => import('../components/Share').then((m) => ({ default: m.SharePanel })))
 
 export { useMobile }
-const setSide = (side: boolean) => useMobile.setState({ side })
-export const openCamera = () => useMobile.setState({ camera: true, side: false })
+/** Lets go of the document's text field, so its keyboard and editing menu don't come up over the side tabs or the camera. */
+const release = () => (document.activeElement as HTMLElement | null)?.blur?.()
+const setSide = (side: boolean) => {
+  if (side) release()
+  useMobile.setState({ side })
+}
+export const openCamera = () => {
+  release()
+  useMobile.setState({ camera: true, side: false })
+}
 
 /** The folder a file is in, as the breadcrumb shows it. */
 function folderOf(path: string | null): string | null {

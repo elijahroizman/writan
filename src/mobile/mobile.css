@@ -34,6 +34,7 @@
   overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* 16px or more: iOS zooms into a smaller field and keeps the zoom after the keyboard goes. */
@@ -655,7 +656,7 @@
 /* ── Sheets ── */
 
 /* The sidebar, the inspector and Share are one shape: a sheet 12px from the sides, above the home
-   indicator, all the same height. */
+   indicator. Each is as tall as what it shows, up to the same height, so a short tab leaves no gap. */
 :root[data-mobile] .workbench > .pane.left,
 :root[data-mobile] .workbench > .pane.right,
 :root[data-mobile] .share-panel {
@@ -666,8 +667,8 @@
   bottom: var(--m-sheet-bottom);
   width: auto !important;
   max-width: 420px;
-  height: var(--m-sheet-height);
-  max-height: none !important;
+  height: auto !important;
+  max-height: var(--m-sheet-height) !important;
   margin: 0 auto;
   z-index: 60;
   display: flex;
@@ -685,7 +686,7 @@
 }
 
 :root[data-mobile] .pane > .sidebar-scroll {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   padding-bottom: 12px;
 }
@@ -761,22 +762,32 @@
 
 /* The rest of the sections, when they don't all fit, in a list under More. */
 :root[data-mobile] .m-tabs-more {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 5;
-  min-width: 180px;
-  padding: 4px;
+  order: -1;
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  margin: 0 16px 8px;
+  padding: 2px;
   border-radius: var(--m-radius-sm);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
+  background: var(--field);
 }
 
 :root[data-mobile] .m-tabs-more button {
-  width: 100%;
-  height: var(--m-control);
-  justify-content: flex-start;
+  height: 40px;
   padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--m-radius-sm) - 2px);
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+
+:root[data-mobile] .m-tabs-more button[aria-selected='true'] {
+  background: var(--tab-active);
+  color: var(--fg);
 }
 
 /* The tab names the section, so an open section drops its own heading and the divider under it. */
