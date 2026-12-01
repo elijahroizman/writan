@@ -112,3 +112,15 @@ function officeKind(bytes: Uint8Array): OfficeKind | null {
   }
   return found.size === 1 ? [...found][0] : null
 }
+
+/** Phase timings for opening, logged when localStorage `workspace.engineTiming` is set. */
+export function timer() {
+  const on = typeof localStorage !== 'undefined' && localStorage.getItem('workspace.engineTiming')
+  let last = performance.now()
+  return (label: string) => {
+    if (!on) return
+    const now = performance.now()
+    console.info(`[engine] ${label}: ${(now - last).toFixed(1)} ms`)
+    last = now
+  }
+}
