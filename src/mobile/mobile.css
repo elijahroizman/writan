@@ -388,51 +388,32 @@
   background: var(--field);
 }
 
-/* ── Nothing open: cards on the canvas, as the welcome ── */
+/* ── Nothing open ── */
 .m-start {
   position: fixed;
   inset: 0;
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: calc(var(--m-top) + 16px) 16px calc(var(--m-bottom) + 16px);
-  background: var(--canvas);
-  overflow-y: auto;
+  padding: calc(var(--m-top) + 14px) 16px calc(var(--m-bottom) + 10px);
+  background: var(--chrome);
 }
 
-.m-start[data-empty] {
-  justify-content: center;
-}
-
-.m-start-card {
-  position: relative;
-  width: min(420px, 100%);
-  margin: 0 auto;
+.m-start-head {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  padding: 24px 16px 16px;
-  border-radius: var(--m-radius);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-
-.m-start-card .logo {
-  display: block;
+  gap: 10px;
+  height: 44px;
 }
 
 .m-start-title {
-  margin: 10px 0 18px;
-  font-size: 21px;
+  flex: 1;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
-.m-start-settings {
-  position: absolute;
-  top: 12px;
-  right: 12px;
+.m-icon-btn {
   width: 38px;
   height: 38px;
   display: grid;
@@ -442,52 +423,36 @@
   background: var(--field);
 }
 
-.m-open {
-  width: 100%;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg) !important;
-  font-size: 16px;
-  font-weight: 600;
-}
-
 .m-actions {
-  width: 100%;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
-  margin-top: 8px;
+  margin: 16px 0 6px;
 }
 
 .m-action {
-  height: 64px;
+  height: 76px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   border: 0;
-  border-radius: var(--m-radius-sm);
-  background: var(--field);
+  border-radius: var(--m-radius);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
   font-size: 13px;
 }
 
 .m-action[data-accent] {
-  color: var(--accent) !important;
+  color: var(--accent);
 }
 
-.m-start-recent {
-  flex: 1;
-  min-height: 0;
-  align-items: stretch;
-  padding: 6px 8px 8px;
-  overflow-y: auto;
+.m-empty {
+  margin: 24px 8px;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* ── Camera ── */
@@ -571,8 +536,7 @@
 /* The shell has its own breadcrumb and pill. */
 :root[data-mobile] .canvas-toggles,
 :root[data-mobile] .canvas-bar,
-:root[data-mobile] .sidebar-resizer,
-:root[data-mobile] .sidebar-header > .icon-btn {
+:root[data-mobile] .sidebar-resizer {
   display: none !important;
 }
 
@@ -632,56 +596,53 @@
   top: calc(var(--m-crumb-space) + 4px);
 }
 
-/* ── Welcome (first launch): a card on the canvas, as on the web build's landing page ── */
+/* ── Welcome (first launch) ── */
+/* Full screen, with the accent glowing at the top. The logo and the name sit in the middle of
+   the space the fields leave, and the fields and Start sit at the bottom, under the thumb. */
 .m-welcome {
   position: fixed;
   inset: 0;
   z-index: 130;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: calc(var(--m-top) + 16px) 16px calc(var(--m-bottom) + 16px);
-  background: var(--canvas);
+  flex-direction: column;
+  padding: calc(var(--m-top) + 16px) 20px calc(var(--m-bottom) + 16px);
+  background: radial-gradient(120% 55% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 62%), var(--chrome);
   color: var(--fg);
   overflow-y: auto;
 }
 
-.m-welcome-card {
-  width: min(420px, 100%);
-  display: flex;
-  flex-direction: column;
-  padding: 28px 20px 20px;
-  border-radius: var(--m-radius);
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
+/* On a tablet the column stays phone-wide. */
+.m-welcome > * {
+  width: 100%;
+  max-width: 440px;
+  margin-left: auto;
+  margin-right: auto;
 }
 
+/* A flex column, as the logo is an inline svg that text-align doesn't centre. */
 .m-welcome-hero {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 0 12px;
   text-align: center;
 }
 
-.m-welcome-hero .logo {
-  display: block;
-  margin: 0 auto;
-}
-
 .m-welcome-hero h1 {
-  margin: 14px 0 0;
-  font-size: 24px;
+  margin: 20px 0 0;
+  font-size: 32px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
 .m-welcome-hero p {
-  margin: 8px auto 0;
+  margin: 8px 0 0;
   max-width: 30ch;
   color: var(--fg-muted);
-  font-size: 15px;
+  font-size: 15.5px;
   line-height: 1.45;
-}
-
-.m-welcome-fields {
-  padding-top: 18px;
 }
 
 .m-row {
@@ -689,12 +650,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 48px;
+  min-height: 52px;
   margin-top: 10px;
-  padding: 0 14px;
-  border-radius: var(--m-radius-sm);
-  background: var(--field);
-  font-size: 15px;
+  padding: 0 16px;
+  border-radius: var(--m-radius);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 15.5px;
+  transition: box-shadow 0.15s;
+}
+
+.m-row:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .m-row > span {
@@ -712,13 +679,18 @@
   outline: none;
 }
 
+.m-row input:not([type])::placeholder {
+  color: var(--fg-faint);
+}
+
 .m-hint {
-  margin: 6px 14px 0;
+  margin: 6px 16px 0;
   color: var(--fg-muted);
   font-size: 12.5px;
   line-height: 1.4;
 }
 
+/* Off, the track is a grey that shows on the row, as on iOS. */
 .m-switch {
   appearance: none;
   -webkit-appearance: none;
@@ -727,7 +699,7 @@
   height: 30px;
   margin: 0;
   border-radius: 15px;
-  background: var(--field);
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
   position: relative;
   transition: background 0.2s;
 }
@@ -754,12 +726,19 @@
 }
 
 .m-welcome-start {
-  margin-top: 20px;
-  height: 48px;
+  flex: none;
+  margin-top: 22px;
+  height: 52px;
   border: 0;
-  border-radius: var(--m-radius-sm);
+  border-radius: var(--m-radius);
   background: var(--accent);
   color: var(--accent-fg);
-  font: 600 16px/1 inherit;
   font-family: inherit;
+  font-size: 16.5px;
+  font-weight: 600;
+  transition: filter 0.15s;
+}
+
+.m-welcome-start:active {
+  filter: brightness(0.88);
 }

@@ -455,10 +455,14 @@ const defaultPanels = {
 
 const savedPanels = load<Partial<typeof defaultPanels>>(STORAGE.panels, {})
 // Kinds added since the panels were last saved take their defaults.
-const initialPanels = {
-  left: { ...defaultPanels.left, ...savedPanels.left },
-  right: { ...defaultPanels.right, ...savedPanels.right },
-}
+// On a phone or tablet the sidebar and inspector are sheets over the document: they start closed.
+const closedPanels = (panels: Record<DocKind, boolean>) => Object.fromEntries(Object.keys(panels).map((k) => [k, false])) as Record<DocKind, boolean>
+const initialPanels = platform.isMobile
+  ? { left: closedPanels(defaultPanels.left), right: closedPanels(defaultPanels.right) }
+  : {
+      left: { ...defaultPanels.left, ...savedPanels.left },
+      right: { ...defaultPanels.right, ...savedPanels.right },
+    }
 const systemTheme = (): Theme => (typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
 
 /** An earlier build stored only a fixed light or dark; with nothing stored, follow the system. */

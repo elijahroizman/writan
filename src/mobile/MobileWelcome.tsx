@@ -19,28 +19,26 @@ export default function MobileWelcome() {
   }
   return (
     <div className="m-welcome" role="dialog" aria-label="Welcome to Writan">
-      <div className="m-welcome-card">
-        <div className="m-welcome-hero">
-          <Logo size={64} />
-          <h1>Writan</h1>
-          <p>Word, PowerPoint, Excel, PDF and Markdown. On your phone, offline, with no account.</p>
-        </div>
-        <div className="m-welcome-fields">
-          <label className="m-row">
-            <span>Your name</span>
-            <input value={name} placeholder="How others see you" autoComplete="name" onChange={(e) => setName(e.target.value)} />
-          </label>
-          <p className="m-hint">People see it when you edit a document together.</p>
-          <label className="m-row">
-            <span>Send anonymous usage data</span>
-            <input type="checkbox" role="switch" className="m-switch" checked={usage} onChange={(e) => setUsage(e.target.checked)} />
-          </label>
-          <p className="m-hint">File types and timings only. Never your documents, file names or anything you type.</p>
-        </div>
-        <button type="button" className="m-welcome-start" onClick={start}>
-          Start
-        </button>
+      <div className="m-welcome-hero">
+        <Logo size={92} />
+        <h1>Writan</h1>
+        <p>Word, PowerPoint, Excel, PDF and Markdown. On your phone, offline, with no account.</p>
       </div>
+      <div className="m-welcome-fields">
+        <label className="m-row">
+          <span>Your name</span>
+          <input value={name} placeholder="How others see you" autoComplete="name" onChange={(e) => setName(e.target.value)} />
+        </label>
+        <p className="m-hint">People see it when you edit a document together.</p>
+        <label className="m-row">
+          <span>Send anonymous usage data</span>
+          <input type="checkbox" role="switch" className="m-switch" checked={usage} onChange={(e) => setUsage(e.target.checked)} />
+        </label>
+        <p className="m-hint">File types and timings only. Never your documents, file names or anything you type.</p>
+      </div>
+      <button type="button" className="m-welcome-start" onClick={start}>
+        Start
+      </button>
     </div>
   )
 }
