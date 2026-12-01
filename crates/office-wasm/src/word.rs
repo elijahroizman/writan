@@ -505,6 +505,12 @@ impl WordDoc {
         self.view.collab_take().map(|v| v.to_string())
     }
 
+    /// Stages what changed here without sending it, while a reconnecting copy is offline.
+    #[wasm_bindgen(js_name = collabStage)]
+    pub fn collab_stage(&mut self) {
+        self.view.collab_stage();
+    }
+
     /// Applies a change from the relay (JSON); returns whether the document changed.
     #[wasm_bindgen(js_name = collabReceive)]
     pub fn collab_receive(&mut self, op: &str) -> bool {
