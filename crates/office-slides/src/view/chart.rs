@@ -505,7 +505,8 @@ fn axes(
         }
     }
     let ink = ctx.styles.get(style).color.css();
-    for (a, z) in [(xy(0.0, low), xy(0.0, high)), (xy(0.0, 0.0), xy(1.0, 0.0))] {
+    let crossing = 0.0_f64.clamp(low, high);
+    for (a, z) in [(xy(0.0, low), xy(0.0, high)), (xy(0.0, crossing), xy(1.0, crossing))] {
         out.push(Item::Line { x1: r(a.0), y1: r(a.1), x2: r(z.0), y2: r(z.1), color: ink.clone(), w: 0.65, dash: "solid" });
     }
     if scatter {

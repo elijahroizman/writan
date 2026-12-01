@@ -477,6 +477,14 @@ fn imported_axis_bounds_scale_the_preview() {
         })
         .expect("chart line");
     assert!(line.matches('L').count() >= 1, "{line}");
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            Item::Line { x1, x2, y1, y2, .. } if (y1 - y2).abs() < 0.01 && (x2 - x1).abs() > 100.0 && *y1 < 300.0
+        )),
+        "horizontal axis stays inside the chart: {:?}",
+        items
+    );
 }
 
 #[test]
