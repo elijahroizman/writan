@@ -29,6 +29,8 @@ pub enum RevisionKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Revision {
+    /// Word's revision id (`w:id`), unique in a valid document.
+    pub id: String,
     pub kind: RevisionKind,
     pub author: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +58,7 @@ fn kind_of(el: &Element) -> Option<RevisionKind> {
 fn revision(el: &Element, kind: RevisionKind) -> Revision {
     let text = if kind == RevisionKind::Formatting { String::new() } else { deleted_text(el) };
     Revision {
+        id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
         kind,
         author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
         date: el.attr_ns(ns::W, "date").map(str::to_string),
@@ -163,6 +166,139 @@ fn find_marks(el: &Element, out: &mut Vec<Revision>, top: bool) {
             find_marks(e, out, false);
         } else if kind_of(e).is_some_and(|k| k == RevisionKind::Formatting) {
             out.push(revision(e, RevisionKind::Formatting));
+        }
+    }
+}
+
+const HIDDEN: &str = "writanHidden";
+
+/// Accepts (`true`) or rejects (`false`) the tracked change at `index` in [`list`]'s order.
+///
+/// Word gives every revision a document-wide id. The selective resolver hides every other
+/// revision element under a temporary name, runs the whole-document resolver (so accepting a
+/// paragraph mark or table row keeps exactly the same structural rules), then restores the
+/// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
+/// change split across several places.
+pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usize> {
+    let revisions = list(doc);
+    let Some(revision) = revisions.get(index) else { return Ok(0) };
+    // The two halves of a move have different ids but are one logical edit. Until they can be
+    // resolved together, leave them to Accept all/Reject all rather than duplicating or dropping text.
+    if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
+        return Ok(0);
+    }
+    let target = revision.id.clone();
+    if target.is_empty() {
+        return Ok(0);
+    }
+    let mut found = false;
+    if let office_core::model::Body::Flow { blocks } = &mut doc.body {
+        retag_blocks(blocks, &target, &mut found);
+    }
+    if !found {
+        if let office_core::model::Body::Flow { blocks } = &mut doc.body {
+            restore_blocks(blocks);
+        }
+        return Ok(0);
+    }
+    let result = resolve_all(doc, accept);
+    if let office_core::model::Body::Flow { blocks } = &mut doc.body {
+        restore_blocks(blocks);
+    }
+    result
+}
+
+fn retag_origin(origin: &mut Origin, target: &str, found: &mut bool) {
+    let Some(el) = origin.get() else { return };
+    let mut copy = el.clone();
+    retag_xml(&mut copy, target, found);
+    *origin = Origin::new(copy);
+}
+
+fn retag_xml(el: &mut Element, target: &str, found: &mut bool) {
+    let move_range = matches!(el.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd");
+    if kind_of(el).is_some() || move_range {
+        if !move_range && el.attr_ns(ns::W, "id") == Some(target) {
+            *found = true;
+        } else {
+            el.local = format!("{HIDDEN}{}", el.local);
+        }
+    }
+    for child in el.elements_mut() {
+        retag_xml(child, target, found);
+    }
+}
+
+fn retag_blocks(blocks: &mut [Block], target: &str, found: &mut bool) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => {
+                retag_origin(&mut p.origin, target, found);
+                for inline in &mut p.content {
+                    match inline {
+                        Inline::Raw { xml } => retag_xml(xml, target, found),
+                        Inline::Text(run) => retag_origin(&mut run.origin, target, found),
+                        Inline::Break { origin, .. } => retag_origin(origin, target, found),
+                        Inline::Image(image) => retag_origin(&mut image.origin, target, found),
+                    }
+                }
+            }
+            Block::Table(t) => {
+                retag_origin(&mut t.origin, target, found);
+                for row in &mut t.rows {
+                    retag_origin(&mut row.origin, target, found);
+                    for cell in &mut row.cells {
+                        retag_origin(&mut cell.origin, target, found);
+                        retag_blocks(&mut cell.blocks, target, found);
+                    }
+                }
+            }
+            Block::Raw { xml, .. } => retag_xml(xml, target, found),
+        }
+    }
+}
+
+fn restore_origin(origin: &mut Origin) {
+    let Some(el) = origin.get() else { return };
+    let mut copy = el.clone();
+    restore_xml(&mut copy);
+    *origin = Origin::new(copy);
+}
+
+fn restore_xml(el: &mut Element) {
+    if let Some(rest) = el.local.strip_prefix(HIDDEN) {
+        el.local = rest.to_string();
+    }
+    for child in el.elements_mut() {
+        restore_xml(child);
+    }
+}
+
+fn restore_blocks(blocks: &mut [Block]) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => {
+                restore_origin(&mut p.origin);
+                for inline in &mut p.content {
+                    match inline {
+                        Inline::Raw { xml } => restore_xml(xml),
+                        Inline::Text(run) => restore_origin(&mut run.origin),
+                        Inline::Break { origin, .. } => restore_origin(origin),
+                        Inline::Image(image) => restore_origin(&mut image.origin),
+                    }
+                }
+            }
+            Block::Table(t) => {
+                restore_origin(&mut t.origin);
+                for row in &mut t.rows {
+                    restore_origin(&mut row.origin);
+                    for cell in &mut row.cells {
+                        restore_origin(&mut cell.origin);
+                        restore_blocks(&mut cell.blocks);
+                    }
+                }
+            }
+            Block::Raw { xml, .. } => restore_xml(xml),
         }
     }
 }

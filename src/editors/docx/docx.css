@@ -364,7 +364,7 @@
 
 .revision {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   min-width: 0;
   font-size: 12px;
@@ -381,11 +381,25 @@
 }
 
 .revision-text {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
+}
+
+.revision-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+  opacity: 0.35;
+}
+
+.revision:hover .revision-actions,
+.revision-actions:focus-within {
+  opacity: 1;
 }
 
 .revision.insertion .revision-text,

@@ -202,6 +202,15 @@ enum Cmd {
     ResolveRevisions {
         accept: bool,
     },
+    /// Accepts (`accept`) or rejects the tracked change at `index`; answers how many marks went.
+    ResolveRevision {
+        index: usize,
+        accept: bool,
+    },
+    /// Records a host-owned change in undo history; the payload is opaque to the engine.
+    RecordExternal {
+        payload: String,
+    },
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -542,6 +551,12 @@ impl WordDoc {
         json(&self.view.revisions())
     }
 
+    /// Host-owned payloads returned by the last undo/redo, clearing them.
+    #[wasm_bindgen(js_name = takeExternalSteps)]
+    pub fn take_external_steps(&mut self) -> String {
+        json(&self.view.take_external_steps())
+    }
+
     pub fn dirty(&self) -> bool {
         self.view.is_dirty()
     }
@@ -843,6 +858,11 @@ impl WordDoc {
             }
             Cmd::DeleteBlocks { container, from, to } => serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok")),
             Cmd::ResolveRevisions { accept } => serde_json::json!(v.resolve_revisions(accept)),
+            Cmd::ResolveRevision { index, accept } => serde_json::json!(v.resolve_revision(index, accept)),
+            Cmd::RecordExternal { payload } => {
+                v.record_external(payload);
+                serde_json::Value::Null
+            }
             Cmd::Select { anchor, focus } => {
                 let blocks = v.current_blocks().to_vec();
                 let conv = |(path, units): (Vec<u32>, u32)| {
