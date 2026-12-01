@@ -1,11 +1,11 @@
-// Making Writan the app that opens each file type (src-tauri/src/defaults.rs). macOS and Linux
-// set it straight away; Windows only lets the user choose, so it opens Settings › Default apps.
+// Making Writan the app that opens each file type (src-tauri/src/defaults.rs). macOS sets it
+// straight away; Windows only lets the user choose, so it opens Settings › Default apps.
 
 import type { DocKind } from './kinds'
 import { KINDS } from './kinds'
-import { isLinux, isMac, isTauri, isWindows } from './platform'
+import { isMac, isTauri, isWindows } from './platform'
 
-export const canSetDefaults = isTauri && (isMac || isWindows || isLinux)
+export const canSetDefaults = isTauri && (isMac || isWindows)
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
