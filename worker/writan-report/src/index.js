@@ -503,10 +503,13 @@ export default {
   },
   async scheduled(_event, env, ctx) {
     const run = (async () => {
-      await expire(env);
-      if (env.REPORT_DIRECTORY) {
-        const stub = await directory(env);
-        await stub.fetch(new Request("https://directory/sweep", { method: "POST" }));
+      try {
+        await expire(env);
+      } finally {
+        if (env.REPORT_DIRECTORY) {
+          const stub = await directory(env);
+          await stub.fetch(new Request("https://directory/sweep", { method: "POST" }));
+        }
       }
     })();
     ctx.waitUntil(run);
