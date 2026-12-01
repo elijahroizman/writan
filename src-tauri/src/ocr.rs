@@ -190,12 +190,6 @@ struct PackProgress {
     total: u64,
 }
 
-fn storage_usage(dir: &Path) -> Result<u64, String> {
-    PACKS.iter().try_fold(0, |sum, pack| {
-        Ok(sum + installed_size(&destination(dir, pack))?.unwrap_or(0))
-    })
-}
-
 fn inventory(dir: &Path) -> Result<PackInventory, String> {
     let mut inventory = PackInventory {
         installed: Vec::new(),
@@ -386,11 +380,6 @@ pub fn ocr_read_pack(app: tauri::AppHandle, code: String) -> Result<tauri::ipc::
     verified_bytes(&destination(&directory(&app)?, pack), pack).map(tauri::ipc::Response::new)
 }
 
-#[tauri::command(async)]
-pub fn ocr_storage_usage(app: tauri::AppHandle) -> Result<u64, String> {
-    storage_usage(&directory(&app)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,7 +489,10 @@ mod tests {
     #[test]
     fn ocr_remove_and_storage_usage() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(storage_usage(&dir.path().join("missing")).unwrap(), 0);
+        assert_eq!(
+            inventory(&dir.path().join("missing")).unwrap().total_bytes,
+            0
+        );
         fs::write(destination(dir.path(), &FIXTURE), BYTES).unwrap();
         fs::write(destination(dir.path(), pack("ara").unwrap()), [0; 6]).unwrap();
         fs::write(dir.path().join("unlisted.traineddata"), [0; 10]).unwrap();
@@ -511,6 +503,6 @@ mod tests {
         assert!(!inventory.installed[0].sha256_verified);
         remove_pack(dir.path(), &FIXTURE).unwrap();
         remove_pack(dir.path(), &FIXTURE).unwrap();
-        assert_eq!(storage_usage(dir.path()).unwrap(), 6);
+        assert_eq!(super::inventory(dir.path()).unwrap().total_bytes, 6);
     }
 }

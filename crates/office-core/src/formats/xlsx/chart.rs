@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource,
-    LegendPosition, SeriesCache, Sheet, SheetPicture,
+    LegendPosition, Sheet, SheetPicture,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -822,10 +822,4 @@ pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
 /// The series a chart would show, worked out from the sheets' values now (or the file's caches).
 pub fn series_values(s: &ChartSeries, sheets: &[Sheet], scatter: bool) -> SeriesData {
     series_data(s, sheets, scatter)
-}
-
-/// The cache a file would get for a series (for tests and the view's fallback).
-pub fn cache_of(s: &ChartSeries, sheets: &[Sheet]) -> SeriesCache {
-    let d = series_data(s, sheets, false);
-    SeriesCache { name: d.name, categories: d.cat_text, values: d.values }
 }
