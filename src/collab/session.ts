@@ -12,6 +12,7 @@
 
 import { create } from 'zustand'
 import { stripExtension } from '../lib/kinds'
+import { isWeb } from '../lib/platform'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
 
@@ -22,6 +23,7 @@ export interface CollabDoc {
   collabStart(client: string): void
   collabStop(): void
   collabTake(): string | undefined
+  collabStage(): void
   collabReceive(op: string): boolean
   collabPending(): boolean
 }
@@ -211,7 +213,34 @@ function fromBase64(text: string) {
 
 function newLink(name: string): Link {
   const client = newClient()
-  return { tabId: '', role: 'guest', client, name, transport: null, engine: null, queue: [], welcomed: false, live: false, closed: false, presence: null, presenceTimer: null, invite: null, features: [], inbox: [], chat: [], comings: [], gone: new Map(), seq: 0, queuedSeq: 0 }
+  return {
+    tabId: '',
+    role: 'guest',
+    client,
+    name,
+    transport: null,
+    token: null,
+    engine: null,
+    queue: [],
+    welcomed: false,
+    live: false,
+    closed: false,
+    presence: null,
+    presenceTimer: null,
+    invite: null,
+    sent: new Map(),
+    recovering: false,
+    reconnectTimer: null,
+    reconnectTries: 0,
+    connection: 0,
+    features: [],
+    inbox: [],
+    chat: [],
+    comings: [],
+    gone: new Map(),
+    seq: 0,
+    queuedSeq: 0,
+  }
 }
 
 /** One shared tab's connection. */
@@ -221,6 +250,8 @@ interface Link {
   client: string
   name: string
   transport: Transport | null
+  /** The relay token, kept so a browser guest can reconnect after a drop. */
+  token: string | null
   session?: string
   engine: CollabEngine | null
   /** Changes that arrived before the engine was ready, in order, with whose each is and its number. */
@@ -233,6 +264,14 @@ interface Link {
   presenceTimer: number | null
   /** Where this copy connects, to let an agent join the same document. */
   invite: Invite | null
+  /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
+  sent: Map<string, string>
+  /** Reconnecting after a drop: the document is still here, but nothing goes out until the relay welcomes this copy again. */
+  recovering: boolean
+  reconnectTimer: number | null
+  reconnectTries: number
+  /** Goes up for each connection attempt, so an old one's events can't close the new one. */
+  connection: number
   /** For an agent's copy: which agent, and whose (the name of the person whose tab it
    * follows), sent in the hello; and that tab. */
   agent?: string
@@ -279,10 +318,20 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
 
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
-  if (!link.live || !link.engine || link.closed) return
+  if (!link.engine || link.closed) return
+  if (!link.live) {
+    // Offline edits are staged one edit at a time. Left in the engine's outbox, they would
+    // become one change on reconnect, and one conflicting edit could take the rest down with it.
+    if (link.recovering) link.engine.doc.collabStage()
+    return
+  }
   let sent = false
   for (let op = link.engine.doc.collabTake(); op; op = link.engine.doc.collabTake()) {
-    link.transport?.send(`{"t":"op",${op.slice(1)}`)
+    const frame = `{"t":"op",${op.slice(1)}`
+    // serde_json orders the keys (`base` before `id`), and both are at the start.
+    const id = /"id":"([^"]+)"/.exec(op.slice(0, 200))?.[1]
+    if (id) link.sent.set(id, frame)
+    link.transport?.send(frame)
     sent = true
   }
   // After a change the others get the caret again even if it didn't move: what they had was
@@ -331,9 +380,16 @@ function start(link: Link) {
   })
   link.queue = []
   link.seq = link.queuedSeq
+  // A change that was out with the relay when the connection dropped goes again, unless the
+  // welcome's log already had it (the echo, not the change, was what got lost). This happens
+  // before `refresh`, whose change notice sends what was typed while disconnected: that has to
+  // follow these, not go twice beside them.
+  if (link.recovering) for (const frame of [...link.sent.values()]) link.transport?.send(frame)
   engine.refresh()
+  link.recovering = false
+  link.reconnectTries = 0
   flush(link)
-  update(link.tabId, { status: 'live' })
+  update(link.tabId, { status: 'live', message: null })
 }
 
 /** Stops sharing on this copy: it goes on as an ordinary unsaved document. */
@@ -351,7 +407,10 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   // However the host's sharing ends, its code goes: it no longer runs out by itself.
   if (link.role === 'host' && !link.agent && link.session) void unhost(link.session)
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
+  if (link.reconnectTimer !== null) window.clearTimeout(link.reconnectTimer)
   link.presenceTimer = null
+  link.reconnectTimer = null
+  link.connection += 1
   links.delete(link.tabId)
   setPlaces(link.tabId, () => null)
   update(link.tabId, { status, message, peers: [], waiting: [] })
@@ -419,15 +478,18 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
       seenChat(link.tabId)
       // Who left before this copy came, for the changes they made (Writan after 0.15.3).
       if (Array.isArray(msg.gone)) for (const g of msg.gone as Record<string, unknown>[]) if (typeof g.client === 'string' && typeof g.name === 'string') link.gone.set(g.client, peerOf({ ...g, color: '' }))
-      link.queue.push(
-        ...(msg.ops as Record<string, unknown>[]).map((op) => ({ data: JSON.stringify(op), client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 })),
-      )
+      // On a reconnect the welcome is authoritative: anything still queued is in its log already.
+      // A change of ours that's already there was heard before the drop, so it isn't sent again.
+      const ops = msg.ops as Record<string, unknown>[]
+      for (const op of ops) if (op.client === link.client && typeof op.id === 'string') link.sent.delete(op.id)
+      link.queue = ops.map((op) => ({ data: JSON.stringify(op), client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
       link.queuedSeq = Number(msg.seq) || 0
       link.welcomed = true
       start(link)
       return
     }
     case 'op':
+      if (msg.client === link.client && typeof msg.id === 'string') link.sent.delete(msg.id)
       if (msg.client !== link.client) for (const f of changeListeners.get(link.tabId) ?? []) f(msg.client as string)
       if (!link.live || !link.engine) {
         link.queue.push({ data, client: typeof msg.client === 'string' ? msg.client : null, seq: Number(msg.seq) || 0 })
@@ -852,6 +914,88 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   update(tabId, { invite: found.link })
 }
 
+/** Whether this copy can pick the session back up itself. Browser guests can: their tab can't simply rejoin in another tab the way the app's can. */
+function canReconnect(link: Link): boolean {
+  return isWeb && link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
+}
+
+/** The connection dropped after the document opened. Keep the engine's collaboration state, so what was already out with the relay — and what is typed while offline — can go again after reconnecting. */
+function lostTransport(link: Link, reason: string, hold = false) {
+  if (!canReconnect(link)) {
+    finish(link, 'disconnected', `${reason} Your copy is still here; save a copy to keep your changes.`)
+    return
+  }
+  link.connection += 1
+  link.transport?.close()
+  link.transport = null
+  link.live = false
+  link.welcomed = false
+  link.recovering = true
+  link.reconnectTries = 0
+  if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
+  link.presenceTimer = null
+  setPlaces(link.tabId, () => null)
+  update(link.tabId, { status: 'connecting', message: 'Lost the connection. Reconnecting…', waiting: [] })
+  if (!hold) scheduleReconnect(link)
+}
+
+/** Tries again soon, then with a backing-off wait. A host that has gone for good is found out when its endpoint answers; one that is only unreachable is worth waiting for. */
+function scheduleReconnect(link: Link) {
+  if (link.closed || !link.recovering || link.reconnectTimer !== null) return
+  const wait = Math.min(750 * 2 ** link.reconnectTries, 15_000)
+  link.reconnectTries += 1
+  link.reconnectTimer = window.setTimeout(() => {
+    link.reconnectTimer = null
+    void reconnect(link)
+  }, wait)
+}
+
+/** Whether another try can't help: the host answered that this copy or document is gone. */
+function reconnectFatal(message: string): boolean {
+  return /know this copy|isn.t shared|not shared any more|didn.t let you in|expired|different version/i.test(message)
+}
+
+/** One reconnect attempt. The same client id goes in the hello, so the relay takes the old connection's place and answers with the whole log; `start` applies only what this copy hasn't seen and replays what the relay never took. */
+async function reconnect(link: Link) {
+  if (link.closed || !link.recovering || !link.invite || !link.token) return
+  const invite = link.invite
+  const connection = ++link.connection
+  // The attempt is current until another drop starts one after it. It stays current once it's
+  // live (`recovering` is false then): its messages are the document's again.
+  const current = () => !link.closed && link.connection === connection
+  const events = {
+    message: (data: string) => {
+      if (current()) onMessage(link, data)
+    },
+    closed: () => {
+      if (!current()) return
+      link.transport = null
+      if (link.recovering) scheduleReconnect(link)
+      else lostTransport(link, 'Lost the connection to the person sharing.')
+    },
+  }
+  try {
+    const as = invite.p2p && link.seat ? { seat: link.seat, resume: true } : undefined
+    const opened = invite.p2p ? await connectP2p(invite.url, link.name, events, as) : await connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
+    if (!current()) {
+      opened.transport.close()
+      return
+    }
+    link.transport = opened.transport
+    link.token = opened.token
+    if (opened.seat) link.seat = opened.seat
+    hello(link, opened.token)
+  } catch (err) {
+    if (!current()) return
+    const message = String((err as Error)?.message ?? err)
+    if (reconnectFatal(message)) {
+      finish(link, 'disconnected', 'Couldn’t reconnect to the person sharing. Your copy is still here; save a copy to keep your changes.')
+      return
+    }
+    scheduleReconnect(link)
+  }
+}
+
 /** A shared document as the relay first sends it. */
 export interface Opened {
   bytes: Uint8Array
@@ -898,7 +1042,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
       closed: (reason: string) => {
         if (first) reject(new Error(`Couldn’t join: ${reason}`))
         else if (!link.closed) {
-          finish(link, 'disconnected', 'Lost the connection to the person sharing. Your copy is still here; save a copy to keep your changes.')
+          lostTransport(link, 'Lost the connection to the person sharing.')
         }
       },
     }
@@ -914,6 +1058,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         // Given up on while connecting or waiting to be let in.
         if (link.closed) return transport.close()
         link.transport = transport
+        link.token = token
         if (!link.agent && seat) link.seat = seat
         hello(link, token, extra)
       })
@@ -1073,6 +1218,34 @@ async function settled(tabId: string): Promise<boolean> {
   }
 }
 collabHooks.settled = settled
+
+// Browser tests can't make QUIC or a WebSocket drop on cue. This does what the drop does in the
+// sharing state machine: `hold` keeps automatic retrying off until `reconnect` runs.
+if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
+  Object.assign(window, {
+    __collabTest: {
+      drop(tabId: string, hold = false): boolean {
+        const link = links.get(tabId)
+        if (!link || !link.live || link.closed) return false
+        const transport = link.transport
+        link.transport = null
+        transport?.close()
+        lostTransport(link, 'Lost the connection to the person sharing.', hold)
+        return true
+      },
+      reconnect(tabId: string): boolean {
+        const link = links.get(tabId)
+        if (!link || !link.recovering || link.closed) return false
+        if (link.reconnectTimer !== null) {
+          window.clearTimeout(link.reconnectTimer)
+          link.reconnectTimer = null
+        }
+        void reconnect(link)
+        return true
+      },
+    },
+  })
+}
 
 // A shared tab that closes, however it closes (before its document finished opening too), ends
 // its sharing.

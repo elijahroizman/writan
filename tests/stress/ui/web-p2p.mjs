@@ -66,6 +66,8 @@ try {
   await a.page.waitForFunction(() => window.__docxEditor)
   await a.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await a.page.keyboard.type('Hello from Ada.')
+  await a.page.keyboard.press('Enter')
+  await a.page.keyboard.type('Host end.')
   await share(a.page, 'Ada')
   const began = await open()
   await b.page.getByRole('heading', { name: 'Waiting to be let in…' }).waitFor({ timeout: 30_000 })
@@ -82,6 +84,23 @@ try {
   await a.page.keyboard.type(' Ada again.')
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Ada again.'))
   check('both copies end the same', (await a.page.locator('.docx-pages').innerText()) === (await b.page.locator('.docx-pages').innerText()))
+
+  // A drop reconnects with the seat the host gave the browser, with edits meanwhile kept.
+  const tabId = await b.page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  check('the test can drop the guest', await b.page.evaluate((id) => window.__collabTest.drop(id, true), tabId))
+  await b.page.locator('.collab-banner').waitFor()
+  check('the page says it is reconnecting', /Reconnecting/.test(await b.page.locator('.collab-banner').innerText()), await b.page.locator('.collab-banner').innerText())
+  await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
+  await b.page.keyboard.press('Control+End')
+  await b.page.keyboard.type(' Bo while offline.')
+  await a.page.keyboard.press('Control+Home')
+  await a.page.keyboard.type('Ada while Bo was away. ')
+  // The welcome is what should catch the guest up, so let these reach the host's relay first.
+  await a.page.waitForFunction(() => !window.__docxEditor.doc.collabPending())
+  check('the test can reconnect the guest', await b.page.evaluate((id) => window.__collabTest.reconnect(id), tabId))
+  await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Bo while offline.'), null, { timeout: 60_000 })
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Ada while Bo was away.'), null, { timeout: 60_000 })
+  check('both copies end the same after reconnecting over iroh', (await a.page.locator('.docx-pages').innerText()) === (await b.page.locator('.docx-pages').innerText()))
   if (shots) await b.page.screenshot({ path: `${shots}/p2p-word.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })
 
   // ── PowerPoint

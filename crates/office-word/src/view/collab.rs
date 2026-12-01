@@ -78,6 +78,11 @@ impl WordView {
         collab::take(self)
     }
 
+    /// Stages what changed here without sending it, while a reconnecting copy is offline.
+    pub fn collab_stage(&mut self) {
+        collab::stage(self)
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         let changed = collab::receive(self, op);
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
