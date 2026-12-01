@@ -138,7 +138,11 @@ export class CommentStore {
 
   /** Follow every thread's text after an edit, and repaint. */
   relocate(editor: Editor) {
-    if (!this.threads.length && !this.draft) return
+    if (!this.threads.length && !this.draft) {
+      this.ids = []
+      editor.clearHighlights('comments')
+      return
+    }
     let paragraphs: Paragraphs
     try {
       paragraphs = editor.query({ type: 'paragraphs' })
