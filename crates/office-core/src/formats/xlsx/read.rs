@@ -235,6 +235,12 @@ fn read_rows(
             Event::Empty(s) => (s, true),
             Event::End(_) => return Err("a closing tag without an opening one".into()),
             Event::Eof => break,
+            // Text between rows isn't kept, but a bad character reference in it fails, as it
+            // does there. (Named entities pass there too.)
+            Event::GeneralRef(r) => {
+                r.resolve_char_ref().map_err(|e| format!("invalid character reference: {e}"))?;
+                continue;
+            }
             _ => continue,
         };
         // A row the element path reads again spends its shared strings once, there.
@@ -303,6 +309,7 @@ fn fast_row(
     for a in s.attributes().with_checks(false) {
         let a = a.map_err(|e| e.to_string())?;
         match a.key.as_ref() {
+            _ if names_prefix(&a.value, table.scope) => return Ok(None),
             "r" if !seen_r => {
                 seen_r = true;
                 // `r` is 1-based and may be left out, meaning the row after the last.
@@ -327,7 +334,7 @@ fn fast_row(
                         Event::Empty(c) => (c, true),
                         _ => unreachable!(),
                     };
-                    let cell = match fast_cell(cur, &c, empty, next_col, table.strings, table.duplicate, budget)? {
+                    let cell = match fast_cell(cur, &c, empty, next_col, table, budget)? {
                         Some(cell) => cell,
                         None => {
                             let end = element_end(cur.content, start)?;
@@ -365,10 +372,10 @@ fn fast_cell(
     c: &BytesStart,
     empty: bool,
     next_col: u32,
-    strings: &[Value],
-    duplicate: &[bool],
+    table: &Table,
     budget: &mut TextBudget,
 ) -> Result<Option<SheetCell>, String> {
+    let (strings, duplicate) = (table.strings, table.duplicate);
     // Each attribute's first value, as `Element::attr` reads it.
     let (mut col, mut style, mut t): (Option<Option<u32>>, Option<Option<u32>>, Option<&'static str>) = (None, None, None);
     for a in c.attributes().with_checks(false) {
@@ -378,6 +385,9 @@ fn fast_cell(
             return Ok(None);
         }
         let Some(value) = plain_attr(&a.value) else { return Ok(None) };
+        if names_prefix(value, table.scope) {
+            return Ok(None);
+        }
         match key {
             "r" if col.is_none() => col = Some(CellRef::parse(value).map(|r| r.col)),
             "s" if style.is_none() => style = Some(value.parse().ok()),
@@ -440,6 +450,17 @@ fn fast_cell(
         style: style.flatten(),
         origin: Origin::default(),
     }))
+}
+
+/// Whether a value has a token like `p:x` with `p` a prefix in scope. The element parser takes it
+/// for a QName and copies the prefix's declaration onto the element, which then keeps its markup.
+fn names_prefix(value: &str, scope: &[Attr]) -> bool {
+    value.contains(':')
+        && value.split_whitespace().any(|token| {
+            token
+                .split_once(':')
+                .is_some_and(|(p, _)| p != "xml" && scope.iter().any(|a| a.prefix.as_deref() == Some("xmlns") && a.local == p))
+        })
 }
 
 /// An attribute's value when it needs no unescaping or whitespace normalizing.
@@ -510,7 +531,9 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn new(content: &'a str) -> Self {
-        Cursor { content, base: 0, reader: Self::reader(content) }
+        let mut cur = Cursor { content, base: 0, reader: Self::reader("") };
+        cur.jump(0);
+        cur
     }
 
     fn reader(text: &'a str) -> Reader<&'a [u8]> {
@@ -529,8 +552,12 @@ impl<'a> Cursor<'a> {
     }
 
     fn jump(&mut self, to: usize) {
-        self.base = to;
-        self.reader = Self::reader(&self.content[to..]);
+        // A new reader drops a byte-order mark at its start without counting it in its
+        // positions. Here it's only text between elements, which is skipped anyway, so skip it
+        // first and keep the positions right.
+        let skip = if self.content[to..].starts_with('\u{FEFF}') { '\u{FEFF}'.len_utf8() } else { 0 };
+        self.base = to + skip;
+        self.reader = Self::reader(&self.content[to + skip..]);
     }
 
     fn next(&mut self) -> Result<Event<'a>, String> {
@@ -581,6 +608,9 @@ mod tests {
         r#"<row r="{r}" x14ac:dyDescent="0.25">"#,
         "<x:row>",
         r#"<row r="&#49;{r}">"#,
+        // A value naming a prefix in scope makes the element path copy its declaration.
+        r#"<row r="{r}" spans="p:1">"#,
+        r#"<row r="{r}" spans="q:1">"#,
     ];
     const CELLS: &[&str] = &[
         r#"<c r="A{r}"><v>1</v></c>"#,
@@ -616,11 +646,13 @@ mod tests {
         r#"<c r="B{r}" t="inlineStr"><x:is><x:t>p</x:t></x:is></c>"#,
         r#"<c xmlns="urn:other" r="C{r}"><v>1</v></c>"#,
         r#"<c r="D{r}" t="s"><v>3</v></c>"#,
+        r#"<c r="E{r}" s="p:1"><v>1</v></c>"#,
         "&#x41;",
         "&#xG;",
         "&amp;",
         " ",
         "<!-- between -->",
+        "\u{FEFF}",
     ];
 
     #[test]
@@ -632,6 +664,7 @@ mod tests {
                 Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
                 Attr { prefix: Some("xmlns".into()), local: "x".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
                 Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
+                Attr { prefix: Some("xmlns".into()), local: "p".into(), ns: Some(ns::XMLNS.into()), value: "urn:p".into() },
             ]
         };
         // Transitional and Strict SpreadsheetML.
@@ -648,7 +681,20 @@ mod tests {
                     content.push_str(&rng.pick(CELLS).replace("{r}", &r.to_string()));
                 }
                 content.push_str(close);
-                content.push_str(rng.pick(&["", "\n", "<!-- r -->", "<ignored/>"]));
+                // A byte-order mark right after a row the element path read once sent the cursor
+                // into the middle of a character.
+                content.push_str(rng.pick(&[
+                    "",
+                    "\n",
+                    "<!-- r -->",
+                    "<ignored/>",
+                    "\u{FEFF}<\u{e9}/>",
+                    "&#xG;",
+                    "&amp;",
+                    "&#x41;",
+                    "&bogus;",
+                    "\u{FEFF}",
+                ]));
             }
             let expected = by_elements(&content, scope, &strings, &duplicate);
             let mut budget = TextBudget(MAX_SHARED_TEXT);
