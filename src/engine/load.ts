@@ -113,12 +113,19 @@ function officeKind(bytes: Uint8Array): OfficeKind | null {
   return found.size === 1 ? [...found][0] : null
 }
 
+const noTimer = (_label: string) => {}
+
 /** Phase timings for opening, logged when localStorage `workspace.engineTiming` is set. */
-export function timer() {
-  const on = typeof localStorage !== 'undefined' && localStorage.getItem('workspace.engineTiming')
+export function timer(): (label: string) => void {
+  let on = false
+  try {
+    on = !!globalThis.localStorage?.getItem('workspace.engineTiming')
+  } catch {
+    // Storage can be blocked; timing just stays off.
+  }
+  if (!on) return noTimer
   let last = performance.now()
-  return (label: string) => {
-    if (!on) return
+  return (label) => {
     const now = performance.now()
     console.info(`[engine] ${label}: ${(now - last).toFixed(1)} ms`)
     last = now
