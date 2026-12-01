@@ -81,6 +81,13 @@ try {
     })
   let t = await triggerState()
   check('a shape-triggered entrance starts hidden without taking a slideshow click', same(t.shown, [30]), JSON.stringify(t))
+  await page.evaluate(() => {
+    const surface = [...document.querySelectorAll('.present .slide-surface')].at(-1)
+    surface.innerHTML = surface.innerHTML
+  })
+  await page.waitForTimeout(100)
+  t = await triggerState()
+  check('redrawing the slide keeps the triggered target hidden', same(t.shown, [30]), JSON.stringify(t))
   const triggerPoint = await page.evaluate(() => {
     const r = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="30"]').getBoundingClientRect()
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
