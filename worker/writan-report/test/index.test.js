@@ -170,6 +170,17 @@ test('stores report files publicly by link and files the GitHub issue payload', 
   assert.ok(!filing.body.includes('broken.docx'), 'public issue body does not need the file name')
 })
 
+test('a markdown fence in the public note cannot swallow the attachments', async () => {
+  const env = envWith()
+  const zip = await reportZip({ note: '```unclosed markdown' })
+  const res = await worker.fetch(post(zip), env)
+  assert.equal(res.status, 201)
+  const body = env.REPORT_DIRECTORY.get().filings[0].body
+  assert.ok(body.includes('````\n```unclosed markdown\n````\n\n## Screenshot'), body)
+  assert.ok(body.includes('![Screenshot](https://worker.test/reports/'))
+  assert.ok(body.includes('[Download the document](https://worker.test/reports/'))
+})
+
 test('rejects invalid zip reports and mismatched document hashes', async () => {
   const env = envWith()
   assert.equal((await worker.fetch(post(new Uint8Array([1, 2, 3, 4])), env)).status, 400)

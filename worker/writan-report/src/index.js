@@ -175,8 +175,15 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function plainNote(note) {
+  const text = note || "No note provided.";
+  const longestRun = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
 function issueBody({ version, os, bytes, note, screenshotUrl, documentUrl }) {
-  return `## Writan version\n${version}\n\n## OS\n${os}\n\n## File size\n${formatBytes(bytes)}\n\n## Reporter's note\n${note || "No note provided."}\n\n## Screenshot\n![Screenshot](${screenshotUrl})\n\n## File\n[Download the document](${documentUrl})`;
+  return `## Writan version\n${version}\n\n## OS\n${os}\n\n## File size\n${formatBytes(bytes)}\n\n## Reporter's note\n${plainNote(note)}\n\n## Screenshot\n![Screenshot](${screenshotUrl})\n\n## File\n[Download the document](${documentUrl})`;
 }
 
 async function parseReport(bytes) {
