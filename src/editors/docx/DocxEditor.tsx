@@ -78,7 +78,7 @@ import {
   useZoom,
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
-import { isMac, openExternal, shortcut } from '../../lib/platform'
+import { isMac, isMobile, openExternal, shortcut } from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -285,8 +285,9 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   })
   useEffect(() => () => window.clearTimeout(relocateTimer.current), [])
 
+  // On a phone or tablet, focusing would bring up the keyboard over a document you opened to read.
   useEffect(() => {
-    if (active) editorRef.current?.focus()
+    if (active && !isMobile) editorRef.current?.focus()
   }, [active, editor])
 
   useLinks(stageRef)
