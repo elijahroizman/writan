@@ -211,6 +211,22 @@ enum Cmd {
     RecordExternal {
         payload: String,
     },
+    /// Turns recording tracked changes on or off (the document's setting).
+    SetTracking {
+        on: bool,
+    },
+    /// Shows tracked changes with their marks, or the text as it would be with them accepted.
+    ShowMarkup {
+        show: bool,
+    },
+    /// Whose edits these are, for the tracked changes they make.
+    SetAuthor {
+        name: String,
+    },
+    /// Selects the tracked change at `index`; answers whether it's somewhere to go.
+    SelectRevision {
+        index: usize,
+    },
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -534,9 +550,32 @@ impl WordDoc {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
-    /// The body's tracked changes: `[{ kind, author, date?, text }]`.
-    pub fn revisions(&self) -> String {
-        json(&self.view.revisions())
+    /// The body's tracked changes: `[{ kind, author, date?, text, color }]`, `color` being the
+    /// author's on the page.
+    pub fn revisions(&mut self) -> String {
+        let list: Vec<serde_json::Value> = self
+            .view
+            .revisions()
+            .into_iter()
+            .map(|r| {
+                let color = format!("#{}", self.view.author_color(&r.author));
+                let mut v = serde_json::to_value(r).unwrap_or_default();
+                v["color"] = color.into();
+                v
+            })
+            .collect();
+        json(&list)
+    }
+
+    /// Whether edits are recorded as tracked changes.
+    pub fn tracking(&self) -> bool {
+        self.view.tracking()
+    }
+
+    /// Whether tracked changes show with their marks.
+    #[wasm_bindgen(js_name = markupShown)]
+    pub fn markup_shown(&self) -> bool {
+        self.view.markup_shown()
     }
 
     /// Host-owned payloads returned by the last undo/redo, clearing them.
@@ -559,6 +598,13 @@ impl WordDoc {
         }
         let mut m = JsMeasurer(&self.host);
         let v = &mut self.view;
+        // Tracked changes an edit makes carry the time it was made.
+        #[cfg(target_arch = "wasm32")]
+        if v.tracking() {
+            let now: String = js_sys::Date::new_0().to_iso_string().into();
+            // Word writes whole seconds.
+            v.set_now(&format!("{}Z", now.split('.').next().unwrap_or(&now).trim_end_matches('Z')));
+        }
         let out = match cmd {
             Cmd::Click { page, x, y, extend, count } => serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
             Cmd::Drag { page, x, y } => {
@@ -851,6 +897,19 @@ impl WordDoc {
                 v.record_external(payload);
                 serde_json::Value::Null
             }
+            Cmd::SetTracking { on } => {
+                v.set_tracking(on);
+                serde_json::Value::Null
+            }
+            Cmd::ShowMarkup { show } => {
+                v.show_markup(show);
+                serde_json::Value::Null
+            }
+            Cmd::SetAuthor { name } => {
+                v.set_author(&name);
+                serde_json::Value::Null
+            }
+            Cmd::SelectRevision { index } => serde_json::json!(v.select_revision(index)),
             Cmd::Select { anchor, focus } => {
                 let blocks = v.current_blocks().to_vec();
                 let conv = |(path, units): (Vec<u32>, u32)| {

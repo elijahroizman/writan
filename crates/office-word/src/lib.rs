@@ -48,6 +48,99 @@ pub struct Word {
     pub comments: Vec<Comment>,
     /// The stories as read, to tell which changed.
     read: (Vec<Story>, Vec<Note>, Vec<Comment>),
+    /// Edits are recorded as tracked changes (`w:trackRevisions` in the settings).
+    track_revisions: bool,
+    /// [`Word::track_revisions`] was changed, so the settings are written again.
+    track_changed: bool,
+}
+
+const SETTINGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+
+/// Where `w:trackRevisions` goes among the settings: before everything in the second list.
+const SETTINGS_ORDER: &[&[&str]] = &[
+    &["trackRevisions"],
+    &[
+        "doNotTrackMoves",
+        "doNotTrackFormatting",
+        "documentProtection",
+        "autoFormatOverride",
+        "styleLockTheme",
+        "styleLockQFSet",
+        "defaultTabStop",
+        "autoHyphenation",
+        "consecutiveHyphenLimit",
+        "hyphenationZone",
+        "doNotHyphenateCaps",
+        "showEnvelope",
+        "summaryLength",
+        "clickAndTypeStyle",
+        "defaultTableStyle",
+        "evenAndOddHeaders",
+        "bookFoldRevPrinting",
+        "bookFoldPrinting",
+        "bookFoldPrintingSheets",
+        "drawingGridHorizontalSpacing",
+        "drawingGridVerticalSpacing",
+        "displayHorizontalDrawingGridEvery",
+        "displayVerticalDrawingGridEvery",
+        "doNotUseMarginsForDrawingGridOrigin",
+        "drawingGridHorizontalOrigin",
+        "drawingGridVerticalOrigin",
+        "doNotShadeFormData",
+        "noPunctuationKerning",
+        "characterSpacingControl",
+        "printTwoOnOne",
+        "strictFirstAndLastChars",
+        "noLineBreaksAfter",
+        "noLineBreaksBefore",
+        "savePreviewPicture",
+        "doNotValidateAgainstSchema",
+        "saveInvalidXml",
+        "ignoreMixedContent",
+        "alwaysShowPlaceholderText",
+        "doNotDemarcateInvalidXml",
+        "saveXmlDataOnly",
+        "useXSLTWhenSaving",
+        "saveThroughXslt",
+        "showXMLTags",
+        "alwaysMergeEmptyNamespace",
+        "updateFields",
+        "hdrShapeDefaults",
+        "footnotePr",
+        "endnotePr",
+        "compat",
+        "docVars",
+        "rsids",
+        "mathPr",
+        "attachedSchema",
+        "themeFontLang",
+        "clrSchemeMapping",
+        "doNotIncludeSubdocsInStats",
+        "doNotAutoCompressPictures",
+        "forceUpgrade",
+        "captions",
+        "readModeInkLockDown",
+        "smartTagType",
+        "schemaLibrary",
+        "shapeDefaults",
+        "doNotEmbedSmartTags",
+        "decimalSymbol",
+        "listSeparator",
+    ],
+];
+
+impl Word {
+    /// Whether edits are recorded as tracked changes: the document's own setting.
+    pub fn track_revisions(&self) -> bool {
+        self.track_revisions
+    }
+
+    pub fn set_track_revisions(&mut self, on: bool) {
+        if self.track_revisions != on {
+            self.track_revisions = on;
+            self.track_changed = true;
+        }
+    }
 }
 
 const NUMBERING_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
@@ -79,6 +172,7 @@ impl Layer for Words {
             word.styles = Styles::parse(&part(kind::STYLES)?.unwrap_or_else(default_styles));
             word.numbering_xml = part(kind::NUMBERING)?;
             word.numbering = word.numbering_xml.as_ref().map(Numbering::parse).unwrap_or_default();
+            word.track_revisions = part(kind::SETTINGS)?.and_then(|s| s.root.child(ns::W, "trackRevisions").map(on_off)).unwrap_or(false);
         } else {
             word.styles = Styles::parse(&default_styles());
         }
@@ -122,11 +216,30 @@ impl Layer for Words {
                 pkg.relate(&main, kind::NUMBERING, &part)?;
             }
         }
+        if word.track_changed {
+            let part = pkg.related(&main, kind::SETTINGS)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
+            let mut xml = match &part {
+                Some(p) => pkg.xml(p)?,
+                None => XmlDoc::new(Element::new(ns::W, "settings")),
+            };
+            xml.root.clear(ns::W, &["trackRevisions"]);
+            if word.track_revisions {
+                xml.root.place(Element::new(ns::W, "trackRevisions"), SETTINGS_ORDER);
+            }
+            let part = part.unwrap_or_else(|| "word/settings.xml".to_string());
+            pkg.put_xml(&part, &xml, SETTINGS_TYPE);
+            pkg.relate(&main, kind::SETTINGS, &part)?;
+        }
         stories::write_headers(doc, pkg, &word.headers, &word.read.0)?;
         stories::write_notes(doc, pkg, &word.notes, &word.read.1)?;
         stories::write_comments(doc, pkg, &word.comments, &word.read.2)?;
         Ok(())
     }
+}
+
+/// An on/off setting: on unless its `w:val` says off.
+fn on_off(el: &Element) -> bool {
+    val(el).is_none_or(|v| !matches!(v, "0" | "false" | "off"))
 }
 
 /// The layer's data on a document, if it was read with the layer.

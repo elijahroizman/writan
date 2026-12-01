@@ -17,6 +17,39 @@ use super::resolve::emu_px;
 use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
+/// Whether two blocks are the same, markup kept from the file included (which the model's
+/// comparison leaves out).
+fn same_block(a: &Block, b: &Block) -> bool {
+    fn origin(a: &Origin, b: &Origin) -> bool {
+        a.id() == b.id() || a.get() == b.get()
+    }
+    if a != b {
+        return false;
+    }
+    match (a, b) {
+        (Block::Paragraph(a), Block::Paragraph(b)) => {
+            origin(&a.origin, &b.origin)
+                && a.content.iter().zip(&b.content).all(|(x, y)| match (x, y) {
+                    (Inline::Text(x), Inline::Text(y)) => origin(&x.origin, &y.origin),
+                    (Inline::Break { origin: x, .. }, Inline::Break { origin: y, .. }) => origin(x, y),
+                    (Inline::Image(x), Inline::Image(y)) => origin(&x.origin, &y.origin),
+                    _ => true,
+                })
+        }
+        (Block::Table(a), Block::Table(b)) => {
+            origin(&a.origin, &b.origin)
+                && a.rows.iter().zip(&b.rows).all(|(x, y)| {
+                    origin(&x.origin, &y.origin)
+                        && x.cells
+                            .iter()
+                            .zip(&y.cells)
+                            .all(|(c, d)| origin(&c.origin, &d.origin) && c.blocks.iter().zip(&d.blocks).all(|(e, f)| same_block(e, f)))
+                })
+        }
+        _ => true,
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Move {
     Left,
@@ -698,6 +731,15 @@ impl WordView {
     /// Deletes `sel` in the current story. In a note its own mark can't be deleted, so the
     /// range is cut around each covered mark and the caret lands after any kept at the cut.
     fn delete_sel(&mut self, sel: &Selection) -> Edit {
+        self.delete_sel_to(sel, true)
+    }
+
+    /// [`Self::delete_sel`]; with tracking on, the text is marked deleted and the caret goes to
+    /// its end with `to_end` (typing over a selection, Delete), or its start.
+    fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
+        if self.recording() {
+            return self.tracked_delete(sel, to_end);
+        }
         let marks = self.own_marks();
         if marks.is_empty() || sel.is_collapsed() {
             let root = self.blocks_mut(self.story);
@@ -746,10 +788,23 @@ impl WordView {
     fn replace_sel(&mut self, sel: &Selection, op: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) -> Edit {
         let mut e = self.delete_sel(sel);
         let at = e.selection.as_ref().map(|s| s.focus.clone()).unwrap_or_else(|| sel.focus.clone());
-        let mut e2 = op(self.blocks_mut(self.story), &Selection::caret(at));
+        let mut e2 = op(self.blocks_mut(self.story), &Selection::caret(at.clone()));
         e.splices.append(&mut e2.splices);
         e.selection = e2.selection;
+        self.mark_new(&mut e, &at);
         e
+    }
+
+    /// With tracking on, marks what `e` put in from `at` to its caret inserted.
+    fn mark_new(&mut self, e: &mut Edit, at: &Pos) {
+        if !self.recording() {
+            return;
+        }
+        if let Some(to) = e.selection.as_ref().map(|s| s.focus.clone()) {
+            for s in self.mark_inserted(at, &to) {
+                edit::push(&mut e.splices, s);
+            }
+        }
     }
 
     /// Applies `e` unless it changed nothing (a delete that only covered a note's mark).
@@ -771,7 +826,7 @@ impl WordView {
     fn delete_dir(&mut self, forward: bool, word: bool) {
         let sel = self.sel.clone();
         if !sel.is_collapsed() {
-            let e = self.delete_sel(&sel);
+            let e = self.delete_sel_to(&sel, forward);
             self.apply_nonempty(e, None);
             return;
         }
@@ -829,7 +884,7 @@ impl WordView {
             Plan::Unlist => self.list(None),
             Plan::Range(other) if other != at => {
                 let range = Selection { anchor: at, focus: other };
-                let e = self.delete_sel(&range);
+                let e = self.delete_sel_to(&range, forward);
                 self.apply_nonempty(e, if word { None } else { Some("deleting") });
             }
             _ => {}
@@ -868,6 +923,7 @@ impl WordView {
         let sel = self.sel.clone();
         let mut e = self.delete_sel(&sel);
         let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
+        let split_at = at.clone();
         let root = self.blocks_mut(self.story);
         let num_pr = pos::para(root, &at.path).and_then(|p| p.origin.get()).and_then(|o| o.path(ns::W, &["pPr", "numPr"])).cloned();
         let s = edit::split_para(root, &at, Some(&next_style));
@@ -880,6 +936,7 @@ impl WordView {
                 e.splices.push(s);
             }
         }
+        self.mark_new(&mut e, &split_at);
         // A paragraph that takes its section's end keeps it: the section break stays at the end.
         self.apply_edit(e, None);
     }
@@ -894,7 +951,8 @@ impl WordView {
         if let Some(s) = edit::change_para(root, &at.path, |p| text::insert_text(p, at.offset, "\n", props.as_ref())) {
             edit::push(&mut e.splices, s);
         }
-        e.selection = Some(Selection::caret(Pos::new(at.path, at.offset + 1)));
+        e.selection = Some(Selection::caret(Pos::new(at.path.clone(), at.offset + 1)));
+        self.mark_new(&mut e, &at);
         self.apply_edit(e, None);
     }
 
@@ -975,7 +1033,7 @@ impl WordView {
                 let sel = self.sel.clone();
                 let root = self.blocks_mut(self.story);
                 let s = edit::format_runs(root, &sel, f);
-                self.record(s, None, None);
+                self.record_formatting(s);
             }
             self.pending = Some(props);
             return;
@@ -983,6 +1041,15 @@ impl WordView {
         let sel = self.sel.clone();
         let root = self.blocks_mut(self.story);
         let s = edit::format_runs(root, &sel, f);
+        self.record_formatting(s);
+    }
+
+    /// Records formatting splices, with the changes marked when tracking is on.
+    fn record_formatting(&mut self, mut s: Vec<Splice>) {
+        if self.recording() {
+            let marked = self.mark_formatted(&s);
+            s.extend(marked);
+        }
         self.record(s, None, None);
     }
 
@@ -1242,7 +1309,8 @@ impl WordView {
 
     /// The selection as plain text and as model blocks (JSON) for pasting back into Writan.
     pub fn copy(&self) -> (String, String) {
-        let blocks = edit::copy(self.blocks(self.story), &self.sel);
+        let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
+        Self::without_changes(&mut blocks);
         let text = office_core::model::blocks_text(&blocks);
         let json = serde_json::to_string(&blocks).unwrap_or_default();
         (text, json)
@@ -1252,7 +1320,7 @@ impl WordView {
         let out = self.copy();
         if !self.sel.is_collapsed() {
             let sel = self.sel.clone();
-            let e = self.delete_sel(&sel);
+            let e = self.delete_sel_to(&sel, false);
             self.apply_nonempty(e, None);
         }
         out
@@ -1264,6 +1332,7 @@ impl WordView {
         match blocks {
             Some(mut blocks) if !blocks.is_empty() => {
                 blocks = blocks.into_iter().map(edit::strip_origins).collect();
+                Self::without_changes(&mut blocks);
                 let sel = self.sel.clone();
                 // One paragraph pastes into the text; more become paragraphs of their own.
                 if let [Block::Paragraph(p)] = blocks.as_slice() {
@@ -1280,7 +1349,8 @@ impl WordView {
                     }) {
                         e.splices.push(s);
                     }
-                    e.selection = Some(Selection::caret(Pos::new(at.path, at.offset + n)));
+                    e.selection = Some(Selection::caret(Pos::new(at.path.clone(), at.offset + n)));
+                    self.mark_new(&mut e, &at);
                     self.apply_edit(e, None);
                 } else {
                     let e = self.replace_sel(&sel, |root, at| edit::insert_blocks(root, at, blocks));
@@ -1460,8 +1530,17 @@ impl WordView {
             }
         }
         let after = self.body().to_vec();
-        let sel = self.clamp(self.sel.clone());
-        self.record(vec![Splice { container: Vec::new(), index: 0, removed: before, inserted: after }], Some(sel), None);
+        // Only the blocks that changed, so another copy resolving a change elsewhere at the
+        // same time keeps its own.
+        let same = |a: &Block, b: &Block| same_block(a, b);
+        let first = before.iter().zip(&after).take_while(|(a, b)| same(a, b)).count();
+        let last = before[first..].iter().rev().zip(after[first..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
+        let removed = before[first..before.len() - last].to_vec();
+        let inserted = after[first..after.len() - last].to_vec();
+        if !removed.is_empty() || !inserted.is_empty() {
+            let sel = self.clamp(self.sel.clone());
+            self.record(vec![Splice { container: Vec::new(), index: first as u32, removed, inserted }], Some(sel), None);
+        }
         count
     }
 

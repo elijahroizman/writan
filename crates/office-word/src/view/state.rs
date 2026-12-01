@@ -53,6 +53,10 @@ pub struct WordState {
     /// Tag (`writan:latex:{...}`) when an inline LaTeX math image is selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub math_tag: Option<String>,
+    /// Edits are recorded as tracked changes.
+    pub tracking: bool,
+    /// Tracked changes show with their marks (not as the text would be with them accepted).
+    pub markup: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -124,6 +128,8 @@ impl WordView {
             header_footer: self.editing_header_footer().map(|k| if k == StoryKind::Header { "header" } else { "footer" }),
             note: self.editing_note(),
             link: self.link(),
+            tracking: self.tracking(),
+            markup: self.markup_shown(),
             ..Default::default()
         };
         let Some(p) = pos::para(blocks, &from.path) else { return st };

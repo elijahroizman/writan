@@ -2,7 +2,7 @@ use super::props::{patch_para_props, patch_run_props, read_run_props, val, PPR};
 use super::read::single_run;
 use crate::drawing::Theme;
 use crate::formats::common::{names_parts, origin_as, put_if_changed, Out, PartCtx};
-use crate::model::{Block, Body, BreakKind, Document, Image, Inline, Kind, Link, Paragraph, Run, Table};
+use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
 use crate::units::Emu;
@@ -176,6 +176,13 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
             None => &mut el,
         };
         match inline {
+            Inline::Text(run) if !run.tracked.is_empty() => {
+                let mut scratch = Element::new(ns::W, "r");
+                write_run(run, ctx, &mut scratch);
+                for r in scratch.elements().cloned().collect::<Vec<_>>() {
+                    push_tracked(target, r, &run.tracked);
+                }
+            }
             Inline::Text(run) => write_run(run, ctx, target),
             Inline::Break { kind, origin } => {
                 target.push(write_break(*kind, origin.get().filter(|o| o.is(ns::W, "r"))));
@@ -194,6 +201,48 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
         el.push(h);
     }
     Ok(el)
+}
+
+/// A run in its tracked change's `w:ins` or `w:del` (a deletion inside an insertion when it has
+/// both), joining the one the run before it is in when it's the same change.
+fn push_tracked(parent: &mut Element, mut r: Element, tracked: &Tracked) {
+    if tracked.deleted.is_some() {
+        for c in r.elements_mut() {
+            if c.is(ns::W, "t") {
+                c.local = "delText".into();
+            } else if c.is(ns::W, "instrText") {
+                c.local = "delInstrText".into();
+            }
+        }
+    }
+    let levels: Vec<(&str, &Change)> =
+        [("ins", tracked.inserted.as_ref()), ("del", tracked.deleted.as_ref())].into_iter().filter_map(|(n, c)| Some((n, c?))).collect();
+    push_into(parent, r, &levels);
+}
+
+fn push_into(parent: &mut Element, r: Element, levels: &[(&str, &Change)]) {
+    let Some(((local, change), rest)) = levels.split_first() else {
+        parent.push(r);
+        return;
+    };
+    let same = |e: &Element| {
+        e.is(ns::W, local)
+            && e.attr_ns(ns::W, "id") == Some(change.id.as_str())
+            && e.attr_ns(ns::W, "author") == Some(change.author.as_str())
+            && e.attr_ns(ns::W, "date") == change.date.as_deref()
+    };
+    if let Some(Node::Element(last)) = parent.children.last_mut() {
+        if same(last) {
+            push_into(last, r, rest);
+            return;
+        }
+    }
+    let mut wrapper = Element::new(ns::W, local).with_attr(ns::W, "id", &change.id).with_attr(ns::W, "author", &change.author);
+    if let Some(date) = &change.date {
+        wrapper.set_attr(ns::W, "date", date);
+    }
+    push_into(&mut wrapper, r, rest);
+    parent.push(wrapper);
 }
 
 fn hyperlink(l: &Link, origin: Option<&Element>, rels: &mut PartCtx) -> Element {

@@ -1,0 +1,383 @@
+//! Recording tracked changes: marking edits, saving them as Word does, undo, and showing them.
+
+use office_core::model::{Block, Body, Document, Paragraph};
+use office_core::{Compiler, Kind};
+use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos, Selection};
+
+use super::*;
+use crate::{RevisionKind, Words};
+
+fn doc_bytes(paras: &[&str]) -> Vec<u8> {
+    let mut doc = Document::new(Kind::Word);
+    doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
+    Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap()
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    let pkg = office_core::opc::Package::read(bytes).unwrap();
+    pkg.part(name).map(|b| String::from_utf8(b.to_vec()).unwrap()).unwrap_or_default()
+}
+
+/// A view of `paras` with tracking on, as Ann, at a fixed time.
+fn tracked(paras: &[&str]) -> WordView {
+    let mut v = WordView::open(&doc_bytes(paras)).unwrap();
+    v.set_tracking(true);
+    v.set_author("Ann");
+    v.set_now("2026-12-01T09:30:00Z");
+    v
+}
+
+fn caret(v: &mut WordView, block: u32, offset: u32) {
+    v.set_selection(Selection::caret(Pos::new(Path::top(block), offset)));
+}
+
+fn select(v: &mut WordView, block: u32, from: u32, to: u32) {
+    v.set_selection(Selection { anchor: Pos::new(Path::top(block), from), focus: Pos::new(Path::top(block), to) });
+}
+
+/// Each paragraph's text, with inserted text in `[+ ]` and deleted text in `[- ]`.
+fn marked(v: &WordView) -> Vec<String> {
+    v.body()
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => p
+                .runs()
+                .map(|r| match (&r.tracked.inserted, &r.tracked.deleted) {
+                    (_, Some(_)) => format!("[-{}]", r.text),
+                    (Some(_), None) => format!("[+{}]", r.text),
+                    _ => r.text.clone(),
+                })
+                .collect(),
+            _ => "[block]".into(),
+        })
+        .collect()
+}
+
+fn kinds(v: &WordView) -> Vec<(RevisionKind, String, String)> {
+    v.revisions().into_iter().map(|r| (r.kind, r.author, r.text)).collect()
+}
+
+#[test]
+fn typing_with_tracking_on_marks_the_text_inserted() {
+    let mut v = tracked(&["Payment is due on delivery."]);
+    caret(&mut v, 0, 15);
+    for c in ["i", "n", " ", "f", "u", "l", "l", " "] {
+        v.insert_text(c);
+    }
+    assert_eq!(marked(&v), vec!["Payment is due [+in full ]on delivery."]);
+    // One change, however many keys it took.
+    assert_eq!(kinds(&v), vec![(RevisionKind::Insertion, "Ann".into(), "in full ".into())]);
+    let r = &v.revisions()[0];
+    assert_eq!(r.date.as_deref(), Some("2026-12-01T09:30:00Z"));
+
+    // Saved as Word marks it, and read back the same.
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert!(
+        xml.contains(
+            r#"<w:ins w:id="1" w:author="Ann" w:date="2026-12-01T09:30:00Z"><w:r><w:t xml:space="preserve">in full </w:t></w:r></w:ins>"#
+        ),
+        "{xml}"
+    );
+    let settings = part(&bytes, "word/settings.xml");
+    assert!(settings.contains("<w:trackRevisions/>"), "{settings}");
+    let again = WordView::open(&bytes).unwrap();
+    assert!(again.tracking());
+    assert_eq!(marked(&again), marked(&v));
+    assert_eq!(kinds(&again), kinds(&v));
+}
+
+#[test]
+fn deleting_with_tracking_on_keeps_the_text_marked_deleted() {
+    let mut v = tracked(&["within 30 days"]);
+    // Backspace twice after "30": the caret moves back over the deleted text.
+    caret(&mut v, 0, 9);
+    v.backspace(false);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["within [-30] days"]);
+    assert_eq!(v.selection().focus.offset, 7);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Deletion, "Ann".into(), "30".into())]);
+    // Typing there is an insertion beside the deletion.
+    v.insert_text("1");
+    v.insert_text("4");
+    assert_eq!(marked(&v), vec!["within [+14][-30] days"]);
+
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(
+        xml.contains(r#"<w:del w:id="1" w:author="Ann" w:date="2026-12-01T09:30:00Z"><w:r><w:delText>30</w:delText></w:r></w:del>"#),
+        "{xml}"
+    );
+    // A new change gets an id no other has (ids may skip; Word doesn't mind).
+    assert!(xml.contains(r#"<w:ins w:id="3" w:author="Ann""#), "{xml}");
+
+    // Delete moves past text it marks; a selection typed over is deleted, then typed after.
+    let mut v = tracked(&["one two three"]);
+    caret(&mut v, 0, 4);
+    v.delete_forward(true);
+    assert_eq!(marked(&v), vec!["one [-two] three"]);
+    assert_eq!(v.selection().focus.offset, 7);
+    select(&mut v, 0, 8, 13);
+    v.insert_text("4");
+    assert_eq!(marked(&v), vec!["one [-two] [-three][+4]"]);
+}
+
+#[test]
+fn deleting_text_you_inserted_removes_it() {
+    let mut v = tracked(&["Keep this."]);
+    caret(&mut v, 0, 4);
+    v.insert_text(" all");
+    assert_eq!(marked(&v), vec!["Keep[+ all] this."]);
+    v.backspace(false);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Keep[+ a] this."]);
+    // A selection across your insertion and the original text: only the original is marked.
+    select(&mut v, 0, 4, 11);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Keep[- this]."]);
+    assert_eq!(v.revisions().len(), 1);
+
+    // Someone else's insertion is marked deleted, not removed.
+    let mut v = tracked(&["Text"]);
+    v.set_author("Bob");
+    caret(&mut v, 0, 4);
+    v.insert_text("!");
+    v.set_author("Ann");
+    caret(&mut v, 0, 5);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Text[-!]"]);
+    let kinds: Vec<_> = v.revisions().into_iter().map(|r| (r.kind, r.author)).collect();
+    assert_eq!(kinds, vec![(RevisionKind::Insertion, "Bob".into()), (RevisionKind::Deletion, "Ann".into())]);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(
+        xml.contains(r#"w:author="Bob""#) && xml.contains(r#"<w:del w:id="2" w:author="Ann""#) && xml.contains("<w:delText>!</w:delText>"),
+        "{xml}"
+    );
+    // Rejecting Bob's insertion takes it away, deletion and all.
+    let bytes = v.save().unwrap();
+    let mut again = WordView::open(&bytes).unwrap();
+    assert_eq!(again.resolve_revision(0, false), 1);
+    assert_eq!(marked(&again), vec!["Text"]);
+}
+
+#[test]
+fn tracked_edits_undo_and_redo() {
+    let mut v = tracked(&["Alpha beta"]);
+    caret(&mut v, 0, 5);
+    v.insert_text("!");
+    select(&mut v, 0, 7, 11);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Alpha[+!] [-beta]"]);
+    assert!(v.undo());
+    assert_eq!(marked(&v), vec!["Alpha[+!] beta"]);
+    assert!(v.undo());
+    assert_eq!(marked(&v), vec!["Alpha beta"]);
+    assert!(v.redo());
+    assert!(v.redo());
+    assert_eq!(marked(&v), vec!["Alpha[+!] [-beta]"]);
+    assert_eq!(v.revisions().len(), 2);
+}
+
+#[test]
+fn new_changes_are_accepted_and_rejected_one_at_a_time() {
+    let mut v = tracked(&["Alpha beta gamma"]);
+    caret(&mut v, 0, 5);
+    v.insert_text(" one");
+    select(&mut v, 0, 10, 15);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["Alpha[+ one] [-beta ]gamma"]);
+    let before = v.revisions();
+    assert_eq!(before.len(), 2);
+    // Reject the deletion: the text is back, the insertion stays.
+    assert_eq!(v.resolve_revision(1, false), 1);
+    assert_eq!(marked(&v), vec!["Alpha[+ one] beta gamma"]);
+    // Accept the insertion.
+    assert_eq!(v.resolve_revision(0, true), 1);
+    assert_eq!(marked(&v), vec!["Alpha one beta gamma"]);
+    assert!(v.revisions().is_empty());
+    assert!(v.undo());
+    assert!(v.undo());
+    assert_eq!(v.revisions(), before);
+    // Accept all and reject all take both.
+    assert_eq!(v.resolve_revisions(true), 2);
+    assert_eq!(marked(&v), vec!["Alpha one gamma"]);
+    assert!(v.undo());
+    assert_eq!(v.resolve_revisions(false), 2);
+    assert_eq!(marked(&v), vec!["Alpha beta gamma"]);
+}
+
+#[test]
+fn formatting_with_tracking_on_records_the_old_formatting() {
+    let mut v = tracked(&["Either party may end it."]);
+    select(&mut v, 0, 0, 12);
+    v.toggle(Toggle::Bold);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Formatting, "Ann".into(), String::new())]);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(
+        xml.contains(
+            r#"<w:rPr><w:b/><w:bCs/><w:rPrChange w:id="1" w:author="Ann" w:date="2026-12-01T09:30:00Z"><w:rPr/></w:rPrChange></w:rPr>"#
+        ),
+        "{xml}"
+    );
+    // Formatting again keeps the first record of what it was.
+    v.toggle(Toggle::Italic);
+    assert_eq!(v.revisions().len(), 1);
+    // Rejecting puts the old formatting back.
+    assert_eq!(v.resolve_revision(0, false), 1);
+    let p = match &v.body()[0] {
+        Block::Paragraph(p) => p.clone(),
+        _ => unreachable!(),
+    };
+    assert!(p.runs().all(|r| r.props.bold.is_none() && r.props.italic.is_none()), "{p:?}");
+    // Your own inserted text needs no record when you format it.
+    let mut v = tracked(&["Text"]);
+    caret(&mut v, 0, 4);
+    v.insert_text(" more");
+    select(&mut v, 0, 4, 9);
+    v.toggle(Toggle::Bold);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Insertion, "Ann".into(), " more".into())]);
+}
+
+#[test]
+fn enter_and_joining_paragraphs_are_tracked() {
+    let mut v = tracked(&["One two"]);
+    caret(&mut v, 0, 3);
+    v.enter();
+    assert_eq!(marked(&v), vec!["One", " two"]);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Paragraph, "Ann".into(), String::new())]);
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains(r#"<w:pPr><w:rPr><w:ins w:id="1" w:author="Ann" w:date="2026-12-01T09:30:00Z"/></w:rPr></w:pPr>"#), "{xml}");
+    // Backspace at the start of the second takes your own paragraph mark away.
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["One two"]);
+    assert!(v.revisions().is_empty());
+
+    // Someone else's paragraph mark is marked deleted; accepting joins the paragraphs.
+    let mut v = tracked(&["One", "two"]);
+    caret(&mut v, 1, 0);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["One", "two"]);
+    assert_eq!(kinds(&v), vec![(RevisionKind::Paragraph, "Ann".into(), String::new())]);
+    assert_eq!(v.resolve_revisions(true), 1);
+    assert_eq!(marked(&v), vec!["Onetwo"]);
+
+    // Deleting across paragraphs marks the text and the marks between.
+    let mut v = tracked(&["Alpha", "Beta", "Gamma"]);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 2), focus: Pos::new(Path::top(2), 2) });
+    v.delete_forward(false);
+    assert_eq!(marked(&v), vec!["Al[-pha]", "[-Beta]", "[-Ga]mma"]);
+    assert_eq!(v.selection().focus, Pos::new(Path::top(2), 2));
+    // Three stretches of text and two paragraph marks.
+    assert_eq!(v.resolve_revisions(true), 5);
+    assert_eq!(marked(&v), vec!["Almma"]);
+
+    // Typing paragraphs marks them all.
+    let mut v = tracked(&["End"]);
+    caret(&mut v, 0, 3);
+    v.paste("\nNew line", None);
+    assert_eq!(marked(&v), vec!["End", "[+New line]"]);
+    assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![RevisionKind::Paragraph, RevisionKind::Insertion]);
+    assert_eq!(v.resolve_revisions(false), 2);
+    assert_eq!(marked(&v), vec!["End"]);
+}
+
+#[test]
+fn edits_with_tracking_off_are_not_marked() {
+    let mut v = tracked(&["Text"]);
+    caret(&mut v, 0, 4);
+    v.insert_text(" new");
+    v.set_tracking(false);
+    // Typing inside someone's insertion with tracking off is plain text.
+    caret(&mut v, 0, 6);
+    v.insert_text("X");
+    assert_eq!(marked(&v), vec!["Text[+ n]X[+ew]"]);
+    v.backspace(false);
+    select(&mut v, 0, 0, 2);
+    v.backspace(false);
+    assert_eq!(marked(&v), vec!["xt[+ new]"]);
+    let settings = part(&v.save().unwrap(), "word/settings.xml");
+    assert!(!settings.contains("trackRevisions"), "{settings}");
+}
+
+#[test]
+fn the_tracking_setting_is_read_and_saving_it_marks_the_document_changed() {
+    let mut v = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    assert!(!v.tracking());
+    v.set_tracking(true);
+    assert!(v.is_dirty());
+    let bytes = v.save().unwrap();
+    v.mark_saved();
+    assert!(!v.is_dirty());
+    let settings = part(&bytes, "word/settings.xml");
+    assert_eq!(settings.matches("trackRevisions").count(), 1, "{settings}");
+    // Before the settings that come after it in Word's schema.
+    if let (Some(a), Some(b)) = (settings.find("trackRevisions"), settings.find("defaultTabStop")) {
+        assert!(a < b, "{settings}");
+    }
+    let mut again = WordView::open(&bytes).unwrap();
+    assert!(again.tracking());
+    again.set_tracking(false);
+    assert!(!WordView::open(&again.save().unwrap()).unwrap().tracking());
+}
+
+#[test]
+fn copying_leaves_tracked_deletions_out() {
+    let mut v = tracked(&["one two three"]);
+    select(&mut v, 0, 4, 8);
+    v.backspace(false);
+    select(&mut v, 0, 0, 13);
+    let (text, json) = v.copy();
+    assert_eq!(text, "one three");
+    assert!(!json.contains("tracked"), "{json}");
+}
+
+#[test]
+fn marks_show_on_the_page_and_go_with_no_markup() {
+    let mut host = FixedMeasurer::default();
+    let mut v = tracked(&["Keep old"]);
+    select(&mut v, 0, 5, 8);
+    v.insert_text("new");
+    v.layout(&mut host);
+    let page = v.paint(&mut host, 0);
+    let texts: Vec<String> = page
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            office_engine::display::Item::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.concat().contains("old") && texts.concat().contains("new"), "{texts:?}");
+    let bars = page.items.iter().filter(|i| matches!(i, office_engine::display::Item::Line { .. })).count();
+    assert_eq!(bars, 1, "a change bar beside the changed line");
+    let styles = v.new_styles();
+    let deco = |d: &str| styles.iter().any(|s| s.decoration.as_deref().is_some_and(|x| x.contains(d)));
+    assert!(deco("line-through"), "deleted text is struck through");
+    assert!(deco("underline"), "inserted text is underlined");
+
+    v.show_markup(false);
+    v.layout(&mut host);
+    let page = v.paint(&mut host, 0);
+    let texts: String = page
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            office_engine::display::Item::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!texts.contains("old") && texts.contains("new"), "{texts}");
+    assert!(!page.items.iter().any(|i| matches!(i, office_engine::display::Item::Line { .. })));
+}
+
+#[test]
+fn selecting_a_revision_goes_to_its_text() {
+    let mut v = tracked(&["First", "Second paragraph"]);
+    caret(&mut v, 1, 7);
+    v.insert_text("long ");
+    caret(&mut v, 0, 0);
+    assert!(v.select_revision(0));
+    let sel = v.selection().clone();
+    assert_eq!((sel.anchor, sel.focus), (Pos::new(Path::top(1), 7), Pos::new(Path::top(1), 12)));
+    assert!(!v.select_revision(5));
+}

@@ -81,6 +81,11 @@ pub struct SpecCache {
     tables: HashMap<u64, (TableLook, u32)>,
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
     pass: u32,
+    /// Tracked changes show as the text would be with them all accepted, without their marks
+    /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
+    pub hide_markup: bool,
+    /// Authors of tracked changes in the order they were first drawn: each one's color.
+    pub authors: Vec<String>,
 }
 
 impl SpecCache {
@@ -95,12 +100,27 @@ impl SpecCache {
         }
     }
 
+    /// The color of an author's tracked changes, the same one for as long as the document is open.
+    pub fn author_color(&mut self, author: &str) -> &'static str {
+        let i = match self.authors.iter().position(|a| a == author) {
+            Some(i) => i,
+            None => {
+                self.authors.push(author.to_string());
+                self.authors.len() - 1
+            }
+        };
+        AUTHOR_COLORS[i % AUTHOR_COLORS.len()]
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.tables.clear();
         self.table_styles.clear();
     }
 }
+
+/// Tracked changes' colors, one per author, dark enough to read on white paper.
+pub const AUTHOR_COLORS: [&str; 8] = ["B4232A", "1F63B0", "2E7D32", "7B3FA6", "B35400", "00796B", "AD1457", "6D4C41"];
 
 /// Word's font for equations whose runs name none.
 const MATH_FONT: &str = "Cambria Math";
@@ -300,6 +320,8 @@ enum RawShow {
     Math(String),
     /// A note's own mark, at the start of its text.
     OwnNoteRef,
+    /// Text a tracked change deleted or moved away.
+    Deleted(String),
 }
 
 fn raw_show(el: &Element) -> RawShow {
@@ -351,8 +373,14 @@ fn raw_show(el: &Element) -> RawShow {
         let instr = el.attr_ns(ns::W, "instr").unwrap_or("").to_string();
         return RawShow::Simple(instr, el.text());
     }
+    // Deleted and moved-away text, shown struck through while markup shows.
+    if el.is(ns::W, "del") || el.is(ns::W, "moveFrom") {
+        let s = crate::revisions::deleted_text(el);
+        return if s.is_empty() { RawShow::Hidden } else { RawShow::Deleted(s) };
+    }
     // Content controls, smart tags, inserted text in revisions: their text shows.
-    if el.is(ns::W, "sdt") || el.is(ns::W, "smartTag") || el.is(ns::W, "ins") || el.is(ns::W, "customXml") || el.is(ns::W, "hyperlink") {
+    let inserted = el.is(ns::W, "ins") || el.is(ns::W, "moveTo");
+    if el.is(ns::W, "sdt") || el.is(ns::W, "smartTag") || inserted || el.is(ns::W, "customXml") || el.is(ns::W, "hyperlink") {
         let mut s = String::new();
         collect_text(el, &mut s);
         return if s.is_empty() { RawShow::Hidden } else { RawShow::Text(s) };
@@ -362,6 +390,20 @@ fn raw_show(el: &Element) -> RawShow {
         return if s.is_empty() { RawShow::Hidden } else { RawShow::Math(s) };
     }
     RawShow::Hidden
+}
+
+/// A raw `w:ins` or `w:del`'s change, as a run's would be.
+fn raw_change(el: &Element, deleted: bool) -> office_core::model::Tracked {
+    let change = office_core::model::Change {
+        id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
+        author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
+        date: el.attr_ns(ns::W, "date").map(str::to_string),
+    };
+    if deleted {
+        office_core::model::Tracked { deleted: Some(change), ..Default::default() }
+    } else {
+        office_core::model::Tracked { inserted: Some(change), ..Default::default() }
+    }
 }
 
 fn collect_text(el: &Element, out: &mut String) {
@@ -409,6 +451,7 @@ impl WordResolver<'_> {
         }
         self.fields.map(|f| (f.page, f.pages)).hash(&mut h);
         self.note.hash(&mut h);
+        self.specs.hide_markup.hash(&mut h);
         if let Some((table_path, _, _)) = path.cell() {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
                 (t.rows.len(), t.columns.len(), &t.style, t.origin.id()).hash(&mut h);
@@ -471,6 +514,20 @@ impl Resolver for WordResolver<'_> {
 }
 
 impl WordResolver<'_> {
+    /// Inserted text underlined and deleted text struck through, in the color of whoever made
+    /// the change, as Word's "All Markup" shows them.
+    fn mark_tracked(&mut self, props: &mut RunProps, tracked: &office_core::model::Tracked) {
+        let Some(change) = tracked.deleted.as_ref().or(tracked.inserted.as_ref()) else { return };
+        let color = self.specs.author_color(&change.author);
+        props.color = office_core::drawing::Rgb::parse(color).map(office_core::drawing::Color::rgb);
+        if tracked.deleted.is_some() {
+            props.strike = Some(office_core::model::Strike::Single);
+        }
+        if tracked.inserted.is_some() {
+            props.underline = Some("single".into());
+        }
+    }
+
     fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph) -> (ParaSpec, Keep) {
         let resolved = match word(self.doc) {
             Some(w) => w.styles.resolve_para(&p.props),
@@ -519,11 +576,14 @@ impl WordResolver<'_> {
                         }
                     }
                     let hidden = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "vanish"])).is_some();
-                    if hidden {
+                    if hidden || (r.tracked.deleted.is_some() && self.specs.hide_markup) {
                         items.push(Item { start, end, kind: ItemKind::Hidden });
                         continue;
                     }
-                    let props = self.run_props(p, &r.props, path);
+                    let mut props = self.run_props(p, &r.props, path);
+                    if !self.specs.hide_markup {
+                        self.mark_tracked(&mut props, &r.tracked);
+                    }
                     let style = self.style(ctx, &props, r.link.is_some());
                     let complex = complex_props(&props);
                     if complex == props {
@@ -615,7 +675,20 @@ impl WordResolver<'_> {
                                     .or_else(|| xml.descendant(ns::W, "rPr"))
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
-                                let props = self.run_props(p, &rpr, path);
+                                let mut props = self.run_props(p, &rpr, path);
+                                if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
+                                    self.mark_tracked(&mut props, &raw_change(xml, false));
+                                }
+                                ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
+                            }
+                        }
+                        RawShow::Deleted(s) => {
+                            if matches!(&field, Some((_, false, _))) || self.specs.hide_markup {
+                                ItemKind::Hidden
+                            } else {
+                                let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+                                let mut props = self.run_props(p, &rpr, path);
+                                self.mark_tracked(&mut props, &raw_change(xml, true));
                                 ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
                         }
