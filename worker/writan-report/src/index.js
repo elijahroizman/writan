@@ -430,12 +430,18 @@ export class ReportDirectory {
     await this.ensureLabels();
     const existing = this.sql.exec("SELECT issue_number, issue_url FROM reports WHERE hash = ?", input.hash).toArray()[0];
     if (existing) {
-      const issue = await githubJson(this.env, `/issues/${existing.issue_number}`);
-      if (issue.state === "open") {
-        await githubJson(this.env, `/issues/${existing.issue_number}/comments`, { method: "POST", body: JSON.stringify({ body: input.body }) });
-        return { duplicate: true, issueNumber: existing.issue_number, issueUrl: existing.issue_url };
+      const response = await github(this.env, `/issues/${existing.issue_number}`);
+      if (response.status === 404) {
+        this.sql.exec("DELETE FROM reports WHERE hash = ?", input.hash);
+      } else {
+        if (!response.ok) throw new Error(`GitHub answered ${response.status}.`);
+        const issue = await response.json();
+        if (issue.state === "open") {
+          await githubJson(this.env, `/issues/${existing.issue_number}/comments`, { method: "POST", body: JSON.stringify({ body: input.body }) });
+          return { duplicate: true, issueNumber: existing.issue_number, issueUrl: existing.issue_url };
+        }
+        this.sql.exec("DELETE FROM reports WHERE hash = ?", input.hash);
       }
-      this.sql.exec("DELETE FROM reports WHERE hash = ?", input.hash);
     }
     const count = this.nextCounter();
     const title = `Render report ${String(count).padStart(4, "0")} · ${input.appTitle} · ${input.platformTitle}`;

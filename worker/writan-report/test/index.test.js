@@ -279,7 +279,10 @@ function directoryHarness(answers = {}) {
       if (answers.delay) await new Promise((resolve) => setTimeout(resolve, answers.delay))
       return Response.json({ number: answers.nextIssue ?? 87, html_url: `https://github.com/elijahroizman/writan/issues/${answers.nextIssue ?? 87}` }, { status: 201 })
     }
-    if (path.includes('/issues/')) return Response.json({ state: answers.state || 'open' })
+    if (path.includes('/issues/')) {
+      if (answers.state === 'missing') return new Response('{}', { status: 404 })
+      return Response.json({ state: answers.state || 'open' })
+    }
     return new Response('{}', { status: 200 })
   }
   const directory = new ReportDirectory({ storage: { sql: sqlAdapter() }, blockConcurrencyWhile: (fn) => fn() }, { GITHUB_TOKEN: 'token' })
@@ -336,6 +339,24 @@ test('the directory opens a fresh issue when the prior duplicate target is close
     const result = await first.directory.file(filing())
     assert.equal(result.duplicate, false)
     assert.equal(result.reportNumber, 2)
+  } finally {
+    second.restore()
+  }
+})
+
+test('the directory opens a fresh issue when the prior duplicate target was deleted', async () => {
+  const first = directoryHarness({ state: 'open' })
+  try {
+    await first.directory.file(filing())
+  } finally {
+    first.restore()
+  }
+  const second = directoryHarness({ state: 'missing' })
+  try {
+    const result = await first.directory.file(filing())
+    assert.equal(result.duplicate, false)
+    assert.equal(result.reportNumber, 2)
+    assert.equal(second.calls.filter((c) => c.path.endsWith('/issues') && c.method === 'POST').length, 1)
   } finally {
     second.restore()
   }
