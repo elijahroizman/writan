@@ -121,7 +121,21 @@ fn set_window_chrome<R: tauri::Runtime>(
 ) -> Result<(), String> {
     #[cfg(windows)]
     return window_chrome::set(window, background, text, hot, disabled, theme);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // GTK uses this for the menu bar, its popups and native controls. The web page's own
+        // theme is already set; this keeps the native pieces from fighting it.
+        use tauri::Theme;
+        let theme = match theme.as_deref() {
+            Some("dark") => Some(Theme::Dark),
+            Some("light") => Some(Theme::Light),
+            _ => None,
+        };
+        let _ = window.set_theme(theme);
+        let _ = (background, text, hot, disabled);
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (window, background, text, hot, disabled, theme);
         Ok(())
@@ -130,6 +144,13 @@ fn set_window_chrome<R: tauri::Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WebKitGTK's DMA-BUF compositor leaves black rectangles behind on some X11 systems
+    // (notably after menus or layered modals close). Use its GL path instead unless the user
+    // already chose otherwise.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     #[cfg(target_os = "macos")]
     enable_spell_checking();
     // Captured before an update moves this bundle aside. See `relaunch_in_place`.
@@ -148,6 +169,10 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
         queue_open(app, cli::paths_from_args(&args, &cwd));
     }));
+    // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
+    // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.menu(menu::build);
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -180,9 +205,14 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 configure_webview2(&window);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                // Linux has no system menu bar, so the native menu otherwise takes a second strip
+                // over the tab bar. The tab strip carries the window controls itself.
+                let _ = window.set_decorations(false);
+            }
             Ok(())
         })
-        .menu(menu::build)
         .on_menu_event(|app, event| {
             let _ = app.emit("menu", event.id().0.as_str());
         })
