@@ -267,7 +267,7 @@ fn animation_steps_follow_the_main_sequence() {
     );
     let step3 = group(11, "indefinite", &group(12, "0", &effect(13, "exit", 10, 0, "clickEffect", 0, &fade(2, 750))));
     let trigger = format!(
-        r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="14" restart="whenNotActive" fill="hold" nodeType="interactiveSeq"><p:childTnLst>{}</p:childTnLst></p:cTn></p:seq>"#,
+        r#"<p:seq concurrent="1" nextAc="seek"><p:cTn id="14" restart="whenNotActive" fill="hold" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst>{}</p:childTnLst></p:cTn></p:seq>"#,
         group(15, "indefinite", &effect(16, "entr", 10, 0, "clickEffect", 0, &fade(3, 500)))
     );
     let markup = format!(
@@ -294,12 +294,19 @@ fn animation_steps_follow_the_main_sequence() {
     assert_eq!(
         steps,
         [
-            AnimationStep { auto: true, effects: vec![fx(2, "entr", 10, 0, 0, 500)] },
-            AnimationStep { auto: false, effects: vec![fx(3, "entr", 2, 4, 0, 500), fx(2, "emph", 22, 1, 750, 1000)] },
-            AnimationStep { auto: false, effects: vec![fx(2, "exit", 10, 0, 0, 750)] },
+            AnimationStep { auto: true, trigger: None, effects: vec![fx(2, "entr", 10, 0, 0, 500)] },
+            AnimationStep { auto: false, trigger: None, effects: vec![fx(3, "entr", 2, 4, 0, 500), fx(2, "emph", 22, 1, 750, 1000)] },
+            AnimationStep { auto: false, trigger: None, effects: vec![fx(2, "exit", 10, 0, 0, 750)] },
         ]
     );
     assert_eq!(steps[1].duration_ms(), 1750);
+    let triggered = interactive_animation_steps(&slides_of(&doc)[0]);
+    assert_eq!(triggered.len(), 1);
+    assert_eq!(triggered[0].trigger, Some(3));
+    assert_eq!(triggered[0].effects, vec![fx(3, "entr", 10, 0, 0, 500)]);
+    let mut without_trigger = slides_of(&doc)[0].clone();
+    without_trigger.frames.retain(|frame| frame.id != 3);
+    assert!(interactive_animation_steps(&without_trigger).is_empty(), "deleting the trigger drops its sequence");
     assert!(animation_steps(&slides_of(&deck(vec![slide(vec![])]))[0]).is_empty());
 }
 

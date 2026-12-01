@@ -38,6 +38,8 @@ export interface Effect {
 export interface AnimationStep {
   auto: boolean
   effects: Effect[]
+  /** The frame whose click starts it, for an interactive sequence. */
+  trigger?: number
 }
 
 export interface SlideInfo {
@@ -48,6 +50,7 @@ export interface SlideInfo {
   notes: string
   transition?: Transition
   animations?: AnimationStep[]
+  triggeredAnimations?: AnimationStep[]
   revision: number
   showMasterShapes: boolean
 }
