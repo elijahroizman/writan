@@ -65,12 +65,17 @@ pub async fn render_report_send(request: Request<'_>) -> Result<serde_json::Valu
             .header("Content-Type", "application/zip")
             .send(body.as_slice())
             .map_err(|e| format!("The report couldn't be sent: {e}"))?;
-        response
+        let status = response.status().as_u16();
+        let text = response
             .body_mut()
             .with_config()
             .limit(16 * 1024)
             .read_to_string()
-            .map_err(|e| format!("The report service's answer couldn't be read: {e}"))
+            .map_err(|e| format!("The report service's answer couldn't be read: {e}"))?;
+        if !(200..300).contains(&status) {
+            return Err(format!("The report service answered {status}."));
+        }
+        Ok(text)
     })
     .await
     .map_err(|e| e.to_string())??;

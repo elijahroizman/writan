@@ -15,7 +15,7 @@ function recordReports() {
   window.__renderReportTest = {
     send: (zip) => {
       window.sentReports.push([...zip])
-      return { id: '00000000-0000-4000-8000-000000000001' }
+      return { issueUrl: 'https://github.com/elijahroizman/writan/issues/42' }
     },
   }
 }
@@ -54,6 +54,7 @@ try {
   const facts = await page.locator('.render-report-facts').textContent()
   assert.ok(facts.includes('Exactly what will be sent'))
   assert.ok(facts.includes('S1-markdown-latin1.md'), 'dialog names the document file itself')
+  assert.ok(facts.includes('public in a GitHub issue'), 'dialog makes the public issue clear')
   assert.ok(!facts.includes(import.meta.dirname), 'dialog does not show or promise a folder path')
   const preview = await page.locator('.render-report-preview img').getAttribute('src')
   assert.ok(preview.startsWith('data:image/png'), 'the exact screenshot preview is shown')
@@ -64,6 +65,7 @@ try {
   check('cancel sends nothing', true)
 
   await openDialog(page)
+  await page.locator('.render-report-note').fill('The heading overlaps the table.')
   await page.getByRole('button', { name: 'Send report' }).click()
   await page.locator('.render-report-sent').waitFor()
   assert.equal(await sent(page), 1, 'only explicit Send uploads')
@@ -75,6 +77,7 @@ try {
   assert.equal(metadata.purpose, 'rendering-report')
   assert.equal(metadata.fileName, 'S1-markdown-latin1.md')
   assert.equal(metadata.kind, 'md')
+  assert.equal(metadata.note, 'The heading overlaps the table.')
   assert.equal(metadata.documentBytes, original.length)
   assert.equal(typeof metadata.appVersion, 'string')
   assert.equal(typeof metadata.platform, 'string')
@@ -83,6 +86,9 @@ try {
   assert.ok(Buffer.from(await zip.file('document.md').async('uint8array')).equals(original), 'zip carries the exact document bytes')
   const png = await zip.file('screenshot.png').async('uint8array')
   assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  const sentText = await page.locator('.render-report-sent').textContent()
+  assert.ok(!sentText.includes('—') && !sentText.includes('00000000'), 'sent message has no em dash or report code')
+  assert.equal(await page.getByRole('button', { name: 'Open the GitHub issue' }).count(), 1)
   check('send once uploads exact document, screenshot and minimal metadata', true)
 
   // Workbook selections use color-mix(); Chromium computes that as color(srgb …), which

@@ -5955,6 +5955,26 @@ fieldset.welcome-choice legend {
 .render-report-facts li + li {
   margin-top: 3px;
 }
+.render-report-note-label {
+  display: block;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.render-report-note {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
 .render-report-actions {
   display: flex;
   justify-content: flex-end;
