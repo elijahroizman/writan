@@ -9,7 +9,7 @@
 // can give a standalone relay's invite instead (#ws://…/v1/<session>?token=…).
 
 import { Download, FileDown } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ChatButton } from '../components/AgentChat'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
@@ -132,16 +132,42 @@ function Onboarding({ onDone }: { onDone: (name: string) => void }) {
   )
 }
 
-/** No code in the link. */
+/** No code in the link: type the six digits someone sent instead. */
 function Landing() {
+  const [code, setCode] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const parsed = parseCode(code)
+    if (!parsed) return setError('A code is six digits, such as 482913.')
+    // The hash change reloads, so this joins exactly as opening its link does.
+    location.hash = parsed
+  }
   return (
     <div className="web-center">
       <div className="web-card">
         <Logo size={48} />
         <h1>Writan</h1>
         <p className="muted">Open the link someone sent you to edit their document with them, right here in your browser.</p>
+        <form className="web-code" onSubmit={submit}>
+          <TextField
+            label="Have a code instead?"
+            value={code}
+            placeholder="Six-digit code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            onChange={(e) => {
+              setCode(e.target.value)
+              setError(null)
+            }}
+          />
+          {error && <p className="share-error">{error}</p>}
+          <Button variant="primary" type="submit" block>
+            Join document
+          </Button>
+        </form>
         <p className="muted">To open, edit and share documents of your own, get the app. It’s free.</p>
-        <DownloadWritan place="landing" primary />
+        <DownloadWritan place="landing" />
       </div>
     </div>
   )
@@ -154,10 +180,12 @@ function Joined({ tabId }: { tabId: string }) {
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === tabId))
   const share = useCollab((s) => s[tabId])
   const live = share?.status === 'live' || share?.status === 'connecting'
-  // Leaving removes the share; the host stopping or the connection dropping keeps it, with why.
+  // Leaving removes the share; the host stopping or a connection it can't pick up keeps it, with why.
   const over = !live
-  const message =
-    share?.status === 'disconnected'
+  const reconnecting = share?.status === 'connecting' && !!share.message
+  const message = reconnecting
+    ? share.message
+    : share?.status === 'disconnected'
       ? 'Lost the connection to the person sharing. Download a copy to keep your changes.'
       : share
         ? 'Sharing has stopped. This copy is yours now: download a copy to keep it.'
@@ -182,7 +210,7 @@ function Joined({ tabId }: { tabId: string }) {
         </Button>
         <DownloadWritan place="top_bar" primary />
       </header>
-      {over && (
+      {(over || reconnecting) && (
         <div className="collab-banner" role="status">
           <span>{message}</span>
         </div>
@@ -275,7 +303,6 @@ export default function WebApp() {
       // What's being typed in a cell counts too.
       getEditor(tabId)?.prepareSave?.()
       const status = useCollab.getState()[tabId]?.status
-      if (status === 'connecting') return
       if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)

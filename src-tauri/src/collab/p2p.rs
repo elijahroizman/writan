@@ -151,6 +151,14 @@ struct Join {
     seat: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
+    /// A person coming back with their own seat after a dropped connection. They were already
+    /// let in once, so the host isn't asked again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    resume: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// The host's answers to it: `waiting` while the host decides, then `ok` with the token (and for a
@@ -503,7 +511,7 @@ fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str
                 found
             }
         });
-        if found.is_none() || join.agent.is_none() {
+        if found.is_none() || (join.agent.is_none() && !join.resume) {
             return Err((
                 "no-seat",
                 "The person sharing doesn't know this copy any more. Join with a new code.",
@@ -592,26 +600,33 @@ async fn admit(
         None => name.clone(),
     };
     let agent = owner.as_ref().and(join.agent.as_deref());
+    let resuming = join.resume && join.agent.is_none() && !join.seat.is_empty();
     let (tx, rx) = oneshot::channel();
     let request = {
         let mut inner = inner.lock().unwrap();
         inner.next += 1;
         let id = format!("join-{}", inner.next);
-        inner
-            .approvals
-            .insert(id.clone(), (join.session.clone(), tx));
+        if !resuming {
+            inner
+                .approvals
+                .insert(id.clone(), (join.session.clone(), tx));
+        }
         id
     };
     let waiting = Answer {
         waiting: true,
         ..Answer::default()
     };
-    let allowed = answer(send, &waiting).await.is_ok() && {
-        events.join_request(&request, &join.session, &shown, agent, true);
-        tokio::select! {
-            r = rx => r.unwrap_or(false),
-            () = tokio::time::sleep(APPROVAL) => false,
-            _ = conn.closed() => false,
+    let allowed = if resuming {
+        true
+    } else {
+        answer(send, &waiting).await.is_ok() && {
+            events.join_request(&request, &join.session, &shown, agent, true);
+            tokio::select! {
+                r = rx => r.unwrap_or(false),
+                () = tokio::time::sleep(APPROVAL) => false,
+                _ = conn.closed() => false,
+            }
         }
     };
     let token = {
@@ -622,7 +637,9 @@ async fn admit(
             s.token.clone()
         })
     };
-    events.join_request(&request, &join.session, &shown, agent, false);
+    if !resuming {
+        events.join_request(&request, &join.session, &shown, agent, false);
+    }
     let token = match token {
         Some(t) if allowed => t,
         Some(_) => {
@@ -643,7 +660,9 @@ async fn admit(
         }
     };
     // A person gets a seat for their agents; an agent doesn't pass one on.
-    let seat = if owner.is_none() {
+    let seat = if resuming {
+        join.seat.clone()
+    } else if owner.is_none() {
         let seat = super::random_text(16).ok()?;
         let mut inner = inner.lock().unwrap();
         let s = inner.sessions.get_mut(&join.session)?;
@@ -720,9 +739,11 @@ impl P2pClient {
 /// Who joins: a person with the code's key, or an agent with its person's seat.
 pub struct Guest {
     pub name: String,
-    /// Empty for a person.
+    /// Empty for a person joining with the code. A reconnecting person sends theirs here too.
     pub seat: String,
     pub agent: Option<String>,
+    /// True on a reconnect, when the host doesn't have to let this copy in again.
+    pub resume: bool,
 }
 
 /// What joining gives: the connection, the session's token for the hello, and for a person the
@@ -817,6 +838,7 @@ async fn join(
             name: guest.name,
             seat: guest.seat,
             agent: guest.agent,
+            resume: guest.resume,
         };
         write_frame(
             &mut send,
@@ -936,6 +958,7 @@ mod tests {
             name: name.into(),
             seat: String::new(),
             agent: None,
+            resume: false,
         }
     }
 
@@ -1173,6 +1196,7 @@ mod tests {
                 name: "Claude".into(),
                 seat: seat.into(),
                 agent: Some("claude".into()),
+                resume: false,
             };
             let host2 = host.clone();
             let events2 = events.clone();
@@ -1209,6 +1233,38 @@ mod tests {
             assert!(join_as(invite(&host, "doc", "key"), not_agent)
                 .await
                 .is_err());
+        });
+    }
+
+    #[test]
+    fn a_guest_resumes_with_their_seat_without_asking_again() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.register("doc", "tok", "hk");
+            let events = Arc::new(Events::default());
+            let host = Arc::new(host(&server, events.clone()).await);
+            add(&host, "doc", "tok", "key");
+            let lets_in = let_everyone_in(&host);
+            let invite = invite(&host, "doc", "key");
+            let (_first, _, seat, _rx) = join_as(invite.clone(), person("Alex")).await.unwrap();
+            lets_in.abort();
+            events.requests.lock().unwrap().clear();
+
+            // Even after the code changed, the copy already let in comes back without asking.
+            host.inner
+                .lock()
+                .unwrap()
+                .sessions
+                .get_mut("doc")
+                .unwrap()
+                .key = "key-2".into();
+            let mut again = person("Alex");
+            again.seat = seat.clone();
+            again.resume = true;
+            let (_client, token, returned, _rx) = join_as(invite, again).await.unwrap();
+            assert_eq!(token, "tok");
+            assert_eq!(returned, seat);
+            assert!(events.requests.lock().unwrap().is_empty());
         });
     }
 
@@ -1254,6 +1310,7 @@ mod tests {
                 name: "Claude".into(),
                 seat,
                 agent: Some("claude".into()),
+                resume: false,
             };
             let (client, token, _, mut grx) =
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
