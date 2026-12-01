@@ -166,8 +166,9 @@ pub(crate) fn http_agent() -> &'static ureq::Agent {
     &AGENT
 }
 
-/// For large downloads (plugins): 15 s to connect, 30 s for the reply to start, and 15 minutes
-/// for the body, enough for 100 MB on a slow line, so a stalled transfer still ends.
+/// For large transfers (plugins, updates and consented report uploads): 15 s to connect, 30 s
+/// for the reply to start, and 15 minutes for the body, enough for 100 MB on a slow line, so a
+/// stalled transfer still ends.
 pub(crate) fn download_agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> =
         LazyLock::new(|| agent(None, Some(Duration::from_secs(15 * 60))));
@@ -184,6 +185,7 @@ fn agent(global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
         )
         .timeout_global(global)
         .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_send_body(Some(Duration::from_secs(15 * 60)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(body)
         .build()

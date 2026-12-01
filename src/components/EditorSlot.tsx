@@ -101,6 +101,7 @@ export const EditorSlot = memo(function EditorSlot({ tab, active, pane }: Editor
       data-active={active || visible}
       data-pane={pane}
       data-focused={pane ? active : undefined}
+      data-report-tab={tab.id}
       inert={!active && !visible}
       // In split view, using the other pane moves the focus (and the commands) to it.
       onPointerDownCapture={visible ? () => useWorkspace.getState().activate(tab.id) : undefined}

@@ -1,8 +1,18 @@
 # Privacy
 
-Writan works on your computer. Your documents stay there unless you share one in a collaboration session or let an AI agent work on it.
+Writan works on your computer. Your documents stay there unless you share one in a collaboration session, let an AI agent work on it, or explicitly send one rendering report.
 
 This page lists everything Writan sends over the internet and why. If something here is unclear or wrong, [open an issue](https://github.com/elijahroizman/writan/issues).
+
+## Rendering reports
+
+If a document looks wrong, **File → This Document Looks Wrong…** in the app, or **Looks wrong** when editing a shared document in a browser, can send Writan's developer a copy of that document and a screenshot of its document view so the problem can be reproduced. The report is private. It is not published anywhere.
+
+A report is never sent automatically. The dialog first prepares everything on your computer and shows the screenshot, the document's file name and size, the small technical details that would be sent, and a place for your note. Nothing is uploaded unless you choose **Send report** in that dialog. Choosing Cancel sends nothing. This choice is separate from anonymous usage data; turning usage data off does not change it, and turning it on never sends documents.
+
+The report goes to Writan's report service on [Cloudflare](https://www.cloudflare.com), which stores the document and screenshot privately. Their links stop working 30 days after they are sent, and the files are deleted within a day of that. The service files the report in Writan's private issue tracker, [Linear](https://linear.app), with your note, the file name and size, Writan's version and your system type, and private links to the document and screenshot that stop working when the files are deleted. That entry stays in the tracker while the problem is worked on.
+
+Beyond the document's own contents, file name and your note, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections, location dots and name tags are left out of the screenshot. The report service uses the sender's IP address only to limit abuse. It never stores the address itself, only a fingerprint of it made with a secret key, which changes every day and is deleted the next day, and it does not put it in the report. Cloudflare's backups of the service's storage can keep those fingerprints for up to 30 days.
 
 ## Usage data
 
@@ -33,7 +43,7 @@ Each of these also carries:
 - whether your system is macOS, Windows or Linux, and its processor type
 - the language your system is set to, such as en-US
 
-### What it never records
+### What usage data never records
 
 - your documents or anything in them
 - file names, folder names or paths
