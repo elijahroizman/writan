@@ -105,6 +105,9 @@ pub struct SlideInfo {
     /// What the slideshow animates on the slide, one step per click.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub animations: Vec<crate::AnimationStep>,
+    /// What clicks on their trigger shapes animate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggered_animations: Vec<crate::AnimationStep>,
     pub revision: u64,
     /// Whether it shows its master's and layout's shapes.
     pub show_master_shapes: bool,
@@ -132,6 +135,7 @@ impl SlidesView {
                 notes: crate::notes_text(&self.doc, i),
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
                 animations: crate::animation_steps(s),
+                triggered_animations: crate::interactive_animation_steps(s),
                 revision: self.revisions.get(i).copied().unwrap_or(0),
                 show_master_shapes: s
                     .origin
