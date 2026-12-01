@@ -13,49 +13,58 @@ const url = `http://${host}:${port}/`
 const timeout = 180_000
 // Each test opens its own browser, so several run at once. BROWSER_TEST_JOBS=1 runs them in turn.
 const jobs = Math.max(1, Number(process.env.BROWSER_TEST_JOBS) || Math.min(4, availableParallelism() - 1))
-const scripts = [
-  'tests/stress/ui/analytics.mjs',
-  'tests/stress/ui/circular-reference.mjs',
-  'tests/stress/ui/css-fonts.mjs',
-  'tests/stress/ui/datasafety.mjs',
-  'tests/stress/ui/hidden-sheets.mjs',
-  'tests/stress/ui/image-formats.mjs',
-  'tests/stress/ui/image-set.mjs',
-  'tests/stress/ui/excel-visuals.mjs',
-  'tests/stress/ui/latex-math.mjs',
-  'tests/stress/ui/linked-excel.mjs',
-  'tests/stress/ui/nasty.mjs',
-  'tests/stress/ui/new-presentation.mjs',
+// Longest first (from CI's timings), so the slow ones don't start last and hold up the end.
+// `--shard=2/3` runs every third of them, starting with the second: CI splits them over jobs.
+const all = [
   'tests/stress/ui/offline-ocr.mjs',
-  'tests/stress/ui/onboarding.mjs',
-  'tests/stress/ui/pdf-photo-pages.mjs',
-  'tests/stress/ui/pdf-select-drag-down.mjs',
-  'tests/stress/ui/pdf-text-select.mjs',
-  'tests/stress/ui/pdf-to-word.mjs',
-  'tests/stress/ui/pdf-vector-export.mjs',
-  'tests/stress/ui/reload.mjs',
-  'tests/stress/ui/row-header-menu.mjs',
   'tests/stress/ui/security.mjs',
-  'tests/stress/ui/session.mjs',
-  'tests/stress/ui/sheet-rename.mjs',
-  'tests/stress/ui/slides-animations.mjs',
-  'tests/stress/ui/slides-clipboard.mjs',
-  'tests/stress/ui/slides-keyboard.mjs',
-  'tests/stress/ui/slides-theme-content.mjs',
-  'tests/stress/ui/slides-video.mjs',
-  'tests/stress/ui/tab-overflow.mjs',
-  'tests/stress/ui/themes.mjs',
-  'tests/stress/ui/themes-folder.mjs',
-  'tests/stress/ui/tracked-changes.mjs',
-  'tests/stress/ui/updater.mjs',
-  'tests/stress/ui/updater-linux.mjs',
+  'tests/stress/ui/nasty.mjs',
+  'tests/stress/ui/analytics.mjs',
   'tests/stress/ui/update-latest.mjs',
-  'tests/stress/ui/ux-regressions.mjs',
-  'tests/stress/ui/version-history.mjs',
-  'tests/stress/native/pdf-page-select.mjs',
-  'tests/stress/native/pdf-flatten.mjs',
+  'tests/stress/ui/themes.mjs',
+  'tests/stress/ui/slides-animations.mjs',
+  'tests/stress/ui/pdf-vector-export.mjs',
   'tests/stress/native/save-conflict.mjs',
+  'tests/stress/ui/session.mjs',
+  'tests/stress/ui/pdf-select-drag-down.mjs',
+  'tests/stress/ui/onboarding.mjs',
+  'tests/stress/ui/version-history.mjs',
+  'tests/stress/native/pdf-flatten.mjs',
+  'tests/stress/ui/datasafety.mjs',
+  'tests/stress/ui/pdf-photo-pages.mjs',
+  'tests/stress/ui/css-fonts.mjs',
+  'tests/stress/ui/pdf-text-select.mjs',
+  'tests/stress/ui/circular-reference.mjs',
+  'tests/stress/ui/latex-math.mjs',
+  'tests/stress/ui/image-set.mjs',
+  'tests/stress/ui/new-presentation.mjs',
+  'tests/stress/ui/image-formats.mjs',
+  'tests/stress/ui/tab-overflow.mjs',
+  'tests/stress/ui/ux-regressions.mjs',
+  'tests/stress/ui/reload.mjs',
+  'tests/stress/ui/linked-excel.mjs',
+  'tests/stress/ui/pdf-to-word.mjs',
+  'tests/stress/ui/row-header-menu.mjs',
+  'tests/stress/ui/themes-folder.mjs',
+  'tests/stress/ui/slides-video.mjs',
+  'tests/stress/ui/slides-theme-content.mjs',
+  'tests/stress/ui/excel-visuals.mjs',
+  'tests/stress/ui/tracked-changes.mjs',
+  'tests/stress/native/pdf-page-select.mjs',
+  'tests/stress/ui/updater-linux.mjs',
+  'tests/stress/ui/hidden-sheets.mjs',
+  'tests/stress/ui/sheet-rename.mjs',
+  'tests/stress/ui/updater.mjs',
+  'tests/stress/ui/slides-keyboard.mjs',
+  'tests/stress/ui/slides-clipboard.mjs',
 ]
+const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
+const shard = shardArg?.split('/').map(Number)
+if (shardArg !== undefined && !(/^\d{1,3}\/\d{1,3}$/.test(shardArg) && shard[0] >= 1 && shard[0] <= shard[1])) {
+  throw new Error('--shard=<k>/<n>, whole numbers with 1 ≤ k ≤ n')
+}
+const scripts = shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
+if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
 // ui/harness.mjs is shared setup, not a test.
 // native/pdf-unchanged.mjs requires an external signed PDF, not a committed fixture.
 

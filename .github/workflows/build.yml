@@ -108,13 +108,16 @@ jobs:
         id: engine
         uses: actions/cache/restore@v4
         with:
-          path: src/engine/wasm
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
       - name: Use the restored document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
-        run: touch src/engine/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
       - uses: swatinem/rust-cache@v2
         with:
           # The two Mac jobs share a runner type, so each needs its own key.
