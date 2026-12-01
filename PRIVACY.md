@@ -12,7 +12,7 @@ A report is never sent automatically. The dialog first prepares everything on yo
 
 The report goes to Writan's report service on [Cloudflare](https://www.cloudflare.com), which stores the document and screenshot privately and deletes them 30 days after they are sent. The service files the report in Writan's private issue tracker, [Linear](https://linear.app), with your note, the file name and size, Writan's version and your system type, and private links to the document and screenshot that stop working when the files are deleted. That entry stays in the tracker while the problem is worked on.
 
-Beyond the document's own contents, file name and your note, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections, location dots and name tags are left out of the screenshot. The report service uses the sender's IP address only to limit abuse, keeps that address for about a day, and does not put it in the report.
+Beyond the document's own contents, file name and your note, a report does not include the document's folder path, other open documents, other tabs, your or collaborators' names, or your usage-analytics identity. Live collaborator cursors, selections, location dots and name tags are left out of the screenshot. The report service uses the sender's IP address only to limit abuse. It never stores the address itself, only a one-way fingerprint of it that changes every day and is deleted the next day, and it does not put it in the report.
 
 ## Usage data
 

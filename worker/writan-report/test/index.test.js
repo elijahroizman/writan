@@ -77,7 +77,9 @@ function bucket() {
       const obj = objects.get(key)
       return obj ? { body: obj.body, customMetadata: obj.customMetadata } : null
     },
+    failDeletes: false,
     async delete(keys) {
+      if (this.failDeletes) throw new Error('R2 delete failed')
       for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key)
     },
     async list({ prefix = '', limit = 1000 }) {
@@ -89,22 +91,27 @@ function bucket() {
 
 function sqlAdapter() {
   const db = new DatabaseSync(':memory:')
+  const reads = (query) => /^(SELECT|EXPLAIN)/.test(query.trimStart().toUpperCase())
   return {
     exec(query, ...params) {
-      if (!params.length && !query.trimStart().toUpperCase().startsWith('SELECT')) {
+      if (!params.length && !reads(query)) {
         db.exec(query)
         return { toArray: () => [] }
       }
       const stmt = db.prepare(query)
-      if (query.trimStart().toUpperCase().startsWith('SELECT')) return { toArray: () => stmt.all(...params) }
+      if (reads(query)) return { toArray: () => stmt.all(...params) }
       stmt.run(...params)
       return { toArray: () => [] }
     },
   }
 }
 
-/** A stand-in for Linear's GraphQL API. `state` is what an existing issue looks like. */
-function linearMock({ state = 'unstarted', label = true, fail = false, delay = 0 } = {}) {
+/**
+ * A stand-in for Linear's GraphQL API. Issues are kept by the id the worker chooses. `state` is
+ * what existing issues look like; `lose` makes issueCreate succeed but lose its answer; `refuse`
+ * answers every call with a GraphQL error and `down` with a 500.
+ */
+function linearMock({ state = 'unstarted', label = true, refuse = false, down = false, lose = false, delay = 0 } = {}) {
   const calls = []
   const issues = []
   const original = globalThis.fetch
@@ -113,18 +120,21 @@ function linearMock({ state = 'unstarted', label = true, fail = false, delay = 0
     const { query, variables } = JSON.parse(init.body)
     calls.push({ query, variables, auth: init.headers.Authorization })
     const data = (value) => Response.json({ data: value })
-    if (fail) return new Response('{}', { status: 500 })
+    if (down) return new Response('{}', { status: 500 })
+    if (refuse) return Response.json({ data: null, errors: [{ message: 'Argument Validation Error' }] }, { status: 400 })
     if (query.includes('teams(')) return data({ teams: { nodes: [{ id: 'team-1' }] } })
     if (query.includes('issueLabels(')) return data({ issueLabels: { nodes: label ? [{ id: 'label-1', team: null }] : [] } })
     if (query.includes('issueLabelCreate')) return data({ issueLabelCreate: { issueLabel: { id: 'label-new' } } })
     if (query.includes('issueCreate')) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
       issues.push(variables.input)
-      return data({ issueCreate: { issue: { id: `issue-${issues.length}` } } })
+      if (lose) throw new TypeError('fetch failed')
+      return data({ issueCreate: { issue: { id: variables.input.id } } })
     }
     if (query.includes('commentCreate')) return data({ commentCreate: { success: true } })
     if (query.includes('issue(')) {
-      if (state === 'missing') return Response.json({ data: null, errors: [{ message: 'Entity not found: Issue' }] }, { status: 400 })
+      const exists = issues.some((i) => i.id === variables.id) || state !== 'unstarted'
+      if (state === 'missing' || !exists) return Response.json({ data: null, errors: [{ message: 'Entity not found: Issue' }] }, { status: 400 })
       if (state === 'trashed') return data({ issue: { trashed: true, archivedAt: null, state: { type: 'unstarted' } } })
       return data({ issue: { trashed: false, archivedAt: null, state: { type: state } } })
     }
@@ -135,7 +145,7 @@ function linearMock({ state = 'unstarted', label = true, fail = false, delay = 0
 }
 
 function envWith(extra = {}) {
-  const secrets = { LINEAR_API_KEY: 'lin_api_test', LINEAR_TEAM_KEY: 'WRI', ...extra }
+  const secrets = { LINEAR_API_KEY: 'lin_api_test', LINEAR_TEAM_KEY: 'WRI', IP_HASH_KEY: 'test-ip-key', ...extra }
   const directory = new ReportDirectory({ storage: { sql: sqlAdapter() }, blockConcurrencyWhile: (fn) => fn() }, secrets)
   return {
     REPORTS_BUCKET: bucket(),
@@ -144,11 +154,11 @@ function envWith(extra = {}) {
   }
 }
 
-async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder().encode('document contents'), kind = 'docx', platform = 'windows', badHash = false, version = '1.2.3', metadataPadding = 0 } = {}) {
+async function reportZip({ note = 'The table overlaps.', bytes = new TextEncoder().encode('document contents'), kind = 'docx', platform = 'windows', badHash = false, version = '1.2.3', metadataPadding = 0, fileName = 'broken.docx' } = {}) {
   const metadata = {
     schema: 1,
     purpose: 'rendering-report',
-    fileName: 'broken.docx',
+    fileName,
     kind,
     appVersion: version,
     platform,
@@ -182,6 +192,10 @@ async function withLinear(options, run) {
   }
 }
 
+const DAY = 24 * 60 * 60 * 1000
+const count = (env, table) => Number(env.REPORT_DIRECTORY.directory.sql.exec(`SELECT COUNT(*) AS c FROM ${table}`).toArray()[0].c)
+const linkOf = (markdown) => /\[Screenshot\]\((\S+?)\)/.exec(markdown)[1]
+
 test('keeps retention in one thirty-day constant', () => {
   assert.equal(RETENTION_DAYS, 30)
 })
@@ -191,14 +205,15 @@ test('files a new report as a Linear issue with private, expiring file links', (
     const env = envWith()
     const res = await worker.fetch(post(await reportZip()), env)
     assert.equal(res.status, 201)
-    assert.deepEqual(await res.json(), { number: 1, duplicate: false })
+    assert.deepEqual(await res.json(), { ok: true })
     assert.equal(env.REPORTS_BUCKET.objects.size, 2, 'document and screenshot')
     const [issue] = linear.issues
     assert.equal(issue.title, 'Rendering report 0001 · Word · Windows')
     assert.equal(issue.teamId, 'team-1')
+    assert.match(issue.id, /^[0-9a-f-]{36}$/, 'the worker chooses the issue id')
     assert.deepEqual(issue.labelIds, ['label-1'])
     assert.ok(linear.calls.every((c) => c.auth === 'lin_api_test'))
-    const order = ['**Writan version:** 1.2.3', '**OS:** Windows', '**File:** broken.docx (17 B)', "**Reporter's note:**", 'The table overlaps.', '[Screenshot](', '[Document](']
+    const order = ['**Writan version:** 1.2.3', '**OS:** Windows', '**File:** ` broken.docx ` (17 B)', "**Reporter's note:**", 'The table overlaps.', '[Screenshot](', '[Document](']
     const positions = order.map((part) => issue.description.indexOf(part))
     assert.ok(positions.every((at, i) => at >= 0 && (i === 0 || at > positions[i - 1])), issue.description)
     const links = [...issue.description.matchAll(/\((https:\/\/worker\.test\/files\/([0-9a-f]{64})\/(screenshot\.png|document))\)/g)]
@@ -219,15 +234,16 @@ test('looks up the team and label once and creates the label if it is missing', 
     assert.deepEqual(linear.issues.map((i) => i.labelIds), [['label-new'], ['label-new']])
   }))
 
-test('the same document again becomes a comment with its own screenshot on the open issue', () =>
+test('the same document again becomes a comment, with the same answer as a new report', () =>
   withLinear({}, async (linear) => {
     const env = envWith()
-    await worker.fetch(post(await reportZip()), env)
+    const first = await worker.fetch(post(await reportZip()), env)
     const again = await worker.fetch(post(await reportZip({ note: 'Still broken on my Mac.', platform: 'macos' }), '2.2.2.2'), env)
-    assert.deepEqual(await again.json(), { number: 1, duplicate: true })
+    assert.equal(again.status, first.status)
+    assert.deepEqual(await again.json(), await first.json(), 'a sender cannot tell whether the document was reported before')
     assert.equal(linear.issues.length, 1)
     const [comment] = linear.of('commentCreate')
-    assert.equal(comment.variables.input.issueId, 'issue-1')
+    assert.equal(comment.variables.input.issueId, linear.issues[0].id)
     assert.ok(comment.variables.input.body.startsWith('**Reported again.**'))
     assert.ok(comment.variables.input.body.includes('**OS:** macOS'))
     assert.ok(comment.variables.input.body.includes('Still broken on my Mac.'))
@@ -240,29 +256,53 @@ for (const state of ['completed', 'canceled', 'trashed', 'missing']) {
     await withLinear({}, async () => worker.fetch(post(await reportZip()), env))
     await withLinear({ state }, async (linear) => {
       const res = await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
-      assert.deepEqual(await res.json(), { number: 2, duplicate: false })
+      assert.equal(res.status, 201)
       assert.equal(linear.issues.length, 1)
+      assert.equal(linear.issues[0].title, 'Rendering report 0002 · Word · Windows')
       assert.equal(linear.of('commentCreate').length, 0)
     })
   })
 }
+
+test('duplicates only join issues in the team reports go to now', async () => {
+  const env = envWith()
+  await withLinear({}, async () => worker.fetch(post(await reportZip()), env))
+  env.REPORT_DIRECTORY.directory.env.LINEAR_TEAM_KEY = 'NEW'
+  await withLinear({}, async (linear) => {
+    linear.issues.push({ id: 'ignored' })
+    await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
+    assert.equal(linear.of('commentCreate').length, 0)
+    assert.equal(linear.of('issueCreate').length, 1)
+  })
+})
+
+test('the duplicate map is forgotten at retention', () =>
+  withLinear({}, async () => {
+    const env = envWith()
+    await worker.fetch(post(await reportZip()), env)
+    assert.equal(count(env, 'issues'), 1)
+    env.REPORT_DIRECTORY.directory.sweep(Date.now() + 30 * DAY)
+    assert.equal(count(env, 'issues'), 0)
+  }))
 
 test('queued filings cannot make two issues while Linear is slow', () =>
   withLinear({ delay: 20 }, async (linear) => {
     const env = envWith()
     const zip = await reportZip()
     const [a, b] = await Promise.all([worker.fetch(post(zip), env), worker.fetch(post(zip, '2.2.2.2'), env)])
-    assert.deepEqual([(await a.json()).duplicate, (await b.json()).duplicate].sort(), [false, true])
+    assert.deepEqual([a.status, b.status], [201, 201])
     assert.equal(linear.issues.length, 1)
     assert.equal(linear.of('commentCreate').length, 1)
   }))
 
-test('a report Linear cannot take leaves no files behind', async () => {
+test('a report Linear refuses leaves no files behind and gives the space back', async () => {
   for (const env of [envWith({ LINEAR_API_KEY: undefined }), envWith()]) {
-    await withLinear({ fail: true }, async () => {
+    await withLinear({ refuse: true }, async () => {
       const res = await worker.fetch(post(await reportZip()), env)
       assert.equal(res.status, 502)
       assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+      assert.equal(count(env, 'files'), 0)
+      assert.equal(count(env, 'issues'), 0)
     })
   }
   const env = envWith()
@@ -270,15 +310,51 @@ test('a report Linear cannot take leaves no files behind', async () => {
   await withLinear({}, async (linear) => {
     assert.equal((await worker.fetch(post(await reportZip()), env)).status, 500)
     assert.equal(linear.issues.length, 0)
+    assert.equal(count(env, 'files'), 0)
   })
 })
 
-test('a Markdown fence in the note cannot swallow the links', () =>
+test('when Linear may have taken the issue, its links keep working and a retry comments on it', async () => {
+  const env = envWith()
+  let created
+  await withLinear({ lose: true }, async (linear) => {
+    const res = await worker.fetch(post(await reportZip()), env)
+    assert.equal(res.status, 502)
+    created = linear.issues[0]
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2, 'the files of a possibly created issue stay')
+    assert.equal((await worker.fetch(new Request(linkOf(created.description)), env)).status, 200)
+  })
+  await withLinear({}, async (linear) => {
+    linear.issues.push(created)
+    const res = await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
+    assert.equal(res.status, 201)
+    assert.equal(linear.of('issueCreate').length, 0, 'no second issue')
+    assert.equal(linear.of('commentCreate')[0].variables.input.issueId, created.id)
+  })
+})
+
+test('a Linear outage keeps the files too, since the outcome is unknown', () =>
+  withLinear({ down: true }, async () => {
+    const env = envWith()
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 2)
+  }))
+
+test('a failed delete keeps the space booked', () =>
+  withLinear({ refuse: true }, async () => {
+    const env = envWith()
+    env.REPORTS_BUCKET.failDeletes = true
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
+    assert.equal(count(env, 'files'), 1)
+  }))
+
+test('Markdown in the note or file name cannot make links, mentions or images', () =>
   withLinear({}, async (linear) => {
     const env = envWith()
-    await worker.fetch(post(await reportZip({ note: '```unclosed\n@someone [x](https://evil.test)' })), env)
+    await worker.fetch(post(await reportZip({ note: '```unclosed\n@someone [x](https://evil.test)', fileName: '@ann ![x](evil.test) `a`.docx' })), env)
     const { description } = linear.issues[0]
     assert.ok(description.includes('````\n```unclosed\n@someone [x](https://evil.test)\n````\n\n[Screenshot]('), description)
+    assert.ok(description.includes('**File:** `` @ann ![x](evil.test) `a`.docx `` ('), description)
   }))
 
 test('rejects invalid zips, mismatched hashes, misleading versions and oversized metadata', () =>
@@ -296,7 +372,7 @@ test('serves a report file only at its random link, never listing or answering o
   withLinear({}, async (linear) => {
     const env = envWith()
     await worker.fetch(post(await reportZip()), env)
-    const url = /\[Screenshot\]\((\S+?)\)/.exec(linear.issues[0].description)[1]
+    const url = linkOf(linear.issues[0].description)
     const shot = await worker.fetch(new Request(url, { headers: { Origin: 'https://writan.pages.dev' } }), env)
     assert.equal(shot.status, 200)
     assert.equal(shot.headers.get('Content-Type'), 'image/png')
@@ -339,34 +415,46 @@ test('stops counting an oversized streamed body without a truthful length', asyn
   assert.equal(env.REPORTS_BUCKET.objects.size, 0)
 })
 
-test('the hourly run deletes files before thirty days and sweeps rate-limit addresses', async () => {
-  const env = envWith()
-  const day = 24 * 60 * 60 * 1000
-  const file = (name, age) => {
-    const key = `reports/${name.repeat(64)}/screenshot.png`
-    env.REPORTS_BUCKET.objects.set(key, { key, body: new Uint8Array(), size: 0, uploaded: new Date(Date.now() - age) })
-    return key
-  }
-  const old = file('a', 30 * day - 30 * 60_000)
-  const recent = file('b', 28 * day)
-  const dir = env.REPORT_DIRECTORY.directory
-  dir.sql.exec('INSERT INTO rate_limits (ip, ts) VALUES (?, ?)', 'old.ip', Date.now() - 25 * 60 * 60 * 1000)
-  dir.sql.exec('INSERT INTO rate_limits (ip, ts) VALUES (?, ?)', 'new.ip', Date.now())
-  await worker.scheduled({}, env, { waitUntil: (p) => p })
-  assert.equal(env.REPORTS_BUCKET.objects.has(old), false)
-  assert.equal(env.REPORTS_BUCKET.objects.has(recent), true)
-  assert.deepEqual(dir.sql.exec('SELECT ip FROM rate_limits').toArray().map((row) => row.ip), ['new.ip'])
-})
+test('the hourly run deletes files at retention, and links stop working even if that fails', () =>
+  withLinear({}, async (linear) => {
+    const env = envWith()
+    const dir = env.REPORT_DIRECTORY.directory
+    await worker.fetch(post(await reportZip()), env)
+    const url = linkOf(linear.issues[0].description)
+    const key = /files\/([0-9a-f]{64})/.exec(url)[1]
+    // Thirty days less half an hour later.
+    dir.sql.exec('UPDATE files SET created_at = ?', Date.now() - 30 * DAY + 30 * 60_000)
+    assert.equal((await worker.fetch(new Request(url), env)).status, 404, 'an expired link is dead before the cron runs')
+    env.REPORTS_BUCKET.failDeletes = true
+    await assert.rejects(worker.scheduled({}, env, { waitUntil: (p) => p }))
+    assert.equal(count(env, 'files'), 1, 'still booked while its files exist')
+    env.REPORTS_BUCKET.failDeletes = false
+    await worker.scheduled({}, env, { waitUntil: (p) => p })
+    assert.equal(count(env, 'files'), 0)
+    assert.equal([...env.REPORTS_BUCKET.objects.keys()].some((k) => k.includes(key)), false)
+  }))
 
-test('rate limits five posts per network in a day before reading the body', () =>
+test('rate limits five posts per network a day without storing the address', () =>
   withLinear({}, async () => {
     const env = envWith()
     const zip = await reportZip()
     let last
-    for (let i = 0; i < 6; i++) last = await worker.fetch(post(zip), env)
+    for (let i = 0; i < 6; i++) last = await worker.fetch(post(zip, '203.0.113.9'), env)
     assert.equal(last.status, 429)
     assert.equal((await worker.fetch(post(zip, '2.2.2.2'), env)).status, 201)
+    const rows = env.REPORT_DIRECTORY.directory.sql.exec('SELECT id, day FROM senders').toArray()
+    assert.ok(rows.every((r) => /^[0-9a-f]{64}$/.test(r.id) && !r.id.includes('203')))
+    const stored = JSON.stringify(env.REPORT_DIRECTORY.directory.sql.exec('SELECT * FROM senders').toArray())
+    assert.ok(!stored.includes('203.0.113.9'))
+    env.REPORT_DIRECTORY.directory.sweep(Date.now() + DAY)
+    assert.equal(count(env, 'senders'), 0, 'yesterday’s senders are swept')
   }))
+
+test('the rate-limit check reads only its own rows', () => {
+  const dir = envWith().REPORT_DIRECTORY.directory
+  const plan = dir.sql.exec("EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM senders WHERE id = 'x'").toArray()
+  assert.ok(plan.some((row) => /USING (COVERING )?INDEX senders_by_id/.test(row.detail)), JSON.stringify(plan))
+})
 
 test('guessed file links cost no R2 operations', () =>
   withLinear({}, async () => {
@@ -378,33 +466,26 @@ test('guessed file links cost no R2 operations', () =>
     assert.deepEqual(env.REPORTS_BUCKET.ops, [])
   }))
 
-test('stops storing at 100 reports a day across all networks', () =>
-  withLinear({}, async () => {
+test('stops at 100 R2 bookings a day across all networks, and failures do not refund them', () =>
+  withLinear({ refuse: true }, async () => {
     const env = envWith()
     const dir = env.REPORT_DIRECTORY.directory
-    for (let i = 0; i < 100; i++) assert.equal(dir.reserve(i.toString(16).padStart(64, 'a'), 1000), true)
+    for (let i = 0; i < 99; i++) assert.equal(dir.reserve(i.toString(16).padStart(64, 'a'), 1000), true)
+    // The 100th fails at Linear; its files are deleted but its booking still counts.
+    assert.equal((await worker.fetch(post(await reportZip(), '6.6.6.6'), env)).status, 502)
     const res = await worker.fetch(post(await reportZip(), '7.7.7.7'), env)
     assert.equal(res.status, 503)
-    assert.equal(env.REPORTS_BUCKET.objects.size, 0)
-    // A day later there is room again.
-    assert.equal(dir.reserve('f'.repeat(64), 1000, Date.now() + 24 * 60 * 60 * 1000 + 1), true)
+    assert.equal(dir.reserve('f'.repeat(64), 1000, Date.now() + DAY + 1), true, 'a day later there is room again')
   }))
 
 test('never stores more than 5 GB at once', () => {
   const dir = envWith().REPORT_DIRECTORY.directory
   const gb = 1024 * 1024 * 1024
-  const now = Date.now() - 2 * 24 * 60 * 60 * 1000
+  const now = Date.now() - 2 * DAY
   for (let i = 0; i < 4; i++) assert.equal(dir.reserve(String(i).repeat(64), gb, now), true)
   assert.equal(dir.reserve('a'.repeat(64), gb + 1), false)
   assert.equal(dir.reserve('a'.repeat(64), gb), true)
-  // Retention frees the budget along with the files.
-  assert.equal(dir.reserve('b'.repeat(64), 1, now + 30 * 24 * 60 * 60 * 1000), true)
-  assert.deepEqual(dir.sql.exec('SELECT key FROM files ORDER BY key').toArray().map((r) => r.key[0]), ['a', 'b'], 'the four old gigabytes are forgotten')
+  assert.equal(dir.reserve('b'.repeat(64), 1), false, 'full until files are really deleted')
+  dir.forget(['0'.repeat(64)])
+  assert.equal(dir.reserve('b'.repeat(64), 1), true)
 })
-
-test('a failed filing gives its storage back', () =>
-  withLinear({ fail: true }, async () => {
-    const env = envWith()
-    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 502)
-    assert.equal(env.REPORT_DIRECTORY.directory.sql.exec('SELECT COUNT(*) AS c FROM files').toArray()[0].c, 0)
-  }))

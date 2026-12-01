@@ -2,16 +2,19 @@
 
 Receives a rendering report only after someone uses **File → This Document Looks Wrong…**, inspects the preview and chooses **Send report**. The body is one zip with the current document file, the screenshot shown in that dialog, and a small `report.json` metadata file. Anonymous usage analytics never use this service and never include documents.
 
-Reports are private. The worker validates the zip, stores the document and screenshot in the private R2 bucket under a random 256-bit key, and files the report in Writan's Linear workspace (team `WRI`, label `Rendering report`). The issue links the screenshot and the document at `/files/<key>/…`. They are links, not an embedded image, because Linear copies embedded images into its own storage. Those links are the only way to read the files, and they stop working when the hourly cron deletes the files after `RETENTION_DAYS` (30) in `src/index.js`. The issue itself stays in Linear.
+Reports are private. The worker validates the zip, stores the document and screenshot in the private R2 bucket under a random 256-bit key, and files the report in Writan's Linear workspace (team `WRI`, label `Rendering report`). The issue links the screenshot and the document at `/files/<key>/…`. They are links, not an embedded image, because Linear copies embedded images into its own storage. Those links are the only way to read the files, and anyone holding one can download both files without a Linear login until they are deleted. They stop working after `RETENTION_DAYS` (30) in `src/index.js`, when the hourly cron deletes the files. The issue itself stays in Linear.
 
-A SQLite Durable Object keeps the report counter, maps each document's hash to its Linear issue so the same document sent again becomes a comment (or a new issue if the old one is done, canceled or deleted), and rate-limits posts by source IP (5 a day). IPs are swept after a day and never written into reports.
+A SQLite Durable Object keeps the report counter, maps each document's hash to its Linear issue for 30 days so the same document sent again becomes a comment (or a new issue if the old one is done, canceled or deleted), and rate-limits posts to 5 a day per sender. The sender is stored only as an HMAC of the IP address and the date, keyed with the `IP_HASH_KEY` secret, and those rows are swept the next day. Neither the Durable Object nor a restored copy of its storage holds an address. The upload's answer is the same for a new report and a duplicate.
+
+The worker chooses each Linear issue's id before creating it. If Linear creates the issue but the answer is lost, the files stay, and the next copy of the document comments on that issue instead of opening another.
 
 ## Staying on the free tier
 
 The account runs Workers on the free plan, where going over a limit fails requests instead of billing. R2 is the one part that bills past its free tier (10 GB-month of storage, 1M Class A and 10M Class B operations a month), so the worker caps itself well inside it:
 
-- At most 5 GB of report files are stored at once, and at most 100 reports are accepted a day across everyone. Past either cap, new reports get a 503 until retention frees room. 100 a day is about 6,000 writes a month.
-- File links read one fixed key each, and only after the Durable Object confirms the key exists, so made-up links cost no R2 operations. The hourly cleanup lists the bucket once (about 720 list calls a month).
+- At most 5 GB of report files are stored at once, and at most 100 reports are booked a day across everyone. Past either cap, new reports get a 503. A booking counts against the day even if the upload then fails, so there are at most 200 writes a day, about 6,000 a month. Stored bytes are given back only once the files are deleted.
+- File links read one fixed key each, and only after the Durable Object confirms the key exists and hasn't expired, so made-up links cost no R2 operations. Cleanup deletes known keys and never lists the bucket.
+- A lifecycle rule on the bucket deletes anything under `reports/` after 30 days, in case the cron fails.
 - The account has a Cloudflare budget alert for any charge above $0.01.
 
 Both caps are constants at the top of `src/index.js`.
@@ -23,7 +26,9 @@ The worker runs on the maintainer's Cloudflare account next to `writan-join`, at
 ```sh
 cd worker/writan-report
 npx wrangler r2 bucket create writan-render-reports
+npx wrangler r2 bucket lifecycle add writan-render-reports expire-reports reports/ --expire-days 30
 npx wrangler secret put LINEAR_API_KEY
+openssl rand -hex 32 | npx wrangler secret put IP_HASH_KEY   # nobody needs to keep this
 npx wrangler deploy
 ```
 
