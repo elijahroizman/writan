@@ -309,11 +309,12 @@ fn fast_row(
     for a in s.attributes().with_checks(false) {
         let a = a.map_err(|e| e.to_string())?;
         match a.key.as_ref() {
-            _ if names_prefix(&a.value, table.scope) => return Ok(None),
+            // A value to decode, or one naming a prefix, is the element path's to read.
+            _ if plain_attr(&a.value).is_none_or(|v| names_prefix(v, table.scope)) => return Ok(None),
             "r" if !seen_r => {
                 seen_r = true;
                 // `r` is 1-based and may be left out, meaning the row after the last.
-                let Some(r) = plain_attr(&a.value) else { return Ok(None) };
+                let r = &*a.value;
                 index = r.parse::<u32>().ok().map(|r| r.saturating_sub(1));
             }
             "r" | "spans" => {}
@@ -555,7 +556,8 @@ impl<'a> Cursor<'a> {
         // A new reader drops a byte-order mark at its start without counting it in its
         // positions. Here it's only text between elements, which is skipped anyway, so skip it
         // first and keep the positions right.
-        let skip = if self.content[to..].starts_with('\u{FEFF}') { '\u{FEFF}'.len_utf8() } else { 0 };
+        let rest = &self.content[to..];
+        let skip = rest.len() - rest.trim_start_matches('\u{FEFF}').len();
         self.base = to + skip;
         self.reader = Self::reader(&self.content[to + skip..]);
     }
@@ -611,6 +613,7 @@ mod tests {
         // A value naming a prefix in scope makes the element path copy its declaration.
         r#"<row r="{r}" spans="p:1">"#,
         r#"<row r="{r}" spans="q:1">"#,
+        r#"<row r="{r}" spans="p&#58;1">"#,
     ];
     const CELLS: &[&str] = &[
         r#"<c r="A{r}"><v>1</v></c>"#,
@@ -653,6 +656,8 @@ mod tests {
         " ",
         "<!-- between -->",
         "\u{FEFF}",
+        "\u{FEFF}\u{FEFF}",
+        "\u{20ac}x",
     ];
 
     #[test]
@@ -681,7 +686,7 @@ mod tests {
                     content.push_str(&rng.pick(CELLS).replace("{r}", &r.to_string()));
                 }
                 content.push_str(close);
-                // A byte-order mark right after a row the element path read once sent the cursor
+                // Byte-order marks right after a row the element path read once sent the cursor
                 // into the middle of a character.
                 content.push_str(rng.pick(&[
                     "",
@@ -694,6 +699,7 @@ mod tests {
                     "&#x41;",
                     "&bogus;",
                     "\u{FEFF}",
+                    "\u{FEFF}\u{FEFF}\u{20ac}x",
                 ]));
             }
             let expected = by_elements(&content, scope, &strings, &duplicate);
