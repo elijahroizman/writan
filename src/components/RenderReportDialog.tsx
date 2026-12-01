@@ -1,16 +1,15 @@
 import { FileWarning, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { openExternal } from '../lib/platform'
-import { prepareRenderReport, renderReportZip, sendRenderReport, type PreparedRenderReport } from '../lib/renderReport'
+import { prepareRenderReport, renderReportZip, REPORT_RETENTION_DAYS, sendRenderReport, type PreparedRenderReport } from '../lib/renderReport'
 import { useRenderReport } from '../state/renderReport'
 import { formatVersionSize } from '../state/modals'
-import { Button, LinkButton, Modal } from './ui'
+import { Button, Modal } from './ui'
 
 type Phase =
   | { name: 'preparing' }
   | { name: 'ready'; report: PreparedRenderReport }
   | { name: 'sending'; report: PreparedRenderReport }
-  | { name: 'sent'; issueUrl?: string }
+  | { name: 'sent' }
   | { name: 'error'; message: string; report?: PreparedRenderReport }
 
 /** The consent dialog for a rendering report: a local preview first, upload only after Send. */
@@ -43,8 +42,8 @@ export function RenderReportDialog() {
     setPhase({ name: 'sending', report })
     try {
       const zip = await renderReportZip(report, note.trim())
-      const result = await sendRenderReport(zip)
-      setPhase({ name: 'sent', issueUrl: result.issueUrl })
+      await sendRenderReport(zip)
+      setPhase({ name: 'sent' })
     } catch (err) {
       setPhase({ name: 'error', report, message: err instanceof Error ? err.message : String(err) })
     }
@@ -60,7 +59,7 @@ export function RenderReportDialog() {
           <FileWarning size={20} />
           <div>
             <h2 id="render-report-title">This document looks wrong</h2>
-            <p className="muted">Send Writan’s developer a public copy so the rendering bug can be reproduced.</p>
+            <p className="muted">Send Writan’s developer a copy so the rendering bug can be reproduced.</p>
           </div>
         </div>
 
@@ -85,11 +84,11 @@ export function RenderReportDialog() {
                 <li>Your note below</li>
               </ul>
               <p>
-                The document, screenshot, file name and note will be public in a GitHub issue. Anyone can see them. No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
+                The report goes privately to Writan’s developer and isn’t published. The document and screenshot are deleted after {REPORT_RETENTION_DAYS} days. No folder path or collaborator name is included. This is separate from anonymous usage data, which never includes documents, and nothing has been sent yet.
               </p>
             </div>
             <label className="render-report-note-label">
-              What looks wrong? This note is public too.
+              What looks wrong? (optional)
               <textarea
                 className="render-report-note"
                 value={note}
@@ -106,8 +105,7 @@ export function RenderReportDialog() {
         {phase.name === 'sent' && (
           <div className="render-report-sent" role="status">
             <h3>Report sent</h3>
-            <p>Thank you. The document and screenshot were filed in a public GitHub issue.</p>
-            {phase.issueUrl && <p><LinkButton onClick={() => void openExternal(phase.issueUrl!)}>Open the GitHub issue</LinkButton></p>}
+            <p>Thank you. It went privately to Writan’s developer, and the document and screenshot are deleted after {REPORT_RETENTION_DAYS} days.</p>
           </div>
         )}
         {phase.name === 'error' && phase.report && <p className="render-report-error" role="alert">{phase.message}</p>}

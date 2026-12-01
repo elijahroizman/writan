@@ -24,7 +24,7 @@ const b = await launch({
     window.__renderReportTest = {
       send: (zip) => {
         window.sentReports.push([...zip])
-        return { issueUrl: 'https://github.com/elijahroizman/writan/issues/43' }
+        return { number: 43, duplicate: false }
       },
     }
   },
@@ -104,7 +104,7 @@ try {
   await b.page.locator('.render-report-preview img').waitFor()
   check('preparing the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)
   check('the web report names the document', /\.docx/.test(await b.page.locator('.render-report-facts').innerText()), await b.page.locator('.render-report-facts').innerText())
-  check('the web report says the issue is public', (await b.page.locator('.render-report-facts').innerText()).includes('public in a GitHub issue'))
+  check('the web report says it goes privately to the developer', (await b.page.locator('.render-report-facts').innerText()).includes('privately to Writan’s developer'))
   if (shots) await b.page.locator('.render-report-dialog').screenshot({ path: `${shots}/web-report.png` })
   await b.page.getByRole('button', { name: 'Cancel' }).click()
   check('cancelling the web report sends nothing', (await b.page.evaluate(() => window.sentReports.length)) === 0)

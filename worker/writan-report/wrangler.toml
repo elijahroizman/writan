@@ -3,12 +3,17 @@ main = "src/index.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
-# R2 itself stays private; the worker serves report files at the public links it files in the
-# consented public GitHub issue.
+# Reports are filed in this Linear team. LINEAR_API_KEY is a secret (wrangler secret put).
+[vars]
+LINEAR_TEAM_KEY = "WRI"
+
+# Private bucket. The worker serves each report's files only at unguessable links written into
+# the Linear issue, until retention deletes them.
 [[r2_buckets]]
 binding = "REPORTS_BUCKET"
 bucket_name = "writan-render-reports"
 
+# Report counter, document hash -> Linear issue for duplicates, per-IP rate limit.
 [[durable_objects.bindings]]
 name = "REPORT_DIRECTORY"
 class_name = "ReportDirectory"
@@ -17,7 +22,6 @@ class_name = "ReportDirectory"
 tag = "v1"
 new_sqlite_classes = ["ReportDirectory"]
 
-# Report files are deleted after 30 days; they can also be removed immediately with
-# DELETE /reports/<id> and the admin token.
+# Hourly: deletes report files older than RETENTION_DAYS (src/index.js) and sweeps rate-limit IPs.
 [triggers]
 crons = ["17 * * * *"]

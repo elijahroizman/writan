@@ -156,6 +156,7 @@ function linuxMenuItems() {
       commandItem('save-as', 'Save As…'),
       commandItem('revert', 'Reload from Disk'),
       commandItem('version-history', 'Version History…'),
+      commandItem('report-render', 'This Document Looks Wrong…'),
       commandItem('convert-file', 'Convert File…', true),
       commandItem('edit-as-word', 'Edit PDF as Word Document'),
       commandItem('ocr-document', 'Recognize Text (OCR)…'),

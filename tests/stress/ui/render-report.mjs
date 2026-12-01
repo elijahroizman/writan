@@ -15,7 +15,7 @@ function recordReports() {
   window.__renderReportTest = {
     send: (zip) => {
       window.sentReports.push([...zip])
-      return { issueUrl: 'https://github.com/elijahroizman/writan/issues/42' }
+      return { number: 42, duplicate: false }
     },
   }
 }
@@ -54,7 +54,8 @@ try {
   const facts = await page.locator('.render-report-facts').textContent()
   assert.ok(facts.includes('Exactly what will be sent'))
   assert.ok(facts.includes('S1-markdown-latin1.md'), 'dialog names the document file itself')
-  assert.ok(facts.includes('public in a GitHub issue'), 'dialog makes the public issue clear')
+  assert.ok(facts.includes('privately to Writan’s developer') && facts.includes('deleted after 30 days'), 'dialog says the report is private and deleted after 30 days')
+  assert.ok(!/\bpublic\b|GitHub/i.test(facts), 'dialog no longer says the report becomes public')
   assert.ok(!facts.includes(import.meta.dirname), 'dialog does not show or promise a folder path')
   const preview = await page.locator('.render-report-preview img').getAttribute('src')
   assert.ok(preview.startsWith('data:image/png'), 'the exact screenshot preview is shown')
@@ -88,7 +89,8 @@ try {
   assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
   const sentText = await page.locator('.render-report-sent').textContent()
   assert.ok(!sentText.includes('—') && !sentText.includes('00000000'), 'sent message has no em dash or report code')
-  assert.equal(await page.getByRole('button', { name: 'Open the GitHub issue' }).count(), 1)
+  assert.ok(sentText.includes('privately') && sentText.includes('deleted after 30 days'), 'sent state says where the report went')
+  assert.ok(!/\bpublic\b|GitHub|issue/i.test(sentText), 'sent state has no public issue or link')
   check('send once uploads exact document, screenshot and minimal metadata', true)
 
   // Workbook selections use color-mix(); Chromium computes that as color(srgb …), which
