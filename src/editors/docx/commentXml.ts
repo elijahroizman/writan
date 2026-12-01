@@ -364,7 +364,7 @@ function ensurePart(rels: Document, types: Document, type: string, target: strin
 export async function writeComments(bytes: Uint8Array, threads: readonly Thread[], deleted: ReadonlySet<string>): Promise<Uint8Array> {
   const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(bytes)
-  const rels = (await readPart(zip, 'word/_rels/document.xml.rels'))!
+  const rels = (await readPart(zip, 'word/_rels/document.xml.rels')) ?? parse(`<Relationships xmlns="${REL}"/>`)
   const types = (await readPart(zip, '[Content_Types].xml'))!
   const doc = (await readPart(zip, 'word/document.xml'))!
   const commentsPath = partPath(rels, COMMENTS_TYPE, 'word/comments.xml')

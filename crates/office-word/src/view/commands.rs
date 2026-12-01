@@ -454,19 +454,44 @@ impl WordView {
         self.record(e.splices, e.selection, kind);
     }
 
+    /// Records a host-owned change in the document's undo history. The document itself is
+    /// untouched; undo/redo hand the payload back through [`WordView::take_external_steps`].
+    pub fn record_external(&mut self, payload: String) {
+        let before = (self.story, self.sel.clone());
+        let steps = vec![WStep::External(payload)];
+        self.shared_made(&steps);
+        self.history.record(steps, before.clone(), before, None);
+        self.stale = true;
+    }
+
+    /// Host-owned step payloads from the last successful undo or redo.
+    pub fn take_external_steps(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.external_steps)
+    }
+
     pub fn undo(&mut self) -> bool {
         self.caret_near = None;
         let Some(e) = self.history.undo() else { return false };
+        let mut external = Vec::new();
+        let mut steps = Vec::new();
+        for step in e.steps.iter().rev() {
+            match step {
+                WStep::External(payload) => external.push(payload.clone()),
+                _ => steps.push(step.clone()),
+            }
+        }
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.iter().rev().map(WStep::inverse).collect()) {
+            let replay: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
+            if !replay.is_empty() && !self.shared_replay(replay) {
                 return false;
             }
         } else {
-            for step in e.steps.iter().rev() {
+            for step in &steps {
                 self.undo_step(step);
                 self.note_step(step, true);
             }
         }
+        self.external_steps = external;
         self.unrecorded = false;
         self.story = e.before.0;
         self.sel = self.clamp(e.before.1);
@@ -477,16 +502,25 @@ impl WordView {
     pub fn redo(&mut self) -> bool {
         self.caret_near = None;
         let Some(e) = self.history.redo() else { return false };
+        let mut external = Vec::new();
+        let mut steps = Vec::new();
+        for step in &e.steps {
+            match step {
+                WStep::External(payload) => external.push(payload.clone()),
+                _ => steps.push(step.clone()),
+            }
+        }
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.clone()) {
+            if !steps.is_empty() && !self.shared_replay(steps) {
                 return false;
             }
         } else {
-            for step in &e.steps {
+            for step in &steps {
                 self.redo_step(step);
                 self.note_step(step, false);
             }
         }
+        self.external_steps = external;
         self.unrecorded = false;
         self.story = e.after.0;
         self.sel = self.clamp(e.after.1);
@@ -498,6 +532,7 @@ impl WordView {
         match step {
             WStep::Text(story, s) => s.undo(self.blocks_mut(*story)),
             WStep::Origin { block, before, .. } => self.set_origin(*block, before.clone()),
+            WStep::External(_) => {}
         }
     }
 
@@ -505,6 +540,7 @@ impl WordView {
         match step {
             WStep::Text(story, s) => s.apply(self.blocks_mut(*story)),
             WStep::Origin { block, after, .. } => self.set_origin(*block, after.clone()),
+            WStep::External(_) => {}
         }
     }
 
@@ -514,6 +550,7 @@ impl WordView {
             WStep::Text(StoryId::Body, s) => self.dirty.note(s, undo),
             WStep::Text(..) => {}
             WStep::Origin { .. } => self.dirty = super::Dirty::Full,
+            WStep::External(_) => {}
         }
     }
 
@@ -1396,11 +1433,23 @@ impl WordView {
     /// Accepts (`true`) or rejects (`false`) every tracked change in the body, undone as one
     /// change; returns how many there were.
     pub fn resolve_revisions(&mut self, accept: bool) -> usize {
+        let before = self.body().to_vec();
+        let count = crate::revisions::resolve_all(&mut self.doc, accept).unwrap_or_default();
+        self.finish_resolve_revisions(before, count)
+    }
+
+    /// Accepts (`true`) or rejects (`false`) the tracked change at `index` in the list shown in
+    /// the inspector, undone as one change. Returns how many revision marks went with it.
+    pub fn resolve_revision(&mut self, index: usize, accept: bool) -> usize {
+        let before = self.body().to_vec();
+        let count = crate::revisions::resolve_one(&mut self.doc, index, accept).unwrap_or_default();
+        self.finish_resolve_revisions(before, count)
+    }
+
+    fn finish_resolve_revisions(&mut self, before: Vec<Block>, count: usize) -> usize {
         if self.story != StoryId::Body {
             self.exit_header_footer();
         }
-        let before = self.body().to_vec();
-        let count = crate::revisions::resolve_all(&mut self.doc, accept).unwrap_or_default();
         if count == 0 {
             self.doc.body = Body::Flow { blocks: before };
             return 0;
