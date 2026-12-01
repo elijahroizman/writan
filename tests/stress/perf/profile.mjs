@@ -1,6 +1,7 @@
 // CPU profile of opening one file, for finding where open time goes.
 //   WRITAN_URL=http://127.0.0.1:4173/ node tests/stress/perf/profile.mjs <file> [--out=profile.cpuprofile]
-// Prints the functions with the most self time and the wall-clock phases of the open.
+// Prints the functions with the most self time and the wall-clock phases of the open. It waits
+// for the file's first content to draw, so a blank document (no text, no cells) never counts as open.
 import { writeFileSync } from 'node:fs'
 import { launch, open } from '../ui/harness.mjs'
 
@@ -15,7 +16,9 @@ const ready = {
   pdf: `${active} .page[data-loaded="true"] canvas.page-base`,
   md: `${active} .cm-content`,
 }
-const kind = file.split('.').pop().toLowerCase()
+const kinds = { docx: 'docx', docm: 'docx', dotx: 'docx', xlsx: 'xlsx', xlsm: 'xlsx', csv: 'xlsx', tsv: 'xlsx', pptx: 'pptx', pptm: 'pptx', potx: 'pptx', ppsx: 'pptx', pdf: 'pdf', md: 'md' }
+const kind = kinds[file?.split('.').pop().toLowerCase()]
+if (!kind) throw new Error(`Usage: profile.mjs <${Object.keys(kinds).join('|')} file>`)
 
 const { browser, page, context } = await launch({ tauri: true, init: () => localStorage.setItem('workspace.engineTiming', '1') })
 page.on('console', (m) => m.type() === 'info' && m.text().startsWith('[engine]') && console.log(m.text()))
@@ -30,7 +33,7 @@ try {
   const t0 = performance.now()
   const pageT0 = await page.evaluate(() => performance.now())
   await open(page, file)
-  await page.waitForSelector(ready[kind] ?? 'body', { timeout: 30000 })
+  await page.waitForSelector(ready[kind], { timeout: 30000 })
   const ms = performance.now() - t0
   const { profile } = await cdp.send('Profiler.stop')
   // What loaded while the file opened, as a waterfall from the moment it was asked for.
