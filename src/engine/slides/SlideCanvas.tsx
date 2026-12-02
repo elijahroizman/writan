@@ -47,6 +47,11 @@ interface Props {
   frameOverlay?: { id: string; node: ReactNode } | null
   /** Shown just under the slide while it fits the view (a phone's "2 of 3"). */
   caption?: ReactNode
+  /**
+   * A phone's edit menu over the picked frames, as Keynote's: Edit Text (the canvas's own), then
+   * these (the editor's Cut, Copy, Duplicate and Delete).
+   */
+  frameActions?: () => { label: string; run: () => void }[]
 }
 
 /** A finger resting this long picks up what's under it, if it drifted less than SLOP points. */
@@ -58,8 +63,6 @@ const TAP_NEAR = 24
 /** A finger's touch target around a handle, in points, and how far it leans out of the frame. */
 const TARGET = 44
 const LEAN = 10
-/** Points the rotation knob needs between a frame's edge and the view's: its 34-point stalk and a little more. */
-const ROTATE_ROOM = 44
 
 /** A finger on the slide, until it's clear what it's doing. */
 interface Finger {
@@ -89,7 +92,7 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -744,6 +747,57 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     [remote],
   )
 
+  /** Points between a frame and the view's edges, as it shows now. */
+  const roomAround = (b: Box): Room => {
+    const vp = viewport.current
+    const x0 = left + b.x * px - (vp?.scrollLeft ?? 0)
+    const y0 = top + b.y * px - (vp?.scrollTop ?? 0)
+    return { above: y0, below: view.h - (y0 + b.h * px), left: x0, right: view.w - (x0 + b.w * px) }
+  }
+
+  // ── A phone's edit menu over the picked frames, as in Keynote: shown while they're picked and
+  // still, and not while a sheet covers the slide (pptx.css). Above them, clear of the rotation
+  // knob, where the view has room; else under them; else over their top.
+  const editMenu = isMobile && frameActions && st.frames.length > 0 && st.boxes.length > 0 && !st.editing && !drag && !menu
+  const editMenuRef = useRef<HTMLDivElement>(null)
+  const editable = st.frames.length === 1 && ['text', 'shape', 'table'].includes(engine.elements.find((x) => x.id === st.frames[0])?.type ?? '')
+  const editText = () => {
+    const b = st.boxes[0]
+    if (!b) return
+    // The caret at the end of the text, where Keynote's Edit Text puts it.
+    run({ cmd: 'beginEdit', id: Number(st.frames[0]), x: b.x + b.w - 1, y: b.y + b.h - 1 })
+    focusInput()
+  }
+  useLayoutEffect(() => {
+    const m = editMenuRef.current
+    const vp = viewport.current
+    if (!m || !vp || !st.boxes.length) return
+    const sx = vp.scrollLeft
+    const sy = vp.scrollTop
+    const x0 = left + Math.min(...st.boxes.map((b) => b.x)) * px
+    const x1 = left + Math.max(...st.boxes.map((b) => b.x + b.w)) * px
+    const y0 = top + Math.min(...st.boxes.map((b) => b.y)) * px
+    const y1 = top + Math.max(...st.boxes.map((b) => b.y + b.h)) * px
+    const knob = st.boxes.length === 1 ? knobPlace(roomAround(st.boxes[0])) : null
+    const w = m.offsetWidth
+    const h = m.offsetHeight
+    // Past the handles' dots, and the knob's when it's on that side.
+    const upAbove = y0 - (knob?.side === 'above' ? knob.stem + 7 : 6) - 10 - h
+    const downBelow = y1 + (knob?.side === 'below' ? knob.stem + 7 : 6) + 10
+    let y: number
+    let side: string
+    if (upAbove >= sy + 6) [y, side] = [upAbove, 'above']
+    else if (downBelow + h <= sy + view.h - 6) [y, side] = [downBelow, 'below']
+    else [y, side] = [Math.max(sy + 6, y0 + 12), 'over']
+    const mid = (x0 + x1) / 2
+    const x = Math.max(sx + 8, Math.min(sx + view.w - 8 - w, mid - w / 2))
+    m.style.left = `${x}px`
+    m.style.top = `${y}px`
+    m.style.setProperty('--arrow-x', `${Math.max(16, Math.min(w - 16, mid - x))}px`)
+    m.dataset.side = side
+    m.style.visibility = 'visible'
+  })
+
   // The input sits at the caret, so an input method's window opens there.
   const inputStyle: React.CSSProperties = caret && text ? { left: left + (text.x + caret[0]) * px, top: top + (text.y + caret[1]) * px, height: caret[2] * px, fontSize: Math.max(10, caret[2] * px * 0.7) } : {}
 
@@ -783,7 +837,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
                   <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />
                 </>
               )}
-              {boxes.length === 1 && !st.editing && isMobile && <FingerHandles box={b} px={px} above={top + b.y * px - (viewport.current?.scrollTop ?? 0)} below={view.h - (top + (b.y + b.h) * px - (viewport.current?.scrollTop ?? 0))} />}
+              {boxes.length === 1 && !st.editing && isMobile && <FingerHandles box={b} px={px} room={roomAround(b)} />}
             </div>
           ))}
           {spelling?.slide === engine.slides[st.active]?.id && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
@@ -879,6 +933,16 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
           {caption}
         </div>
       )}
+      {editMenu && (
+        // Placed once it's measured (above); hidden until then.
+        <div ref={editMenuRef} className="sc-edit-menu" role="menu" style={{ visibility: 'hidden' }} onMouseDown={(e) => e.preventDefault()} onPointerDown={(e) => e.stopPropagation()}>
+          {[...(editable ? [{ label: 'Edit Text', run: editText }] : []), ...frameActions!()].map((a) => (
+            <button key={a.label} type="button" role="menuitem" onClick={a.run}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
       {menu && (
         <PopoverMenu
           anchor={menu}
@@ -936,32 +1000,68 @@ function isPicture(engine: SlidesEngine, id: string) {
 
 /**
  * A picked frame's handles for a finger: 12-point dots, each with a 44-point target that leans
- * out of the frame, so the middle of a small frame is still there to drag. The middle of each
- * side gets a handle only when the side is long enough to keep it clear of the corners'. One
- * that's too short is hidden rather than removed: WebKit sends a touch's moves to the element it
- * started on, and a removed one never passes them on.
+ * out of the frame, so the middle of a small frame is still there to drag. Every side has its
+ * middle handle while the side keeps it clear of the corners' dots (a one-line text box's left
+ * and right ones set how wide its text runs); one that's too short is hidden rather than
+ * removed: WebKit sends a touch's moves to the element it started on, and a removed one never
+ * passes them on.
  */
-function FingerHandles({ box: b, px, above, below }: { box: Box; px: number; above: number; below: number }) {
+function FingerHandles({ box: b, px, room }: { box: Box; px: number; room: Room }) {
   const k = 1 / px
-  // The rotation knob goes above the frame, or under it where the view's edge would cut it off
-  // (a title at the top of a slide that fills the view), or inside it when neither has room.
-  const knob = above >= ROTATE_ROOM ? 'above' : below >= ROTATE_ROOM ? 'below' : 'inside'
-  const knobTop = knob === 'above' ? -34 * k : knob === 'below' ? b.h + 20 * k : 20 * k
-  const long = TARGET * 2.2
-  const shown = (h: HandleName) => h.length === 2 || (h === 'n' || h === 's' ? b.w : b.h) * px >= long
+  const knob = knobPlace(room)
+  const shown = (h: HandleName) => h.length === 2 || (h === 'n' || h === 's' ? b.w : b.h) * px >= SIDE_MIN
   const target = (ox: number, oy: number): React.CSSProperties => ({ width: TARGET * k, height: TARGET * k, translate: `calc(-50% + ${ox * LEAN * k}px) calc(-50% + ${oy * LEAN * k}px)` })
+  // The knob and the stem that ties it to the frame's edge, in the frame's own pixels.
+  const at = knob.side === 'above' ? { left: b.w / 2, top: -knob.stem * k } : knob.side === 'right' ? { left: b.w + knob.stem * k, top: 0 } : knob.side === 'left' ? { left: -knob.stem * k, top: 0 } : { left: b.w / 2, top: b.h + knob.stem * k }
+  const stem: React.CSSProperties =
+    knob.side === 'above' || knob.side === 'below'
+      ? { left: b.w / 2, top: knob.side === 'above' ? -knob.stem * k : b.h, width: 1.5 * k, height: knob.stem * k, marginLeft: -0.75 * k }
+      : { left: knob.side === 'right' ? b.w : -knob.stem * k, top: 0, width: knob.stem * k, height: 1.5 * k, marginTop: -0.75 * k }
   return (
     <>
-      {HANDLES.map((h) => (
+      <div className="sc-rotate-stem" style={stem} />
+      {FINGER_ORDER.map((h) => (
         <div key={h} className={`sc-handle sc-finger ${shown(h) ? '' : 'sc-off'}`} data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 12 * k, height: 12 * k, margin: `${-6 * k}px 0 0 ${-6 * k}px`, borderWidth: 2 * k }}>
           <i className="sc-target" style={target(h.includes('w') ? -1 : h.includes('e') ? 1 : 0, h.includes('n') ? -1 : h.includes('s') ? 1 : 0)} />
         </div>
       ))}
-      <div className="sc-rotate sc-finger" data-handle="rot" style={{ top: knobTop, width: 14 * k, height: 14 * k, marginLeft: -7 * k, borderWidth: 2 * k }}>
-        <i className="sc-target" style={target(0, knob === 'below' ? 0.5 : knob === 'above' ? -0.5 : 0)} />
+      <div className="sc-rotate sc-finger" data-handle="rot" style={{ ...at, width: 14 * k, height: 14 * k, margin: `${-7 * k}px 0 0 ${-7 * k}px`, borderWidth: 2 * k }}>
+        <i className="sc-target" style={target(knob.side === 'right' ? 0.5 : knob.side === 'left' ? -0.5 : 0, knob.side === 'below' ? 0.5 : knob.side === 'above' ? -0.5 : 0)} />
       </div>
     </>
   )
+}
+
+/** Points between a picked frame's edges and the view's edges. */
+interface Room {
+  above: number
+  below: number
+  left: number
+  right: number
+}
+
+/** The sides' handles first, so on a short side, where the targets overlap, a corner's stays on top. */
+const FINGER_ORDER: HandleName[] = ['n', 'e', 's', 'w', 'nw', 'ne', 'se', 'sw']
+/** A side's middle handle needs this many points along the side, to stay clear of the corners' dots. */
+const SIDE_MIN = 30
+/** The rotation knob's stem: up to this long, and no shorter than this, which clears the edge's middle handle. */
+const STEM = 30
+const STEM_MIN = 22
+/** The knob's radius and a margin from the view's edge. */
+const KNOB_CLEAR = 10
+
+/**
+ * Where the rotation knob goes: above the frame, on a stem as long as the room allows; when a
+ * frame runs up to the view's top (a title), out to its right or left side, beside the slide's
+ * text rather than on it; under it only when there's no other room, as for a frame that fills
+ * the view.
+ */
+function knobPlace(room: Room): { side: 'above' | 'right' | 'left' | 'below'; stem: number } {
+  const fit = (r: number) => Math.min(STEM, r - KNOB_CLEAR)
+  if (fit(room.above) >= STEM_MIN) return { side: 'above', stem: fit(room.above) }
+  if (fit(room.right) >= STEM_MIN) return { side: 'right', stem: fit(room.right) }
+  if (fit(room.left) >= STEM_MIN) return { side: 'left', stem: fit(room.left) }
+  return { side: 'below', stem: Math.max(STEM_MIN, Math.min(STEM, room.below - KNOB_CLEAR)) }
 }
 
 /** The angle in degrees from the middle of `b` to `p`. */

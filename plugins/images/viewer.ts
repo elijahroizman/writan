@@ -234,12 +234,18 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   /** A phone: a tap put Writan's bars away. */
   let chromeHidden = false
 
-  /** Tells Writan what the phone's pill should offer. */
+  /** What Writan was last told, so it's told only of changes. */
+  let reported = ''
+  /** Tells Writan what the phone's pill and top row should offer. */
   function report() {
     if (!onPhone) return
     root.toggleAttribute('data-markup', markup)
     root.toggleAttribute('data-bare', chromeHidden)
-    context.viewerChanged?.({ markup, canMarkup: editable, fitted: zoom === null, chromeHidden })
+    const state = { markup, canMarkup: editable, fitted: zoom === null, chromeHidden, canUndo: edits.length > 0, canRedo: undone.length > 0 }
+    const key = JSON.stringify(state)
+    if (key === reported) return
+    reported = key
+    context.viewerChanged?.(state)
   }
 
   // ── Layout and zoom
@@ -881,11 +887,13 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const keyLabel = (label: string, keys: string) => context.shortcut ? `${label} (${context.shortcut(keys)})` : label
 
   const tools: { id: Tool; icon: IconName; label: string }[] = onPhone
-    ? // A phone's bar has room for the tools Markup in Photos has. Two fingers move the picture,
-      // and the tool that's on, tapped again, goes back to moving it with one.
+    ? // A phone's bar is the six drawing tools and the colour, each a whole 44 points: undo,
+      // redo and Done are in Writan's top row (ViewerState.markup). Two fingers move the
+      // picture, and the tool that's on, tapped again, goes back to moving it with one.
       [
         { id: 'pen', icon: 'pen', label: 'Pen' },
         { id: 'highlight', icon: 'highlighter', label: 'Highlighter' },
+        { id: 'line', icon: 'line', label: 'Line' },
         { id: 'arrow', icon: 'arrow', label: 'Arrow' },
         { id: 'box', icon: 'box', label: 'Box' },
         { id: 'crop', icon: 'crop', label: 'Crop' },
@@ -949,7 +957,6 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   /** A phone: the colours, and Crop and Cancel, float off the bar while they're needed. */
   const pop = el('div', 'img-pop')
   if (onPhone && editable) {
-    toolbar.append(button('undo', 'undo', 'Undo', undo), button('redo', 'redo', 'Redo', redo), divider())
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(tool === t.id ? 'pan' : t.id)))
     colorButton.type = 'button'
     colorButton.setAttribute('aria-label', 'Colour')
@@ -958,10 +965,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       showColors = !showColors
       refreshToolbar()
     })
-    const done = el('button', 'btn img-done', 'Done')
-    done.type = 'button'
-    done.addEventListener('click', () => setMarkup(false))
-    toolbar.append(colorButton, divider(), done)
+    toolbar.append(colorButton)
     pop.append(swatches, cropBar)
     root.appendChild(pop)
     toolbar.hidden = true
@@ -1077,6 +1081,8 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   let showColors = false
 
   function refreshToolbar() {
+    // Undo and Redo are in Writan's top row on a phone, which hears whether they can be used.
+    report()
     for (const t of tools) buttons.get(`tool-${t.id}`)?.classList.toggle('active', tool === t.id)
     const undoButton = buttons.get('undo')
     const redoButton = buttons.get('redo')

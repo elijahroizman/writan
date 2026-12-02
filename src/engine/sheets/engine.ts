@@ -258,6 +258,9 @@ export class SheetsEngine {
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     // A version in the history can be looked around, not changed.
     if (this.readOnly && cmd.cmd !== 'select') return null as T
+    // A phone's new chart is as wide as the screen and 0.6 as tall (the engine's shape): narrower,
+    // when that would be taller than the grid shows, as in landscape.
+    if (cmd.cmd === 'addChart' && typeof cmd.width === 'number' && this.chartRoom) cmd = { ...cmd, width: Math.min(cmd.width, this.chartRoom / 0.6) }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     this.refresh()
     return out
@@ -312,12 +315,23 @@ export class SheetsEngine {
     return JSON.parse(this.doc.rangeSnapshot(sheet, rangeA1)) as RangeSnapshot | null
   }
 
-  /** A block of cells drawn as HTML, in grid pixels. */
-  paint(sheet: number, r0: number, r1: number, c0: number, c1: number) {
+  /**
+   * A block of cells drawn as HTML, in grid pixels. `inset` (a phone or tablet) keeps every
+   * cell's text a fixed 4 pixels in from its gridlines, by the width the screen draws it at.
+   */
+  paint(sheet: number, r0: number, r1: number, c0: number, c1: number, inset = false) {
     const p = JSON.parse(this.doc.paint(sheet, r0, r1, c0, c1)) as { items: PaintItem[]; styles: PaintStyle[] }
     this.styles.add(p.styles)
+    if (inset) insetCells(p.items, this.styles)
     return itemsHtml(p.items, this.styles, this.media.url)
   }
+
+  /**
+   * The phone's room for a new chart under the cells, in the sheet's pixels: the grid's height
+   * in view, less its letters, the home indicator and the handles' reach (Grid.tsx sets it).
+   * A new chart is made no taller, so it shows whole with its legend and handles.
+   */
+  chartRoom: number | null = null
 
   /** The selection as a range (rows and columns from the top left). */
   get range() {
@@ -346,6 +360,44 @@ export class SheetsEngine {
       this.doc.free()
     } finally {
       this.release()
+    }
+  }
+}
+
+/** The gap a phone keeps between a cell's text and its gridlines, in the sheet's pixels. */
+const CELL_INSET = 4
+/** Where the engine puts text in a cell: 3 pixels in from the side it's aligned to. */
+const ENGINE_INSET = 3
+let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null
+
+/**
+ * Moves each cell's text to sit 4 pixels in from its gridlines, by the width the screen will draw
+ * it at. The engine places it 3 pixels in by a width measured at one size and scaled, and a
+ * screen that rounds each letter's advance (Linux's) draws small text a few pixels wider: a
+ * right-aligned number then ran into its gridline, under the selected cell's outline.
+ * Only a cell's own text, one piece per line, moves: rich text in several runs keeps its places.
+ */
+function insetCells(items: PaintItem[], styles: StyleSheet) {
+  if (!measureCtx) {
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
+    measureCtx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
+    if (!measureCtx) return
+  }
+  const ctx = measureCtx
+  for (const g of items) {
+    if (g.t !== 'group' || !g.clip) continue
+    const texts = g.items.filter((it): it is Extract<PaintItem, { t: 'text' }> => it.t === 'text')
+    if (!texts.length || texts.some((t) => t.ws) || new Set(texts.map((t) => t.y)).size !== texts.length) continue
+    for (const t of texts) {
+      const font = styles.style(t.s)?.style.font
+      if (!font) continue
+      ctx.font = font
+      const drawn = ctx.measureText(t.text).width
+      const before = t.x
+      const after = g.w - t.x - t.w
+      if (Math.abs(after - ENGINE_INSET) < 0.05 && before > ENGINE_INSET + 0.05) t.x = Math.max(CELL_INSET, g.w - CELL_INSET - drawn)
+      else if (Math.abs(before - after) < 0.05) t.x = (g.w - drawn) / 2
+      else if (before >= ENGINE_INSET - 0.05) t.x = before + CELL_INSET - ENGINE_INSET
     }
   }
 }

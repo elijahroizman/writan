@@ -12,8 +12,29 @@ const AXIS = '#bfbfbf'
 const FONT = 11
 const TITLE = 14
 
-/** About how wide text is, for laying out labels without measuring. */
-const textWidth = (s: string, size = FONT) => s.length * size * 0.56
+let measurer: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined
+const widths = new Map<string, number>()
+/** How wide text is in the chart's font: measured, or about, where there's no canvas. */
+const textWidth = (s: string, size = FONT) => {
+  if (measurer === undefined) {
+    try {
+      const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
+      measurer = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
+    } catch {
+      measurer = null
+    }
+  }
+  if (!measurer) return s.length * size * 0.56
+  const key = `${size}\0${s}`
+  let w = widths.get(key)
+  if (w === undefined) {
+    measurer.font = `${size}px Calibri, Carlito, 'Segoe UI', sans-serif`
+    w = measurer.measureText(s).width
+    if (widths.size > 5000) widths.clear()
+    widths.set(key, w)
+  }
+  return w
+}
 
 /** Round tick values covering lo..hi. */
 function ticks(lo: number, hi: number, count: number): number[] {
@@ -47,8 +68,37 @@ const full = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits:
 
 function clip(s: string, room: number, size = FONT) {
   if (textWidth(s, size) <= room) return s
-  const n = Math.max(1, Math.floor(room / (size * 0.56)) - 1)
-  return s.length > n ? `${s.slice(0, n)}…` : s
+  let n = s.length - 1
+  while (n > 1 && textWidth(`${s.slice(0, n).trimEnd()}…`, size) > room) n--
+  return `${s.slice(0, n).trimEnd()}…`
+}
+
+/** A label in at most two lines of `room`, broken between words; what still doesn't fit ends in "…". */
+function twoLines(s: string, room: number): string[] {
+  if (textWidth(s) <= room) return [s]
+  const words = s.split(/\s+/).filter(Boolean)
+  let first = words[0] ?? ''
+  let k = 1
+  while (k < words.length && textWidth(`${first} ${words[k]}`) <= room) first += ` ${words[k++]}`
+  if (k === words.length) return [clip(first, room)]
+  if (textWidth(first) > room) return [clip(first, room), clip(words.slice(1).join(' '), room)]
+  return [first, clip(words.slice(k).join(' '), room)]
+}
+
+/** How a column chart's category names fit under it: across in one or two lines, or turned. */
+type CatLayout = { mode: 'across'; lines: string[][]; height: number } | { mode: 'turned'; labels: string[]; height: number }
+function layoutCategories(labels: string[], band: number, room: number): CatLayout {
+  const across = band - 6
+  if (labels.every((c) => textWidth(c) <= across)) return { mode: 'across', lines: labels.map((c) => [c]), height: FONT + 8 }
+  // Two lines while each band is wide enough for a few letters a line; turned beyond that.
+  if (across >= 40) {
+    const lines = labels.map((c) => twoLines(c, across))
+    return { mode: 'across', lines, height: (lines.some((l) => l.length > 1) ? 2 * FONT + 10 : FONT + 8) }
+  }
+  // Turned 45°, as Excel does: each label as long as a third of the chart is tall.
+  const longest = Math.min(Math.max(...labels.map((c) => textWidth(c))), Math.max(40, room / 3))
+  const shown = labels.map((c) => clip(c, longest))
+  return { mode: 'turned', labels: shown, height: Math.ceil(Math.max(...shown.map((c) => textWidth(c))) * Math.SQRT1_2 + FONT + 6) }
 }
 
 interface Tip {
@@ -266,10 +316,13 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
   const right = box.right - 4
   const top = box.top + 4
-  const showX = !!xTitle && box.bottom - (horizontal ? FONT + 6 : FONT + 8) - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - (horizontal ? catW + 6 : labelW + 6) - (FONT + 6) >= 10
   const left = box.left + (horizontal ? catW + 6 : labelW + 6) + (showY ? FONT + 6 : 0)
-  const bottom = box.bottom - (horizontal ? FONT + 6 : FONT + 8) - (showX ? FONT + 8 : 0)
+  // A column chart's categories, every one named: in one or two lines across, or turned.
+  const cats = horizontal || scatter ? null : layoutCategories(catLabels, (right - left) / Math.max(1, n), box.bottom - box.top)
+  const catH = cats ? cats.height : horizontal ? FONT + 6 : FONT + 8
+  const showX = !!xTitle && box.bottom - catH - (FONT + 8) - top >= 10
+  const bottom = box.bottom - catH - (showX ? FONT + 8 : 0)
   if (right - left < 10 || bottom - top < 10) return null
 
   // Scatter's x axis is numbers too.
@@ -312,22 +365,38 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
         </text>,
       )
     }
+  } else if (cats) {
+    // Every category named, as Numbers and Excel do: none is skipped while its band has room for
+    // a turned label; past that (hundreds of categories), every so many.
+    const step = cats.mode === 'turned' ? Math.max(1, Math.ceil((FONT + 2) / Math.max(1, band))) : 1
+    catLabels.forEach((_, i) => {
+      if (i % step) return
+      if (cats.mode === 'turned')
+        els.push(
+          <text key={`c${i}`} transform={`translate(${catPos(i) + 3} ${bottom + 8}) rotate(-45)`} textAnchor="end" dominantBaseline="hanging" fill={MUTED}>
+            {cats.labels[i]}
+          </text>,
+        )
+      else
+        els.push(
+          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={MUTED}>
+            {cats.lines[i].map((l, k) => (
+              <tspan key={k} x={catPos(i)} dy={k ? FONT + 2 : 0}>
+                {l}
+              </tspan>
+            ))}
+          </text>,
+        )
+    })
   } else {
-    // Category labels, skipping some when they'd overlap.
-    const each = horizontal ? FONT + 2 : Math.max(...catLabels.map((c) => Math.min(textWidth(c), 120))) + 8
-    const step = Math.max(1, Math.ceil(each / Math.max(1, band)))
+    // A bar chart's categories down its side, skipping some when they'd overlap.
+    const step = Math.max(1, Math.ceil((FONT + 2) / Math.max(1, band)))
     catLabels.forEach((c, i) => {
       if (i % step) return
       els.push(
-        horizontal ? (
-          <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={MUTED}>
-            {clip(c, catW)}
-          </text>
-        ) : (
-          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={MUTED}>
-            {clip(c, band * step - 4)}
-          </text>
-        ),
+        <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={MUTED}>
+          {clip(c, catW)}
+        </text>,
       )
     })
   }

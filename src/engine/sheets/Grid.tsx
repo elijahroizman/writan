@@ -17,6 +17,10 @@ const HEAD_H = 22
 const MARGIN_ROWS = 20
 const MARGIN_COLS = 6
 const SHEETS_CLIPBOARD = 'application/x-writan-sheets'
+/** A phone's strip at the grid's foot that the home indicator covers, in screen pixels. */
+const CHART_FOOT = 28
+/** How far a chart's handles and the margin around them reach past its box, in screen pixels. */
+const CHART_REACH = 14
 
 interface Props {
   engine: SheetsEngine
@@ -140,6 +144,10 @@ export function Grid({
     }
   }, [])
 
+  // A phone's room for a new chart (engine.ts): the cells in view, less the letters, the home
+  // indicator's strip and the reach of the handles above and below.
+  if (isMobile) engine.chartRoom = Math.max(120, (view.h - HEAD_H - CHART_FOOT - 2 * CHART_REACH) / z)
+
   // The visible cell bounds in view.
   const r0 = Math.max(0, g.rowAt(view.top / z))
   const r1 = Math.min(g.info.rows, g.rowAt((view.top + view.h) / z))
@@ -158,7 +166,7 @@ export function Grid({
     const br1 = Math.min(g.info.rows, r1 + MARGIN_ROWS)
     const bc0 = Math.max(0, c0 - MARGIN_COLS)
     const bc1 = Math.min(g.info.cols, c1 + MARGIN_COLS)
-    el.innerHTML = engine.paint(sheet, br0, br1, bc0, bc1)
+    el.innerHTML = engine.paint(sheet, br0, br1, bc0, bc1, isMobile)
     drawn.current = { key, r0: br0, r1: br1, c0: bc0, c1: bc1 } as never
   })
 
@@ -661,6 +669,48 @@ export function Grid({
     e.preventDefault()
     e.stopPropagation()
   }
+  // A phone shows a chart just inserted whole, handles included, clear of the home indicator, the
+  // floating tools at the foot and a sheet over the grid; or its top, when it's taller than that.
+  // After the editor's own scroll to it (SheetEditor's, a frame after inserting it). A chart
+  // picked by a tap stays where it is, as in Numbers.
+  const chartCount = useRef(charts.length)
+  const newChart = useRef<number | null>(null)
+  useEffect(() => {
+    if (charts.length > chartCount.current) newChart.current = charts.length - 1
+    chartCount.current = charts.length
+    if (!isMobile || selectedChart === null || selectedChart !== newChart.current) return
+    newChart.current = null
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const el = scroller.current
+        const c = engine.chartsOf(engine.state.sheet)[selectedChart]
+        if (!el || !c) return
+        const box = el.getBoundingClientRect()
+        let foot = box.bottom - CHART_FOOT
+        for (const sel of ['.m-pill-wrap', '.workbench > .pane.right']) {
+          const r = document.querySelector(sel)?.getBoundingClientRect()
+          // Only what lies across the grid's foot: a bottom sheet or the tools there, not a side panel or the top row.
+          if (r && r.height && r.top > box.top + box.height / 2 && r.left < box.left + box.width / 2 && r.right > box.left + box.width / 2) foot = Math.min(foot, r.top)
+        }
+        const seenH = foot - box.top - HEAD_H
+        const seenW = el.clientWidth - HEAD_W
+        const top = c.y * z - CHART_REACH
+        const bottom = (c.y + c.h) * z + CHART_REACH
+        const left = c.x * z - CHART_REACH
+        const right = (c.x + c.w) * z + CHART_REACH
+        let y = el.scrollTop
+        if (bottom - y > seenH) y = bottom - seenH
+        if (top < y) y = top
+        let x = el.scrollLeft
+        if (right - x > seenW) x = right - seenW
+        if (left < x) x = left
+        if (Math.abs(y - el.scrollTop) > 1 || Math.abs(x - el.scrollLeft) > 1) el.scrollTo({ left: Math.max(0, x), top: Math.max(0, y), behavior: 'smooth' })
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedChart, charts.length, engine])
+
   // Keep focus on the selected chart (after undo, or when picked from elsewhere).
   useEffect(() => {
     if (selectedChart !== null && active) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
@@ -671,7 +721,10 @@ export function Grid({
   for (let c = c0; c < c1; c++) cols.push(c)
   const rows: number[] = []
   for (let r = r0; r < r1; r++) rows.push(r)
+  // A phone shows one selection at a time: while a chart is selected, the cells' isn't drawn.
+  const chartPicked = isMobile && selectedChart !== null
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi
+  const headOn = (k: number, lo: number, hi: number) => !chartPicked && inSel(k, lo, hi)
   // A phone's handles at the selection's corners, as in Numbers, for dragging out a range.
   const handles = isMobile && editing === null && selectedChart === null
   // Right-click on a header: keep a selection it is already part of, else select what it
@@ -710,7 +763,7 @@ export function Grid({
         }} onContextMenu={onCornerMenu} />
         <div className="sg-colheads" style={{ width: g.width * z }}>
           {cols.map((c) => (
-            <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)} {...touchHandlers('cols', () => [0, c])}>
+            <div key={c} className={`sg-colhead ${headOn(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)} {...touchHandlers('cols', () => [0, c])}>
               {columnName(c)}
               <span className="sg-edge" data-edge={c} />
             </div>
@@ -718,7 +771,7 @@ export function Grid({
         </div>
         <div className="sg-rowheads" style={{ height: g.height * z }}>
           {rows.map((r) => (
-            <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)} {...touchHandlers('rows', () => [r, 0])}>
+            <div key={r} className={`sg-rowhead ${headOn(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)} {...touchHandlers('rows', () => [r, 0])}>
               {r + 1}
               <span className="sg-edge" data-edge={r} />
             </div>
@@ -726,8 +779,9 @@ export function Grid({
         </div>
         <div className="sg-body" style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
-          <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
-          <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
+          {/* A phone draws the outlines on the gridlines, never over a cell's text, and only one selection at a time: a selected chart's. */}
+          {!chartPicked && <div className="sg-sel" style={isMobile ? { left: selX - 0.5, top: selY - 0.5, width: selW + 1, height: selH + 1 } : { left: selX, top: selY, width: selW, height: selH }} />}
+          {!chartPicked && <div className="sg-cur" style={isMobile ? { left: curX - 1, top: curY - 1, width: curW + 2, height: curH + 2, margin: 0 } : { left: curX, top: curY, width: curW, height: curH }} />}
           {/* A finger dragging from the selected cell selects from it, rather than scrolling. A tap goes through to the cell. */}
           {handles && <div className="sg-grab" style={{ left: curX, top: curY, width: curW, height: curH }} {...touchHandlers('cells', () => [fr, fc])} />}
           {peerRanges.map(({ peers, moves, item: [pr0, pc0, pr1, pc1] }) => (

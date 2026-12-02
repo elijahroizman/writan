@@ -1,14 +1,22 @@
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { isMobile } from '../../lib/platform'
 import { Priority } from './engine/client'
 import type { OutlineItem, PageInfo } from './engine/protocol'
 import type { DocStore } from './engine/store'
 import { THUMB_WIDTH } from './engine/store'
 
+/** A thumbnail's width: a phone's is smaller, so a page shows whole in the Pages sheet's short
+ * height, top and foot, with its number. */
+const THUMB_W = isMobile ? 104 : THUMB_WIDTH
+/** A phone's thumbnail box: the page, and the padding beside it (pdf.css's 10 each side, plus 4). */
+const PHONE_THUMB: React.CSSProperties | undefined = isMobile ? { width: THUMB_W + 28, marginLeft: -(THUMB_W + 28) / 2 } : undefined
+
 /** Space around each thumbnail: padding, the page number, and the gap to the next one. */
 const ITEM_EXTRA = 8 + 6 + 14 + 6
 const ITEM_GAP = 4
-const LIST_PAD = 8
+/** Above the first thumbnail: a phone's sheet gives it more, clear of the header's line. */
+const LIST_PAD = isMobile ? 16 : 8
 const OVERSCAN = 600
 
 function useStoreVersion(store: DocStore) {
@@ -54,13 +62,16 @@ export function Thumbnails({
     let y = LIST_PAD
     pages.forEach((p, i) => {
       offsets[i] = y
-      heights[i] = Math.round((THUMB_WIDTH * p.height) / p.width) + ITEM_EXTRA
+      heights[i] = Math.round((THUMB_W * p.height) / p.width) + ITEM_EXTRA
       y += heights[i] + ITEM_GAP
     })
     return { offsets, heights, total: y + 16 }
   }, [pages])
 
   const scroller = () => listRef.current?.closest<HTMLElement>('.sidebar-scroll') ?? null
+  /** The list's top in the scroller's content. (Its offsetTop counts from the nearest positioned
+   * box, which on a phone's sheet is above the scroller.) */
+  const listTop = (sc: HTMLElement, list: HTMLElement) => list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
 
   useEffect(() => {
     const sc = scroller()
@@ -70,7 +81,7 @@ export function Thumbnails({
     const measure = () => {
       frame = 0
       setView((v) => {
-        const top = sc.scrollTop - list.offsetTop
+        const top = sc.scrollTop - listTop(sc, list)
         return v.top === top && v.height === sc.clientHeight ? v : { top, height: sc.clientHeight }
       })
     }
@@ -93,10 +104,14 @@ export function Thumbnails({
     const sc = scroller()
     const list = listRef.current
     if (!sc || !list || current >= pages.length || drag) return
-    const top = list.offsetTop + offsets[current]
+    const top = listTop(sc, list) + offsets[current]
     const bottom = top + heights[current]
-    if (top < sc.scrollTop) sc.scrollTop = top - 8
-    else if (bottom > sc.scrollTop + sc.clientHeight) sc.scrollTop = bottom - sc.clientHeight + 8
+    // The first page: from the panel's own top, with whatever sits above the list.
+    if (current === 0) sc.scrollTop = 0
+    else if (top < sc.scrollTop) sc.scrollTop = top - LIST_PAD
+    // Its foot into view, but never past its top: a thumbnail taller than the view (a phone's
+    // sheet as it opens) shows from its top, not cut off there.
+    else if (bottom > sc.scrollTop + sc.clientHeight) sc.scrollTop = Math.max(sc.scrollTop, Math.min(top - LIST_PAD, bottom - sc.clientHeight + 8))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current])
 
@@ -178,7 +193,7 @@ export function Thumbnails({
       <div
         key={page.key}
         className={`thumb ${current === i ? 'active' : ''} ${dropBefore ? 'drop-before' : ''} ${dropAfter ? 'drop-after' : ''}`}
-        style={{ top: offsets[i], height: heights[i] }}
+        style={{ ...PHONE_THUMB, top: offsets[i], height: heights[i] }}
         data-page={i + 1}
         role="button"
         tabIndex={0}
@@ -227,17 +242,17 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
     return () => job.abort()
   }, [store, page.key, page.rotation, rev])
 
-  const height = (THUMB_WIDTH * page.height) / page.width
+  const height = (THUMB_W * page.height) / page.width
   // An older thumbnail (from before a rotation) stands in, turned, until the new one is drawn.
   const turn = thumb ? (((page.rotation - thumb.rotation) % 4) + 4) % 4 : 0
   const style: React.CSSProperties | undefined =
     turn % 2 === 1
-      ? { position: 'absolute', left: '50%', top: '50%', width: height, height: THUMB_WIDTH, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
+      ? { position: 'absolute', left: '50%', top: '50%', width: height, height: THUMB_W, transform: `translate(-50%, -50%) rotate(${turn * 90}deg)` }
       : turn === 2
         ? { transform: 'rotate(180deg)' }
         : undefined
   return (
-    <div className="thumb-page" style={{ height }} data-ready={thumb && !turn && thumb.rev === rev ? '' : undefined}>
+    <div className="thumb-page" style={{ height, width: isMobile ? THUMB_W : undefined }} data-ready={thumb && !turn && thumb.rev === rev ? '' : undefined}>
       {thumb && <img src={thumb.url} alt="" draggable={false} style={style} decoding="async" />}
     </div>
   )

@@ -344,15 +344,16 @@
 }
 
 /* ── A phone or tablet (PptxEditor's deck-phone, PhoneSlides) ──
-   Portrait, as in Keynote: the slide in the middle of the room between the breadcrumb and the
-   filmstrip, 16 points in from the sides like the breadcrumb (SlideCanvas's padding), with
-   "2 of 3" under it; the filmstrip sits just above the pill, in reach of the thumb. Landscape:
-   the filmstrip down the left and the slide filling the rest, inside the safe areas either side
-   of the notch (--m-safe-left and --m-safe-right, mobile.css). */
+   Portrait, as in Keynote: the slide just under the breadcrumb, 16 points in from the sides like
+   the breadcrumb (SlideCanvas's padding), and the filmstrip right under it, numbered, so where
+   you are and where you can go read together; what room is left gathers above the pill.
+   Landscape: the filmstrip down the left and the slide filling the rest, inside the safe areas
+   either side of the notch (--m-safe-left and --m-safe-right, mobile.css). */
 :root[data-mobile] .deck-stage.deck-phone {
   justify-content: flex-start;
   gap: 0;
   padding: 0 0 var(--m-pill-space);
+  container-type: inline-size;
 }
 
 :root[data-mobile] .deck-stage.deck-phone > .deck-slide {
@@ -360,6 +361,15 @@
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
+}
+
+/* Upright, the slide is as tall as it is at the stage's width (--deck-aspect, PptxEditor), and
+   gives up height only to a sheet or the keyboard: it never moves while there's room for it. */
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-stage.deck-phone > .deck-slide {
+    flex: 0 1 auto;
+    height: calc((100cqw - 32px) * var(--deck-aspect, 0.5625) + 32px);
+  }
 }
 
 /* A sheet up (PptxEditor measures how much of the stage it covers): the slide fits in the room
@@ -387,8 +397,8 @@
   flex: none;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 6px 16px 8px;
+  gap: 12px;
+  padding: 4px 16px 8px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior: contain;
@@ -437,11 +447,18 @@
   outline-color: var(--accent);
 }
 
-/* Upright, "2 of 3" under the slide says where you are; the strip needs no numbers. */
-@media (orientation: portrait) {
-  :root[data-mobile] .phone-slide-number {
-    display: none;
-  }
+/* The current slide's number in the accent, as a filled badge: where you are, at a glance. */
+.phone-slide-number {
+  min-width: 22px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.phone-slide[data-active] .phone-slide-number {
+  background: var(--accent);
+  color: var(--on-accent, #fff);
 }
 
 .phone-slide[data-hidden] .phone-slide-thumb {
@@ -514,10 +531,10 @@
     padding-right: 0;
   }
 
-  /* One slide navigator at a time: the Slides panel is the filmstrip made bigger, and the
-     inspector needs the room. The strip makes way for either, so the slide stays as big as it
-     can. */
-  :root[data-mobile] .m-shell[data-sheet] .deck-stage.deck-phone .phone-slides {
+  /* One slide navigator at a time: the Slides panel is the overview, where slides are moved, so
+     the strip makes way for it. Beside the inspector the strip stays, to go from slide to slide
+     while formatting. */
+  :root[data-mobile] .workbench:has(> .pane.left) .deck-stage.deck-phone .phone-slides {
     display: none;
   }
 
@@ -629,4 +646,69 @@
 
 :root[data-mobile] .slide-list .slide-item.picked:not(.active) .slide-thumb {
   outline-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+/* Where a held slide would go in the phone's grid: a bar at the side of the slide it lands
+   beside, not across the column as on the computer. */
+:root[data-mobile] .slide-list .slide-item.drop-before::before,
+:root[data-mobile] .slide-list .slide-item.drop-after::after {
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  height: auto;
+}
+
+:root[data-mobile] .slide-list .slide-item.drop-before::before {
+  left: 18px;
+  right: auto;
+}
+
+:root[data-mobile] .slide-list .slide-item.drop-after::after {
+  left: auto;
+  right: -8px;
+}
+
+:root[data-mobile] .slide-list .slide-item.dragging {
+  opacity: 1;
+}
+
+:root[data-mobile] .slide-list .slide-item.dragging .slide-thumb {
+  transform: scale(1.04);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+
+/* "Add slide", the grid's last tile: slide-sized, beside the numbers' column like the slides. */
+:root[data-mobile] .slide-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 0 4px 24px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 500 13px/1.2 var(--font-ui);
+}
+
+:root[data-mobile] .slide-add-tile {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: var(--slide-aspect, 16 / 9);
+  border-radius: 2px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+:root[data-mobile] .slide-add:active .slide-add-tile {
+  filter: brightness(0.85);
+}
+
+/* The edit menu over a picked frame is for the slide alone: with a sheet or a panel open, it
+   would sit over the slide beside the same commands' controls. */
+:root[data-mobile] .m-shell[data-sheet] .deck-phone .sc-edit-menu,
+:root[data-mobile] .workbench:has(> .pane.right) .deck-phone .sc-edit-menu,
+:root[data-mobile] .workbench:has(> .pane.left) .deck-phone .sc-edit-menu {
+  display: none;
 }
