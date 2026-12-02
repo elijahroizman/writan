@@ -401,8 +401,57 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     | { kind: 'rect'; from: Point; to: Point }
     | null = null
 
+  // Fingers on a touch screen: two pinch to zoom (dropping whatever the first one began), and a
+  // double tap zooms in or back to fit, as in Photos.
+  const fingers = new Map<number, { x: number; y: number }>()
+  let pinch: { distance: number; scale: number } | null = null
+  let lastTap = { t: 0, x: 0, y: 0 }
+  const spread = () => {
+    const [a, b] = [...fingers.values()]
+    return { distance: Math.hypot(a.x - b.x, a.y - b.y), clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }
+  }
+  stage.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType !== 'touch') return
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (fingers.size !== 2) return
+      drag = null
+      stage.classList.remove('panning')
+      pinch = { distance: Math.max(1, spread().distance), scale }
+      drawOverlay()
+      e.stopImmediatePropagation()
+    },
+    true,
+  )
+  stage.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!fingers.has(e.pointerId)) return
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (!pinch || fingers.size < 2) return
+      const now = spread()
+      setZoom(pinch.scale * (now.distance / pinch.distance), now)
+      e.stopImmediatePropagation()
+    },
+    true,
+  )
+  const lift = (e: PointerEvent) => {
+    if (!fingers.delete(e.pointerId)) return
+    if (pinch) {
+      if (fingers.size < 2) pinch = null
+      return
+    }
+    if (e.type !== 'pointerup' || tool !== 'pan' || fingers.size) return
+    const quick = e.timeStamp - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30
+    lastTap = quick ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: e.clientX, y: e.clientY }
+    if (quick) setZoom(zoom === null ? scale * 2.5 : null, e)
+  }
+  stage.addEventListener('pointerup', lift, true)
+  stage.addEventListener('pointercancel', lift, true)
+
   stage.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !work) return
+    if (e.button !== 0 || !work || pinch) return
     root.focus({ preventScroll: true })
     stage.setPointerCapture(e.pointerId)
     if (tool === 'pan') {

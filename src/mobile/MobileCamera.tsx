@@ -54,7 +54,8 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="m-camera" role="dialog" aria-label="Camera">
-      <video ref={video} autoPlay playsInline muted onPlaying={() => setPlaying(true)} />
+      {/* Hidden until frames arrive, so it never shows letterboxed or as a black box first. */}
+      <video ref={video} autoPlay playsInline muted onPlaying={() => setPlaying(true)} data-playing={playing || undefined} />
       {playing && <Reticle />}
       {failed && <p className="m-camera-note">{failed === 'none' ? 'This device has no camera.' : 'Writan can’t use the camera. Allow it in Settings.'}</p>}
       <div className="m-camera-top">
