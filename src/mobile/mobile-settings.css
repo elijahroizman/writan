@@ -1,20 +1,42 @@
-/* Settings on a phone or tablet (MobileSettings.tsx): a page that slides up over the app, with
-   settings grouped into cards under short labels. Uses mobile.css's safe areas and two radii. */
+/* Settings on a phone or tablet (MobileSettings.tsx), drawn like iOS Settings: a large title, inset
+   grouped lists of 17px rows, and pages that slide in from the right. Uses mobile.css's safe areas
+   and two radii: --m-radius for the lists, --m-radius-sm for the controls in them. */
 
 :root[data-mobile] .ms {
+  /* Hairlines and the pressed row, from the theme's own text color, as iOS mixes its grays. */
+  /* Lists are a step lighter than the page, as on iOS. A theme's own raised color can be darker
+     than its background (many VS Code themes), so it's mixed from the page instead. */
+  --ms-surface: color-mix(in srgb, var(--canvas) 12%, #fff);
+  --ms-separator: color-mix(in srgb, var(--fg) 17%, var(--ms-surface));
+  --ms-pressed: color-mix(in srgb, var(--fg) 11%, var(--ms-surface));
+  --ms-fill: color-mix(in srgb, var(--fg) 9%, var(--canvas));
+  /* A control's fill on a list. */
+  --ms-control-fill: color-mix(in srgb, var(--fg) 8%, var(--ms-surface));
+  /* The accent as text (lib/themes.ts keeps it at 4.5:1); Writan's own theme has only --accent. */
+  --ms-accent-text: var(--accent-text, var(--accent));
+  /* iOS's red, for deleting: a theme's danger color can be anything. */
+  --ms-red: #ff3b30;
+  --ms-ease: cubic-bezier(0.32, 0.72, 0, 1);
   position: fixed;
   inset: 0;
   z-index: 92;
-  display: flex;
-  flex-direction: column;
+  overflow: hidden;
   background: var(--canvas);
   color: var(--fg);
-  font-size: 16px;
+  font-family: var(--font-ui);
+  font-size: 17px;
+  line-height: 22px;
+  -webkit-text-size-adjust: 100%;
   animation: ms-enter 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 :root[data-mobile] .ms[data-leaving] {
   animation: ms-leave 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+:root[data-theme='dark'][data-mobile] .ms {
+  --ms-surface: color-mix(in srgb, var(--fg) 8%, var(--canvas));
+  --ms-red: #ff453a;
 }
 
 @keyframes ms-enter {
@@ -29,213 +51,396 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root[data-mobile] .ms,
-  :root[data-mobile] .ms[data-leaving] {
-    animation: none;
-  }
-}
-
 :root[data-mobile] .ms button {
   font: inherit;
-  color: inherit;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* ── Header: the title and Done, under the status bar ── */
-:root[data-mobile] .ms-header {
-  position: relative;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 56px;
-  padding: calc(var(--m-top) + 4px) 8px 4px 16px;
-  border-bottom: 1px solid transparent;
-  transition: border-color 0.2s;
+:root[data-mobile] .ms label {
+  -webkit-tap-highlight-color: transparent;
 }
 
-:root[data-mobile] .ms-header[data-scrolled] {
-  border-bottom-color: var(--line);
-}
-
-:root[data-mobile] .ms-header h1 {
-  flex: 1;
-  margin: 0;
-  font-size: 30px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-}
-
-/* On the licenses, the title sits in the middle, between Back and Done. */
-:root[data-mobile] .ms-header h1.ms-subtitle {
+/* ── Pages: the one on top, and the one it was pushed over, a little to the left and dimmed ── */
+:root[data-mobile] .ms-page {
   position: absolute;
-  left: 50%;
-  bottom: 4px;
-  transform: translateX(-50%);
-  display: flex;
+  inset: 0;
+  background: var(--canvas);
+  transition: transform 0.42s var(--ms-ease);
+}
+
+:root[data-mobile] .ms-page[data-state='top'] {
+  box-shadow: -1px 0 0 color-mix(in srgb, var(--fg) 6%, transparent), -12px 0 32px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-mobile] .ms-page[data-enter] {
+  animation: ms-push 0.42s var(--ms-ease);
+}
+
+:root[data-mobile] .ms-page[data-state='under'],
+:root[data-mobile] .ms-page[data-state='hidden'] {
+  transform: translateX(-30%);
+}
+
+:root[data-mobile] .ms-page[data-state='hidden'] {
+  visibility: hidden;
+}
+
+:root[data-mobile] .ms-page[data-state='leaving'] {
+  z-index: 1;
+  animation: ms-pop 0.42s var(--ms-ease) forwards;
+}
+
+:root[data-mobile] .ms-page::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.42s var(--ms-ease);
+}
+
+:root[data-theme='dark'][data-mobile] .ms-page::after {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+:root[data-mobile] .ms-page[data-state='under']::after {
+  opacity: var(--ms-dim, 1);
+}
+
+@keyframes ms-push {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes ms-pop {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-mobile] .ms,
+  :root[data-mobile] .ms[data-leaving],
+  :root[data-mobile] .ms-page[data-enter],
+  :root[data-mobile] .ms-page[data-state='leaving'] {
+    animation: none;
+  }
+
+  :root[data-mobile] .ms-page {
+    transition: none;
+  }
+}
+
+/* ── The bar: back, the title and an action, under the status bar ── */
+:root[data-mobile] .ms-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
-  height: 44px;
+  height: calc(var(--m-top) + 44px);
+  padding: var(--m-top) 8px 0;
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+/* Once the list scrolls under it, the bar frosts over, with a hairline under it. */
+:root[data-mobile] .ms-bar[data-scrolled][data-collapsed] {
+  background: color-mix(in srgb, var(--canvas) 92%, transparent);
+  -webkit-backdrop-filter: saturate(1.8) blur(20px);
+  backdrop-filter: saturate(1.8) blur(20px);
+  box-shadow: 0 0.5px 0 var(--ms-separator);
+}
+
+:root[data-mobile] .ms-bar-title {
+  margin: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  color: var(--fg);
   font-size: 17px;
   font-weight: 600;
-  letter-spacing: 0;
-  pointer-events: none;
+  line-height: 22px;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity 0.18s;
 }
 
-:root[data-mobile] .ms-done,
-:root[data-mobile] .ms-back {
-  flex: none;
+:root[data-mobile] .ms-bar[data-collapsed] .ms-bar-title {
+  opacity: 1;
+}
+
+:root[data-mobile] .ms-bar-side {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+:root[data-mobile] .ms-bar-right {
+  justify-content: flex-end;
+}
+
+:root[data-mobile] .ms .ms-bar-btn {
   display: flex;
   align-items: center;
   min-width: 44px;
   height: 44px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--m-radius-sm);
   background: none;
+  color: var(--ms-accent-text);
   font-size: 17px;
+  white-space: nowrap;
+  transition: opacity 0.15s;
 }
 
-:root[data-mobile] .ms .ms-done {
-  margin-left: auto;
+:root[data-mobile] .ms .ms-bar-btn:active {
+  opacity: 0.35;
+  transition: none;
+}
+
+:root[data-mobile] .ms .ms-bar-strong {
   justify-content: center;
-  color: var(--accent);
   font-weight: 600;
 }
 
 :root[data-mobile] .ms .ms-back {
-  margin-left: -6px;
-  padding-left: 0;
-  color: var(--accent);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 8px 0 0;
 }
 
-:root[data-mobile] .ms-done:active,
-:root[data-mobile] .ms-back:active {
-  background: var(--hover);
+:root[data-mobile] .ms-back svg {
+  flex: none;
+  margin: 0 -1px 0 -4px;
 }
 
-/* ── The scrolling list ── */
+:root[data-mobile] .ms-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── The list, scrolling under the bar ── */
 :root[data-mobile] .ms-scroll {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 8px 16px calc(var(--m-bottom) + 32px);
+  padding: calc(var(--m-top) + 44px) 0 calc(var(--m-bottom) + 40px);
 }
 
-/* On a tablet the column stays phone-wide. */
-:root[data-mobile] .ms-scroll > * {
-  max-width: 560px;
-  margin-left: auto;
-  margin-right: auto;
-}
-
-:root[data-mobile] .ms-section {
-  margin-top: 22px;
-}
-
-:root[data-mobile] .ms-section:first-child {
-  margin-top: 6px;
-}
-
-:root[data-mobile] .ms-label {
-  margin: 0 16px 8px;
-  color: var(--fg-muted);
-  font-size: 13px;
-  font-weight: 600;
+:root[data-mobile] .ms-large {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 2px var(--m-side) 0;
+  color: var(--fg);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 41px;
   letter-spacing: 0.01em;
 }
 
-:root[data-mobile] .ms-note {
-  margin: 8px 16px 0;
+/* On a tablet the column stays phone-wide. */
+:root[data-mobile] .ms-content {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 0 var(--m-side);
+}
+
+:root[data-mobile] .ms-group {
+  margin-top: 34px;
+}
+
+:root[data-mobile] .ms-content > .ms-group:first-child,
+:root[data-mobile] .ms-content > .ms-search:first-child {
+  margin-top: 12px;
+}
+
+:root[data-mobile] .ms-large + .ms-content > .ms-group:first-child {
+  margin-top: 14px;
+}
+
+:root[data-mobile] .ms-group-head {
+  margin: 0 16px 7px;
   color: var(--fg-muted);
   font-size: 13px;
-  line-height: 1.45;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
 }
 
-:root[data-mobile] .ms-card {
-  border-radius: var(--m-radius);
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line);
+:root[data-mobile] .ms-group-foot {
+  margin: 7px 16px 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+:root[data-mobile] .ms-list {
   overflow: hidden;
+  border-radius: var(--m-radius);
+  background: var(--ms-surface);
+  transition: opacity 0.2s;
 }
 
-/* ── Rows: at least 52pt, with a hairline between them that starts at the text ── */
+:root[data-mobile] .ms-list[data-busy] {
+  opacity: 0.55;
+}
+
+/* ── Rows: at least 48pt, with a hairline between them that starts at the text ── */
 :root[data-mobile] .ms-row {
+  --ms-sep: 16px;
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
-  min-height: 52px;
-  padding: 0 16px;
+  min-height: 48px;
+  margin: 0;
+  padding: 6px 16px;
   border: 0;
+  border-radius: 0;
   background: none;
   color: var(--fg);
-  font-size: 16px;
+  font-size: 17px;
+  line-height: 22px;
   text-align: left;
+  transition: background-color 0.35s;
 }
 
-:root[data-mobile] .ms-row + .ms-row::before {
+:root[data-mobile] .ms-row[data-icon] {
+  --ms-sep: 60px;
+}
+
+:root[data-mobile] .ms-list > :not(:first-child)::before,
+:root[data-mobile] .ms-rows > :not(:first-child)::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 16px;
+  left: var(--ms-sep, 16px);
   right: 0;
+  z-index: 1;
   height: 1px;
-  background: var(--line);
+  background: var(--ms-separator);
+  transform: scaleY(0.5);
+  transform-origin: top;
+  pointer-events: none;
+}
+
+:root[data-mobile] .ms-tap:active:not(:disabled) {
+  background: var(--ms-pressed);
+  transition: none;
+}
+
+:root[data-mobile] .ms-row:disabled {
+  cursor: default;
 }
 
 :root[data-mobile] .ms-row-label {
+  flex: 1;
   min-width: 0;
-  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+:root[data-mobile] .ms-row-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+:root[data-mobile] .ms-row-text .ms-row-label {
+  flex: none;
 }
 
 :root[data-mobile] .ms-row-sub {
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 :root[data-mobile] .ms-row-value {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
   color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-mobile] .ms-link:active,
-:root[data-mobile] .ms-lang-pick:active {
-  background: var(--hover);
+:root[data-mobile] .ms-row-value + .ms-chevron {
+  margin-left: -8px;
 }
 
 :root[data-mobile] .ms-chevron {
   flex: none;
   color: var(--fg-faint);
+  opacity: 0.8;
 }
 
-/* A label over a full-width control. */
-:root[data-mobile] .ms-row-stack {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding-top: 14px;
-  padding-bottom: 14px;
+:root[data-mobile] .ms-checkmark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  color: var(--accent);
 }
 
-/* Off, the track is a grey that shows on the card, as on iOS. */
+:root[data-mobile] .ms .ms-action .ms-row-label {
+  color: var(--ms-accent-text);
+}
+
+:root[data-mobile] .ms-lead-icon {
+  flex: none;
+  width: 30px;
+  color: var(--ms-accent-text);
+}
+
+:root[data-mobile] .ms-lead-quiet {
+  color: var(--fg-faint);
+}
+
+/* The icons in Root, on colored squares. */
+:root[data-mobile] .ms-tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: #fff;
+}
+
+/* Off, the track is a grey that shows on the list, as on iOS. */
 :root[data-mobile] .ms-switch {
   appearance: none;
   -webkit-appearance: none;
   flex: none;
   position: relative;
-  width: 50px;
-  height: 30px;
+  width: 51px;
+  height: 31px;
   margin: 0;
-  border-radius: 15px;
-  background: color-mix(in srgb, var(--fg) 22%, transparent);
-  transition: background 0.2s;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--fg) 16%, var(--ms-surface));
+  cursor: pointer;
+  transition: background 0.25s;
 }
 
 :root[data-mobile] .ms-switch::after {
@@ -243,12 +448,12 @@
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 26px;
-  height: 26px;
+  width: 27px;
+  height: 27px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: transform 0.2s;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 1px 1px rgba(0, 0, 0, 0.16);
+  transition: transform 0.25s var(--ms-ease);
 }
 
 :root[data-mobile] .ms-switch:checked {
@@ -259,253 +464,448 @@
   transform: translateX(20px);
 }
 
-/* ── Segmented control: light and dark, autosave's delay ── */
-:root[data-mobile] .ms-segments {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--m-radius-sm);
-  background: var(--field);
+:root[data-mobile] .ms-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-:root[data-mobile] .ms-segments button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 0;
-  height: 44px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: calc(var(--m-radius-sm) - 3px);
-  background: none;
-  color: var(--fg-muted);
-  font-size: 15px;
-  white-space: nowrap;
-  transition: background 0.15s, color 0.15s;
-}
-
-:root[data-mobile] .ms-segments button[aria-checked='true'] {
-  background: var(--tab-active);
-  color: var(--fg);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 0 1px var(--line);
-}
-
-/* ── You: your initial and your name ── */
-:root[data-mobile] .ms-you {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 72px;
-  padding: 0 16px;
-  transition: box-shadow 0.15s;
-}
-
-:root[data-mobile] .ms-you:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+/* ── You: your initial and your name, at the top like an account ── */
+:root[data-mobile] .ms-profile {
+  min-height: 80px;
+  cursor: text;
 }
 
 :root[data-mobile] .ms-avatar {
   flex: none;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--m-radius-sm);
-  background: var(--accent);
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
   color: var(--accent-fg);
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 24px;
+  font-weight: 600;
 }
 
-:root[data-mobile] .ms-you input {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
+:root[data-mobile] .ms-profile input {
+  width: 100%;
+  height: 28px;
   padding: 0;
   border: 0;
   background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  outline: none;
+}
+
+:root[data-mobile] .ms-profile input::placeholder {
+  color: var(--fg-faint);
+  font-weight: 500;
+}
+
+/* ── Appearance: pictures of light and dark, like iOS's Display page ── */
+:root[data-mobile] .ms-looks {
+  display: flex;
+  justify-content: center;
+  gap: 64px;
+  padding: 20px 16px 16px;
+}
+
+:root[data-mobile] .ms .ms-look {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+}
+
+:root[data-mobile] .ms-look-shot {
+  position: relative;
+  width: 74px;
+  height: 152px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--look-canvas);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 25%, transparent), 0 2px 6px rgba(0, 0, 0, 0.16);
+  transition: transform 0.15s;
+}
+
+:root[data-mobile] .ms-look:active .ms-look-shot {
+  transform: scale(0.96);
+}
+
+:root[data-mobile] .ms-look-crumb {
+  position: absolute;
+  top: 12px;
+  left: 6px;
+  right: 6px;
+  height: 11px;
+  border-radius: 5px;
+  background: var(--look-raised);
+}
+
+:root[data-mobile] .ms-look-page {
+  position: absolute;
+  top: 30px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  height: 86px;
+  padding: 9px 7px;
+  border-radius: 2px;
+  background: var(--look-raised);
+}
+
+:root[data-mobile] .ms-look-page i {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--look-muted);
+  opacity: 0.55;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(1) {
+  width: 60%;
+  opacity: 0.9;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(3) {
+  width: 85%;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(4) {
+  width: 45%;
+}
+
+:root[data-mobile] .ms-look-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  width: 38px;
+  height: 11px;
+  border-radius: 6px;
+  background: var(--look-accent);
+  transform: translateX(-50%);
+}
+
+:root[data-mobile] .ms-look-name {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+:root[data-mobile] .ms-radio {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 28%, transparent);
+  color: var(--accent-fg);
+}
+
+:root[data-mobile] .ms-look[aria-checked='true'] .ms-radio {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+:root[data-mobile] .ms-foot-alone {
+  margin-top: 7px;
+}
+
+/* A theme: its light look and its dark side by side in a circle. */
+:root[data-mobile] .ms-swatch {
+  flex: none;
+  display: flex;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 30%, transparent);
+}
+
+:root[data-mobile] .ms-swatch span {
+  flex: 1;
+}
+
+:root[data-mobile] .ms-theme-row {
+  --ms-sep: 60px;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+:root[data-mobile] .ms-theme-row[data-editing] {
+  --ms-sep: 98px;
+}
+
+:root[data-mobile] .ms .ms-delete {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ms-red);
+  color: #fff;
+}
+
+/* 44pt to tap around the 22pt circle. */
+:root[data-mobile] .ms-delete::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 54px;
+}
+
+:root[data-mobile] .ms .ms-delete:disabled {
+  visibility: hidden;
+}
+
+/* ── Add a theme: search the community's themes, or a file ── */
+:root[data-mobile] .ms-search {
+  position: relative;
+}
+
+:root[data-mobile] .ms-search input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--m-control);
+  padding: 0 12px 0 38px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-fill);
   color: var(--fg);
   font: inherit;
   font-size: 17px;
   outline: none;
 }
 
-:root[data-mobile] .ms-you input::placeholder {
-  color: var(--fg-faint);
+:root[data-mobile] .ms-search input::placeholder {
+  color: var(--fg-muted);
 }
 
-/* ── Appearance: the themes, two to a row ── */
-:root[data-mobile] .ms-themes {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
-  gap: 10px;
-  margin-top: 10px;
-}
-
-:root[data-mobile] .ms-theme {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 14px 6px 4px;
-  transition: box-shadow 0.15s;
-}
-
-:root[data-mobile] .ms-theme[data-on] {
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, var(--line));
-}
-
-:root[data-mobile] .ms-orbs {
-  display: flex;
-  gap: 10px;
-}
-
-/* 56pt to tap; the ring shows which appearances use the theme. */
-:root[data-mobile] .ms-orb {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  background: none;
-  transition: border-color 0.15s, transform 0.1s;
-}
-
-:root[data-mobile] .ms-orb:active {
-  transform: scale(0.94);
-}
-
-:root[data-mobile] .ms-orb[aria-pressed='true'] {
-  border-color: var(--accent);
-}
-
-:root[data-mobile] .ms-orb-ball {
-  display: block;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.25), 0 1px 3px rgba(0, 0, 0, 0.25);
-}
-
-:root[data-mobile] .ms-orb-badge {
+:root[data-mobile] .ms-search-icon {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--raised);
-  color: var(--fg-faint);
-  box-shadow: 0 0 0 1px var(--line);
-  transition: background 0.15s, color 0.15s;
+  top: 50%;
+  left: 12px;
+  color: var(--fg-muted);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
-:root[data-mobile] .ms-orb[aria-pressed='true'] .ms-orb-badge {
-  background: var(--accent);
-  color: var(--accent-fg);
-  box-shadow: 0 0 0 2px var(--raised);
+:root[data-mobile] .ms-search + .ms-group,
+:root[data-mobile] .ms-search + .ms-foot-alone {
+  margin-top: 22px;
 }
 
-:root[data-mobile] .ms-theme-foot {
+:root[data-mobile] .ms-search + .ms-foot-alone + .ms-group {
+  margin-top: 14px;
+}
+
+:root[data-mobile] .ms-head-row {
   display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* The order, as a menu over iOS's own picker. */
+:root[data-mobile] .ms-sort {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  width: 100%;
-  margin-top: 4px;
-}
-
-:root[data-mobile] .ms-theme-name {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
+  gap: 3px;
+  margin: -12px -4px -6px 0;
+  padding: 12px 4px 6px;
+  color: var(--ms-accent-text);
   font-size: 15px;
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
-/* A custom theme's delete button: the name stays centred under the orbs. */
-:root[data-mobile] .ms-theme-foot:has(.ms-icon)::before {
-  content: '';
-  flex: none;
-  width: 44px;
+:root[data-mobile] .ms-sort select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 16px;
+  cursor: pointer;
 }
 
-:root[data-mobile] .ms-theme-name:active {
-  background: var(--hover);
+:root[data-mobile] .ms-status {
+  justify-content: flex-start;
+  gap: 10px;
+  color: var(--fg-muted);
 }
 
-:root[data-mobile] .ms-icon {
+:root[data-mobile] .ms-result {
+  --ms-sep: 74px;
+  align-items: center;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+:root[data-mobile] .ms-result-icon {
   flex: none;
   display: grid;
   place-items: center;
+  align-self: flex-start;
   width: 44px;
   height: 44px;
-  border: 0;
+  margin-top: 4px;
+  overflow: hidden;
   border-radius: var(--m-radius-sm);
-  background: none;
+  background: var(--ms-control-fill);
   color: var(--fg-muted);
 }
 
-:root[data-mobile] .ms-add-theme {
-  grid-column: 1 / -1;
-  flex-direction: row;
-  justify-content: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 0 16px;
+:root[data-mobile] .ms-result-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:root[data-mobile] .ms-result .ms-row-label {
+  font-weight: 600;
+}
+
+:root[data-mobile] .ms-result .ms-row-sub {
+  font-size: 14px;
+  line-height: 19px;
+}
+
+:root[data-mobile] .ms-result-desc {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 19px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+:root[data-mobile] .ms .ms-inline-link {
+  align-self: flex-start;
+  margin: 0;
+  padding: 4px 0 0;
   border: 0;
   background: none;
-  box-shadow: inset 0 0 0 1px var(--line);
-  color: var(--fg-muted);
+  color: var(--ms-accent-text);
+  font-size: 14px;
+  line-height: 19px;
+}
+
+/* Add, Adding and Added, like a store's Get button. */
+:root[data-mobile] .ms .ms-get {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 76px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  color: var(--ms-accent-text);
   font-size: 15px;
+  font-weight: 600;
+  transition: opacity 0.15s;
+}
+
+:root[data-mobile] .ms-get::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+:root[data-mobile] .ms .ms-get:active:not(:disabled) {
+  opacity: 0.5;
+}
+
+:root[data-mobile] .ms .ms-get:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+:root[data-mobile] .ms .ms-get[data-state='adding'],
+:root[data-mobile] .ms .ms-get[data-state='added'] {
+  opacity: 1;
+}
+
+:root[data-mobile] .ms .ms-get[data-state='added'] {
+  background: none;
+  color: var(--fg-muted);
   font-weight: 500;
 }
 
-:root[data-mobile] .ms-add-theme:active {
-  background: var(--hover);
+:root[data-mobile] .ms-paste {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+:root[data-mobile] .ms-paste textarea {
+  min-height: 150px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  color: var(--fg);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 15px;
+  line-height: 20px;
+  resize: vertical;
+  outline: none;
+}
+
+:root[data-mobile] .ms-paste .ms-get {
+  align-self: flex-end;
 }
 
 /* ── Text in scanned PDFs: a checkbox for each language, and get or remove ── */
-:root[data-mobile] .ms-lang {
-  padding: 0 10px 0 0;
+:root[data-mobile] .ms .ms-lang {
+  --ms-sep: 54px;
   gap: 4px;
+  padding: 0 8px 0 0;
 }
 
-:root[data-mobile] .ms-lang-pick {
+:root[data-mobile] .ms .ms-lang-pick {
   flex: 1;
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
   min-height: 60px;
-  padding: 8px 0 8px 16px;
+  padding: 6px 0 6px 16px;
   border: 0;
   background: none;
+  color: var(--fg);
   text-align: left;
+  transition: background-color 0.35s;
+}
+
+:root[data-mobile] .ms-lang-pick:active:not([aria-disabled]) {
+  background: var(--ms-pressed);
+  transition: none;
 }
 
 :root[data-mobile] .ms-lang-pick[aria-disabled] {
   cursor: default;
-}
-
-:root[data-mobile] .ms-lang-pick[aria-disabled]:active {
-  background: none;
-}
-
-:root[data-mobile] .ms-lang + .ms-lang::before {
-  left: 54px;
 }
 
 :root[data-mobile] .ms-check {
@@ -515,20 +915,13 @@
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 30%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 28%, transparent);
   color: var(--accent-fg);
 }
 
 :root[data-mobile] [aria-checked='true'] > .ms-check {
   background: var(--accent);
   box-shadow: none;
-}
-
-:root[data-mobile] .ms-lang-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
 }
 
 :root[data-mobile] .ms-progress {
@@ -538,7 +931,7 @@
   accent-color: var(--accent);
 }
 
-:root[data-mobile] .ms-pack-btn {
+:root[data-mobile] .ms .ms-pack-btn {
   flex: none;
   display: grid;
   place-items: center;
@@ -552,42 +945,43 @@
 }
 
 /* Download is the one to notice: the accent, on a tile. */
-:root[data-mobile] .ms-pack-btn[data-action='download'] {
-  background: var(--field);
+:root[data-mobile] .ms .ms-pack-btn[data-action='download'] {
+  background: var(--ms-control-fill);
   color: var(--accent);
 }
 
-:root[data-mobile] .ms-pack-btn:active {
-  background: var(--hover);
+:root[data-mobile] .ms .ms-pack-btn:active {
+  background: var(--ms-pressed);
 }
 
-:root[data-mobile] .ms-pack-btn:disabled {
+:root[data-mobile] .ms .ms-pack-btn:disabled {
   opacity: 0.5;
 }
 
-:root[data-mobile] .ms-more {
-  color: var(--accent);
-}
-
-:root[data-mobile] .ms .ms-more .ms-row-label {
-  color: var(--accent);
-}
-
-:root[data-mobile] .ms-more .ms-chevron {
+:root[data-mobile] .ms-more-chevron {
+  flex: none;
   color: var(--accent);
   transition: transform 0.2s;
 }
 
-:root[data-mobile] .ms-more[aria-expanded='true'] .ms-chevron {
+:root[data-mobile] .ms-more-chevron[data-open] {
   transform: rotate(180deg);
 }
 
 :root[data-mobile] .ms-error {
   color: var(--danger);
   font-size: 13px;
+  line-height: 18px;
+  white-space: pre-line;
 }
 
 /* ── The licenses, from the desktop's page, in the phone's gutters ── */
+:root[data-mobile] .ms-licenses {
+  padding-top: 8px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
 :root[data-mobile] .ms-licenses input {
   font-size: 16px;
 }

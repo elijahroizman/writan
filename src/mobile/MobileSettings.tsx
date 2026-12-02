@@ -1,23 +1,26 @@
-// Settings on a phone or tablet: a page that slides up over the app, with only what applies
-// there. The desktop's dialog (components/Settings.tsx) also covers AI, shortcuts, plugins,
-// updates and default apps, none of which a phone has. Both use the same stores.
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, Monitor, Moon, Plus, Sun, Trash2, User, X } from 'lucide-react'
+// Settings on a phone or tablet, built the way iOS builds its own: a large title over short
+// grouped lists, where each row pushes a page that slides in from the right, with a back button
+// and a swipe from the left edge to go back. Only what applies on a phone is here; the desktop's
+// dialog (components/Settings.tsx) also covers AI, shortcuts, plugins, updates and default apps.
+// Both use the same stores.
+import { Check, ChevronLeft, ChevronDown, Download, ExternalLink, FileText, Hand, Info, Palette, ScanText, Trash2, User, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import './mobile-settings.css'
 import { displayName, setDisplayName } from '../collab/session'
-import { AddTheme } from '../components/AddTheme'
 import { Spinner } from '../components/ui'
 import { formatBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
-import { confirmDialog, openExternal } from '../lib/platform'
-import type { Appearance, ThemeDef } from '../lib/themes'
-import { orbBackground } from '../lib/themes'
+import { openExternal } from '../lib/platform'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
-import { allThemes, useAppearance } from '../state/appearance'
+import type { SettingsPage } from '../state/settings'
 import { useSettings } from '../state/settings'
 import { useSetup } from '../state/setup'
 import { useWorkspace } from '../state/workspace'
+import { AddThemePage, AppearancePage, modeLabel, ThemePickerPage, useHasDeletableThemes } from './MobileAppearance'
+import type { PageId } from './SettingsList'
+import { ActionRow, CheckRow, Group, NavContext, NavRow, PAGE_TITLES, SwitchRow, Tile, ValueRow, useNav } from './SettingsList'
 
 const LicensesPage = lazy(() => import('../components/Licenses'))
 
@@ -25,228 +28,350 @@ const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.m
 
 const DELAYS = [1, 3, 10, 30]
 
-/** How long the page takes to slide away (mobile-settings.css). */
+/** How long Settings takes to slide away, and a page to slide in or out (mobile-settings.css). */
 const LEAVE_MS = 220
+const PUSH_MS = 420
+
+const still = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+interface Entry {
+  page: PageId
+  key: number
+  /** Slides in when it's shown: false for the pages Settings opens on. */
+  enter: boolean
+}
+
+let nextKey = 0
+const entry = (page: PageId, enter: boolean): Entry => ({ page, key: nextKey++, enter })
+
+/** The pages Settings opens on, for a page asked for by the rest of the app. */
+function opening(page: SettingsPage): Entry[] {
+  const root = entry('root', false)
+  if (page === 'licenses') return [root, entry('about', false), entry('licenses', false)]
+  if (page === 'appearance') return [root, entry('appearance', false)]
+  return [root]
+}
 
 export default function MobileSettings() {
   const setOpen = useSettings((s) => s.setOpen)
-  const page = useSettings((s) => s.page)
-  const setPage = useSettings((s) => s.setPage)
-  const [leaving, setLeaving] = useState(false)
-  const [scrolled, setScrolled] = useState(false)
-  const licenses = page === 'licenses'
+  const [closing, setClosing] = useState(false)
+  const [stack, setStack] = useState(() => opening(useSettings.getState().page))
+  const [leaving, setLeaving] = useState<Entry | null>(null)
+  const stackRef = useRef(stack)
+  stackRef.current = stack
+  const ref = useRef<HTMLDivElement>(null)
 
   const close = () => {
-    if (leaving) return
-    setLeaving(true)
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    window.setTimeout(() => setOpen(false), still ? 0 : LEAVE_MS)
+    if (closing) return
+    setClosing(true)
+    window.setTimeout(() => setOpen(false), still() ? 0 : LEAVE_MS)
   }
   const closeRef = useRef(close)
   closeRef.current = close
 
-  // A keyboard on a tablet: esc goes back from the licenses, then closes.
+  const push = useCallback((page: PageId) => {
+    setStack((s) => (s[s.length - 1].page === page ? s : [...s, entry(page, !still())]))
+  }, [])
+
+  /** Back a page. `instant` when a swipe has already moved it off the screen. */
+  const pop = useCallback((instant = false) => {
+    const s = stackRef.current
+    if (s.length < 2) return
+    const top = s[s.length - 1]
+    stackRef.current = s.slice(0, -1)
+    setStack(stackRef.current)
+    if (instant || still()) return
+    setLeaving(top)
+    window.setTimeout(() => setLeaving((l) => (l === top ? null : l)), PUSH_MS)
+  }, [])
+
+  // A keyboard on a tablet: esc goes back a page, then closes.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('.add-theme, .menu-backdrop')) return
+      if (e.key !== 'Escape' || document.querySelector('.menu-backdrop, .modal-backdrop')) return
       e.stopPropagation()
-      if (useSettings.getState().page === 'licenses') useSettings.getState().setPage('general')
+      if (stackRef.current.length > 1) pop()
       else closeRef.current()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [pop])
 
+  // A swipe from the left edge drags the page away, as on iOS, and lets go past 40% (or flicked).
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    type Drag = { x: number; y: number; on: boolean; top: HTMLElement; under: HTMLElement; w: number; dx: number; at: number; speed: number }
+    let drag: Drag | null = null
+    const paint = (d: Drag, dx: number) => {
+      d.top.style.transform = `translateX(${dx}px)`
+      d.under.style.transform = `translateX(${(dx - d.w) * 0.3}px)`
+      d.under.style.setProperty('--ms-dim', String(1 - dx / d.w))
+    }
+    const start = (e: TouchEvent) => {
+      const t = e.touches[0]
+      if (stackRef.current.length < 2 || e.touches.length !== 1 || t.clientX > 24) return
+      const top = el.querySelector<HTMLElement>('.ms-page[data-state="top"]')
+      const under = el.querySelector<HTMLElement>('.ms-page[data-state="under"]')
+      if (top && under) drag = { x: t.clientX, y: t.clientY, on: false, top, under, w: el.clientWidth, dx: 0, at: e.timeStamp, speed: 0 }
+    }
+    const move = (e: TouchEvent) => {
+      if (!drag) return
+      const t = e.touches[0]
+      const dx = t.clientX - drag.x
+      const dy = t.clientY - drag.y
+      if (!drag.on) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+          drag = null
+          return
+        }
+        if (dx < 8) return
+        drag.on = true
+        drag.top.style.transition = drag.under.style.transition = 'none'
+      }
+      e.preventDefault()
+      const next = Math.max(0, dx)
+      drag.speed = (next - drag.dx) / Math.max(1, e.timeStamp - drag.at)
+      drag.at = e.timeStamp
+      drag.dx = next
+      paint(drag, next)
+    }
+    const end = () => {
+      const d = drag
+      drag = null
+      if (!d?.on) return
+      const go = d.dx > d.w * 0.4 || (d.speed > 0.35 && d.dx > 24)
+      const ms = go ? Math.max(120, Math.min(300, (d.w - d.dx) / Math.max(1, d.speed))) : 260
+      d.top.style.transition = d.under.style.transition = `transform ${ms}ms cubic-bezier(0.2, 0.8, 0.2, 1)`
+      paint(d, go ? d.w : 0)
+      window.setTimeout(() => {
+        if (go) flushSync(() => pop(true))
+        for (const p of [d.top, d.under]) {
+          p.style.transition = ''
+          p.style.transform = ''
+          p.style.removeProperty('--ms-dim')
+        }
+      }, ms)
+    }
+    el.addEventListener('touchstart', start, { passive: true })
+    el.addEventListener('touchmove', move, { passive: false })
+    el.addEventListener('touchend', end)
+    el.addEventListener('touchcancel', end)
+    return () => {
+      el.removeEventListener('touchstart', start)
+      el.removeEventListener('touchmove', move)
+      el.removeEventListener('touchend', end)
+      el.removeEventListener('touchcancel', end)
+    }
+  }, [pop])
+
+  const shown = leaving ? [...stack, leaving] : stack
   return (
-    <div className="ms" role="dialog" aria-modal="true" aria-labelledby="ms-title" data-leaving={leaving || undefined}>
-      <header className="ms-header" data-scrolled={scrolled || undefined}>
-        {licenses ? (
-          <button type="button" className="ms-back" onClick={() => setPage('general')}>
-            <ChevronLeft size={22} strokeWidth={2.25} />
-            Settings
-          </button>
-        ) : (
-          <h1 id="ms-title">Settings</h1>
-        )}
-        {licenses && (
-          <h1 id="ms-title" className="ms-subtitle">
-            Licenses
-          </h1>
-        )}
-        <button type="button" className="ms-done" onClick={close}>
-          Done
-        </button>
-      </header>
-      <div className="ms-scroll" key={licenses ? 'licenses' : 'main'} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
-        {licenses ? (
-          <div className="ms-licenses">
-            <Suspense fallback={<Spinner />}>
-              <LicensesPage />
-            </Suspense>
-          </div>
-        ) : (
-          <>
-            <YouSection />
-            <AppearanceSection />
-            <DocumentsSection />
-            <OcrSection />
-            <PrivacySection />
-            <AboutSection onWelcome={() => (setOpen(false), useSetup.getState().show())} onLicenses={() => setPage('licenses')} />
-          </>
-        )}
+    <NavContext.Provider value={{ push, pop: () => pop() }}>
+      <div ref={ref} className="ms" role="dialog" aria-modal="true" aria-labelledby="ms-title" data-leaving={closing || undefined}>
+        {shown.map((e, i) => {
+          const state = e === leaving ? 'leaving' : i === stack.length - 1 ? 'top' : i === stack.length - 2 ? 'under' : 'hidden'
+          const before = i > 0 ? shown[i - 1].page : null
+          return <PageView key={e.key} entry={e} state={state} back={before && backLabel(before, e.page)} onDone={close} onClose={() => setOpen(false)} />
+        })}
       </div>
-    </div>
+    </NavContext.Provider>
   )
 }
 
-function Section({ label, note, children }: { label: string; note?: ReactNode; children: ReactNode }) {
+/** The back button says where it goes, as on iOS, or Back when that and the title don't both fit. */
+const backLabel = (page: PageId, title: PageId) => (PAGE_TITLES[page].length + PAGE_TITLES[title].length > 20 ? 'Back' : PAGE_TITLES[page])
+
+type PageState = 'top' | 'under' | 'hidden' | 'leaving'
+
+function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state: PageState; back: string | null; onDone: () => void; onClose: () => void }) {
+  const { pop } = useNav()
+  const [editing, setEditing] = useState(false)
+  const deletable = useHasDeletableThemes()
+  const page = entry.page
+  let right: ReactNode = null
+  let body: ReactNode
+  switch (page) {
+    case 'root':
+      right = (
+        <button type="button" className="ms-bar-btn ms-bar-strong" onClick={onDone}>
+          Done
+        </button>
+      )
+      body = <RootPage />
+      break
+    case 'appearance':
+      if (deletable || editing)
+        right = (
+          <button type="button" className={`ms-bar-btn${editing ? ' ms-bar-strong' : ''}`} onClick={() => setEditing(!editing)}>
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        )
+      body = <AppearancePage editing={editing && deletable} setEditing={setEditing} />
+      break
+    case 'theme-light':
+    case 'theme-dark':
+      body = <ThemePickerPage mode={page === 'theme-light' ? 'light' : 'dark'} />
+      break
+    case 'add-theme':
+      body = <AddThemePage />
+      break
+    case 'documents':
+      body = <DocumentsPage />
+      break
+    case 'ocr':
+      body = <OcrPage />
+      break
+    case 'privacy':
+      body = <PrivacyPage />
+      break
+    case 'about':
+      body = <AboutPage onWelcome={() => (onClose(), useSetup.getState().show())} />
+      break
+    case 'licenses':
+      body = (
+        <div className="ms-licenses">
+          <Suspense fallback={<Spinner />}>
+            <LicensesPage />
+          </Suspense>
+        </div>
+      )
+      break
+  }
   return (
-    <section className="ms-section" aria-label={label}>
-      <h2 className="ms-label">{label}</h2>
-      {children}
-      {note && <p className="ms-note">{note}</p>}
+    <Screen state={state} enter={entry.enter} title={PAGE_TITLES[page]} large={page === 'root'} back={back} onBack={pop} right={right}>
+      {body}
+    </Screen>
+  )
+}
+
+/**
+ * One page: a bar with the back button, the title and an action, over a list that scrolls under
+ * it. The root page's title is large and moves into the bar as the list scrolls up.
+ */
+function Screen({ state, enter, title, large, back, onBack, right, children }: { state: PageState; enter: boolean; title: string; large: boolean; back: string | null; onBack: () => void; right: ReactNode; children: ReactNode }) {
+  const [scrolled, setScrolled] = useState(false)
+  const [collapsed, setCollapsed] = useState(!large)
+  const top = state === 'top'
+  return (
+    <section className="ms-page" data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
+      <header className="ms-bar" data-scrolled={scrolled || undefined} data-collapsed={collapsed || undefined}>
+        <div className="ms-bar-side">
+          {back && (
+            <button type="button" className="ms-bar-btn ms-back" onClick={onBack}>
+              <ChevronLeft size={30} strokeWidth={2.25} aria-hidden="true" />
+              <span>{back}</span>
+            </button>
+          )}
+        </div>
+        <h2 className="ms-bar-title" id={large ? undefined : top ? 'ms-title' : undefined} aria-hidden={large || undefined}>
+          {title}
+        </h2>
+        <div className="ms-bar-side ms-bar-right">{right}</div>
+      </header>
+      <div
+        className="ms-scroll"
+        onScroll={(e) => {
+          const y = e.currentTarget.scrollTop
+          setScrolled(y > 2)
+          if (large) setCollapsed(y > 38)
+        }}
+      >
+        {large && (
+          <h1 className="ms-large" id={top ? 'ms-title' : undefined}>
+            {title}
+          </h1>
+        )}
+        <div className="ms-content">{children}</div>
+      </div>
     </section>
   )
 }
 
-/** A switch the size of a row, as tapping anywhere on the row flips it. */
-function SwitchRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
+const TILE = { blue: '#0a84ff', orange: '#ff9f0a', green: '#30d158', indigo: '#5e5ce6', grey: '#8e8e93' }
+
+function RootPage() {
+  const { push } = useNav()
+  const mode = useWorkspace((s) => s.themeMode)
+  const langs = useOcrPacks((s) => s.selectedLangs)
+  const names = OCR_PACK_CATALOG.filter((p) => langs.includes(p.code)).map((p) => p.name)
   return (
-    <label className="ms-row">
-      <span className="ms-row-label">{label}</span>
-      <input type="checkbox" role="switch" className="ms-switch" checked={checked} onChange={(e) => onChange(e.currentTarget.checked)} />
-    </label>
+    <>
+      <Profile />
+      <Group>
+        <NavRow icon={<Tile color={TILE.blue}><Palette size={18} /></Tile>} label="Appearance" value={modeLabel(mode)} onClick={() => push('appearance')} />
+        <NavRow icon={<Tile color={TILE.orange}><FileText size={18} /></Tile>} label="Documents" onClick={() => push('documents')} />
+        <NavRow
+          icon={<Tile color={TILE.green}><ScanText size={18} /></Tile>}
+          label="Text in scanned PDFs"
+          value={names.length > 1 ? `${names.length} languages` : names[0]}
+          onClick={() => push('ocr')}
+        />
+      </Group>
+      <Group>
+        <NavRow icon={<Tile color={TILE.indigo}><Hand size={18} /></Tile>} label="Privacy" onClick={() => push('privacy')} />
+        <NavRow icon={<Tile color={TILE.grey}><Info size={18} /></Tile>} label="About" onClick={() => push('about')} />
+      </Group>
+    </>
   )
 }
 
-function Segments<T extends string | number>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string; icon?: ReactNode }[]; onChange: (v: T) => void }) {
-  return (
-    <div className="ms-segments" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)}>
-          {o.icon}
-          {o.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function YouSection() {
+/** Your name, which people see when you edit together, like the account at the top of iOS Settings. */
+function Profile() {
   const [name, setName] = useState(displayName)
   const initial = name.trim().charAt(0).toUpperCase()
   return (
-    <Section label="You" note="People see your name when you edit a document together.">
-      <label className="ms-card ms-you">
+    <Group label="You">
+      <label className="ms-row ms-profile">
         <span className="ms-avatar" aria-hidden="true">
-          {initial || <User size={22} />}
+          {initial || <User size={28} />}
         </span>
-        <input
-          value={name}
-          placeholder="Your name"
-          autoComplete="name"
-          enterKeyHint="done"
-          aria-label="Your name"
-          onChange={(e) => {
-            setName(e.currentTarget.value)
-            setDisplayName(e.currentTarget.value)
-          }}
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        />
+        <span className="ms-row-text">
+          <input
+            value={name}
+            placeholder="Your name"
+            autoComplete="name"
+            enterKeyHint="done"
+            aria-label="Your name"
+            onChange={(e) => {
+              setName(e.currentTarget.value)
+              setDisplayName(e.currentTarget.value)
+            }}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          />
+          <span className="ms-row-sub">Shown to people you edit with</span>
+        </span>
       </label>
-    </Section>
+    </Group>
   )
 }
 
-function AppearanceSection() {
-  const mode = useWorkspace((s) => s.themeMode)
-  const setThemeMode = useWorkspace((s) => s.setThemeMode)
-  const light = useAppearance((s) => s.light)
-  const dark = useAppearance((s) => s.dark)
-  const custom = useAppearance((s) => s.custom)
-  const published = useAppearance((s) => s.published)
-  const { use, remove } = useAppearance.getState()
-  const [adding, setAdding] = useState(false)
-  const themes = allThemes(custom, published)
-
-  const removeTheme = async (t: ThemeDef) => {
-    if (await confirmDialog('You can add it again from its file if you exported it.', { title: `Delete the theme “${t.name}”?`, okLabel: 'Delete', danger: true })) remove(t.id)
-  }
-
-  return (
-    <Section label="Appearance" note="Tap a sun or a moon to use a theme in light or dark mode only. Tap its name to use it for both.">
-      <Segments
-        label="Light and dark"
-        value={mode}
-        onChange={setThemeMode}
-        options={[
-          { value: 'system', label: 'System', icon: <Monitor size={16} /> },
-          { value: 'light', label: 'Light', icon: <Sun size={16} /> },
-          { value: 'dark', label: 'Dark', icon: <Moon size={16} /> },
-        ]}
-      />
-      <div className="ms-themes">
-        {themes.map((t) => (
-          <div key={t.id} className="ms-card ms-theme" data-on={light === t.id || dark === t.id || undefined}>
-            <div className="ms-orbs">
-              <Orb theme={t} mode="light" selected={light === t.id} onSelect={() => use(t.id, 'light')} />
-              <Orb theme={t} mode="dark" selected={dark === t.id} onSelect={() => use(t.id, 'dark')} />
-            </div>
-            <div className="ms-theme-foot">
-              <button type="button" className="ms-theme-name" aria-label={`Use ${t.name} for light and dark`} onClick={() => use(t.id)}>
-                {t.name}
-              </button>
-              {t.custom && !t.published && (
-                <button type="button" className="ms-icon" aria-label={`Delete ${t.name}`} onClick={() => void removeTheme(t)}>
-                  <Trash2 size={16} />
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-        <button type="button" className="ms-card ms-theme ms-add-theme" onClick={() => setAdding(true)}>
-          <Plus size={18} />
-          Add theme
-        </button>
-      </div>
-      {adding && <AddTheme onClose={() => setAdding(false)} />}
-    </Section>
-  )
-}
-
-/** How a theme looks in light or in dark. Tap to use it for just that appearance. */
-function Orb({ theme, mode, selected, onSelect }: { theme: ThemeDef; mode: Appearance; selected: boolean; onSelect: () => void }) {
-  return (
-    <button type="button" className="ms-orb" aria-label={`${theme.name}: use in ${mode} mode`} aria-pressed={selected} onClick={onSelect}>
-      <span className="ms-orb-ball" style={{ background: orbBackground(theme, mode) }} />
-      <span className="ms-orb-badge">{mode === 'light' ? <Sun size={12} strokeWidth={2.25} /> : <Moon size={12} strokeWidth={2.25} />}</span>
-    </button>
-  )
-}
-
-function DocumentsSection() {
+function DocumentsPage() {
   const autosave = useSettings((s) => s.autosave)
   const setAutosave = useSettings((s) => s.setAutosave)
   const history = useSettings((s) => s.history)
   const setHistory = useSettings((s) => s.setHistory)
   return (
-    <Section label="Documents" note="Version history keeps a copy each time a file is saved, so you can go back to an earlier version. Copies stay on this device.">
-      <div className="ms-card">
+    <>
+      <Group footer={autosave.enabled ? undefined : 'Files save only when you tap Save.'}>
         <SwitchRow label="Save automatically" checked={autosave.enabled} onChange={(enabled) => setAutosave({ enabled })} />
-        {autosave.enabled && (
-          <div className="ms-row ms-row-stack">
-            <span className="ms-row-label">Save after you stop editing for</span>
-            <Segments label="Save after you stop editing for" value={autosave.delay} onChange={(delay) => setAutosave({ delay })} options={DELAYS.map((d) => ({ value: d, label: `${d} sec` }))} />
-          </div>
-        )}
+      </Group>
+      {autosave.enabled && (
+        <Group header="Save after you stop editing for">
+          {DELAYS.map((d) => (
+            <CheckRow key={d} label={d === 1 ? '1 second' : `${d} seconds`} checked={autosave.delay === d} onClick={() => setAutosave({ delay: d })} />
+          ))}
+        </Group>
+      )}
+      <Group footer="Version history keeps a copy each time a file is saved, so you can go back to an earlier version. Copies stay on this device.">
         <SwitchRow label="Version history" checked={history} onChange={setHistory} />
-      </div>
-    </Section>
+      </Group>
+    </>
   )
 }
 
 /** The languages Writan reads scanned pages in. The same packs as the desktop's (lib/ocr/packs.ts). */
-function OcrSection() {
+function OcrPage() {
   const { selectedLangs, setSelectedLangs, installed, totalBytes, progress, refreshPacks, downloadPack, cancelDownload, removePack } = useOcrPacks()
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [removing, setRemoving] = useState<Record<string, boolean>>({})
@@ -276,119 +401,106 @@ function OcrSection() {
   }
 
   return (
-    <Section
-      label="Text in scanned PDFs"
-      note={
-        <>
-          Writan reads scanned pages on this device, so you can find, select and copy their text. Choose the languages your scans are in.
-          {totalBytes > 0 && ` ${formatBytes(totalBytes)} downloaded.`}
-        </>
-      }
-    >
+    <>
       {errors.inventory && (
-        <p className="ms-error" role="alert">
+        <p className="ms-group-foot ms-foot-alone ms-error" role="alert">
           {errors.inventory}
         </p>
       )}
-      <div className="ms-card" data-testid="settings-ocr-packs">
-        {OCR_PACK_CATALOG.map((pack) => {
-          const selected = selectedLangs.includes(pack.code)
-          const cached = installed.find((entry) => entry.code === pack.code)
-          const download = progress[pack.code]
-          // Until More languages, the list is the main ones and any chosen or downloaded.
-          if (!all && !pack.primary && !selected && !cached && !download) return null
-          const action = download ? 'cancel' : cached?.sha256Verified ? 'remove' : 'download'
-          const only = selected && selectedLangs.length === 1
-          return (
-            <div key={pack.code} className="ms-row ms-lang">
-              <button
-                type="button"
-                role="checkbox"
-                className="ms-lang-pick"
-                aria-checked={selected}
-                aria-disabled={only || undefined}
-                onClick={() => {
-                  if (only) return
-                  setSelectedLangs(selected ? selectedLangs.filter((code) => code !== pack.code) : [...selectedLangs, pack.code])
-                  // A chosen language downloads right away, so scans can use it offline.
-                  if (!selected && action === 'download') void updatePack(pack.code, 'download')
-                }}
-              >
-                <span className="ms-check">{selected && <Check size={14} strokeWidth={3} />}</span>
-                <span className="ms-lang-text">
-                  <span className="ms-row-label">{pack.name}</span>
-                  <span className="ms-row-sub">
-                    {pack.nativeName !== pack.name && (
-                      <>
-                        <bdi>{pack.nativeName}</bdi> ·{' '}
-                      </>
-                    )}
-                    {cached?.builtIn ? 'Built in' : download ? `${formatBytes(download.received)} of ${formatBytes(download.total)}` : cached?.sha256Verified ? `${formatBytes(pack.size)} · Downloaded` : formatBytes(pack.size)}
-                  </span>
-                  {download && <progress className="ms-progress" aria-label={`Downloading ${pack.name}`} value={download.received} max={download.total} />}
-                  {errors[pack.code] && (
-                    <span className="ms-error" role="alert">
-                      {errors[pack.code]}
-                    </span>
-                  )}
-                </span>
-              </button>
-              {!cached?.builtIn && (
+      <Group
+        header="Languages"
+        footer={`Writan reads scanned pages on this device, so you can find, select and copy their text. Choose the languages your scans are in.${totalBytes > 0 ? ` ${formatBytes(totalBytes)} downloaded.` : ''}`}
+      >
+        <div data-testid="settings-ocr-packs" className="ms-rows">
+          {OCR_PACK_CATALOG.map((pack) => {
+            const selected = selectedLangs.includes(pack.code)
+            const cached = installed.find((entry) => entry.code === pack.code)
+            const download = progress[pack.code]
+            // Until More languages, the list is the main ones and any chosen or downloaded.
+            if (!all && !pack.primary && !selected && !cached && !download) return null
+            const action = download ? 'cancel' : cached?.sha256Verified ? 'remove' : 'download'
+            const only = selected && selectedLangs.length === 1
+            return (
+              <div key={pack.code} className="ms-row ms-lang" data-icon="">
                 <button
                   type="button"
-                  className="ms-pack-btn"
-                  data-action={action}
-                  aria-label={`${action === 'download' ? 'Download' : action === 'cancel' ? 'Cancel' : 'Remove'} ${pack.name}`}
-                  disabled={removing[pack.code]}
-                  onClick={() => void updatePack(pack.code, action)}
+                  role="checkbox"
+                  className="ms-lang-pick"
+                  aria-checked={selected}
+                  aria-disabled={only || undefined}
+                  onClick={() => {
+                    if (only) return
+                    setSelectedLangs(selected ? selectedLangs.filter((code) => code !== pack.code) : [...selectedLangs, pack.code])
+                    // A chosen language downloads right away, so scans can use it offline.
+                    if (!selected && action === 'download') void updatePack(pack.code, 'download')
+                  }}
                 >
-                  {action === 'download' ? <Download size={18} /> : action === 'cancel' ? <X size={18} /> : <Trash2 size={17} />}
+                  <span className="ms-check">{selected && <Check size={15} strokeWidth={3} />}</span>
+                  <span className="ms-row-text">
+                    <span className="ms-row-label">{pack.name}</span>
+                    <span className="ms-row-sub">
+                      {pack.nativeName !== pack.name && (
+                        <>
+                          <bdi>{pack.nativeName}</bdi> ·{' '}
+                        </>
+                      )}
+                      {cached?.builtIn ? 'Built in' : download ? `${formatBytes(download.received)} of ${formatBytes(download.total)}` : cached?.sha256Verified ? `${formatBytes(pack.size)} · Downloaded` : formatBytes(pack.size)}
+                    </span>
+                    {download && <progress className="ms-progress" aria-label={`Downloading ${pack.name}`} value={download.received} max={download.total} />}
+                    {errors[pack.code] && (
+                      <span className="ms-error" role="alert">
+                        {errors[pack.code]}
+                      </span>
+                    )}
+                  </span>
                 </button>
-              )}
-            </div>
-          )
-        })}
-        <button type="button" className="ms-row ms-link ms-more" aria-expanded={all} onClick={() => setAll(!all)}>
-          <span className="ms-row-label">{all ? 'Fewer languages' : 'More languages'}</span>
-          <ChevronDown size={18} className="ms-chevron" />
-        </button>
-      </div>
-    </Section>
+                {!cached?.builtIn && (
+                  <button
+                    type="button"
+                    className="ms-pack-btn"
+                    data-action={action}
+                    aria-label={`${action === 'download' ? 'Download' : action === 'cancel' ? 'Cancel' : 'Remove'} ${pack.name}`}
+                    disabled={removing[pack.code]}
+                    onClick={() => void updatePack(pack.code, action)}
+                  >
+                    {action === 'download' ? <Download size={18} /> : action === 'cancel' ? <X size={18} /> : <Trash2 size={17} />}
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <ActionRow label={all ? 'Fewer languages' : 'More languages'} trailing={<ChevronDown size={18} className="ms-more-chevron" data-open={all || undefined} aria-hidden="true" />} onClick={() => setAll(!all)} />
+      </Group>
+    </>
   )
 }
 
-function PrivacySection() {
+function PrivacyPage() {
   const choice = useAnalytics((s) => s.choice)
   return (
-    <Section label="Privacy" note="File types, features used and how fast documents open. Never your documents, their names or anything in them.">
-      <div className="ms-card">
+    <>
+      <Group footer="File types, features used and how fast documents open. Never your documents, their names or anything in them.">
         <SwitchRow label="Send anonymous usage data" checked={analyticsShownOn(choice)} onChange={setAnalytics} />
-        <button type="button" className="ms-row ms-link" onClick={() => void openExternal(PRIVACY_URL)}>
-          <span className="ms-row-label">What Writan collects</span>
-          <ExternalLink size={17} className="ms-chevron" />
-        </button>
-      </div>
-    </Section>
+      </Group>
+      <Group>
+        <ActionRow label="What Writan collects" trailing={<ExternalLink size={17} className="ms-chevron" aria-hidden="true" />} onClick={() => void openExternal(PRIVACY_URL)} />
+      </Group>
+    </>
   )
 }
 
-function AboutSection({ onWelcome, onLicenses }: { onWelcome: () => void; onLicenses: () => void }) {
+function AboutPage({ onWelcome }: { onWelcome: () => void }) {
+  const { push } = useNav()
   return (
-    <Section label="About">
-      <div className="ms-card">
-        <div className="ms-row">
-          <span className="ms-row-label">Version</span>
-          <span className="ms-row-value">{__APP_VERSION__}</span>
-        </div>
-        <button type="button" className="ms-row ms-link" onClick={onLicenses}>
-          <span className="ms-row-label">Open-source licenses</span>
-          <ChevronRight size={18} className="ms-chevron" />
-        </button>
-        <button type="button" className="ms-row ms-link" onClick={onWelcome}>
-          <span className="ms-row-label">Show the welcome again</span>
-          <ChevronRight size={18} className="ms-chevron" />
-        </button>
-      </div>
-    </Section>
+    <>
+      <Group>
+        <ValueRow label="Version" value={__APP_VERSION__} />
+      </Group>
+      <Group>
+        <NavRow label="Open-source licenses" onClick={() => push('licenses')} />
+        <ActionRow label="Show the welcome again" onClick={onWelcome} />
+      </Group>
+    </>
   )
 }
