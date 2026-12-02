@@ -1,6 +1,7 @@
 import { CircleAlert, Info, TriangleAlert } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { answerDialog, useDialogs } from '../lib/dialogs'
+import { hasNative, nativeAlert, type AlertButton } from '../mobile/native'
 import { Button, Modal } from './ui'
 
 const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert }
@@ -41,6 +42,25 @@ window.addEventListener(
 export function Dialogs() {
   const current = useDialogs((s) => s.queue[0])
   const ref = useRef<HTMLDivElement>(null)
+  // The iPhone and iPad app asks with iOS's own alert; the box below is the fallback if that fails.
+  const [nativeFailed, setNativeFailed] = useState<number | null>(null)
+  const native = !!current && hasNative() && nativeFailed !== current.id
+
+  useEffect(() => {
+    if (!current || !native) return
+    const buttons: AlertButton[] = current.buttons.map((b) => ({
+      label: b.label,
+      style: b.value === current.cancelValue ? 'cancel' : b.danger && !b.primary ? 'destructive' : 'default',
+      preferred: !!b.primary && !b.danger,
+    }))
+    let live = true
+    nativeAlert(current.title, current.message, buttons)
+      .then((index) => live && answerDialog(current.id, current.buttons[index]?.value ?? current.cancelValue))
+      .catch(() => live && setNativeFailed(current.id))
+    return () => {
+      live = false
+    }
+  }, [current, native])
 
   useEffect(() => {
     if (!current) return
@@ -59,7 +79,7 @@ export function Dialogs() {
     }
   }, [current])
 
-  if (!current) return null
+  if (!current || native) return null
   const Icon = ICONS[current.kind]
   return (
     <Modal placement="top" dim="light" layer="dialog" onClose={() => answerDialog(current.id, current.cancelValue)}>
