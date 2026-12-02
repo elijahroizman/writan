@@ -5,5 +5,10 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Writan's camera scans pages and, later, joins documents shared from a computer.</string>
+	<!-- Only standard encryption, such as TLS and QUIC for sharing, which
+	     is exempt from export documentation. Without this, every TestFlight build waits for the
+	     question to be answered in App Store Connect. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>
