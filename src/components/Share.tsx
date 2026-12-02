@@ -255,7 +255,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </ul>
         </div>
         <footer className="share-foot">
-          <Button variant={host ? 'danger' : 'default'} onClick={() => stop(tabId)}>
+          <Button variant={host || isMobile ? 'danger' : 'default'} block={isMobile} onClick={() => stop(tabId)}>
             {host ? 'Stop sharing' : 'Leave'}
           </Button>
         </footer>

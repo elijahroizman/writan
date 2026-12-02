@@ -315,6 +315,9 @@ function Pill({ tab }: { tab: DocTab }) {
 
 function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
   const live = useCollab((s) => s[tab.id]?.status === 'live')
+  const guest = useCollab((s) => s[tab.id]?.role === 'guest')
+  // A shared document says so, so two Untitled ones can be told apart.
+  const sub = live ? (guest ? 'Shared with you' : 'Shared') : tab.dirty ? 'Edited' : (folderOf(tab.path) ?? KINDS[tab.kind]?.label)
   return (
     <div className="m-tab" data-active={active || undefined}>
       <button type="button" className="m-tab-main" onClick={() => useWorkspace.getState().activate(tab.id)}>
@@ -323,7 +326,7 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
           <span className="m-tab-name">{tab.title}</span>
           <span className="m-tab-sub">
             {live && <i className="m-live" />}
-            {tab.dirty ? 'Edited' : (folderOf(tab.path) ?? KINDS[tab.kind]?.label)}
+            {sub}
           </span>
         </span>
       </button>
