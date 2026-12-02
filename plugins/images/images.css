@@ -252,7 +252,7 @@
   padding: max(var(--m-crumb-space, 0px), var(--m-pill-space, 0px)) max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
 }
 
-/* The bar: the pill's place and shape (mobile.css .m-pill). */
+/* The bar: the pill's place, surface and shadow (app.css --m-pill-bg / --m-pill-shadow). */
 :root[data-mobile] .img-viewer > .img-toolbar {
   top: auto;
   bottom: var(--m-pill-bottom);
@@ -265,10 +265,11 @@
   margin: 0 auto;
   padding: 0 4px;
   transform: none;
-  gap: 0;
+  gap: 2px;
   overflow: visible;
   border-radius: var(--m-radius);
-  background: var(--panel);
+  background: var(--m-pill-bg, var(--panel));
+  box-shadow: var(--m-pill-shadow, var(--shadow-pop));
 }
 
 :root[data-mobile] .img-viewer > .img-toolbar[hidden] {
@@ -281,29 +282,52 @@
   min-width: 44px;
   height: 44px;
   border-radius: var(--m-radius-sm);
+  color: var(--fg);
 }
 
-/* The tool in hand: tinted in the accent, which reads in either theme. */
+/* The tool in hand: the phone's shared active-tool tint (app.css --m-tool-on-bg / --m-tool-on-fg). */
 :root[data-mobile] .img-viewer > .img-toolbar .icon-btn.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
+  background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  color: var(--m-tool-on-fg, var(--accent-text, var(--accent)));
   box-shadow: none;
 }
 
 :root[data-mobile] .img-viewer > .img-toolbar .img-divider {
   height: 22px;
   margin: 0 2px;
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
 }
 
+:root[data-mobile] .img-viewer > .img-toolbar .img-color {
+  width: auto;
+  min-width: 44px;
+  padding: 0 8px 0 10px;
+  gap: 4px;
+}
+
+/* Ringed colour well + chevron, matching the Format sheet's ColorPicker header. */
 :root[data-mobile] .img-color-dot {
   width: 22px;
   height: 22px;
   border-radius: 50%;
   background: var(--swatch, transparent);
-  box-shadow: inset 0 0 0 1.5px rgba(128, 128, 128, 0.45);
+  box-shadow:
+    inset 0 0 0 2px var(--m-pill-bg, var(--panel)),
+    0 0 0 1.5px color-mix(in srgb, var(--fg) 42%, transparent);
 }
 
-:root[data-mobile] .img-color:disabled .img-color-dot {
+:root[data-mobile] .img-color-chevron {
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform 0.15s;
+}
+
+:root[data-mobile] .img-color[aria-expanded='true'] .img-color-chevron {
+  transform: rotate(180deg);
+}
+
+:root[data-mobile] .img-color:disabled .img-color-dot,
+:root[data-mobile] .img-color:disabled .img-color-chevron {
   opacity: 0.3;
 }
 
@@ -320,8 +344,8 @@
   margin: 0 auto;
   padding: 0 8px;
   border-radius: var(--m-radius);
-  background: var(--panel);
-  box-shadow: var(--shadow-pop);
+  background: var(--m-pill-bg, var(--panel));
+  box-shadow: var(--m-pill-shadow, var(--shadow-pop));
 }
 
 :root[data-mobile] .img-pop[hidden] {
@@ -358,12 +382,39 @@
     top: var(--m-crumb-top);
     bottom: auto;
     height: var(--m-control);
-    /* Up there it's on the band, like the pill: no shadow over the picture. */
+    gap: 0;
+    padding: 0 2px;
+    /* Up there it's on the band, like the pill: no shadow over the picture, same surface. */
+    background: var(--panel);
     box-shadow: none;
   }
 
   :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn {
     height: var(--m-control);
+  }
+
+  /* Match landscape .m-pill button[data-on]: 4pt inset chip inside the 44pt bar. */
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active {
+    position: relative;
+    background: none;
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active::before {
+    content: '';
+    position: absolute;
+    inset: 4px 1px;
+    border-radius: var(--m-radius-sm);
+    background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active > * {
+    position: relative;
+  }
+
+  :root[data-mobile='phone'] .img-color-dot {
+    box-shadow:
+      inset 0 0 0 2px var(--panel),
+      0 0 0 1.5px color-mix(in srgb, var(--fg) 42%, transparent);
   }
 
   :root[data-mobile='phone'] .img-pop {

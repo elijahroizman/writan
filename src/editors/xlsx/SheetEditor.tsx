@@ -23,6 +23,7 @@ import {
   MoreHorizontal,
   Plus,
   Redo2,
+  SlidersHorizontal,
   Strikethrough,
   Trash2,
   Underline,
@@ -150,6 +151,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
+  const [findQuery, setFindQuery] = useState('')
   const [matches, setMatches] = useState<{ sheet: number; row: number; col: number }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
   const zoomRef = useRef(zoom)
@@ -489,6 +491,26 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (top < y) y = top
     el.scrollTo({ left: Math.min(el.scrollLeft, Math.max(0, c.x * z - 8)), top: Math.max(0, y), behavior: 'smooth' })
   }
+  const chartSourceRange = useMemo(() => (chart?.range ? parseA1Range(chart.range) : null), [chart?.range])
+  /** Toggles between bringing the chart's source cells into view and returning to the chart, without deselecting it. */
+  const toggleChartSource = () => {
+    const el = gridRef.current?.querySelector<HTMLElement>('.sg-scroller')
+    if (!el || chartSel === null || !chartSourceRange) return
+    const geo = engine.geometryOf(engine.state.sheet)
+    const z = zoomRef.current
+    const srcTop = geo.y(chartSourceRange.r0) * z
+    const srcBottom = geo.y(chartSourceRange.r1 + 1) * z
+    const visibleTop = el.scrollTop
+    const visibleBottom = el.scrollTop + el.clientHeight - GRID_HEAD_H
+    const sourceVisible = srcTop >= visibleTop - 4 && srcBottom <= visibleBottom + 4
+    if (sourceVisible) {
+      revealChart(el, chartSel)
+    } else {
+      const left = Math.max(0, geo.x(chartSourceRange.c0) * z - 8)
+      const top = Math.max(0, srcTop - 8)
+      el.scrollTo({ left, top, behavior: 'smooth' })
+    }
+  }
   const chartTypeMenu = (x: number, y: number) =>
     setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
   const chartMenu = (index: number, x: number, y: number) =>
@@ -519,6 +541,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const query = useRef('')
   const runFind = (q: string, from = 0) => {
     query.current = q
+    setFindQuery(q)
     const found = q.trim() ? run<{ sheet: number; row: number; col: number }[]>({ cmd: 'find', query: q }) : []
     setMatches(found)
     const i = Math.min(from, Math.max(0, found.length - 1))
@@ -789,7 +812,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <ChartColumn size={15} /> Chart {rangeAddress}
           </Button>
         )}
-        <SelectField label="Format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
+        <SelectField label="Number format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
         <ColorPicker
           name="Fill"
           value={normalizeHex(cell?.fill)}
@@ -849,7 +872,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           </Button>
         )}
       </Section>
-      {sheetSection}
     </>
   )
 
@@ -990,11 +1012,25 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
               </button>
             )}
-            <div className="formula-chart-info">
-              {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={15} />}
-              <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
-              {chart.range && <span className="formula-chart-range">{chart.range}</span>}
-            </div>
+            {chartSourceRange ? (
+              <button
+                type="button"
+                className="formula-chart-source"
+                aria-label={`Show source cells ${chart.range}`}
+                title="Show source cells"
+                onClick={toggleChartSource}
+              >
+                {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={14} />}
+                <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
+                <span className="formula-chart-range">{chart.range}</span>
+                <span className="formula-chart-jump" aria-hidden="true">Show source</span>
+              </button>
+            ) : (
+              <div className="formula-chart-info">
+                {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={14} />}
+                <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
+              </div>
+            )}
             <button
               type="button"
               className="formula-chart-btn"
@@ -1002,7 +1038,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 if (!rightOpen) useWorkspace.getState().toggleRight(tab.kind, tab.id)
               }}
             >
-              Edit
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              <span>Edit</span>
             </button>
             <button
               type="button"
@@ -1013,12 +1050,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 setChartSel(null)
               }}
             >
-              <Trash2 size={15} />
+              <span>Delete</span>
             </button>
           </div>
         ) : (
         <div
-          className={`formula-bar ${docked ? 'docked' : ''}`}
+          className={`formula-bar ${docked ? 'docked' : ''} ${phone && !docked && multiCell ? 'is-range' : ''}`}
           style={docked ? ({ '--kb': `${Math.max(0, window.innerHeight - visibleBottom)}px` } as React.CSSProperties) : undefined}
         >
           {phone && !st.csv && !docked && (
@@ -1034,52 +1071,59 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           )}
           <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : rangeAddress}</span>
           <span className="formula-fx">fx</span>
-          <input
-            ref={formulaInput}
-            className={`formula-input ${editing !== null && editing.startsWith('=') ? 'is-formula' : ''}`}
-            data-engine-input=""
-            aria-label="Cell contents"
-            value={editing ?? cell?.input ?? ''}
-            spellCheck={false}
-            autoCapitalize={phone ? 'off' : undefined}
-            autoCorrect={phone ? 'off' : undefined}
-            enterKeyHint={phone ? 'next' : undefined}
-            onFocus={(e) => {
-              editorHooks.onFocus(e.currentTarget)
-              // A tap on the bar edits the cell, and the bar goes down to the keyboard.
-              if (phone && !draft.current) setDraft(cell?.input ?? '')
-            }}
-            onBlur={() => {
-              // The keyboard went with something else tapped: keep what was typed.
-              if (!phone) return
-              setTimeout(() => {
-                const d = draft.current
-                if (d && document.activeElement !== formulaInput.current && !pointer.current) commit(d.text, 'none')
-              })
-            }}
-            onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
-            onChange={(e) => edit(e.target.value)}
-            onKeyDown={(e) => {
-              if (assistKey(e)) {
+          <div className="formula-input-wrap">
+            <input
+              ref={formulaInput}
+              className={`formula-input ${editing !== null && editing.startsWith('=') ? 'is-formula' : ''}`}
+              data-engine-input=""
+              aria-label={phone && multiCell && cell?.address ? `Cell ${cell.address} contents` : 'Cell contents'}
+              value={editing ?? cell?.input ?? ''}
+              spellCheck={false}
+              autoCapitalize={phone ? 'off' : undefined}
+              autoCorrect={phone ? 'off' : undefined}
+              enterKeyHint={phone ? 'next' : undefined}
+              onFocus={(e) => {
+                editorHooks.onFocus(e.currentTarget)
+                // A tap on the bar edits the cell, and the bar goes down to the keyboard.
+                if (phone && !draft.current) setDraft(cell?.input ?? '')
+              }}
+              onBlur={() => {
+                // The keyboard went with something else tapped: keep what was typed.
+                if (!phone) return
+                setTimeout(() => {
+                  const d = draft.current
+                  if (d && document.activeElement !== formulaInput.current && !pointer.current) commit(d.text, 'none')
+                })
+              }}
+              onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
+              onChange={(e) => edit(e.target.value)}
+              onKeyDown={(e) => {
+                if (assistKey(e)) {
+                  e.stopPropagation()
+                  return
+                }
+                if (e.key === 'Enter' && phone) {
+                  e.preventDefault()
+                  phoneReturn(editing ?? cell?.input ?? '')
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  commit(editing ?? cell?.input ?? '', 'down')
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  edit(null)
+                } else if (e.key === 'Tab') {
+                  e.preventDefault()
+                  commit(editing ?? cell?.input ?? '', 'right')
+                }
                 e.stopPropagation()
-                return
-              }
-              if (e.key === 'Enter' && phone) {
-                e.preventDefault()
-                phoneReturn(editing ?? cell?.input ?? '')
-              } else if (e.key === 'Enter') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'down')
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                edit(null)
-              } else if (e.key === 'Tab') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'right')
-              }
-              e.stopPropagation()
-            }}
-          />
+              }}
+            />
+            {phone && !docked && multiCell && cell?.address && (
+              <span className="formula-active-cell" aria-hidden="true">
+                {cell.address}
+              </span>
+            )}
+          </div>
           {phone && !st.csv && !docked && multiCell && (
             <button
               type="button"
@@ -1089,7 +1133,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 chartTypeMenu(r.right, r.bottom + 4)
               }}
             >
-              <ChartColumn size={14} /> Chart
+              <ChartColumn size={14} aria-hidden="true" />
+              <span>Chart</span>
             </button>
           )}
           {docked && (
@@ -1115,17 +1160,31 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             editorHooks={editorHooks}
             charts={charts}
             selectedChart={chartSel}
+            chartSourceRange={phone ? chartSourceRange : null}
             onSelectChart={setChartSel}
             onChartMenu={chartMenu}
             workbookSource={{ tabId: tab.id, name: tab.title, path: tab.path }}
             visibleBottom={docked ? visibleBottom - DOCK_H : null}
+            findHighlight={
+              phone && findOpen && findQuery.trim()
+                ? {
+                    query: findQuery.trim(),
+                    matches: matches.filter((m) => m.sheet === sheet),
+                    current: matches[matchIndex]?.sheet === sheet ? matches[matchIndex] : null,
+                  }
+                : null
+            }
           />
         </div>
       </div>
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
-        onClose={() => setFindOpen(false)}
+        onClose={() => {
+          setFindOpen(false)
+          setFindQuery('')
+          setMatches([])
+        }}
         onQuery={(q) => runFind(q)}
         onNext={() => stepFind(1)}
         onPrev={() => stepFind(-1)}
@@ -1196,6 +1255,20 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
 function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col: number }) {
   const cell = `${columnName(c.col)}${c.row + 1}`
   return c.sheet === engine.state.sheet ? cell : `${quoteSheet(engine.sheets[c.sheet]?.name ?? '')}!${cell}`
+}
+
+/** Parses an A1 range like `A1:C6` or `Sheet1!$A$1:$C$6` into 0-based grid bounds. */
+function parseA1Range(text: string): { r0: number; c0: number; r1: number; c1: number } | null {
+  const clean = text.includes('!') ? text.slice(text.lastIndexOf('!') + 1) : text
+  const m = clean.trim().match(/^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?$/)
+  if (!m) return null
+  const col = (s: string) => s.toUpperCase().split('').reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1
+  const c0 = col(m[1])
+  const r0 = Number(m[2]) - 1
+  const c1 = m[3] ? col(m[3]) : c0
+  const r1 = m[4] ? Number(m[4]) - 1 : r0
+  if (r0 < 0 || c0 < 0 || r1 < 0 || c1 < 0) return null
+  return { r0: Math.min(r0, r1), c0: Math.min(c0, c1), r1: Math.max(r0, r1), c1: Math.max(c0, c1) }
 }
 
 /** The inspector for a selected chart: its kind, title, cells, colors and legend. */

@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Check, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { Check, ChevronUp, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -69,6 +69,32 @@ function openSheet(tab: DocTab, sheet: 'left' | 'right' | 'share', inspectorTab:
   else useSharePanel.setState({ tabId: tab.id })
 }
 
+/** Toggles a document sheet: tapping the active tool closes its sheet instead of reopening it. */
+function toggleSheet(tab: DocTab, sheet: 'left' | 'right', inspectorTab: string | null = null) {
+  const ws = useWorkspace.getState()
+  const already =
+    (sheet === 'left' && ws.leftOpen[tab.kind] && !useSharePanel.getState().tabId) ||
+    (sheet === 'right' && ws.rightOpen[tab.kind] && !useSharePanel.getState().tabId && (!inspectorTab || useMobile.getState().inspectorTab === inspectorTab))
+  if (already) return closeSheets(tab)
+  openSheet(tab, sheet, inspectorTab)
+}
+
+/** Whether the phone is currently held sideways (landscape). */
+function useLandscapePhone() {
+  const [landscape, setLandscape] = useState(() => document.documentElement.dataset.mobile === 'phone' && innerWidth > innerHeight)
+  useEffect(() => {
+    const update = () => setLandscape(document.documentElement.dataset.mobile === 'phone' && innerWidth > innerHeight)
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+    }
+  }, [])
+  return landscape
+}
+
 /** Starts a comment on the selection and shows the inspector on Comments, where it's written. */
 function comment(tab: DocTab) {
   // The inspector stays if it's open; the outline and Share make way for it.
@@ -106,6 +132,11 @@ function selectionRect(): DOMRect | null {
   if (active instanceof HTMLElement && active !== document.body && view.contains(active)) {
     const r = active.getBoundingClientRect()
     if (r.height < innerHeight / 2) return r
+  }
+  const curCell = view.querySelector('.sg-cur')
+  if (curCell) {
+    const r = curCell.getBoundingClientRect()
+    if (seen(r)) return r
   }
   return null
 }
@@ -427,6 +458,70 @@ function usePillAutoHide(shell: React.RefObject<HTMLDivElement | null>, enabled:
   }, [shell, enabled])
 }
 
+/**
+ * Keeps the floating pill out of the way when editing a Word table cell or text near the bottom
+ * of the screen in portrait: scrolls the working row above the pill when possible, and tucks the
+ * pill aside if the active caret or selection still sits across its band.
+ */
+function usePillClearance(shell: React.RefObject<HTMLDivElement | null>, enabled: boolean) {
+  useEffect(() => {
+    const el = shell.current
+    if (!enabled || !el) return
+    let frame = 0
+    const check = () => {
+      frame = 0
+      if (innerWidth > innerHeight) {
+        el.removeAttribute('data-pill-tucked')
+        return
+      }
+      const pill = el.querySelector<HTMLElement>('.m-pill')
+      const pillRect = pill?.getBoundingClientRect()
+      if (!pillRect || !pillRect.height) return
+      const at = selectionRect()
+      if (!at) {
+        el.removeAttribute('data-pill-tucked')
+        return
+      }
+      const pillTop = innerHeight - (pillRect.height + 42)
+      const inBand = at.bottom > pillTop - 10 && at.top < innerHeight
+      if (!inBand) {
+        el.removeAttribute('data-pill-tucked')
+        return
+      }
+      const scrolls = scrollerAt(at)
+      const need = Math.ceil(at.bottom - pillTop + 28)
+      const room = scrolls ? Math.max(0, scrolls.scrollHeight - scrolls.clientHeight - scrolls.scrollTop) : 0
+      if (scrolls && room >= need) {
+        scrolls.scrollBy({ top: need, behavior: 'smooth' })
+        el.removeAttribute('data-pill-tucked')
+      } else {
+        el.setAttribute('data-pill-tucked', '')
+      }
+    }
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(check)
+    }
+    const onScroll = () => {
+      if (el.hasAttribute('data-pill-tucked')) schedule()
+    }
+    document.addEventListener('selectionchange', schedule)
+    window.addEventListener('focusin', schedule, true)
+    window.addEventListener('pointerup', schedule, true)
+    window.addEventListener('keyup', schedule, true)
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('selectionchange', schedule)
+      window.removeEventListener('focusin', schedule, true)
+      window.removeEventListener('pointerup', schedule, true)
+      window.removeEventListener('keyup', schedule, true)
+      window.removeEventListener('scroll', onScroll, { capture: true })
+      el.removeAttribute('data-pill-tucked')
+    }
+  }, [shell, enabled])
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
   useKeyboardInset()
   useIslandSide()
@@ -443,9 +538,13 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const shell = useRef<HTMLDivElement>(null)
   useSideSwipe(shell, !home)
   usePillAutoHide(shell, !home)
+  usePillClearance(shell, !home && !sheet && !side)
   useSheetDrag(home ? undefined : tab)
   // A new document, or a sheet closing, brings the pill back.
-  useEffect(() => shell.current?.removeAttribute('data-pill-hidden'), [activeId, sheet])
+  useEffect(() => {
+    shell.current?.removeAttribute('data-pill-hidden')
+    shell.current?.removeAttribute('data-pill-tucked')
+  }, [activeId, sheet])
 
   return (
     <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined} data-sheet={(!home && sheet) || undefined}>
@@ -454,7 +553,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
         <MobileStart />
       ) : (
         <>
-          <Breadcrumb tab={tab} />
+          <Breadcrumb tab={tab} sheet={sheet} onUntuck={() => shell.current?.removeAttribute('data-pill-tucked')} />
           {/* A tap outside a sheet closes it. Upright, the sheet covers the pill (mobile.css);
               sideways, the pill stays in the top row beside the panel. */}
           {sheet && <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} />}
@@ -477,7 +576,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
  * bottom; sideways it sits in this row, between the name and Share), and Save and Share. While a
  * picture is marked up, the markup's own Undo, Redo and Done take the row, as in Photos.
  */
-function Breadcrumb({ tab }: { tab: DocTab }) {
+function Breadcrumb({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof useOpenSheet>; onUntuck: () => void }) {
   const side = useMobile((s) => s.side)
   const viewer = useViewerState((s) => s[tab.id])
   if (viewer?.markup) return <MarkupRow tab={tab} viewer={viewer} />
@@ -496,7 +595,7 @@ function Breadcrumb({ tab }: { tab: DocTab }) {
         <PanelLeft size={20} className="m-crumb-toggle" />
         <span className="m-crumb-title">{tab.title}</span>
       </button>
-      <Pill tab={tab} />
+      <Pill tab={tab} sheet={sheet} onUntuck={onUntuck} />
       <CrumbEnd tab={tab} />
       <SharePanelSheet tab={tab} />
     </div>
@@ -515,7 +614,7 @@ function MarkupRow({ tab, viewer }: { tab: DocTab; viewer: ViewerState }) {
           <Redo2 size={20} />
         </button>
       </div>
-      <button type="button" className="m-done m-glass" onClick={() => run(tab.id, 'markup-done')}>
+      <button type="button" className="m-done" onClick={() => run(tab.id, 'markup-done')}>
         Done
       </button>
     </div>
@@ -654,8 +753,10 @@ interface Tool {
   label: string
   icon: ReactNode
   onClick: (e: React.MouseEvent<HTMLButtonElement>) => void
-  /** A tool that's on, such as Markdown's source. */
+  /** A tool that's on, such as Markdown's source or the tool for an open panel. */
   on?: boolean
+  /** Shed into a More menu when a side panel narrows the landscape top bar. */
+  secondary?: boolean
 }
 
 /** Which view a Markdown document shows: its page (read) or its source (write). Read off its editor's class. */
@@ -689,23 +790,24 @@ function useMarkdownView(tab: DocTab): string | null {
 }
 
 /** The document's own tools in the pill, by kind. */
-function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | undefined): Tool[] {
-  const format = { label: 'Format', icon: <span className="m-aa">Aa</span>, onClick: () => openSheet(tab, 'right') }
-  const insert = { label: 'Insert', icon: <Plus size={20} />, onClick: () => openSheet(tab, 'right', 'Insert') }
-  const outline = (label: string) => ({ label, icon: <ListTree size={19} />, onClick: () => openSheet(tab, 'left') })
-  const find = { label: 'Find', icon: <Search size={19} />, onClick: () => getEditor(tab.id)?.find?.() }
+function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | undefined, sheet: ReturnType<typeof useOpenSheet>, inspectorTab: string | null, compact: boolean): Tool[] {
+  const formatOn = sheet === 'right' && !(tab.kind === 'pptx' && !compact && inspectorTab === 'Insert')
+  const format: Tool = { label: 'Format', icon: <span className="m-aa">Aa</span>, on: formatOn, onClick: () => toggleSheet(tab, 'right') }
+  const insert: Tool = { label: 'Insert', icon: <Plus size={20} />, on: sheet === 'right' && inspectorTab === 'Insert', secondary: true, onClick: () => toggleSheet(tab, 'right', 'Insert') }
+  const outline = (label: string, icon: ReactNode = <ListTree size={19} />): Tool => ({ label, icon, on: sheet === 'left', onClick: () => toggleSheet(tab, 'left') })
+  const find: Tool = { label: 'Find', icon: <Search size={19} />, secondary: true, onClick: () => getEditor(tab.id)?.find?.() }
   switch (tab.kind) {
     case 'docx':
       // No room for + as well: Insert is a tab under Aa.
-      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => comment(tab) }]
+      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, secondary: true, onClick: () => comment(tab) }]
     case 'pptx':
       // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
-      return [format, insert, outline('Slides'), { label: 'Play', icon: <Play size={19} />, onClick: () => run(tab.id, 'present') }]
+      return [format, insert, outline('Slides', <LayoutGrid size={19} />), { label: 'Play', icon: <Play size={19} />, secondary: true, onClick: () => run(tab.id, 'present') }]
     case 'xlsx':
     case 'csv':
       return [format, outline('Sheets'), find]
     case 'pdf':
-      return [{ label: 'Tools', icon: <PenLine size={19} />, onClick: () => openSheet(tab, 'right') }, outline('Pages'), find]
+      return [{ label: 'Tools', icon: <PenLine size={19} />, on: sheet === 'right', onClick: () => toggleSheet(tab, 'right') }, outline('Pages', <LayoutGrid size={19} />), find]
     case 'md': {
       // Read or edit the source, nothing in between on a phone: the button is on while editing.
       const editing = mdView === 'write'
@@ -730,13 +832,24 @@ function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | unde
 }
 
 /** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
-function Pill({ tab }: { tab: DocTab }) {
+function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof useOpenSheet>; onUntuck: () => void }) {
   const viewer = useViewerState((s) => s[tab.id])
-  const tools = toolsFor(tab, useMarkdownView(tab), viewer)
-  // Editing together, for the kinds that can: last, on while the document is shared.
+  const inspectorTab = useMobile((s) => s.inspectorTab)
+  const landscape = useLandscapePhone()
+  const compact = landscape && (sheet === 'left' || sheet === 'right')
+  const tools = toolsFor(tab, useMarkdownView(tab), viewer, sheet, inspectorTab, compact)
+  // Editing together, for the kinds that can: last, on while the document is shared or its sheet is open.
   const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
-  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: live, onClick: (e) => toggleShare(tab, e.currentTarget) })
+  const [moreAt, setMoreAt] = useState<DOMRect | null>(null)
+  const moreBtn = useRef<HTMLButtonElement>(null)
+  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: sheet === 'share' || live, secondary: true, onClick: (e) => toggleShare(tab, e.currentTarget) })
+  const secondary = compact ? tools.filter((t) => t.secondary) : []
+  const collapse = secondary.length >= 2
+  const shown = collapse ? tools.filter((t) => !t.secondary) : tools
+  useEffect(() => {
+    if (!collapse) setMoreAt(null)
+  }, [collapse])
   return (
     <div className="m-pill-wrap">
       <div className="m-pill m-glass" role="toolbar" aria-label="Document">
@@ -746,13 +859,39 @@ function Pill({ tab }: { tab: DocTab }) {
         <button type="button" aria-label="Redo" onClick={() => run(tab.id, 'redo')}>
           <Redo2 size={19} />
         </button>
-        {tools.length > 0 && <i className="m-sep" />}
-        {tools.map((t) => (
+        {(shown.length > 0 || collapse) && <i className="m-sep" />}
+        {shown.map((t) => (
           <button key={t.label} type="button" aria-label={t.label} aria-pressed={t.on ?? undefined} data-on={t.on || undefined} onClick={t.onClick}>
             {t.icon}
           </button>
         ))}
+        {collapse && (
+          <button
+            ref={moreBtn}
+            type="button"
+            aria-label="More tools"
+            aria-expanded={!!moreAt}
+            data-on={!!moreAt || secondary.some((t) => t.on) || undefined}
+            onClick={(e) => setMoreAt((prev) => (prev ? null : e.currentTarget.getBoundingClientRect()))}
+          >
+            <Ellipsis size={20} />
+          </button>
+        )}
       </div>
+      <button type="button" className="m-pill-restore m-glass" aria-label="Show toolbar" onClick={onUntuck}>
+        <ChevronUp size={18} />
+      </button>
+      {moreAt && (
+        <RowMenu
+          at={moreAt}
+          items={secondary.map((t) => ({
+            label: t.label,
+            icon: t.icon,
+            run: () => t.onClick({ currentTarget: moreBtn.current! } as React.MouseEvent<HTMLButtonElement>),
+          }))}
+          onClose={() => setMoreAt(null)}
+        />
+      )}
     </div>
   )
 }
@@ -1052,7 +1191,7 @@ function RowMenu({ at, items, onClose }: { at: DOMRect; items: MenuItem[]; onClo
   const below = at.bottom + 8 + items.length * 48 < innerHeight - 40
   const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
   // At the row's end, under its More, as iOS opens a button's menu.
-  style.right = Math.max(8, innerWidth - at.right + 8)
+  style.right = Math.max(8, Math.min(innerWidth - 238, innerWidth - at.right))
   return createPortal(
     <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
       <div className="m-menu" role="menu" style={style} data-below={below || undefined} onClick={(e) => e.stopPropagation()}>
@@ -1246,13 +1385,16 @@ function MobileStart() {
             {!shown.length && <p className="m-quiet">Nothing called “{query.trim()}”.</p>}
           </section>
         ) : (
-          <div className="m-empty">
-            <span className="m-empty-icon" aria-hidden="true">
-              <Files size={30} strokeWidth={1.5} />
-            </span>
-            <h2>No recent documents</h2>
-            <p>Word, Excel, PowerPoint and PDF files you open, create or scan show up here.</p>
-          </div>
+          <section className="m-section m-start-recent m-start-empty" aria-label="Recent">
+            <h3 className="m-section-head">Recent</h3>
+            <div className="m-group m-empty">
+              <span className="m-empty-icon" aria-hidden="true">
+                <Files size={28} strokeWidth={1.5} />
+              </span>
+              <h2>No recent documents</h2>
+              <p>Word, Excel, PowerPoint and PDF files you open, create or scan show up here.</p>
+            </div>
+          </section>
         )}
       </div>
     </div>

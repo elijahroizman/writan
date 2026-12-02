@@ -426,3 +426,10 @@
   border-radius: 3px;
 }
 
+/* Landscape phone: keep the document viewport clear of the home indicator strip. */
+@media (orientation: landscape) {
+  :root[data-mobile] .docx-stage {
+    padding-bottom: var(--m-home-inset, 0px);
+  }
+}
+

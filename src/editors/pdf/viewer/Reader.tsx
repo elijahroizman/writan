@@ -16,6 +16,8 @@ interface ReaderProps {
   pages: PageInfo[]
   awake: boolean
   currentPage: number
+  /** Remembers scroll position across rotation and Read/Fit switches. */
+  positionKey?: string
   findQuery: string
   /** Active match as [pageIndex, matchIndexOnPage], if any. */
   currentMatch?: [number, number]
@@ -24,6 +26,8 @@ interface ReaderProps {
   /** Called once the first page's layout is inspected: reports whether visible text exists. */
   onTextLayer?(hasText: boolean): void
 }
+
+const readerPositions = new Map<string, { page: number; frac: number }>()
 
 type BlockKind = 'h1' | 'h2' | 'p' | 'li'
 
@@ -340,7 +344,7 @@ const ReaderPage = memo(function ReaderPage({
 })
 
 export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReader(
-  { store, pages, awake, currentPage, findQuery, currentMatch, onPageChange, onOpenLink, onTextLayer },
+  { store, pages, awake, currentPage, positionKey, findQuery, currentMatch, onPageChange, onOpenLink, onTextLayer },
   ref,
 ) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -348,6 +352,8 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
   onPageChangeRef.current = onPageChange
   const reportedRef = useRef(false)
   const [textMap, setTextMap] = useState<Record<number, boolean>>({})
+  const restoredRef = useRef(false)
+  const savedPos = useRef(positionKey ? readerPositions.get(positionKey) : undefined)
 
   useImperativeHandle(
     ref,
@@ -360,40 +366,76 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
     [],
   )
 
-  // Jump to the initial page if the user toggled from Page -> Read mid-document.
+  // Restore reading position after returning from Fit/annotation or after blocks load.
   const initialPage = useRef(currentPage)
   useEffect(() => {
-    if (initialPage.current > 0) {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-page-index="${initialPage.current}"]`)
-      if (el) el.scrollIntoView({ block: 'start' })
+    if (restoredRef.current) return
+    const sc = scrollRef.current
+    if (!sc) return
+    const saved = savedPos.current
+    if (saved && saved.page === initialPage.current) {
+      if (textMap[saved.page] === undefined) return
+      restoredRef.current = true
+      const el = sc.querySelector<HTMLElement>(`[data-page-index="${saved.page}"]`)
+      if (el) sc.scrollTop = el.offsetTop + saved.frac * el.offsetHeight
+      return
     }
-  }, [])
+    if (initialPage.current > 0) {
+      if (textMap[initialPage.current] === undefined) return
+      restoredRef.current = true
+      const el = sc.querySelector<HTMLElement>(`[data-page-index="${initialPage.current}"]`)
+      if (el) el.scrollIntoView({ block: 'start' })
+    } else if (textMap[0] !== undefined) {
+      restoredRef.current = true
+    }
+  }, [textMap])
 
-  // Track which page is at the top of the reader viewport while scrolling.
+  // Track which page and scroll fraction are at the top of the reader viewport, and keep the
+  // reading position steady across orientation or panel-width changes.
   useEffect(() => {
     const sc = scrollRef.current
-    if (!sc || pages.length <= 1) return
+    if (!sc) return
     let frame = 0
-    const update = () => {
-      frame = 0
-      const top = sc.scrollTop + 48
+    let lastPos = { page: initialPage.current, frac: 0 }
+    let lastWidth = sc.clientWidth
+    const measurePos = () => {
+      const top = sc.scrollTop
       const sections = sc.querySelectorAll<HTMLElement>('.pdf-reader-page')
       let best = 0
+      let bestEl: HTMLElement | null = null
       for (const s of sections) {
-        if (s.offsetTop <= top) best = Number(s.dataset.pageIndex ?? 0)
-        else break
+        if (s.offsetTop <= top + 48) {
+          best = Number(s.dataset.pageIndex ?? 0)
+          bestEl = s
+        } else break
       }
-      onPageChangeRef.current(best)
+      const frac = bestEl && bestEl.offsetHeight > 0 ? Math.max(0, Math.min(1, (top - bestEl.offsetTop) / bestEl.offsetHeight)) : 0
+      lastPos = { page: best, frac }
+      if (positionKey) readerPositions.set(positionKey, lastPos)
+      if (pages.length > 1) onPageChangeRef.current(best)
+    }
+    const update = () => {
+      frame = 0
+      measurePos()
     }
     const onScroll = () => {
       frame ||= requestAnimationFrame(update)
     }
+    const ro = new ResizeObserver(() => {
+      if (!sc.clientWidth || sc.clientWidth === lastWidth) return
+      lastWidth = sc.clientWidth
+      if (lastPos.page === 0 && lastPos.frac <= 0.001) return
+      const el = sc.querySelector<HTMLElement>(`[data-page-index="${lastPos.page}"]`)
+      if (el) sc.scrollTop = el.offsetTop + lastPos.frac * el.offsetHeight
+    })
     sc.addEventListener('scroll', onScroll, { passive: true })
+    ro.observe(sc)
     return () => {
       cancelAnimationFrame(frame)
       sc.removeEventListener('scroll', onScroll)
+      ro.disconnect()
     }
-  }, [pages.length])
+  }, [pages.length, positionKey])
 
   // Bring the active Find match comfortably into view at reading size.
   useEffect(() => {
@@ -405,10 +447,10 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
       if (!mark) return
       const scRect = sc.getBoundingClientRect()
       const mRect = mark.getBoundingClientRect()
-      const topPad = 32
-      const bottomPad = 156
+      const topPad = 24
+      const bottomPad = Math.min(140, Math.max(48, scRect.height * 0.28))
       if (mRect.top < scRect.top + topPad || mRect.bottom > scRect.bottom - bottomPad) {
-        sc.scrollTop += mRect.top - scRect.top - Math.max(48, (scRect.height - bottomPad) * 0.32)
+        sc.scrollTop += mRect.top - scRect.top - Math.max(36, (scRect.height - bottomPad) * 0.32)
       }
     })
     return () => cancelAnimationFrame(frame)

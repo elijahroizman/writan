@@ -1,6 +1,7 @@
 // The spreadsheet grid: cells drawn by the engine a block at a time as the view scrolls, column
 // letters and row numbers that stay in view, the selection, and typing into cells.
 
+import { GripHorizontal } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
@@ -46,6 +47,8 @@ interface Props {
   editorHooks?: EditorHooks
   charts?: ChartView[]
   selectedChart?: number | null
+  /** Source cell bounds of the selected chart, shown as a subtle dashed outline on mobile. */
+  chartSourceRange?: { r0: number; c0: number; r1: number; c1: number } | null
   onSelectChart?: (index: number | null) => void
   onChartMenu?: (index: number, x: number, y: number) => void
   workbookSource?: { tabId: string; name: string; path: string | null }
@@ -54,6 +57,8 @@ interface Props {
    * top of the bar docked above the keyboard). The edited cell is kept above it.
    */
   visibleBottom?: number | null
+  /** Active Find query and matches on this sheet, to highlight matched substrings inside cells. */
+  findHighlight?: { query: string; matches: { row: number; col: number }[]; current: { row: number; col: number } | null } | null
 }
 
 export interface EditorHooks {
@@ -81,10 +86,12 @@ export function Grid({
   editorHooks,
   charts = [],
   selectedChart = null,
+  chartSourceRange = null,
   onSelectChart,
   onChartMenu,
   workbookSource,
   visibleBottom = null,
+  findHighlight = null,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -109,6 +116,7 @@ export function Grid({
   const chartBox = useRef<Box | null>(null)
   const chartRefs = useRef<(HTMLDivElement | null)[]>([])
   const [resize, setResize] = useState<{ kind: 'col' | 'row'; index: number; size: number } | null>(null)
+  const [draggingRange, setDraggingRange] = useState(false)
 
   useEffect(() => engine.subscribe(() => setTick((t) => t + 1)), [engine])
   // Where everyone else is, while the workbook is shared.
@@ -153,11 +161,14 @@ export function Grid({
   const r1 = Math.min(g.info.rows, g.rowAt((view.top + view.h) / z))
   const c0 = Math.max(0, g.colAt(view.left / z))
   const c1 = Math.min(g.info.cols, g.colAt((view.left + view.w) / z))
-  // Draw again only when the viewport moves past what's drawn, or the sheet/revision changes.
+  // Draw again only when the viewport moves past what's drawn, or the sheet/revision/find changes.
   useLayoutEffect(() => {
     const el = cellsRef.current
     if (!el) return
-    const key = `${sheet}:${engine.revision}`
+    const findKey = findHighlight
+      ? `${findHighlight.query}|${findHighlight.matches.length}|${findHighlight.current?.row ?? -1}:${findHighlight.current?.col ?? -1}`
+      : ''
+    const key = `${sheet}:${engine.revision}:${findKey}`
     const block = drawn.current as (null | { key: string; r0: number; r1: number; c0: number; c1: number })
     const inside = block && block.key === key && r0 >= block.r0 && r1 <= block.r1 && c0 >= block.c0 && c1 <= block.c1
     if (inside) return
@@ -167,6 +178,7 @@ export function Grid({
     const bc0 = Math.max(0, c0 - MARGIN_COLS)
     const bc1 = Math.min(g.info.cols, c1 + MARGIN_COLS)
     el.innerHTML = engine.paint(sheet, br0, br1, bc0, bc1, isMobile)
+    if (findHighlight && findHighlight.matches.length) highlightGridMatches(el, g, findHighlight)
     drawn.current = { key, r0: br0, r1: br1, c0: bc0, c1: bc1 } as never
   })
 
@@ -190,11 +202,29 @@ export function Grid({
   const curW = (g.x(fc + 1) - g.x(fc)) * z
   const curH = (g.y(fr + 1) - g.y(fr)) * z
 
-  /** How much of the grid's foot is hidden while a cell is edited on a phone: the keyboard and the bar above it. */
+  /** How much of the grid's foot is hidden on a phone: keyboard + docked bar, bottom sheet, visible bottom pill, or home indicator. */
   const hiddenBelow = () => {
     const el = scroller.current
-    if (!el || visibleBottom === null || editing === null) return 0
-    return Math.max(0, Math.min(el.clientHeight - HEAD_H - 8, el.getBoundingClientRect().bottom - visibleBottom))
+    if (!el || !isMobile) return 0
+    const box = el.getBoundingClientRect()
+    let foot = box.bottom
+    if (visibleBottom !== null && editing !== null) {
+      foot = Math.min(foot, visibleBottom)
+    } else {
+      for (const sel of ['.workbench > .pane.left', '.workbench > .pane.right']) {
+        const r = document.querySelector<HTMLElement>(sel)?.getBoundingClientRect()
+        if (r && r.height && r.top > box.top + box.height * 0.2 && r.width > window.innerWidth * 0.6) foot = Math.min(foot, r.top)
+      }
+      const pill = document.querySelector<HTMLElement>('.m-pill')
+      if (pill && !pill.closest('.m-shell[data-pill-hidden]')) {
+        const pr = pill.getBoundingClientRect()
+        const op = parseFloat(getComputedStyle(pill.closest('.m-pill-wrap') ?? pill).opacity)
+        if (pr.height && op > 0.1 && pr.top > window.innerHeight / 2) foot = Math.min(foot, pr.top - 8)
+      }
+      const home = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-home-inset')) || 0
+      foot = Math.min(foot, window.innerHeight - home - 4)
+    }
+    return Math.max(0, Math.min(el.clientHeight - HEAD_H - 8, box.bottom - foot))
   }
   /** Keeps the focused cell in view. */
   const reveal = (r: number, c: number) => {
@@ -206,7 +236,8 @@ export function Grid({
     // While editing on a phone, room under the cell for the formula's hint above the keyboard,
     // when the screen has it.
     const hidden = hiddenBelow()
-    const seen = el.clientHeight - (hidden ? hidden + Math.min(80, Math.max(12, (el.clientHeight - hidden - HEAD_H) / 3)) : 0)
+    const extra = hidden && editing !== null ? Math.min(80, Math.max(12, (el.clientHeight - hidden - HEAD_H) / 3)) : 0
+    const seen = el.clientHeight - hidden - extra
     if (x < el.scrollLeft) el.scrollLeft = x
     else if (x + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = x + w - el.clientWidth + HEAD_W
     if (y < el.scrollTop) el.scrollTop = y
@@ -458,6 +489,7 @@ export function Grid({
     if (!t.moved) {
       if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 6) return
       t.moved = true
+      setDraggingRange(true)
       onSelectChart?.(null)
     }
     touchSelect()
@@ -466,6 +498,7 @@ export function Grid({
   const onTouchUp = (e: PointerEvent) => {
     if (touch.current?.id !== e.pointerId) return
     touch.current = null
+    setDraggingRange(false)
     cancelAnimationFrame(autoScroll.current)
     autoScroll.current = 0
   }
@@ -726,7 +759,7 @@ export function Grid({
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi
   const headOn = (k: number, lo: number, hi: number) => !chartPicked && inSel(k, lo, hi)
   // A phone's handles at the selection's corners, as in Numbers, for dragging out a range.
-  const handles = isMobile && editing === null && selectedChart === null
+  const handles = isMobile && editing === null && selectedChart === null && !findHighlight
   // Right-click on a header: keep a selection it is already part of, else select what it
   // stands for — all without revealing, so the menu opens where the click happened.
   const onCornerMenu = (e: React.MouseEvent) => {
@@ -837,6 +870,18 @@ export function Grid({
               onClose={focusInput}
             />
           )}
+          {/* Subtle dashed outline on the selected chart's source cells on mobile. */}
+          {chartPicked && chartSourceRange && (
+            <div
+              className="sg-chart-source"
+              style={{
+                left: g.x(chartSourceRange.c0) * z,
+                top: g.y(chartSourceRange.r0) * z,
+                width: (g.x(chartSourceRange.c1 + 1) - g.x(chartSourceRange.c0)) * z,
+                height: (g.y(chartSourceRange.r1 + 1) - g.y(chartSourceRange.r0)) * z,
+              }}
+            />
+          )}
           {charts.map((c, i) => {
             const box = chartDrag?.index === i ? chartDrag.box : c
             const on = selectedChart === i
@@ -866,8 +911,9 @@ export function Grid({
                   <ChartSvg chart={c} width={box.w} height={box.h} />
                 </div>
                 {on &&
+                  !isMobile &&
                   ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
-                    <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} onPointerDown={isMobile ? (e) => e.pointerType !== 'mouse' && onChartDown(e, i, h) : undefined} />
+                    <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} />
                   ))}
               </div>
             )
@@ -895,11 +941,51 @@ export function Grid({
             />
           )}
         </div>
+        {chartPicked && selectedChart !== null && charts[selectedChart] && (() => {
+          const i = selectedChart
+          const box = chartDrag?.index === i ? chartDrag.box : charts[i]
+          const over = box.x * z >= view.left && box.y * z >= view.top
+          return (
+            <div
+              className={over ? 'sg-chart-handles over' : 'sg-chart-handles'}
+              style={{ left: HEAD_W + box.x * z, top: HEAD_H + box.y * z, width: box.w * z, height: box.h * z }}
+            >
+              <span
+                className="sg-chart-move"
+                role="button"
+                aria-label="Move chart"
+                onMouseDown={(e) => onChartDown(e, i, 'move')}
+                onPointerDown={(e) => e.pointerType !== 'mouse' && onChartDown(e, i, 'move')}
+              >
+                <GripHorizontal size={14} strokeWidth={2.4} aria-hidden="true" />
+              </span>
+              {(['nw', 'ne', 'se', 'sw'] as const).map((h) => (
+                <span
+                  key={h}
+                  className={`sg-handle ${h}`}
+                  onMouseDown={(e) => onChartDown(e, i, h)}
+                  onPointerDown={(e) => e.pointerType !== 'mouse' && onChartDown(e, i, h)}
+                />
+              ))}
+            </div>
+          )
+        })()}
         {handles && (
           <>
             {/* Over the letters and numbers while its corner is in view, as at A1, where they'd cover half of it. */}
             <span className={selX >= view.left && selY >= view.top ? 'sg-knob over' : 'sg-knob'} style={{ left: HEAD_W + selX, top: HEAD_H + selY }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r1, range.c1])} />
             <span className="sg-knob" style={{ left: HEAD_W + selX + selW, top: HEAD_H + selY + selH }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r0, range.c0])} />
+            {draggingRange && (range.r1 > range.r0 || range.c1 > range.c0) && (
+              <div
+                className="sg-drag-badge"
+                style={{
+                  left: Math.max(HEAD_W + 8, HEAD_W + selX + selW / 2),
+                  top: Math.max(HEAD_H + 6, HEAD_H + selY - 30),
+                }}
+              >
+                {`${columnName(range.c0)}${range.r0 + 1}:${columnName(range.c1)}${range.r1 + 1} · ${range.r1 - range.r0 + 1}×${range.c1 - range.c0 + 1}`}
+              </div>
+            )}
           </>
         )}
         <textarea
@@ -923,6 +1009,52 @@ export function Grid({
       </div>
     </div>
   )
+}
+
+/** Wraps case-insensitive occurrences of `query` inside matched painted cells with `<mark>`. */
+function highlightGridMatches(
+  container: HTMLElement,
+  geo: ReturnType<SheetsEngine['geometryOf']>,
+  hl: { query: string; matches: { row: number; col: number }[]; current: { row: number; col: number } | null },
+) {
+  const q = hl.query.toLowerCase()
+  if (!q) return
+  const map = new Map<string, boolean>()
+  for (const m of hl.matches) {
+    const isCur = !!hl.current && hl.current.row === m.row && hl.current.col === m.col
+    const key = `${m.row}:${m.col}`
+    map.set(key, map.get(key) || isCur)
+  }
+  const spans = container.querySelectorAll<HTMLSpanElement>('span')
+  for (const span of spans) {
+    const text = span.textContent
+    if (!text) continue
+    const lower = text.toLowerCase()
+    if (!lower.includes(q)) continue
+    const group = span.closest<HTMLElement>('.gr')
+    const left = parseFloat((group ?? span).style.left)
+    const top = parseFloat((group ?? span).style.top)
+    if (Number.isNaN(left) || Number.isNaN(top)) continue
+    const row = geo.rowAt(top + 1)
+    const col = geo.colAt(left + 1)
+    const isCur = map.get(`${row}:${col}`)
+    if (isCur === undefined) continue
+    const frag = document.createDocumentFragment()
+    let pos = 0
+    let idx = lower.indexOf(q, pos)
+    while (idx !== -1) {
+      if (idx > pos) frag.append(text.slice(pos, idx))
+      const mark = document.createElement('mark')
+      mark.className = isCur ? 'sg-find-hit current' : 'sg-find-hit'
+      mark.textContent = text.slice(idx, idx + q.length)
+      frag.append(mark)
+      pos = idx + q.length
+      idx = lower.indexOf(q, pos)
+    }
+    if (pos < text.length) frag.append(text.slice(pos))
+    span.textContent = ''
+    span.append(frag)
+  }
 }
 
 /** The box typed into on the cell itself. Enter and Tab commit and move; Escape cancels. */
