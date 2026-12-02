@@ -238,3 +238,17 @@
   visibility: hidden;
   pointer-events: none;
 }
+
+/* Under the slide while it fits: a phone's "2 of 3" (PptxEditor). It stays put while a swipe
+   carries the slide away. */
+.sc-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding-top: 14px;
+  color: var(--fg-faint);
+  font: 500 13px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  pointer-events: none;
+}

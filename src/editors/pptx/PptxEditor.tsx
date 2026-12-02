@@ -53,7 +53,7 @@ import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
-import { PhoneSlides } from './PhoneSlides'
+import { PhoneSlides, useLandscape } from './PhoneSlides'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
@@ -116,6 +116,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
   const [scale, setScale] = useState(1)
+  const landscape = useLandscape()
   const scaleRef = useRef(scale)
   scaleRef.current = scale
   const stageRef = useRef<HTMLDivElement>(null)
@@ -657,7 +658,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     />
   )
   const canvas = (
-    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? 8 : 40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} active={active}
+      caption={platform.isMobile && !landscape && slides.length > 1 ? `${activeIndex + 1} of ${slides.length}` : null} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
       onOpenFrame={openFrame}
       frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
     />
@@ -691,12 +693,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       }
     >
       {platform.isMobile ? (
-        // A phone: the slide, with the filmstrip under it (beside it in landscape).
+        // A phone: the slide, with the filmstrip under it, above the pill (beside it in landscape).
         <div
           className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
           ref={stageRef}
           data-zoomed={Math.abs(scale - 1) > 0.001 || undefined}
-          style={{ ['--deck-ratio' as string]: `${engine.width} / ${engine.height}` }}
         >
           <div className="deck-slide">{canvas}</div>
           {slides.length > 0 && (

@@ -220,70 +220,158 @@
   max-height: 100%;
 }
 
-/* ── On a phone or tablet (Writan sets data-mobile). Undo, redo, turning and copying aren't in
-   the row there (viewer.ts), so it fits across a phone held upright: the buttons give up a few
-   points before anything goes off the edge. The surface takes the sheets' 16-point radius. */
+/* ── On a phone or tablet (Writan sets data-mobile), as in Photos (viewer.ts): the picture on its
+   own, filling the safe area, on black. Markup brings out one bar of tools where the pill was, with undo, redo and Done;
+   the colours, and Crop and Cancel, float just off it while they're needed. */
+.img-pop {
+  display: none;
+}
+
+:root[data-mobile] .img-viewer {
+  transition: background-color 0.2s;
+}
+
+:root[data-mobile] .img-viewer {
+  background: #000;
+}
+
+:root[data-mobile] .img-viewer > .img-stage {
+  padding: var(--m-top, 0px) var(--m-safe-right, 0px) var(--m-home-inset, 0px) var(--m-safe-left, 0px);
+}
+
+/* Marking up, the picture fits between the breadcrumb and the bar, so neither covers it. */
+:root[data-mobile] .img-viewer[data-markup] > .img-stage {
+  padding: var(--m-crumb-space) var(--m-safe-right, 0px) var(--m-pill-space) var(--m-safe-left, 0px);
+}
+
+/* The bar: the pill's place and shape (mobile.css .m-pill). */
 :root[data-mobile] .img-viewer > .img-toolbar {
-  /* Between the screen's margins, as wide as the buttons: at left: 50% it could only shrink into
-     half the screen. */
+  top: auto;
+  bottom: var(--m-pill-bottom);
   left: var(--m-left);
   right: var(--m-right);
+  z-index: 2;
   width: fit-content;
-  max-width: none;
+  /* Narrower phones (375 points) take a few points off each tool rather than lose Done. */
+  max-width: calc(100% - var(--m-left) - var(--m-right));
+  height: 52px;
   margin: 0 auto;
+  padding: 0 4px;
   transform: none;
   gap: 0;
   overflow: visible;
   border-radius: var(--m-radius);
+  background: var(--panel);
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar[hidden] {
+  display: none;
 }
 
 :root[data-mobile] .img-viewer > .img-toolbar .icon-btn {
-  flex: 0 1 var(--m-control);
-  width: var(--m-control);
-  min-width: 38px;
+  flex: 0 1 36px;
+  width: 36px;
+  min-width: 30px;
+  height: var(--m-control);
   border-radius: var(--m-radius-sm);
 }
 
+:root[data-mobile] .img-viewer > .img-toolbar .img-divider {
+  height: 22px;
+  margin: 0 2px;
+}
+
+:root[data-mobile] .img-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--swatch, transparent);
+  box-shadow: inset 0 0 0 1.5px rgba(128, 128, 128, 0.45);
+}
+
+:root[data-mobile] .img-color:disabled .img-color-dot {
+  opacity: 0.3;
+}
+
+:root[data-mobile] .img-done {
+  flex: none;
+  height: var(--m-control);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent);
+  font: 600 16px/1 var(--font-ui);
+}
+
+:root[data-mobile] .img-pop {
+  position: absolute;
+  left: var(--m-left);
+  right: var(--m-right);
+  bottom: calc(var(--m-pill-bottom) + 52px + 10px);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  height: 52px;
+  margin: 0 auto;
+  padding: 0 8px;
+  border-radius: var(--m-radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+}
+
+:root[data-mobile] .img-pop[hidden] {
+  display: none;
+}
+
+:root[data-mobile] .img-pop .img-swatches,
+:root[data-mobile] .img-pop .img-crop-bar {
+  gap: 8px;
+  padding: 0;
+}
+
+:root[data-mobile] .img-pop .img-crop-bar .btn {
+  height: 36px;
+  white-space: nowrap;
+}
+
 :root[data-mobile] .img-swatch {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-width: 3px;
 }
 
-:root[data-mobile] .img-swatches {
-  gap: 6px;
-  padding: 0 6px;
-}
+/* On its side the bar is in the top row, where the pill goes, and the colours hang under it. */
+@media (orientation: landscape) {
+  /* The screen is short, so the picture keeps clear of the top row and the home indicator while
+     they're showing; a tap that puts them away gives it the whole height. */
+  :root[data-mobile='phone'] .img-viewer:not([data-bare]) > .img-stage {
+    padding-top: var(--m-crumb-space);
+    padding-bottom: max(var(--m-home-inset, 0px), 20px);
+  }
 
-:root[data-mobile] .img-crop-bar .btn {
-  height: 36px;
-}
-
-/* Upright there's no room beside the tools: the colours, and Crop and Cancel, float under them. */
-@media (orientation: portrait) {
-  :root[data-mobile] .img-swatches,
-  :root[data-mobile] .img-crop-bar {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar {
+    top: var(--m-crumb-top);
+    bottom: auto;
     height: var(--m-control);
-    padding: 0 8px;
-    border-radius: var(--m-radius);
-    background: var(--raised);
-    box-shadow: var(--shadow-pop);
+    /* Up there it's on the band, like the pill: no shadow over the picture. */
+    box-shadow: none;
   }
 
-  :root[data-mobile] .img-crop-bar {
-    gap: 8px;
-    padding: 0 6px;
-    white-space: nowrap;
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn {
+    height: 40px;
+  }
+
+  :root[data-mobile='phone'] .img-pop {
+    top: calc(var(--m-crumb-top) + var(--m-control) + 8px);
+    bottom: auto;
   }
 }
 
-/* Under the row of tools rather than the desktop's 54 points down, which is the breadcrumb. */
+/* More's menu, from the pill: over where it was tapped (viewer.ts phoneMenu). */
 :root[data-mobile] .img-menu {
-  top: calc(var(--m-crumb-space) + 58px);
+  transform: none;
   min-width: 220px;
   padding: 6px;
   border-radius: var(--m-radius);
