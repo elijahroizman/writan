@@ -105,8 +105,13 @@ function selectionRect(): DOMRect | null {
     const r = range.getBoundingClientRect()
     if (seen(r)) return r
   }
+  // A focused field, but not a focused scroll area or page: keeping those "in sight" would only
+  // scroll the document up whenever a sheet opens.
   const active = document.activeElement
-  if (active instanceof HTMLElement && active !== document.body && view.contains(active)) return active.getBoundingClientRect()
+  if (active instanceof HTMLElement && active !== document.body && view.contains(active)) {
+    const r = active.getBoundingClientRect()
+    if (r.height < innerHeight / 2) return r
+  }
   return null
 }
 
