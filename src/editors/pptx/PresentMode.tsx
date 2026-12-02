@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import { resolveTransitionDurationMs } from './transitions'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -217,8 +218,33 @@ export function PresentMode({
     else go(1)
   }
 
+  // A finger: swiping left or right steps through the show, and the close button and the slide
+  // number show for a moment after each touch.
+  const swipe = useRef<{ id: number; x: number; y: number } | null>(null)
+  const [touched, setTouched] = useState(0)
+  useEffect(() => {
+    if (!touched) return
+    const timer = window.setTimeout(() => setTouched(0), 2500)
+    return () => window.clearTimeout(timer)
+  }, [touched])
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (!platform.isMobile || e.pointerType === 'mouse') return
+    swipe.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
+    setTouched((n) => n + 1)
+  }
+  const onPointerUp = (e: React.PointerEvent) => {
+    const start = swipe.current
+    swipe.current = null
+    if (!start || start.id !== e.pointerId) return
+    const dx = e.clientX - start.x
+    const dy = e.clientY - start.y
+    // A tap is left to the click, which plays the next step.
+    if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+    go(dx < 0 ? 1 : -1)
+  }
+
   return (
-    <div className="present" onClick={onClick} ref={stageRef}>
+    <div className="present" onClick={onClick} onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={() => (swipe.current = null)} ref={stageRef}>
       {current && (
         <div style={{ position: 'absolute', left, top, width, height }}>
           <SlideSwap
@@ -240,9 +266,29 @@ export function PresentMode({
         </div>
       )}
       {video && <VideoFrame embed={video.embed} style={video.rect} onClose={() => setVideo(null)} />}
-      <div className="present-hud">
-        {pos + 1} / {order.length} · Esc to exit
-      </div>
+      {platform.isMobile ? (
+        <div className="present-phone" data-shown={touched > 0 || undefined}>
+          <button
+            type="button"
+            className="present-close"
+            aria-label="End slideshow"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              finish()
+            }}
+          >
+            <X size={20} />
+          </button>
+          <span className="present-count">
+            {pos + 1} / {order.length}
+          </span>
+        </div>
+      ) : (
+        <div className="present-hud">
+          {pos + 1} / {order.length} · Esc to exit
+        </div>
+      )}
     </div>
   )
 }

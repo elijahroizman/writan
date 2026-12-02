@@ -2,9 +2,15 @@
 // over it. Click picks a frame (shift or ⌘ adds), dragging moves it, handles resize and rotate
 // it, dragging on empty slide picks what's inside, and a double-click (or typing on a picked
 // text frame) edits its text, with the caret and selection drawn inside the frame.
+//
+// A finger on a phone or tablet: a tap picks a frame, a tap on the picked text frame (or a
+// double tap) edits its text, and a picked frame follows the finger. Holding a frame for a moment
+// picks it up to move, and lifting without moving shows its menu. Swiping across the slide turns
+// to the next or previous one, or pans it while zoomed in.
 
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { PeerBox, PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
 import type { MenuEntry } from '../../components/ui'
@@ -41,8 +47,38 @@ interface Props {
   frameOverlay?: { id: string; node: ReactNode } | null
 }
 
+/** A finger resting this long picks up what's under it, if it drifted less than SLOP points. */
+const HOLD_MS = 450
+const SLOP = 8
+/** A second tap within this long and this many points of the first is a double tap. */
+const TAP_MS = 350
+const TAP_NEAR = 24
+/** A finger's touch target around a handle, in points, and how far it leans out of the frame. */
+const TARGET = 44
+const LEAN = 10
+
+/** A finger on the slide, until it's clear what it's doing. */
+interface Finger {
+  id: number
+  x0: number
+  y0: number
+  /** Where it went down, in slide pixels. */
+  p0: { x: number; y: number }
+  /** pending: not yet moved or held; swipe: turning slides; pan: moving a zoomed slide; held: held on nothing. */
+  mode: 'pending' | 'swipe' | 'pan' | 'held' | 'done'
+  hit: string | null
+  /** The frame under it was already picked. */
+  picked: boolean
+  /** It's inside the frame whose text is being edited. */
+  inText: boolean
+  timer: number
+  scroll: { left: number; top: number }
+  last: { x: number; t: number }
+  prev: { x: number; t: number }
+}
+
 type Drag =
-  | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean }
+  | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean; lifted?: boolean }
   | { kind: 'resize'; box: Box; handle: HandleName; x0: number; y0: number; next: Box; keep: boolean }
   | { kind: 'rotate'; box: Box; rot: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
@@ -60,6 +96,15 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   const composing = useRef(false)
   const [spelling, setSpelling] = useState<SlideSpelling | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  /** The finger driving the drag, or null for the mouse. */
+  const dragPointer = useRef<number | null>(null)
+  const finger = useRef<Finger | null>(null)
+  const fingers = useRef(new Set<number>())
+  const lastTap = useRef({ t: 0, x: 0, y: 0, count: 0 })
+  /** When a finger last went down: the mouse events a tap imitates afterwards are ignored. */
+  const touchedAt = useRef(-Infinity)
+  const swiping = useRef(false)
 
   useEffect(() => engine.subscribe(() => setTick((t) => t + 1)), [engine])
   // Where everyone else is, while the presentation is shared.
@@ -93,7 +138,8 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   }, [px, onPixelScale])
 
   useEffect(() => {
-    if (active) inputRef.current?.focus({ preventScroll: true })
+    // A phone's keyboard comes up with the field, so it's focused only to type.
+    if (active && (!isMobile || engine.state.editing)) inputRef.current?.focus({ preventScroll: true })
   }, [active, engine])
 
   // WebKit validates native Copy and Cut before sending clipboard events. The
@@ -138,6 +184,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   const onMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return
     e.preventDefault()
+    if (fromTouch()) return
     inputRef.current?.focus({ preventScroll: true })
     const p = toSlide(e.clientX, e.clientY)
     const target = e.target as HTMLElement
@@ -171,8 +218,231 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     else if (!hit) setDrag({ kind: 'marquee', x0: p.x, y0: p.y, x1: p.x, y1: p.y, additive })
   }
 
+  // ── Touch (phones and tablets only; the mouse keeps the handlers above)
+  /** Whether a mouse event is one a tap imitates. */
+  const fromTouch = () => isMobile && performance.now() - touchedAt.current < 1500
+
+  const focusInput = () => inputRef.current?.focus({ preventScroll: true })
+  /** Puts the keyboard away once nothing is being edited. */
+  const blurUnlessEditing = () => {
+    if (!engine.state.editing && document.activeElement === inputRef.current) inputRef.current?.blur()
+  }
+
+  /** Hands the finger to the drag machinery below, which follows it until it lifts. */
+  const startDrag = (pointer: number, next: Drag) => {
+    dragPointer.current = pointer
+    // Synchronously, so the drag's listeners are there before the finger can lift.
+    flushSync(() => setDrag(next))
+  }
+
+  const stopFinger = () => {
+    const f = finger.current
+    finger.current = null
+    if (!f) return
+    window.clearTimeout(f.timer)
+    if (f.mode === 'swipe') settleSwipe(0, 0)
+  }
+
+  /** The slide following a horizontal swipe; past the first or last slide it resists. */
+  const swipeTo = (dx: number) => {
+    const stage = stageRef.current
+    if (!stage) return
+    const s = engine.state
+    const edge = (dx > 0 && s.active === 0) || (dx < 0 && s.active >= engine.slides.length - 1)
+    stage.style.transition = 'none'
+    stage.style.transform = `translateX(${edge ? dx / 3 : dx}px)`
+  }
+
+  /** Ends a swipe: on to the next or previous slide if it went far or fast enough, else back. */
+  const settleSwipe = (dx: number, speed: number) => {
+    const stage = stageRef.current
+    const width = viewport.current?.clientWidth ?? 0
+    if (!stage) return
+    const dir = dx < -width * 0.18 || speed < -0.3 ? 1 : dx > width * 0.18 || speed > 0.3 ? -1 : 0
+    const next = engine.state.active + dir
+    if (!dir || next < 0 || next >= engine.slides.length) {
+      stage.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)'
+      stage.style.transform = ''
+      return
+    }
+    swiping.current = true
+    stage.style.transition = 'transform 0.15s ease-in'
+    stage.style.transform = `translateX(${-dir * width}px)`
+    window.setTimeout(() => {
+      flushSync(() => run({ cmd: 'setActive', index: next }))
+      // The new slide comes in from the side the finger came from.
+      stage.style.transition = 'none'
+      stage.style.transform = `translateX(${dir * width}px)`
+      void stage.offsetWidth
+      stage.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1)'
+      stage.style.transform = ''
+      window.setTimeout(() => {
+        stage.style.transition = ''
+        swiping.current = false
+      }, 260)
+    }, 150)
+  }
+
+  /** A tap: picks, edits, or opens what's under the finger. */
+  const tap = (f: Finger, ev: PointerEvent) => {
+    const before = lastTap.current
+    const count = ev.timeStamp - before.t < TAP_MS && Math.hypot(ev.clientX - before.x, ev.clientY - before.y) < TAP_NEAR ? before.count + 1 : 1
+    lastTap.current = { t: ev.timeStamp, x: ev.clientX, y: ev.clientY, count }
+    const p = f.p0
+    const s = engine.state
+    if (s.editing && f.inText) {
+      // In the text being edited: the caret, a word, or the paragraph.
+      run({ cmd: 'textClick', x: p.x, y: p.y, extend: false, count: Math.min(3, count) })
+      focusInput()
+      return
+    }
+    const el = f.hit ? engine.elements.find((x) => x.id === f.hit) : undefined
+    if (f.hit && (count >= 2 || (f.picked && s.frames.length === 1))) {
+      // A second tap on a picked frame: edit its text, open it, or show what can be done with it.
+      if (!f.picked) run({ cmd: 'press', x: p.x, y: p.y, additive: false })
+      if (el?.mathTag && onOpenFrame?.(f.hit)) return
+      if (el && (el.type === 'text' || el.type === 'shape' || el.type === 'table')) {
+        run({ cmd: 'beginEdit', id: Number(f.hit), x: p.x, y: p.y })
+        focusInput()
+        return
+      }
+      if (onOpenFrame?.(f.hit)) return
+      if (f.picked) onContextMenu?.(ev.clientX, ev.clientY)
+      return
+    }
+    run({ cmd: 'press', x: p.x, y: p.y, additive: false })
+    blurUnlessEditing()
+  }
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (!isMobile || e.pointerType === 'mouse') return
+    // No imitation mouse events afterwards: they'd land on whatever the touch opened.
+    e.preventDefault()
+    touchedAt.current = performance.now()
+    // The first finger down starts afresh, in case a lift went unheard.
+    if (e.isPrimary) fingers.current.clear()
+    fingers.current.add(e.pointerId)
+    if (fingers.current.size > 1 || swiping.current) {
+      // A second finger is a pinch (lib/pinch.ts): whatever the first one began is dropped.
+      stopFinger()
+      if (dragPointer.current !== null) {
+        dragPointer.current = null
+        setDrag(null)
+      }
+      return
+    }
+    const p = toSlide(e.clientX, e.clientY)
+    const s = engine.state
+    const handle = (e.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle as HandleName | 'rot' | undefined
+    if (handle && s.boxes.length === 1 && !s.editing) {
+      const box = s.boxes[0]
+      startDrag(e.pointerId, handle === 'rot' ? { kind: 'rotate', box, rot: box.rot } : { kind: 'resize', box, handle, x0: p.x, y0: p.y, next: box, keep: false })
+      return
+    }
+    const hit = engine.doc.frameAt(p.x, p.y) ?? null
+    const vp = viewport.current
+    const f: Finger = {
+      id: e.pointerId,
+      x0: e.clientX,
+      y0: e.clientY,
+      p0: p,
+      mode: 'pending',
+      hit,
+      picked: !!hit && s.frames.includes(hit),
+      inText: !!s.editing && hit === s.editing,
+      timer: 0,
+      scroll: { left: vp?.scrollLeft ?? 0, top: vp?.scrollTop ?? 0 },
+      last: { x: e.clientX, t: e.timeStamp },
+      prev: { x: e.clientX, t: e.timeStamp },
+    }
+    finger.current = f
+    // Held still: pick the frame up to move it (lifting without moving shows its menu).
+    f.timer = window.setTimeout(() => {
+      if (finger.current !== f || f.mode !== 'pending' || f.inText) return
+      if (!f.hit) {
+        f.mode = 'held'
+        return
+      }
+      if (!f.picked) run({ cmd: 'press', x: p.x, y: p.y, additive: false })
+      blurUnlessEditing()
+      finger.current = null
+      startDrag(f.id, { kind: 'move', ids: engine.state.frames, x0: p.x, y0: p.y, dx: 0, dy: 0, moved: false, lifted: true })
+    }, HOLD_MS)
+
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== f.id || finger.current !== f) return
+      const dx = ev.clientX - f.x0
+      const dy = ev.clientY - f.y0
+      f.prev = f.last
+      f.last = { x: ev.clientX, t: ev.timeStamp }
+      if (f.mode === 'pending') {
+        if (Math.hypot(dx, dy) < SLOP) return
+        window.clearTimeout(f.timer)
+        if (f.inText) {
+          // Dragging through the text being edited selects it.
+          run({ cmd: 'textClick', x: f.p0.x, y: f.p0.y, extend: false, count: 1 })
+          finish()
+          finger.current = null
+          startDrag(f.id, { kind: 'text', frame: f.hit! })
+          return
+        }
+        if (f.picked && !engine.state.editing) {
+          finish()
+          finger.current = null
+          startDrag(f.id, { kind: 'move', ids: engine.state.frames, x0: f.p0.x, y0: f.p0.y, dx: 0, dy: 0, moved: false })
+          return
+        }
+        const zoomed = !!vp && (vp.scrollWidth > vp.clientWidth + 1 || vp.scrollHeight > vp.clientHeight + 1)
+        f.mode = zoomed ? 'pan' : Math.abs(dx) > Math.abs(dy) && !engine.state.editing ? 'swipe' : 'done'
+      }
+      if (f.mode === 'swipe') swipeTo(dx)
+      else if (f.mode === 'pan' && vp) {
+        vp.scrollLeft = f.scroll.left - dx
+        vp.scrollTop = f.scroll.top - dy
+      }
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== f.id) return
+      finish()
+      if (finger.current !== f) return
+      finger.current = null
+      window.clearTimeout(f.timer)
+      if (ev.type === 'pointercancel') {
+        if (f.mode === 'swipe') settleSwipe(0, 0)
+        return
+      }
+      if (f.mode === 'swipe') {
+        // Points per millisecond over the last move; a finger that stopped before lifting has none.
+        const speed = ev.timeStamp - f.last.t > 100 ? 0 : (f.last.x - f.prev.x) / Math.max(1, f.last.t - f.prev.t)
+        settleSwipe(ev.clientX - f.x0, speed)
+      } else if (f.mode === 'held') onContextMenu?.(ev.clientX, ev.clientY)
+      else if (f.mode === 'pending') tap(f, ev)
+    }
+    const finish = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+
+  // Which fingers are down, to tell a pinch from a drag.
+  useEffect(() => {
+    if (!isMobile) return
+    const lift = (e: PointerEvent) => fingers.current.delete(e.pointerId)
+    window.addEventListener('pointerup', lift, true)
+    window.addEventListener('pointercancel', lift, true)
+    return () => {
+      window.removeEventListener('pointerup', lift, true)
+      window.removeEventListener('pointercancel', lift, true)
+    }
+  }, [])
+
   useEffect(() => {
     if (!drag) return
+    const pointer = dragPointer.current
     let raf = 0
     let pending: { clientX: number; clientY: number; shiftKey: boolean } | null = null
     const flush = () => {
@@ -187,7 +457,8 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
         case 'move': {
           const dx = p.x - d.x0
           const dy = p.y - d.y0
-          setDrag({ ...d, dx, dy, moved: d.moved || Math.hypot(dx, dy) * px > 3 })
+          // A finger wobbles more than a mouse.
+          setDrag({ ...d, dx, dy, moved: d.moved || Math.hypot(dx, dy) * px > (pointer === null ? 3 : SLOP) })
           break
         }
         case 'resize':
@@ -210,10 +481,20 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
       }
     }
     const move = (e: MouseEvent) => {
+      if (pointer !== null && (e as PointerEvent).pointerId !== pointer) return
       pending = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey }
       if (!raf) raf = requestAnimationFrame(flush)
     }
     const up = (e: MouseEvent) => {
+      if (pointer !== null && (e as PointerEvent).pointerId !== pointer) return
+      dragPointer.current = null
+      if (e.type === 'pointercancel') {
+        // The system took the finger (a call, a gesture of its own): nothing changes.
+        if (raf) cancelAnimationFrame(raf)
+        raf = 0
+        setDrag(null)
+        return
+      }
       if (raf) {
         cancelAnimationFrame(raf)
         raf = 0
@@ -224,6 +505,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
       setDrag(null)
       if (!d) return
       if (d.kind === 'move' && d.moved) run({ cmd: 'moveFrames', ids: d.ids.map(Number), dx: d.dx, dy: d.dy })
+      else if (d.kind === 'move' && d.lifted) onContextMenu?.(e.clientX, e.clientY)
       else if (d.kind === 'resize' && d.next !== d.box) run({ cmd: 'setBox', id: Number(d.box.id), x: d.next.x, y: d.next.y, w: d.next.w, h: d.next.h, rot: d.box.rot })
       else if (d.kind === 'rotate') run({ cmd: 'setBox', id: Number(d.box.id), x: d.box.x, y: d.box.y, w: d.box.w, h: d.box.h, rot: d.rot })
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
@@ -232,18 +514,24 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
         run({ cmd: 'textClick', x: p.x, y: p.y, extend: true, count: 1 })
       }
     }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up)
+    // A finger's drag follows its pointer events; the mouse's, as on the desktop, mouse events.
+    const [moveEvent, upEvent] = pointer === null ? (['mousemove', 'mouseup'] as const) : (['pointermove', 'pointerup'] as const)
+    window.addEventListener(moveEvent, move)
+    window.addEventListener(upEvent, up)
+    if (pointer !== null) window.addEventListener('pointercancel', up)
     return () => {
       if (raf) cancelAnimationFrame(raf)
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
+      window.removeEventListener(moveEvent, move)
+      window.removeEventListener(upEvent, up)
+      window.removeEventListener('pointercancel', up)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drag !== null, px])
 
   const onContext = (e: React.MouseEvent) => {
     e.preventDefault()
+    // Android's long press: holding a finger already shows the menu.
+    if (fromTouch()) return
     const at = toSlide(e.clientX, e.clientY)
     const word = spelling?.slide === engine.slides[st.active]?.id ? slideWordAt(spelling, at.x, at.y) : null
     if (word) {
@@ -464,14 +752,16 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
         if (viewportRef) viewportRef.current = el
       }}
     >
-      <div className="sc-stage" style={{ width: stageW, height: stageH }} onMouseDown={onMouseDown} onContextMenu={onContext}>
+      <div ref={stageRef} className="sc-stage" style={{ width: stageW, height: stageH }} onMouseDown={onMouseDown} onPointerDown={isMobile ? onPointerDown : undefined} onContextMenu={onContext}>
         <div
           className="sc-slide"
           ref={(el) => {
             slideRef.current = el
             if (wrapperRef) wrapperRef.current = el
           }}
-          style={{ left, top, width: sw, height: sh }}
+          // A phone's slide is a whole number of points: past the scaled drawing's last fraction
+          // of a pixel, the white behind it showed as a line down one side.
+          style={isMobile ? { left: Math.round(left), top: Math.round(top), width: Math.floor(sw), height: Math.floor(sh) } : { left, top, width: sw, height: sh }}
         >
           <div className="slide-surface" style={{ width: engine.width, height: engine.height, transform: `scale(${px})` }} dangerouslySetInnerHTML={{ __html: html }} />
         </div>
@@ -482,7 +772,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
               className={`sc-box ${st.editing === b.id ? 'editing' : ''}`}
               style={{ left: b.x + moveOffset.dx, top: b.y + moveOffset.dy, width: b.w, height: b.h, rotate: `${b.rot}deg`, borderWidth: 1.5 / px }}
             >
-              {boxes.length === 1 && !st.editing && (
+              {boxes.length === 1 && !st.editing && !isMobile && (
                 <>
                   {HANDLES.map((h) => (
                     <div key={h} className="sc-handle" data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px, cursor: `${cursorFor(h, b.rot)}` }} />
@@ -490,6 +780,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
                   <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />
                 </>
               )}
+              {boxes.length === 1 && !st.editing && isMobile && <FingerHandles box={b} px={px} />}
             </div>
           ))}
           {spelling?.slide === engine.slides[st.active]?.id && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
@@ -633,6 +924,32 @@ function slideKey(e: React.KeyboardEvent, active: number, count: number, picked:
 
 function isPicture(engine: SlidesEngine, id: string) {
   return engine.elements.find((x) => x.id === id)?.type === 'image'
+}
+
+/**
+ * A picked frame's handles for a finger: 12-point dots, each with a 44-point target that leans
+ * out of the frame, so the middle of a small frame is still there to drag. The middle of each
+ * side gets a handle only when the side is long enough to keep it clear of the corners'. One
+ * that's too short is hidden rather than removed: WebKit sends a touch's moves to the element it
+ * started on, and a removed one never passes them on.
+ */
+function FingerHandles({ box: b, px }: { box: Box; px: number }) {
+  const k = 1 / px
+  const long = TARGET * 2.2
+  const shown = (h: HandleName) => h.length === 2 || (h === 'n' || h === 's' ? b.w : b.h) * px >= long
+  const target = (ox: number, oy: number): React.CSSProperties => ({ width: TARGET * k, height: TARGET * k, translate: `calc(-50% + ${ox * LEAN * k}px) calc(-50% + ${oy * LEAN * k}px)` })
+  return (
+    <>
+      {HANDLES.map((h) => (
+        <div key={h} className={`sc-handle sc-finger ${shown(h) ? '' : 'sc-off'}`} data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 12 * k, height: 12 * k, margin: `${-6 * k}px 0 0 ${-6 * k}px`, borderWidth: 2 * k }}>
+          <i className="sc-target" style={target(h.includes('w') ? -1 : h.includes('e') ? 1 : 0, h.includes('n') ? -1 : h.includes('s') ? 1 : 0)} />
+        </div>
+      ))}
+      <div className="sc-rotate sc-finger" data-handle="rot" style={{ top: -34 * k, width: 14 * k, height: 14 * k, marginLeft: -7 * k, borderWidth: 2 * k }}>
+        <i className="sc-target" style={target(0, -0.5)} />
+      </div>
+    </>
+  )
 }
 
 /** A handle's place on a box `w` by `h`. */

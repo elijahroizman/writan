@@ -2,7 +2,7 @@ import { Sparkles } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
-import { isMac } from '../../lib/platform'
+import { isMac, isMobile } from '../../lib/platform'
 import { transitionLabel } from './transitions'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -45,6 +45,13 @@ export const SlideStrip = memo(function SlideStrip({
     const list = listRef.current!
     const observer = new ResizeObserver(() => {
       if (list.clientWidth === 0) return
+      if (isMobile) {
+        // A phone's sheet shows them in a grid, two or three across (pptx.css).
+        const cols = list.clientWidth >= 560 ? 3 : 2
+        list.style.setProperty('--slide-cols', String(cols))
+        setThumbWidth(Math.max(80, Math.floor((list.clientWidth - 28 - (cols - 1) * 12) / cols - 24)))
+        return
+      }
       setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 40)))
     })
     observer.observe(list)
@@ -55,8 +62,39 @@ export const SlideStrip = memo(function SlideStrip({
     listRef.current?.querySelector(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
 
+  /** A finger in the phone's sheet: a tap goes to the slide, holding it shows its menu, and
+   * anything else is scrolling. (Slides move in the filmstrip, PhoneSlides.tsx.) */
+  const touch = (e: React.PointerEvent, index: number) => {
+    const { pointerId: id, clientX: x0, clientY: y0 } = e
+    let held = false
+    const timer = window.setTimeout(() => {
+      held = true
+      onSelect(index, 'only')
+      onMenu(index, x0, y0)
+    }, 450)
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId === id && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) end()
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      const tapped = !held && ev.type === 'pointerup'
+      end()
+      if (tapped) onSelect(index, 'only')
+    }
+    const end = () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+  }
+
   const startDrag = (e: React.PointerEvent, index: number) => {
     if (e.button !== 0) return
+    if (isMobile && e.pointerType !== 'mouse') return touch(e, index)
     listRef.current?.focus({ preventScroll: true })
     const mode: PickMode = e.shiftKey ? 'range' : (isMac ? e.metaKey : e.ctrlKey) ? 'toggle' : 'only'
     if (mode !== 'only') {
