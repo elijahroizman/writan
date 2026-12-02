@@ -82,11 +82,14 @@ jobs:
               except urllib.error.HTTPError as e:
                   raise SystemExit(f'App Store Connect refused {path} ({e.code}): {e.read().decode()[:400]}')
           bundle = os.environ['BUNDLE_ID']
-          # Register the bundle ID if it isn't, so New App in App Store Connect offers it.
-          ids = call('bundleIds?' + urllib.parse.urlencode({'filter[identifier]': bundle}))['data']
-          if not any(i['attributes']['identifier'] == bundle for i in ids):
-              call('bundleIds', {'data': {'type': 'bundleIds', 'attributes': {'identifier': bundle, 'name': 'Writan', 'platform': 'IOS'}}})
-              print(f'Registered the bundle ID {bundle}.')
+          # Register the app's bundle ID and its Controls extension's (src-tauri/ios/Controls) if they
+          # aren't: New App in App Store Connect offers the first, and Xcode's automatic signing
+          # can't register the second itself.
+          for identifier, name in ((bundle, 'Writan'), (f'{bundle}.controls', 'Writan Controls')):
+              ids = call('bundleIds?' + urllib.parse.urlencode({'filter[identifier]': identifier}))['data']
+              if not any(i['attributes']['identifier'] == identifier for i in ids):
+                  call('bundleIds', {'data': {'type': 'bundleIds', 'attributes': {'identifier': identifier, 'name': name, 'platform': 'IOS'}}})
+                  print(f'Registered the bundle ID {identifier}.')
           apps = call('apps?' + urllib.parse.urlencode({'filter[bundleId]': bundle}))['data']
           if not apps:
               raise SystemExit(f'App Store Connect has no app with the bundle ID {bundle}. Add it under Apps, then New App, and run this again.')
