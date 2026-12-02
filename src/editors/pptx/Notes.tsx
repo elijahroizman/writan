@@ -5,7 +5,7 @@ import type { SlideInfo } from './types'
  * Speaker notes for the slide on screen, under the canvas as in PowerPoint. Typing is saved
  * shortly after it pauses (one undo step per pause) and when the box loses focus.
  */
-export function NotesPane({ slide, onChange }: { slide: SlideInfo; onChange: (notes: string) => void }) {
+export function NotesPane({ slide, onChange, placeholder = 'Click to add speaker notes' }: { slide: SlideInfo; onChange: (notes: string) => void; placeholder?: string }) {
   const [text, setText] = useState(slide.notes ?? '')
   const pending = useRef<string | null>(null)
   const timer = useRef(0)
@@ -38,7 +38,7 @@ export function NotesPane({ slide, onChange }: { slide: SlideInfo; onChange: (no
     <div className="notes-pane">
       <textarea
         aria-label="Speaker notes"
-        placeholder="Click to add speaker notes"
+        placeholder={placeholder}
         value={text}
         spellCheck
         onChange={(e) => {

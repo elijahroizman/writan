@@ -738,13 +738,17 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
               onNew={strip.onNew}
             />
           )}
+          {/* Upright, the room under the filmstrip is for the slide's notes, as in PowerPoint on a phone (pptx.css). */}
+          {slides[activeIndex] && (
+            <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} placeholder="Tap to add notes" onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />
+          )}
         </div>
       ) : (
         <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
           {canvas}
         </div>
       )}
-      {notesOpen && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
+      {notesOpen && !platform.isMobile && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
