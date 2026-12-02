@@ -1713,7 +1713,7 @@ fn screen_view_fits_wide_pictures() {
 }
 
 #[test]
-fn a_double_click_drags_a_word_at_a_time() {
+fn a_double_click_drags_on_a_character_at_a_time() {
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&doc_bytes(&["alpha beta gamma delta"])).unwrap();
     v.layout(&mut host);
@@ -1721,21 +1721,73 @@ fn a_double_click_drags_a_word_at_a_time() {
     let at = |chars: f64| page.body_x + 7.33 * chars + 1.0;
     let y = page.body_y + 5.0;
     let p = |o: u32| Pos::new(Path::top(0), o);
-    // Double-click "gamma", then drag into "delta": the selection grows by the whole word.
+    // Double-click "gamma", then drag into "delta": the end follows the pointer, mid-word.
     v.click(&mut host, 0, at(12.0), y, false, 2);
     assert_eq!(v.selection().ordered(), (p(11), p(16)));
     v.drag_units(&mut host, 0, at(18.0), y);
-    assert_eq!((v.selection().anchor.clone(), v.selection().focus.clone()), (p(11), p(22)));
-    // Back over the start: "gamma" stays selected and the selection runs back to "alpha".
-    v.drag_units(&mut host, 0, at(1.0), y);
-    assert_eq!((v.selection().anchor.clone(), v.selection().focus.clone()), (p(16), p(0)));
+    let (anchor, focus) = (v.selection().anchor.clone(), v.selection().focus.clone());
+    assert_eq!(anchor, p(11));
+    assert!(focus.offset > 16 && focus.offset < 22, "mid-word, not to the end of \"delta\": {focus:?}");
+    // Back over the start: "gamma" stays selected and the selection runs back into "alpha".
+    v.drag_units(&mut host, 0, at(2.0), y);
+    let (anchor, focus) = (v.selection().anchor.clone(), v.selection().focus.clone());
+    assert_eq!(anchor, p(16));
+    assert!(focus.offset > 0 && focus.offset < 5, "mid-word: {focus:?}");
     // Inside the first word: just that word.
     v.drag_units(&mut host, 0, at(13.0), y);
     assert_eq!(v.selection().ordered(), (p(11), p(16)));
+    // A triple click drags a paragraph at a time.
+    v.click(&mut host, 0, at(12.0), y, false, 3);
+    v.drag_units(&mut host, 0, at(2.0), y);
+    assert_eq!(v.selection().ordered(), (p(0), p(22)));
     // After a single click it extends as a drag does, a character at a time.
     v.click(&mut host, 0, at(1.0), y, false, 1);
     v.drag_units(&mut host, 0, at(8.0), y);
     let (from, to) = v.selection().ordered();
     assert_eq!(from, p(1));
     assert!(to.offset > 6 && to.offset < 10, "mid-word, not to the end of \"beta\": {to:?}");
+}
+
+#[test]
+fn blank_is_beside_or_below_the_text() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["alpha beta"])).unwrap();
+    v.layout(&mut host);
+    let page = v.pages[0].clone();
+    let y = page.body_y + 5.0;
+    assert!(!v.blank_at(0, page.body_x + 10.0, y), "on the text");
+    assert!(!v.blank_at(0, page.width - page.body_x - 10.0, y), "after the line's end, still in the column");
+    assert!(v.blank_at(0, page.body_x / 2.0, y), "the left margin");
+    assert!(v.blank_at(0, page.width - 2.0, y), "the right margin");
+    assert!(v.blank_at(0, page.body_x + 10.0, page.body_y + 200.0), "below the last line");
+    assert!(v.blank_at(0, page.body_x + 10.0, page.body_y / 2.0), "the top margin");
+    assert!(v.blank_at(3, 10.0, 10.0), "no such page");
+    // Screen View: the same, with a narrow margin.
+    v.set_screen_view(Some(ScreenView { width: 340.0, margin: 16.0 }));
+    v.layout(&mut host);
+    let page = v.pages[0].clone();
+    assert!(!v.blank_at(0, 30.0, page.body_y + 5.0));
+    assert!(v.blank_at(0, 4.0, page.body_y + 5.0));
+    assert!(v.blank_at(0, 30.0, page.height + 40.0));
+}
+
+#[test]
+fn font_size_and_colour_change_only_the_selected_words() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["one two three"])).unwrap();
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+    v.set_font("Georgia");
+    v.set_size(40);
+    v.set_color("FF0000");
+    let Block::Paragraph(p) = &v.blocks(StoryId::Body)[0] else { panic!() };
+    let runs: Vec<_> = p.runs().map(|r| (r.text.clone(), r.props.font.clone(), r.props.size.is_some(), r.props.color.is_some())).collect();
+    assert_eq!(
+        runs,
+        vec![
+            ("one ".to_string(), None, false, false),
+            ("two".to_string(), Some("Georgia".to_string()), true, true),
+            (" three".to_string(), None, false, false),
+        ]
+    );
 }

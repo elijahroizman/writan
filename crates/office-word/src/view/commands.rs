@@ -248,14 +248,15 @@ impl WordView {
     }
 
     /// Extends a selection made by double-clicking (a word) or triple-clicking (a paragraph) to
-    /// the point, a word or paragraph at a time, as a phone does when a double tap drags. Any
-    /// other selection extends as `drag` does.
+    /// the point, as a phone does when a double tap drags: from a word a character at a time, so
+    /// the end follows the finger, and from a paragraph a paragraph at a time. The word or
+    /// paragraph first selected stays selected. Any other selection extends as `drag` does.
     pub fn drag_units(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) {
         let (Some(whole), Some((start, end))) = (self.unit_drag, self.unit_start.clone()) else { return self.drag(host, page, x, y) };
         let Some(at) = self.hit(host, page, x, y) else { return };
         let Some(p) = pos::para(self.blocks(self.story), &at.path) else { return };
         let text = text::flat(p).text;
-        let (a, b) = if whole { (0, text.len() as u32) } else { para::word_at(&text, at.offset) };
+        let (a, b) = if whole { (0, text.len() as u32) } else { (at.offset, at.offset) };
         // The word or paragraph first selected stays selected whichever way the drag goes.
         let (unit_a, unit_b) = (Pos::new(at.path.clone(), a), Pos::new(at.path, b));
         self.sel =

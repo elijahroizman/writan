@@ -982,6 +982,22 @@ impl WordView {
         None
     }
 
+    /// Whether a point on a page is clear of the body's text: in the margin beside or above it,
+    /// below the page's last line, or off the page. A phone puts its keyboard away for a tap
+    /// there. Never while a header, footer or note is being edited.
+    pub fn blank_at(&self, page: usize, x: f64, y: f64) -> bool {
+        /// A finger's slack: a tap this close to the text is on it.
+        const SLACK: f64 = 6.0;
+        if self.story != StoryId::Body {
+            return false;
+        }
+        let Some(p) = self.pages.get(page) else { return true };
+        let Some(s) = self.sections.get(p.section) else { return true };
+        let right = p.width - s.section.margin_right.0 as f64 / 9525.0;
+        let bottom = p.body_y + (p.content_bottom - p.top);
+        x < p.body_x - SLACK || x > right + SLACK || y < p.body_y - SLACK || y > bottom + SLACK
+    }
+
     /// The story position at a point on a page. In the body unless a header or footer is open.
     pub fn hit(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Pos> {
         self.layout(host);

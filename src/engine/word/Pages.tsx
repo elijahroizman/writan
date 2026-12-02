@@ -3,6 +3,7 @@
 // field taking the keyboard (and the input method's composition, which shows at the caret).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
@@ -320,9 +321,42 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
   // ── Pointer
   const drag = useRef<{ page: number } | null>(null)
   const resize = useRef<{ corner: string; startX: number; startY: number; w: number; h: number; ratio: number } | null>(null)
+  /** When a finger last lifted: the mouse events a browser makes from a tap follow it, and the
+   * touch handlers below have dealt with the tap already. */
+  const lastTouch = useRef(-Infinity)
+
+  /**
+   * A click or tap at a point: into a note or out of one, out of a header or footer, or on the
+   * text. Answers the point on the page, or null when it opened a header or footer instead.
+   */
+  const pointAt = (clientX: number, clientY: number, count: number, extend: boolean) => {
+    const at = pagePoint(clientX, clientY)
+    const area = engine.doc.headerFooterAt(at.page, at.y)
+    const note = engine.doc.noteAt(at.page, at.y) ?? null
+    const editingNote = engine.state.note
+    if (note != null && note !== editingNote) {
+      run({ cmd: 'editNote', page: at.page, x: at.x, y: at.y }, false)
+      return at
+    }
+    if (editingNote != null && note == null) run({ cmd: 'exitHeaderFooter' }, false)
+    else if (engine.state.headerFooter && !area) run({ cmd: 'exitHeaderFooter' }, false)
+    else if (!engine.state.headerFooter && area && count === 2 && engine.doc.hasHeaderFooter(at.page, area)) {
+      run({ cmd: 'editHeaderFooter', page: at.page, which: area }, false)
+      return null
+    }
+    run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend, count }, false)
+    return at
+  }
+
   const onMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return
     const target = e.target as HTMLElement
+    if (target.closest('.wp-edit-menu')) return
+    // A tap's own mouse events: the touch handlers placed the caret and set the keyboard.
+    if (isMobile && performance.now() - lastTouch.current < 1000) {
+      e.preventDefault()
+      return
+    }
     // ⌘-click (Ctrl-click on Windows) on a link opens it.
     const link = target.closest<HTMLElement>('.ln[data-link]')
     if (link && (isMac ? e.metaKey : e.ctrlKey)) {
@@ -339,26 +373,11 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       resize.current = { corner: handle.dataset.corner!, startX: e.clientX, startY: e.clientY, w: img.widthEmu, h: img.heightEmu, ratio: img.heightEmu / Math.max(1, img.widthEmu) }
       return
     }
-    const at = pagePoint(e.clientX, e.clientY)
-    const area = engine.doc.headerFooterAt(at.page, at.y)
-    const note = engine.doc.noteAt(at.page, at.y) ?? null
-    const editingNote = engine.state.note
-    if (note != null && note !== editingNote) {
-      run({ cmd: 'editNote', page: at.page, x: at.x, y: at.y }, false)
-      drag.current = { page: at.page }
-      return
-    }
-    if (editingNote != null && note == null) run({ cmd: 'exitHeaderFooter' }, false)
-    else if (engine.state.headerFooter && !area) run({ cmd: 'exitHeaderFooter' }, false)
-    else if (!engine.state.headerFooter && area && e.detail === 2 && engine.doc.hasHeaderFooter(at.page, area)) {
-      run({ cmd: 'editHeaderFooter', page: at.page, which: area }, false)
-      return
-    }
-    run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey, count: e.detail }, false)
-    drag.current = { page: at.page }
+    const at = pointAt(e.clientX, e.clientY, e.detail, e.shiftKey)
+    if (at) drag.current = { page: at.page }
   }
-  const pointer = useRef({ zoom, pagePoint, run })
-  pointer.current = { zoom, pagePoint, run }
+  const pointer = useRef({ zoom, pagePoint, run, pointAt })
+  pointer.current = { zoom, pagePoint, run, pointAt }
   useEffect(() => {
     let moveRaf = 0
     let pendingMove: { clientX: number; clientY: number } | null = null
@@ -425,36 +444,123 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     }
   }, [])
 
-  // ── Touch (phones and tablets). A tap places the caret through the mouse events the browser
-  // makes from it (onMouseDown). A double tap selects a word and a triple tap a paragraph, and
-  // dragging on without lifting selects a word (or paragraph) at a time. A long press puts the
-  // caret under the finger and moves it with the finger. The selection's handles move its ends,
-  // a picture's corners resize it, and the edit menu shows over the selection when a finger lifts.
-  const [editMenu, setEditMenu] = useState<{ x: number; y: number; below: boolean } | null>(null)
+  // ── Touch (phones and tablets). The touch handlers take every gesture, as iOS's text views do:
+  // - A tap places the caret and brings up the keyboard. A tap on a picture selects it and puts
+  //   the keyboard away; a tap clear of the text (a margin, below the last line) puts it away too.
+  //   A tap on the caret, or in the selection, shows the edit menu; a tap on a misspelled word
+  //   selects it and offers corrections.
+  // - A double tap selects a word and a triple tap a paragraph; dragging on without lifting
+  //   extends the selection, from a word a character at a time.
+  // - A long press puts the caret under the finger and moves it with the finger.
+  // - The selection's handles move its ends, and a picture's corners resize it.
+  // The selection is drawn in the same frame as the finger moves (flushSync), so it keeps up.
+  const [editMenu, setEditMenu] = useState<EditMenu | null>(null)
+  const editMenuRef = useRef(editMenu)
+  editMenuRef.current = editMenu
+  const menuRef = useRef<HTMLDivElement>(null)
+  /** Shows the edit menu for what's selected, the caret or the picture. */
   const showMenuRef = useRef(() => {})
   showMenuRef.current = () => {
-    const o = engine.overlay
-    const box = o.image ?? selEnds(o.rects)[0]?.[1] ?? (o.caret ? ([o.caret[0], o.caret[1], o.caret[2], 0, o.caret[3]] as const) : null)
-    const mount = mountRef.current
-    const sc = scroller()
-    if (!box || !engine.toClient || !mount || !sc) return setEditMenu(null)
-    // Over the selection's start, in the page view's own coordinates; under it when that's off the top.
-    const at = engine.toClient(box[0], box[1], box[2])
-    const r = mount.getBoundingClientRect()
-    const view = sc.getBoundingClientRect()
-    const below = at.y - 80 < view.top + 56
-    const y = below ? at.y + box[4] * zoom + 28 : at.y
-    setEditMenu({ x: Math.min(Math.max(at.x - r.left, 110), r.width - 110), y: y - r.top, below })
+    setEditMenu({ kind: engine.state.image ? 'picture' : engine.state.hasSelection ? 'selection' : 'caret' })
   }
+
+  /** The part of the screen the document shows in, clear of the breadcrumb, the pill and the
+   * keyboard, in client coordinates. */
+  const visibleArea = () => {
+    const sc = scroller()
+    const vv = window.visualViewport
+    const screenBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    if (!sc) return { left: 0, top: 0, right: window.innerWidth, bottom: screenBottom }
+    const r = sc.getBoundingClientRect()
+    const cs = getComputedStyle(sc)
+    return {
+      left: Math.max(0, r.left + parseFloat(cs.paddingLeft)),
+      top: Math.max(0, r.top + parseFloat(cs.paddingTop)),
+      right: Math.min(window.innerWidth, r.right - parseFloat(cs.paddingRight)),
+      bottom: Math.min(screenBottom, r.bottom - parseFloat(cs.paddingBottom)),
+    }
+  }
+
+  /**
+   * Puts the edit menu over the selection (or the caret, or the picture), as iOS does: above it,
+   * clear of the start handle, or below it when there's no room above, or over it when it fills
+   * the screen. Always 12 px inside the visible area, so never under the breadcrumb or the pill.
+   */
+  const placeMenu = () => {
+    const el = menuRef.current
+    const mount = mountRef.current
+    const o = engine.overlay
+    if (!el || !mount || !engine.toClient) return
+    const boxes = o.image ? [o.image] : o.rects.length ? o.rects : o.caret ? [[o.caret[0], o.caret[1], o.caret[2], 0, o.caret[3]] as const] : []
+    if (!boxes.length) return void (el.style.visibility = 'hidden')
+    let left = Infinity
+    let right = -Infinity
+    let top = Infinity
+    let bottom = -Infinity
+    for (const [page, x, y, w, h] of boxes) {
+      const a = engine.toClient(page, x, y)
+      left = Math.min(left, a.x)
+      right = Math.max(right, a.x + w * zoom)
+      top = Math.min(top, a.y)
+      bottom = Math.max(bottom, a.y + h * zoom)
+    }
+    const area = visibleArea()
+    const M = 12
+    // Room for the handles' knobs above the start and below the end of a selection.
+    const gap = engine.state.hasSelection && !o.image ? 22 : 10
+    const w = el.offsetWidth
+    const h = el.offsetHeight
+    let y = top - gap - h
+    if (y < area.top + M) {
+      y = bottom + gap
+      // Taller than the screen: over the middle of what shows of it.
+      if (y + h > area.bottom - M) y = (Math.max(top, area.top) + Math.min(bottom, area.bottom)) / 2 - h / 2
+    }
+    y = Math.max(area.top + M, Math.min(y, area.bottom - M - h))
+    const x = Math.max(area.left + M, Math.min((left + right) / 2 - w / 2, area.right - M - w))
+    const r = mount.getBoundingClientRect()
+    el.style.left = `${x - r.left}px`
+    el.style.top = `${y - r.top}px`
+    // Nothing of the selection on the screen: no menu to point at it.
+    el.style.visibility = bottom < area.top || top > area.bottom ? 'hidden' : 'visible'
+  }
+  const placeMenuRef = useRef(placeMenu)
+  placeMenuRef.current = placeMenu
+  useLayoutEffect(() => {
+    if (editMenu) placeMenu()
+  })
+  useEffect(() => {
+    // The keyboard coming up or going changes what's visible.
+    const vv = window.visualViewport
+    if (!isMobile || !vv) return
+    const place = () => editMenuRef.current && placeMenuRef.current()
+    vv.addEventListener('resize', place)
+    return () => vv.removeEventListener('resize', place)
+  }, [])
+
   useEffect(() => {
     const mount = mountRef.current
     if (!isMobile || !mount) return
     type Mode = 'pending' | 'scroll' | 'caret' | 'units' | 'handle' | 'resize'
-    let t: { x: number; y: number; mode: Mode; timer: number; count: number; dx: number; dy: number } | null = null
-    let last = { time: 0, x: 0, y: 0, count: 0 }
+    let t: { x: number; y: number; mode: Mode; timer: number; count: number; dx: number; dy: number; menu: EditMenu | null } | null = null
+    /** The last tap: when, where, how many in a row, and the point on the page it was on. A
+     * double tap selects the word the first tap was on, even if the keyboard coming up moved it. */
+    let last: { time: number; x: number; y: number; count: number; at: { page: number; x: number; y: number } | null } = { time: 0, x: 0, y: 0, count: 0, at: null }
     let raf = 0
     let at = { x: 0, y: 0 }
     let resizing: { corner: string; startX: number; w: number; h: number; ratio: number } | null = null
+    /** Shows the edit menu again once a scroll that hid it settles. */
+    let reshow: { menu: EditMenu; tick: number; timer: number } | null = null
+    const input = () => inputRef.current
+    const editing = () => !!input() && document.activeElement === input()
+    const keyboard = (up: boolean) => {
+      const el = input()
+      if (!el) return
+      if (up) el.focus({ preventScroll: true })
+      else if (document.activeElement === el) el.blur()
+    }
+    /** Runs a selection command and draws it now, in this frame. */
+    const now = (cmd: Record<string, unknown> & { cmd: string }) => flushSync(() => void pointer.current.run(cmd, false))
     const resizedWidth = (clientX: number) => {
       const r = resizing!
       const dx = (clientX - r.startX) / pointer.current.zoom
@@ -463,7 +569,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     const step = () => {
       raf = 0
       if (!t) return
-      const { pagePoint, run, zoom } = pointer.current
+      const { pagePoint, zoom } = pointer.current
       if (t.mode === 'resize') {
         // The frame follows the finger; the picture changes size when it lifts.
         const el = mountRef.current?.querySelector<HTMLElement>('.wp-image-frame')
@@ -475,15 +581,19 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
         return
       }
       const p = pagePoint(at.x - t.dx, at.y - t.dy)
-      if (t.mode === 'caret') run({ cmd: 'click', page: p.page, x: p.x, y: p.y, extend: false, count: 1 }, false)
-      else if (t.mode === 'units') run({ cmd: 'dragUnits', page: p.page, x: p.x, y: p.y }, false)
-      else if (t.mode === 'handle') run({ cmd: 'drag', page: p.page, x: p.x, y: p.y }, false)
-      // Near the top or bottom of the view, it scrolls on.
+      if (t.mode === 'caret') now({ cmd: 'click', page: p.page, x: p.x, y: p.y, extend: false, count: 1 })
+      else if (t.mode === 'units') now({ cmd: 'dragUnits', page: p.page, x: p.x, y: p.y })
+      else if (t.mode === 'handle') now({ cmd: 'drag', page: p.page, x: p.x, y: p.y })
+      // Held near the top or bottom of what's visible, it scrolls on, and the selection with it.
       const sc = scrollerRef.current()
       if (sc) {
-        const r = sc.getBoundingClientRect()
-        if (at.y > r.bottom - 48) sc.scrollTop += 12
-        else if (at.y < r.top + 48) sc.scrollTop -= 12
+        const area = visibleArea()
+        const speed = at.y > area.bottom - 40 ? at.y - (area.bottom - 40) : at.y < area.top + 40 ? at.y - (area.top + 40) : 0
+        if (speed) {
+          const before = sc.scrollTop
+          sc.scrollTop += Math.max(-20, Math.min(20, speed / 2))
+          if (sc.scrollTop !== before && !raf) raf = requestAnimationFrame(step)
+        }
       }
     }
     const cancel = () => {
@@ -507,12 +617,69 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       const r = handle.getBoundingClientRect()
       return { dx: x - (r.left + r.width / 2), dy: y - (r.top + r.height / 2) }
     }
+    /** The point is in the selected text. */
+    const inSelection = (x: number, y: number) => {
+      if (!engine.state.hasSelection || engine.state.image) return false
+      const p = pointer.current.pagePoint(x, y)
+      return engine.overlay.rects.some(([page, rx, ry, rw, rh]) => page === p.page && p.x >= rx - 4 && p.x <= rx + rw + 4 && p.y >= ry - 4 && p.y <= ry + rh + 4)
+    }
+    /** A single tap at a point; `menu` was showing when the finger came down (and hid). */
+    const tap = (x: number, y: number, menu: EditMenu | null) => {
+      const { pagePoint, run, pointAt } = pointer.current
+      const wasEditing = editing()
+      const p = pagePoint(x, y)
+      // Clear of the text while typing: done typing.
+      if (wasEditing && !engine.state.image && engine.doc.blankAt(p.page, p.x, p.y)) {
+        keyboard(false)
+        return
+      }
+      // In the selection: the menu, on or off; the selection stays.
+      if (inSelection(x, y)) {
+        keyboard(true)
+        if (!menu) showMenuRef.current()
+        return
+      }
+      // A misspelled word: selected, with its corrections in the menu.
+      const mark = spellingAt(engine, x, y)
+      if (mark && !engine.state.headerFooter && engine.state.note == null) {
+        run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
+        keyboard(true)
+        const tick = engine.tick
+        void spellingMenu(mark.word, (word) => {
+          run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
+          run({ cmd: 'insertText', text: word })
+        }).then((items) => {
+          // Moved on meanwhile.
+          if (engine.tick !== tick) return
+          const end = items.findIndex((i) => i.separatorBefore)
+          const guesses = items.slice(0, end < 0 ? items.length : end).filter((i) => !i.disabled)
+          setEditMenu(guesses.length ? { kind: 'spelling', guesses: guesses.slice(0, 3).map((g) => ({ label: g.label, run: g.onSelect })) } : { kind: 'selection' })
+        })
+        return
+      }
+      const caretBefore = !engine.state.hasSelection && !engine.state.image ? engine.doc.selection() : null
+      if (!pointAt(x, y, 1, false)) return
+      if (engine.state.image) {
+        // A picture: selected, with its menu, and no keyboard to type over it.
+        keyboard(false)
+        showMenuRef.current()
+        return
+      }
+      keyboard(true)
+      // On the caret again: the menu (Select, Select All, Paste), on or off.
+      if (wasEditing && !menu && caretBefore !== null && caretBefore === engine.doc.selection()) showMenuRef.current()
+    }
     const onStart = (e: TouchEvent) => {
+      const target = e.target as HTMLElement
+      // The edit menu's buttons work as buttons.
+      if (target.closest('.wp-edit-menu')) return
       if (e.touches.length !== 1) return cancel()
       const touch = e.touches[0]
       const { clientX: x, clientY: y } = touch
+      const menu = editMenuRef.current
+      if (reshow) window.clearTimeout(reshow.timer)
+      reshow = null
       setEditMenu(null)
-      const target = e.target as HTMLElement
       const corner = target.closest<HTMLElement>('.wp-handle')
       const img = engine.state.image
       const shown = engine.overlay.image
@@ -521,26 +688,26 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
         // From the size it shows at: in Screen View a wide picture shows shrunk to the screen.
         const [w, h] = [shown[3] * 9525, shown[4] * 9525]
         resizing = { corner: corner.dataset.corner!, startX: x, w, h, ratio: h / Math.max(1, w) }
-        t = { x, y, mode: 'resize', timer: 0, count: 0, dx: 0, dy: 0 }
+        t = { x, y, mode: 'resize', timer: 0, count: 0, dx: 0, dy: 0, menu }
         return
       }
-      const now = performance.now()
-      const again = now - last.time < 380 && Math.hypot(x - last.x, y - last.y) < 28
+      const time = performance.now()
+      const again = time - last.time < 380 && Math.hypot(x - last.x, y - last.y) < 28
       const count = again ? Math.min(3, last.count + 1) : 1
       // A third tap on a word a double tap selected is a triple tap, not a grab of its handle.
       const handle = !again && target.closest<HTMLElement>('.wp-sel-handle')
       if (handle) {
         e.preventDefault()
-        t = { x, y, mode: 'handle', timer: 0, count: 0, ...grabHandle(handle, x, y) }
+        t = { x, y, mode: 'handle', timer: 0, count: 0, menu, ...grabHandle(handle, x, y) }
         return
       }
-      t = { x, y, mode: 'pending', timer: 0, count, dx: 0, dy: 0 }
+      t = { x, y, mode: 'pending', timer: 0, count, dx: 0, dy: 0, menu }
       if (count >= 2) {
-        // No scrolling, no zooming and no mouse events for this one: it selects.
+        // No scrolling, no zooming and no mouse events for this one: it selects, at the place
+        // the first tap was on.
         e.preventDefault()
-        const { pagePoint, run } = pointer.current
-        const p = pagePoint(x, y)
-        run({ cmd: 'click', page: p.page, x: p.x, y: p.y, extend: false, count }, false)
+        const p = last.at ?? pointer.current.pagePoint(x, y)
+        now({ cmd: 'click', page: p.page, x: p.x, y: p.y, extend: false, count })
         t.mode = 'units'
         return
       }
@@ -575,25 +742,53 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
         cancelAnimationFrame(raf)
         step()
       }
-      const { mode, x, y, count } = t
+      const { mode, x, y, count, menu } = t
       const touch = e.changedTouches[0]
-      // A tap counts towards a double tap; the browser's mouse events place the caret.
-      last = mode === 'pending' ? { time: performance.now(), x, y, count: 1 } : mode === 'units' ? { time: performance.now(), x, y, count } : { time: 0, x: 0, y: 0, count: 0 }
-      if (mode === 'resize' && resizing && touch) {
+      lastTouch.current = performance.now()
+      t = null
+      // A tap counts towards a double tap.
+      last =
+        mode === 'pending'
+          ? { time: performance.now(), x, y, count: 1, at: pointer.current.pagePoint(x, y) }
+          : mode === 'units'
+            ? { ...last, time: performance.now(), x, y, count }
+            : { time: 0, x: 0, y: 0, count: 0, at: null }
+      if (mode === 'pending') {
+        // The browser's mouse events and click follow (for comments); onMouseDown ignores them.
+        tap(x, y, menu)
+      } else if (mode === 'resize' && resizing && touch) {
         e.preventDefault()
         const w = resizedWidth(touch.clientX)
         if (Math.abs(w - resizing.w) > 100) pointer.current.run({ cmd: 'imageSize', widthEmu: Math.round(w), heightEmu: Math.round(w * resizing.ratio) }, false)
         else setTick((n) => n + 1)
+        showMenuRef.current()
       } else if (mode === 'caret' || mode === 'units' || mode === 'handle') {
         e.preventDefault()
-        // Lifting the finger is when the keyboard may come up.
-        inputRef.current?.focus({ preventScroll: true })
-        showMenuRef.current()
+        // Lifting the finger is when the keyboard may come up; a picture has none.
+        keyboard(!engine.state.image)
+        // iOS shows the menu after a selection, not after moving the caret.
+        if (mode !== 'caret' || engine.state.image) showMenuRef.current()
+      } else if (mode === 'scroll' && menu) {
+        // Scrolling hid the menu; it comes back once the page settles.
+        reshow = { menu, tick: engine.tick, timer: 0 }
+        settle()
       }
-      t = null
       resizing = null
     }
-    const onScroll = () => setEditMenu(null)
+    const settle = () => {
+      if (!reshow) return
+      window.clearTimeout(reshow.timer)
+      reshow.timer = window.setTimeout(() => {
+        if (reshow && engine.tick === reshow.tick && !t) setEditMenu(reshow.menu)
+        reshow = null
+      }, 180)
+    }
+    const onScroll = () => {
+      // A finger scrolling hides the menu; a scroll it didn't make (the keyboard coming up)
+      // leaves it where it is, over the selection.
+      if (t?.mode === 'scroll') setEditMenu(null)
+      settle()
+    }
     const sc = scrollerRef.current()
     mount.addEventListener('touchstart', onStart, { passive: false })
     mount.addEventListener('touchmove', onMove, { passive: false })
@@ -602,6 +797,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     sc?.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       cancel()
+      if (reshow) window.clearTimeout(reshow.timer)
       mount.removeEventListener('touchstart', onStart)
       mount.removeEventListener('touchmove', onMove)
       mount.removeEventListener('touchend', onEnd)
@@ -611,32 +807,41 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
   }, [engine])
 
   // The edit menu's commands. Copy and Cut go through the text field's own copy (onCopy), which
-  // puts the document's formatting on the clipboard too.
-  const menuCommand = async (what: 'cut' | 'copy' | 'paste' | 'select' | 'selectAll') => {
+  // puts the document's formatting on the clipboard too, when the keyboard is up; otherwise
+  // (a picture) straight to the clipboard, without bringing the keyboard up.
+  const menuCommand = async (what: MenuCommand) => {
+    const typing = document.activeElement === inputRef.current
+    const picture = !!engine.state.image
     setEditMenu(null)
-    inputRef.current?.focus({ preventScroll: true })
     if (what === 'cut' || what === 'copy') {
       let done = false
-      try {
-        done = document.execCommand(what)
-      } catch {
-        done = false
+      if (typing) {
+        try {
+          done = document.execCommand(what)
+        } catch {
+          done = false
+        }
       }
       if (!done) {
         const out = run({ cmd: what }) as { text: string; json: string }
         rememberCopy(out.text, out.json)
         await navigator.clipboard?.writeText(out.text).catch(() => {})
       }
+    } else if (what === 'delete') {
+      run({ cmd: 'backspace', word: false })
     } else if (what === 'paste') {
       const text = await navigator.clipboard?.readText().catch(() => null)
       if (text != null) run({ cmd: 'paste', text, json: copiedJson(text) })
+      if (!picture) inputRef.current?.focus({ preventScroll: true })
     } else if (what === 'selectAll') {
       run({ cmd: 'selectAll' }, false)
       showMenuRef.current()
     } else {
       const ctx = engine.caretContext()
       if (!ctx) return
-      const [a, b] = wordAround(ctx.text, ctx.offset)
+      // The word at the caret, or the one just before it, as iOS does after a space.
+      let [a, b] = wordAround(ctx.text, ctx.offset)
+      if (a === b) [a, b] = wordAround(ctx.text, ctx.text.slice(0, ctx.offset).trimEnd().length)
       if (a === b) return
       run({ cmd: 'select', anchor: [ctx.path, a], focus: [ctx.path, b] }, false)
       showMenuRef.current()
@@ -922,23 +1127,27 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
           ) : null,
         )}
       {editMenu && (
-        <div className={`wp-edit-menu${editMenu.below ? ' below' : ''}`} role="menu" style={{ left: editMenu.x, top: editMenu.y }} onMouseDown={(e) => e.preventDefault()} onTouchStart={(e) => e.stopPropagation()}>
-          {(engine.state.hasSelection || engine.state.image
-            ? ([
-                ['cut', 'Cut'],
-                ['copy', 'Copy'],
-                ['paste', 'Paste'],
-              ] as const)
-            : ([
-                ['select', 'Select'],
-                ['selectAll', 'Select All'],
-                ['paste', 'Paste'],
-              ] as const)
-          ).map(([what, label]) => (
-            <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
-              {label}
-            </button>
-          ))}
+        // Placed by placeMenu once it's measured; hidden until then.
+        <div ref={menuRef} className="wp-edit-menu" role="menu" style={{ visibility: 'hidden' }} onMouseDown={(e) => e.preventDefault()}>
+          {editMenu.kind === 'spelling'
+            ? editMenu.guesses.map((g) => (
+                <button
+                  key={g.label}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setEditMenu(null)
+                    g.run()
+                  }}
+                >
+                  {g.label}
+                </button>
+              ))
+            : MENUS[editMenu.kind].map(([what, label]) => (
+                <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
+                  {label}
+                </button>
+              ))}
         </div>
       )}
       <textarea
@@ -974,6 +1183,30 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       )}
     </div>
   )
+}
+
+/** What the phone's edit menu offers: for a selection, the caret, a picture, or a misspelled
+ * word's corrections. */
+type EditMenu = { kind: 'selection' | 'caret' | 'picture' } | { kind: 'spelling'; guesses: { label: string; run: () => void }[] }
+
+type MenuCommand = 'cut' | 'copy' | 'paste' | 'delete' | 'select' | 'selectAll'
+
+const MENUS: Record<'selection' | 'caret' | 'picture', [MenuCommand, string][]> = {
+  selection: [
+    ['cut', 'Cut'],
+    ['copy', 'Copy'],
+    ['paste', 'Paste'],
+  ],
+  caret: [
+    ['select', 'Select'],
+    ['selectAll', 'Select All'],
+    ['paste', 'Paste'],
+  ],
+  picture: [
+    ['cut', 'Cut'],
+    ['copy', 'Copy'],
+    ['delete', 'Delete'],
+  ],
 }
 
 /** The selection's first and last boxes, (page, x, y, width, height): where its handles go. */

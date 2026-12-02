@@ -436,6 +436,13 @@ impl WordDoc {
         self.view.note_at(page, y)
     }
 
+    /// Whether a point on a page is clear of the body's text (a margin, or below the last line),
+    /// where a phone's tap puts the keyboard away.
+    #[wasm_bindgen(js_name = blankAt)]
+    pub fn blank_at(&self, page: usize, x: f64, y: f64) -> bool {
+        self.view.blank_at(page, x, y)
+    }
+
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
     #[wasm_bindgen(js_name = headerFooterAt)]
     pub fn header_footer_at(&self, page: usize, y: f64) -> Option<String> {
