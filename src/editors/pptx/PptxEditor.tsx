@@ -540,6 +540,28 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setMenu({ x, y, items: platform.isMobile ? items.map((item) => (item.shortcut ? { ...item, shortcut: undefined } : item)) : items })
   }
 
+  /** A phone's edit menu over picked frames (SlideCanvas adds Edit Text), as Keynote's. */
+  const frameActions = () => [
+    {
+      label: 'Cut',
+      run: () => {
+        const frames = engine.doc.copyFrames()
+        if (frames === '[]') return
+        copied.current = frames
+        engine.run({ cmd: 'delete' })
+      },
+    },
+    {
+      label: 'Copy',
+      run: () => {
+        const frames = engine.doc.copyFrames()
+        if (frames !== '[]') copied.current = frames
+      },
+    },
+    { label: 'Duplicate', run: () => engine.run({ cmd: 'duplicate' }) },
+    { label: 'Delete', run: () => engine.run({ cmd: 'delete' }) },
+  ]
+
   // Shortcut actions (see state/shortcuts.ts); they read the deck through refs.
   const arrangeKey = (how: Restack) => {
     if (engine.state.editing || !deckRef.current.selectedIds.length) return false
@@ -620,6 +642,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.back': () => arrangeKey('back'),
           'pptx.notes': () => setNotesOpen((open) => !open),
           'pptx.present': () => setPresenting(deckRef.current.activeIndex),
+          // The phone's pill: Play, from the slide on screen, as Keynote's.
+          present: () => setPresenting(deckRef.current.activeIndex),
           'pptx.present-start': () => setPresenting(0),
           'pptx.math': () => openMathModalRef.current(),
         },
@@ -655,11 +679,12 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onMove={strip.onMove}
       onMenu={strip.onMenu}
       onDelete={strip.onDelete}
+      onNew={strip.onNew}
     />
   )
   const canvas = (
     <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} active={active}
-      caption={platform.isMobile && !landscape && slides.length > 1 ? `${activeIndex + 1} of ${slides.length}` : null} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+      onContextMenu={objectMenu} frameActions={platform.isMobile ? frameActions : undefined} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
       onOpenFrame={openFrame}
       frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
     />
@@ -698,6 +723,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
           ref={stageRef}
           data-zoomed={Math.abs(scale - 1) > 0.001 || undefined}
+          style={{ '--deck-aspect': engine.height / engine.width } as React.CSSProperties}
         >
           <div className="deck-slide">{canvas}</div>
           {slides.length > 0 && (

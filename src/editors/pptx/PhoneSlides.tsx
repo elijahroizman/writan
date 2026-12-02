@@ -1,4 +1,4 @@
-// The slides on a phone or tablet: a filmstrip above the pill (beside the slide in landscape). A tap
+// The slides on a phone or tablet: a filmstrip under the slide (beside it in landscape). A tap
 // goes to a slide; holding one picks it up, and dragging it along the strip moves it, while
 // lifting it without moving shows its menu. + at the end adds a slide after the current one
 // (Insert's Slide offers the layouts).
@@ -58,7 +58,9 @@ export const PhoneSlides = memo(function PhoneSlides({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const landscape = useLandscape()
-  const thumbWidth = 92
+  // Across the foot of an upright phone there's width to spare: thumbnails big enough to tell
+  // apart, about two and a half in view. Down the side in landscape, narrow ones.
+  const thumbWidth = landscape ? 92 : 132
   const thumbHeight = (thumbWidth * engine.height) / engine.width
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */

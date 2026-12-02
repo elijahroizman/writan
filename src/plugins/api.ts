@@ -72,6 +72,12 @@ export interface ViewerState {
   fitted: boolean
   /** A tap on the picture put Writan's bars away, to see it on its own. */
   chromeHidden: boolean
+  /**
+   * While marking up, Writan's top row has Undo, Redo and Done (the editor's `undo`, `redo` and
+   * `markup-done` actions): whether there's an edit to undo, and an undone one to redo.
+   */
+  canUndo: boolean
+  canRedo: boolean
 }
 
 export interface ImageOcrService {

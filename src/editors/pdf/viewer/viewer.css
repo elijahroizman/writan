@@ -1,0 +1,30 @@
+/* An upright phone's button between the reading zoom and the whole page (Viewer.tsx): a small
+   round glass button at the view's top corner, shown while the pages move. */
+.pdf-fit-chip {
+  position: fixed;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--raised, #fff) 88%, transparent);
+  color: var(--fg, #1d1d1f);
+  box-shadow: 0 0 0 0.5px var(--line, #dadada), 0 2px 10px rgb(0 0 0 / 0.18);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+
+.pdf-fit-chip[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pdf-fit-chip:active {
+  filter: brightness(0.9);
+}

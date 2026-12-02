@@ -1,4 +1,4 @@
-import { Sparkles } from 'lucide-react'
+import { Plus, Sparkles } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
@@ -23,6 +23,7 @@ export const SlideStrip = memo(function SlideStrip({
   onMove,
   onMenu,
   onDelete,
+  onNew,
 }: {
   engine: SlidesEngine
   slides: readonly SlideInfo[]
@@ -32,6 +33,8 @@ export const SlideStrip = memo(function SlideStrip({
   onMove: (from: number, to: number) => void
   onMenu: (index: number, x: number, y: number) => void
   onDelete: () => void
+  /** A phone's "Add slide" at the end of the grid. */
+  onNew?: () => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<{ from: number; target: number } | null>(null)
@@ -62,27 +65,81 @@ export const SlideStrip = memo(function SlideStrip({
     listRef.current?.querySelector(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
 
-  /** A finger in the phone's sheet: a tap goes to the slide, holding it shows its menu, and
-   * anything else is scrolling. (Slides move in the filmstrip, PhoneSlides.tsx.) */
+  /** A finger in the phone's Slides panel, the overview: a tap goes to the slide; holding one
+   * picks it up, and dragging it moves it through the grid, while lifting it without moving shows
+   * its menu (as the filmstrip does, PhoneSlides.tsx); anything else is scrolling. */
+  const lifted = useRef(false)
+  useEffect(() => {
+    if (!isMobile) return
+    const list = listRef.current!
+    // Once a slide is held up, the finger moves it rather than scrolling. It's still before the
+    // first move, so WebKit lets this stop the scroll.
+    const stop = (e: TouchEvent) => {
+      if (lifted.current) e.preventDefault()
+    }
+    list.addEventListener('touchmove', stop, { passive: false })
+    return () => list.removeEventListener('touchmove', stop)
+  }, [])
   const touch = (e: React.PointerEvent, index: number) => {
     const { pointerId: id, clientX: x0, clientY: y0 } = e
+    const scroller = listRef.current!.closest<HTMLElement>('.sidebar-scroll')
     let held = false
+    let moved = false
+    let target = index
+    let boxes: DOMRect[] = []
+    let scroll0 = 0
     const timer = window.setTimeout(() => {
       held = true
+      lifted.current = true
       onSelect(index, 'only')
-      onMenu(index, x0, y0)
+      boxes = Array.from(listRef.current!.querySelectorAll<HTMLElement>('.slide-item')).map((el) => el.getBoundingClientRect())
+      scroll0 = scroller?.scrollTop ?? 0
+      setDrag({ from: index, target: index })
     }, 450)
     const move = (ev: PointerEvent) => {
-      if (ev.pointerId === id && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) end()
+      if (ev.pointerId !== id) return
+      if (!held) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) end()
+        return
+      }
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return
+      moved = true
+      // Near the top or bottom, the panel scrolls along.
+      if (scroller) {
+        const r = scroller.getBoundingClientRect()
+        if (ev.clientY < r.top + 36) scroller.scrollTop -= 10
+        else if (ev.clientY > r.bottom - 36) scroller.scrollTop += 10
+      }
+      // The nearest slide, and which side of it the finger is on.
+      const y = ev.clientY + (scroller?.scrollTop ?? 0) - scroll0
+      let best = 0
+      let dist = Infinity
+      boxes.forEach((b, i) => {
+        const d = Math.hypot(ev.clientX - (b.left + b.width / 2), y - (b.top + b.height / 2))
+        if (d < dist) [best, dist] = [i, d]
+      })
+      const b = boxes[best]
+      target = b && ev.clientX > b.left + b.width / 2 ? best + 1 : best
+      setDrag({ from: index, target })
     }
     const up = (ev: PointerEvent) => {
       if (ev.pointerId !== id) return
       const tapped = !held && ev.type === 'pointerup'
+      const wasHeld = held
       end()
       if (tapped) onSelect(index, 'only')
+      else if (wasHeld && ev.type === 'pointerup') {
+        if (!moved) onMenu(index, ev.clientX, ev.clientY)
+        else {
+          const to = target > index ? target - 1 : target
+          if (to !== index) onMove(index, to)
+        }
+      }
     }
     const end = () => {
       window.clearTimeout(timer)
+      lifted.current = false
+      setDrag(null)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
@@ -161,6 +218,7 @@ export const SlideStrip = memo(function SlideStrip({
     <div
       className="slide-list"
       ref={listRef}
+      style={{ '--slide-aspect': `${engine.width} / ${engine.height}` } as React.CSSProperties}
       role="listbox"
       aria-label="Slides"
       aria-multiselectable
@@ -207,6 +265,14 @@ export const SlideStrip = memo(function SlideStrip({
           </div>
         </div>
       ))}
+      {isMobile && onNew && (
+        <button type="button" className="slide-add" onClick={onNew}>
+          <span className="slide-add-tile">
+            <Plus size={22} />
+          </span>
+          Add slide
+        </button>
+      )}
     </div>
   )
 })

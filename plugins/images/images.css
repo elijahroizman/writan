@@ -221,8 +221,10 @@
 }
 
 /* ── On a phone or tablet (Writan sets data-mobile), as in Photos (viewer.ts): the picture on its
-   own, filling the safe area, on black. Markup brings out one bar of tools where the pill was, with undo, redo and Done;
-   the colours, and Crop and Cancel, float just off it while they're needed. */
+   own, filling the safe area, on the theme's canvas while Writan's bars show and on black once a
+   tap puts them away. Markup brings out one bar of drawing tools and the colour where the pill
+   was (undo, redo and Done go to the top row, the shell's); the colours, and Crop and Cancel,
+   float just off it while they're needed. */
 .img-pop {
   display: none;
 }
@@ -232,11 +234,21 @@
 }
 
 :root[data-mobile] .img-viewer {
+  background: var(--canvas);
+}
+
+:root[data-mobile] .img-viewer[data-bare] {
   background: #000;
 }
 
 :root[data-mobile] .img-viewer > .img-stage {
   padding: var(--m-top, 0px) var(--m-safe-right, 0px) var(--m-home-inset, 0px) var(--m-safe-left, 0px);
+}
+
+/* The bars away: the picture in the middle of the whole screen, as in Photos, clear of the
+   island at either side so it stays centred. */
+:root[data-mobile] .img-viewer[data-bare] > .img-stage {
+  padding: 0 max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
 }
 
 /* Marking up, the picture fits between the breadcrumb and the bar, so neither covers it. */
@@ -252,7 +264,6 @@
   right: var(--m-right);
   z-index: 2;
   width: fit-content;
-  /* Narrower phones (375 points) take a few points off each tool rather than lose Done. */
   max-width: calc(100% - var(--m-left) - var(--m-right));
   height: 52px;
   margin: 0 auto;
@@ -269,11 +280,18 @@
 }
 
 :root[data-mobile] .img-viewer > .img-toolbar .icon-btn {
-  flex: 0 1 36px;
-  width: 36px;
-  min-width: 30px;
-  height: var(--m-control);
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
   border-radius: var(--m-radius-sm);
+}
+
+/* The tool in hand: tinted in the accent, which reads in either theme. */
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  box-shadow: none;
 }
 
 :root[data-mobile] .img-viewer > .img-toolbar .img-divider {
@@ -291,17 +309,6 @@
 
 :root[data-mobile] .img-color:disabled .img-color-dot {
   opacity: 0.3;
-}
-
-:root[data-mobile] .img-done {
-  flex: none;
-  height: var(--m-control);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
-  color: var(--accent);
-  font: 600 16px/1 var(--font-ui);
 }
 
 :root[data-mobile] .img-pop {
@@ -360,7 +367,7 @@
   }
 
   :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn {
-    height: 40px;
+    height: var(--m-control);
   }
 
   :root[data-mobile='phone'] .img-pop {

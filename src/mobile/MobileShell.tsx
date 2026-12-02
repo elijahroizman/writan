@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -699,7 +699,8 @@ function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | unde
       // No room for + as well: Insert is a tab under Aa.
       return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => comment(tab) }]
     case 'pptx':
-      return [format, insert, outline('Slides'), find]
+      // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
+      return [format, insert, outline('Slides'), { label: 'Play', icon: <Play size={19} />, onClick: () => run(tab.id, 'present') }]
     case 'xlsx':
     case 'csv':
       return [format, outline('Sheets'), find]
