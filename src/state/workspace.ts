@@ -834,7 +834,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           let path = opts?.to ?? tab.path
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
-          if (!path || opts?.saveAs || saveAsPpt) {
+          // A phone or tablet opens a file through the web view's picker as a copy (browser:…),
+          // which can't be written back: saving it keeps it in the app's own folder.
+          const copy = platform.isTauri && platform.isMobile && !!path?.startsWith('browser:')
+          if (!path || opts?.saveAs || saveAsPpt || copy) {
             path = await platform.pickSavePath(tab.title, tab.kind)
             if (!path) return false
           }

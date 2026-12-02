@@ -2,7 +2,8 @@
 // URL sets up one screen: `&screen=format&doc=Library Update.docx&tab=Paragraph`. It draws a status
 // bar and a home indicator, and gives the page an iPhone's safe areas. Development and test builds
 // only; see lib/platform.ts `isMobilePreview`.
-import { HOME_TAB_ID, useWorkspace } from '../state/workspace'
+import { askSaveChanges } from '../lib/platform'
+import { getEditor, HOME_TAB_ID, useWorkspace } from '../state/workspace'
 import { useNewFile, useSharePanel, showJoinDialog } from '../state/modals'
 import { useSettings } from '../state/settings'
 import { useSetup } from '../state/setup'
@@ -41,6 +42,9 @@ export const SCREENS: { id: string; title: string; query: string }[] = [
   { id: 'join', title: 'Join', query: 'screen=join' },
   { id: 'camera', title: 'Camera', query: 'screen=camera' },
   { id: 'settings', title: 'Settings', query: 'screen=settings' },
+  { id: 'confirm', title: 'Close without saving?', query: 'screen=confirm&doc=Library Update.docx' },
+  { id: 'find', title: 'Find', query: 'screen=find&doc=Library Update.docx&find=library' },
+  { id: 'unsaved', title: 'A new document to save', query: 'screen=unsaved' },
 ]
 
 /** All the screens side by side, each live in a frame, to open full size or save as SVG. */
@@ -70,7 +74,10 @@ export async function startPreview() {
   status.innerHTML = STATUS
   const home = document.createElement('div')
   home.className = 'm-preview-home'
-  document.body.append(status, home)
+  // Sideways, an iPhone hides the status bar and the Dynamic Island sits at one side.
+  const island = document.createElement('i')
+  island.className = 'm-preview-island-side'
+  document.body.append(status, home, island)
 
   const ws = useWorkspace.getState()
   ws.setThemeMode(q.get('theme') === 'light' ? 'light' : 'dark')
@@ -119,6 +126,33 @@ export async function startPreview() {
     case 'home':
       ws.activate(HOME_TAB_ID)
       break
+    case 'confirm':
+      if (tab) void askSaveChanges(tab.title)
+      break
+    case 'find': {
+      if (!tab) break
+      getEditor(tab.id)?.find?.()
+      const input = await element('.find-bar input')
+      const query = q.get('find')
+      if (input instanceof HTMLInputElement && query) {
+        // Typed as a person would, so the editor searches.
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        set?.call(input, query)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await wait(600)
+      }
+      break
+    }
+    case 'unsaved':
+      ws.newDocument('docx')
+      await element('.workbench', 8000)
+      await wait(1500)
+      break
+  }
+  // `&save=dirty`: the document has changes that aren't saved yet.
+  const now = useWorkspace.getState().tabs.find((t) => t.id === useWorkspace.getState().activeId)
+  if (q.get('save') === 'dirty' || screen === 'unsaved') {
+    if (now) ws.markDirty(now.id, true)
   }
   // A tab of the inspector sheet, by its name.
   const tabName = q.get('tab')

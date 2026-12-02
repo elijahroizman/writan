@@ -370,12 +370,26 @@ function DocumentsPage() {
   )
 }
 
+/** The OCR packs for the phone's own languages (navigator.languages), English always first. */
+const PHONE_LANGS: Record<string, string> = { he: 'heb', iw: 'heb', ar: 'ara', fr: 'fra', de: 'deu', es: 'spa', it: 'ita', pt: 'por', ru: 'rus', ja: 'jpn', ko: 'kor' }
+function phonePacks(): string[] {
+  const codes = ['eng']
+  for (const tag of navigator.languages ?? [navigator.language]) {
+    const lower = tag.toLowerCase()
+    // Only Simplified Chinese has a pack.
+    const code = lower === 'zh' || /^zh-(cn|sg|hans)/.test(lower) ? 'chi_sim' : PHONE_LANGS[lower.split('-')[0]]
+    if (code && !codes.includes(code)) codes.push(code)
+  }
+  return codes
+}
+
 /** The languages Writan reads scanned pages in. The same packs as the desktop's (lib/ocr/packs.ts). */
 function OcrPage() {
   const { selectedLangs, setSelectedLangs, installed, totalBytes, progress, refreshPacks, downloadPack, cancelDownload, removePack } = useOcrPacks()
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [removing, setRemoving] = useState<Record<string, boolean>>({})
   const [all, setAll] = useState(false)
+  const [phone] = useState(phonePacks)
   const report = (code: string, error: unknown) => {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
       setErrors((state) => ({ ...state, [code]: error instanceof Error ? error.message : String(error) }))
@@ -416,8 +430,8 @@ function OcrPage() {
             const selected = selectedLangs.includes(pack.code)
             const cached = installed.find((entry) => entry.code === pack.code)
             const download = progress[pack.code]
-            // Until More languages, the list is the main ones and any chosen or downloaded.
-            if (!all && !pack.primary && !selected && !cached && !download) return null
+            // Until More languages, the list is English, the phone's languages, and any chosen or downloaded.
+            if (!all && !phone.includes(pack.code) && !selected && !cached && !download) return null
             const action = download ? 'cancel' : cached?.sha256Verified ? 'remove' : 'download'
             const only = selected && selectedLangs.length === 1
             return (

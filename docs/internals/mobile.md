@@ -35,7 +35,7 @@ The simulator app also runs on Linux in [agent-sim](https://github.com/Developin
 
 ## Not done yet
 
-- Open picks files through the web view, so a file opened this way saves as a copy. A native picker (security-scoped on iOS, the Storage Access Framework on Android) will save back in place and open folders.
+- Open picks files through the web view, so a file opened this way saves as a copy. On iOS, saving it, or a new document, writes to the app's own Documents folder, named after the document (`pickSavePath` in lib/platform.ts): iOS has no save dialog that returns a path the app may write. A native picker (security-scoped on iOS, the Storage Access Framework on Android) will save back in place and open folders.
 - The camera shows a viewfinder. Reading the handoff dots, and the native camera, come later.
 - Word opens in Screen View on a phone: the engine lays the document out to the screen's width at a readable size (crates/office-word/src/view/screen.rs, src/engine/word/phone.ts). It's a view; the saved file keeps its pages. Screen | Pages at the foot of the Outline sheet switches.
 - Native iOS code lives in src-tauri/ios: Native/WritanNative.m removes the bar above the keyboard and colours the views behind it, and Controls/ is a widget extension with Scan for Control Centre and the Action button (iOS 18), which opens writan://scan. scripts/ios-project.py adds both to the generated Xcode project.
