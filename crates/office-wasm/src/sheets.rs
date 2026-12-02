@@ -58,7 +58,7 @@ enum Cmd {
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
-    AddChart { sheet: usize, range: R, kind: ChartKind },
+    AddChart { sheet: usize, range: R, kind: ChartKind, width: Option<f64> },
     SetChart { sheet: usize, index: usize, patch: ChartPatch },
     MoveChart { sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64 },
     DeleteChart { sheet: usize, index: usize },
@@ -281,7 +281,8 @@ impl SheetsDoc {
                 }
                 null
             }
-            Cmd::AddChart { sheet, range, kind } => serde_json::json!(v.add_chart(sheet, range.range(), kind)),
+            // `width`, from a phone: the screen in the sheet's pixels; the chart goes under the cells at that width.
+            Cmd::AddChart { sheet, range, kind, width } => serde_json::json!(v.add_chart_within(sheet, range.range(), kind, width)),
             Cmd::SetChart { sheet, index, patch } => {
                 v.set_chart(sheet, index, &patch);
                 null

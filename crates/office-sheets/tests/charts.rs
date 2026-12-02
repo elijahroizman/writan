@@ -192,6 +192,19 @@ fn a_chart_from_a_block_of_cells() {
 }
 
 #[test]
+fn a_chart_for_a_phone_goes_under_its_cells_at_the_screens_width() {
+    let mut v = book();
+    assert_eq!(v.add_chart_within(0, range("A1:C4"), ChartKind::Column, Some(300.0)), Some(0));
+    let shown = v.charts(0);
+    let (row5, col_b) = (v.grid(0).y(4), v.grid(0).x(1));
+    // Under row 4, from column A, as wide as asked, and one step to undo.
+    assert!(shown[0].y >= row5 && shown[0].x < col_b, "{:?}", (shown[0].x, shown[0].y));
+    assert!((shown[0].w - 300.0).abs() < 1.0 && (shown[0].h - 180.0).abs() < 1.0, "{:?}", (shown[0].w, shown[0].h));
+    v.undo();
+    assert!(v.sheets()[0].charts.is_empty());
+}
+
+#[test]
 fn axis_titles_read_and_write() {
     let mut v = book();
     v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();

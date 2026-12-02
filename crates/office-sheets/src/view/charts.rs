@@ -224,14 +224,29 @@ impl SheetsView {
     /// Makes a chart of the cells in `range` (or, for one cell, the block of filled cells around
     /// it), beside them. Returns its index, or none if there's nothing to plot.
     pub fn add_chart(&mut self, sheet: usize, range: Range, kind: ChartKind) -> Option<usize> {
+        self.add_chart_within(sheet, range, kind, None)
+    }
+
+    /// As [`Self::add_chart`], but with `width` (a phone's screen, in the sheet's pixels) the chart
+    /// goes under the cells and is at most that wide, so it can be seen whole.
+    pub fn add_chart_within(&mut self, sheet: usize, range: Range, kind: ChartKind, width: Option<f64>) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let x = grid.x(range.end.col + 1) + grid.default_width.min(64.0) / 2.0;
-        let y = grid.y(range.start.row) + grid.default_height.min(20.0) / 2.0;
-        let (w, h) = (480.0, 288.0);
+        let (x, y, w, h) = match width.filter(|w| w.is_finite() && *w > 0.0) {
+            Some(width) => {
+                let w = width.clamp(200.0, 480.0).round();
+                (grid.x(range.start.col) + 4.0, grid.y(range.end.row + 1) + grid.default_height.min(20.0) / 2.0, w, (w * 0.6).round())
+            }
+            None => (
+                grid.x(range.end.col + 1) + grid.default_width.min(64.0) / 2.0,
+                grid.y(range.start.row) + grid.default_height.min(20.0) / 2.0,
+                480.0,
+                288.0,
+            ),
+        };
         let anchor = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w, y + h)), size: None };
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
         let chart = Chart { kind, grouping: ChartGrouping::Standard, title, legend, series, anchor, source: None, ..Default::default() };

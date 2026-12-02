@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { SheetFunction } from '../../engine/sheets/functions'
+import { isMobile } from '../../lib/platform'
 
 export function FormulaHelp({
   anchor,
@@ -22,7 +23,9 @@ export function FormulaHelp({
   onHover: (index: number) => void
 }) {
   const r = anchor.getBoundingClientRect()
-  const below = window.innerHeight - r.bottom > 260
+  // Above the field when there's no room under it; on a phone, the keyboard takes the room.
+  const vv = isMobile ? window.visualViewport : null
+  const below = (vv ? vv.offsetTop + vv.height : window.innerHeight) - r.bottom > 260
   const style: React.CSSProperties = { left: Math.max(4, Math.min(r.left, window.innerWidth - 340)), ...(below ? { top: r.bottom + 4 } : { bottom: window.innerHeight - r.top + 4 }) }
   const selected = items[index]
   // The hint alone lets clicks through to the cells under it, and fades while the mouse is over it.

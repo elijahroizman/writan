@@ -7,6 +7,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
+  Check,
   Eraser,
   ChartArea,
   ChartBar,
@@ -351,6 +352,38 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     onKeyDown: assistKey,
   }
 
+  // ── A phone types into the formula bar, docked above the keyboard as in Numbers; the cell shows
+  // what's typed. Return puts it in and edits the cell below; Done puts it in and lowers the keyboard.
+  const docked = phone && editing !== null
+  const visibleBottom = useVisibleBottom(phone)
+  /** Starts or stops editing from the grid (a second tap on a cell). */
+  const gridEdit = (text: string | null) => {
+    const starting = phone && text !== null && !draft.current
+    edit(text)
+    if (!starting) return
+    // In the tap itself, so iOS raises the keyboard.
+    pendingCaret.current = text.length
+    formulaInput.current?.focus({ preventScroll: true })
+  }
+  const phoneReturn = (text: string) => {
+    const before = engine.state.focus
+    commit(text, 'down')
+    const [r, c] = engine.state.focus
+    if (r === before[0] + 1 && c === before[1]) {
+      pendingCaret.current = (engine.cell?.input ?? '').length
+      setDraft(engine.cell?.input ?? '')
+    }
+  }
+  const phoneDone = () => {
+    const d = draft.current
+    if (d) commit(d.text, 'none')
+    formulaInput.current?.blur()
+  }
+  // The keyboard goes when editing stops some other way (undo, a chart, another sheet).
+  useEffect(() => {
+    if (phone && editing === null && document.activeElement === formulaInput.current) formulaInput.current?.blur()
+  }, [editing])
+
   const canPoint = () => {
     const d = draft.current
     const el = editorEl.current
@@ -428,12 +461,32 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
   const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
   const insertChart = (kind: ChartKind) => {
-    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind })
+    // A phone's screen is narrower than the cells and a chart beside them: the chart goes under
+    // the cells, as wide as the screen.
+    const el = gridRef.current?.querySelector<HTMLElement>('.sg-scroller')
+    const width = phone && el ? (el.clientWidth - GRID_HEAD_W - 20) / zoomRef.current : undefined
+    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind, width })
     if (index === null) setChartNote('Select cells with numbers to chart, with their labels if they have any.')
     else {
       setChartNote(null)
       setChartSel(index)
+      if (phone && el) requestAnimationFrame(() => revealChart(el, index))
     }
+  }
+  /** Scrolls a phone's grid so a chart is in view above the inspector's sheet, or its top is. */
+  const revealChart = (el: HTMLElement, index: number) => {
+    const c = engine.chartsOf(engine.state.sheet)[index]
+    if (!c) return
+    const z = zoomRef.current
+    const box = el.getBoundingClientRect()
+    const sheetTop = document.querySelector('.workbench > .pane.right')?.getBoundingClientRect().top ?? box.bottom
+    const seen = Math.min(box.bottom, sheetTop) - box.top - GRID_HEAD_H
+    const top = c.y * z - 8
+    const bottom = (c.y + c.h) * z + 8
+    let y = el.scrollTop
+    if (bottom - y > seen) y = bottom - seen
+    if (top < y) y = top
+    el.scrollTo({ left: Math.min(el.scrollLeft, Math.max(0, c.x * z - 8)), top: Math.max(0, y), behavior: 'smooth' })
   }
   const chartTypeMenu = (x: number, y: number) =>
     setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
@@ -702,10 +755,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       </Section>
       <Section title="Rows & cols">
         {rowsAndColumns}
-        {/* Merging needs a range dragged out; undoing a merge the file has doesn't. */}
-        {cell?.merged && (
+        {/* Merging takes a range, dragged out by the selection's handles. */}
+        {(cell?.merged || size * width > 1) && (
           <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
-            <Merge size={14} /> Unmerge cells
+            <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
           </Button>
         )}
       </Section>
@@ -837,8 +890,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       }
     >
       <div className="sheet-stage">
-        <div className="formula-bar">
-          <span className="formula-address">{cell?.address}</span>
+        <div
+          className={`formula-bar ${docked ? 'docked' : ''}`}
+          style={docked ? ({ '--kb': `${Math.max(0, window.innerHeight - visibleBottom)}px` } as React.CSSProperties) : undefined}
+        >
+          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : cell?.address}</span>
           <span className="formula-fx">fx</span>
           <input
             ref={formulaInput}
@@ -847,7 +903,22 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             aria-label="Cell contents"
             value={editing ?? cell?.input ?? ''}
             spellCheck={false}
-            onFocus={(e) => editorHooks.onFocus(e.currentTarget)}
+            autoCapitalize={phone ? 'off' : undefined}
+            autoCorrect={phone ? 'off' : undefined}
+            enterKeyHint={phone ? 'next' : undefined}
+            onFocus={(e) => {
+              editorHooks.onFocus(e.currentTarget)
+              // A tap on the bar edits the cell, and the bar goes down to the keyboard.
+              if (phone && !draft.current) setDraft(cell?.input ?? '')
+            }}
+            onBlur={() => {
+              // The keyboard went with something else tapped: keep what was typed.
+              if (!phone) return
+              setTimeout(() => {
+                const d = draft.current
+                if (d && document.activeElement !== formulaInput.current && !pointer.current) commit(d.text, 'none')
+              })
+            }}
             onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
             onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => {
@@ -855,7 +926,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 e.stopPropagation()
                 return
               }
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && phone) {
+                e.preventDefault()
+                phoneReturn(editing ?? cell?.input ?? '')
+              } else if (e.key === 'Enter') {
                 e.preventDefault()
                 commit(editing ?? cell?.input ?? '', 'down')
               } else if (e.key === 'Escape') {
@@ -868,6 +942,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               e.stopPropagation()
             }}
           />
+          {docked && (
+            <button type="button" className="formula-done" aria-label="Done" onMouseDown={(e) => e.preventDefault()} onClick={phoneDone}>
+              <Check size={20} />
+            </button>
+          )}
         </div>
         <div className="sheet-grid" ref={gridRef}>
           <Grid
@@ -875,7 +954,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             zoom={zoom}
             active={active}
             editing={editing}
-            onEdit={edit}
+            onEdit={gridEdit}
             onCommit={commit}
             onContextMenu={cellMenu}
             editingHere={!draft.current || draft.current.sheet === sheet}
@@ -888,6 +967,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onSelectChart={setChartSel}
             onChartMenu={chartMenu}
             workbookSource={{ tabId: tab.id, name: tab.title, path: tab.path }}
+            visibleBottom={docked ? visibleBottom - DOCK_H : null}
           />
         </div>
       </div>
@@ -1103,4 +1183,37 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
       </Section>
     </>
   )
+}
+
+/** The grid's row numbers' width and column letters' height (Grid.tsx). */
+const GRID_HEAD_W = 46
+const GRID_HEAD_H = 22
+/** The height of the bar a phone types into, docked above the keyboard (sheets.css). */
+const DOCK_H = 52
+
+/**
+ * On a phone, where the screen can be seen down to: the top of the keyboard while it's up
+ * (window.visualViewport shrinks for it), else the screen's foot.
+ */
+function useVisibleBottom(on: boolean) {
+  const read = () => {
+    const vv = window.visualViewport
+    return vv ? vv.offsetTop + vv.height : window.innerHeight
+  }
+  const [bottom, setBottom] = useState(read)
+  useEffect(() => {
+    if (!on) return
+    const vv = window.visualViewport
+    const update = () => setBottom(read())
+    update()
+    vv?.addEventListener('resize', update)
+    vv?.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
+    return () => {
+      vv?.removeEventListener('resize', update)
+      vv?.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [on])
+  return bottom
 }
