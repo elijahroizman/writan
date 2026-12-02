@@ -363,6 +363,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   useEffect(() => () => window.clearTimeout(peekTimer.current), [])
 
   const words = useWordCount(editor)
+  const [findMatch, setFindMatch] = useState(false)
+  useEffect(() => {
+    setFindMatch(isMobile && !!findOpen && !!search.query && search.matches.length > 0)
+  }, [findOpen, search.query, search.activeIndex, search.matches.length])
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter(Boolean).join(' · ')
 
   return (
@@ -387,7 +391,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     >
       <div
         className={`docx-stage ${crop ? 'cropping' : ''}`}
+        data-find-match={findMatch ? '' : undefined}
         ref={stageRef}
+        onTouchStart={() => findMatch && setFindMatch(false)}
+        onMouseDown={() => findMatch && setFindMatch(false)}
         onMouseMove={hover}
         onMouseLeave={() => {
           window.clearTimeout(peekTimer.current)
@@ -671,6 +678,8 @@ function Inspector({
   const color = useEditorValueCommand('text.color')
   const highlight = useEditorValueCommand('text.highlight')
   const spacing = useEditorValueCommand('list.lineSpacing')
+  const spacingOptions = spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]
+  const activeSpacing = spacing.value != null ? (spacingOptions.find((v) => Math.abs(v - spacing.value!) < 0.02) ?? null) : null
   const bold = useEditorCommand('text.bold')
   const italic = useEditorCommand('text.italic')
   const underline = useEditorCommand('text.underline')
@@ -748,10 +757,9 @@ function Inspector({
                 onPick: (name) => highlight.execute(name),
                 onClear: () => highlight.execute('none'),
               }}
+              onClearFormatting={() => clearFormat.execute()}
+              clearFormattingDisabled={!clearFormat.isEnabled}
             />
-            <Button block disabled={!clearFormat.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => clearFormat.execute()}>
-              <RemoveFormatting size={15} /> Clear formatting
-            </Button>
           </>
         ) : (
           <>
@@ -836,8 +844,8 @@ function Inspector({
             </div>
             <span className="field-caption">Line spacing</span>
             <Segmented
-              value={spacing.value != null ? String(spacing.value) : null}
-              options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: v === 1 || v === 2 ? `${v}.0` : String(v) }))}
+              value={activeSpacing != null ? String(activeSpacing) : null}
+              options={spacingOptions.map((v) => ({ value: String(v), label: v === 1 || v === 2 ? `${v}.0` : String(v) }))}
               onChange={(v) => spacing.execute(Number(v))}
               disabled={!spacing.isEnabled}
             />

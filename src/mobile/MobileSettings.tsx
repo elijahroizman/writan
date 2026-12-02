@@ -34,6 +34,17 @@ const PUSH_MS = 420
 
 const still = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+function useLandscape() {
+  const [landscape, setLandscape] = useState(() => window.matchMedia('(orientation: landscape)').matches)
+  useEffect(() => {
+    const mq = window.matchMedia('(orientation: landscape)')
+    const onChange = () => setLandscape(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return landscape
+}
+
 interface Entry {
   page: PageId
   key: number
@@ -184,6 +195,7 @@ type PageState = 'top' | 'under' | 'hidden' | 'leaving'
 
 function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state: PageState; back: string | null; onDone: () => void; onClose: () => void }) {
   const { pop } = useNav()
+  const landscape = useLandscape()
   const [editing, setEditing] = useState(false)
   const deletable = useHasDeletableThemes()
   const page = entry.page
@@ -237,7 +249,7 @@ function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state
       break
   }
   return (
-    <Screen page={page} state={state} enter={entry.enter} title={PAGE_TITLES[page]} large={page === 'root'} back={back} onBack={pop} right={right}>
+    <Screen page={page} state={state} enter={entry.enter} title={PAGE_TITLES[page]} large={page === 'root' && !landscape} back={back} onBack={pop} right={right}>
       {body}
     </Screen>
   )
@@ -250,6 +262,9 @@ function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state
 function Screen({ page, state, enter, title, large, back, onBack, right, children }: { page: PageId; state: PageState; enter: boolean; title: string; large: boolean; back: string | null; onBack: () => void; right: ReactNode; children: ReactNode }) {
   const [scrolled, setScrolled] = useState(false)
   const [collapsed, setCollapsed] = useState(!large)
+  useEffect(() => {
+    setCollapsed(!large)
+  }, [large])
   const top = state === 'top'
   // The back button says where it goes, as on iOS, or Back when that doesn't fit beside the title.
   const backText = useRef<HTMLSpanElement>(null)

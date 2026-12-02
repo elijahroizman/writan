@@ -297,11 +297,17 @@ function readable(vars: Record<string, string>, mode: Appearance): Record<string
   const canvas = vars['--canvas'] && parseColor(vars['--canvas'])
   // The default theme's surfaces are app.css's, which already read.
   if (!canvas) return vars
+  const phone = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-mobile')
   const base: [number, number, number] = [canvas[0], canvas[1], canvas[2]]
   const backgrounds: [number, number, number][] = [base]
   for (const name of ['--panel', '--raised', '--field', '--chrome']) {
     const c = vars[name] && parseColor(vars[name])
     if (c) backgrounds.push(over(c, base))
+  }
+  if (phone) {
+    const raised = (vars['--raised'] && parseColor(vars['--raised'])) || canvas
+    const soft = vars['--accent-soft'] && parseColor(vars['--accent-soft'])
+    if (soft) backgrounds.push(over(soft, over(raised, base)))
   }
   const fix = (name: string, ratio: number) => {
     const c = vars[name] && parseColor(vars[name])
@@ -311,7 +317,7 @@ function readable(vars: Record<string, string>, mode: Appearance): Record<string
     if (lifted) vars[name] = lifted
   }
   fix('--fg-muted', 4.5)
-  fix('--fg-faint', 3)
+  fix('--fg-faint', phone ? 4.5 : 3)
   const accentBefore = vars['--accent']
   fix('--accent', 3)
   const accent = parseColor(vars['--accent'])
@@ -334,6 +340,12 @@ export function orbBackground(theme: ThemeDef, mode: Appearance) {
   const [h, s, l] = toHsl(tone)
   const high = hsl(h, Math.min(1, s) * (mode === 'dark' ? 0.6 : 0.45), mode === 'dark' ? Math.min(0.34, l + 0.16) : 0.97)
   return `radial-gradient(circle at 30% 24%, ${high} 0%, ${tone} 52%, ${accent} 175%)`
+}
+
+/** The theme's flat surface tone in one appearance, for flat phone swatches. */
+export function flatSwatchColor(theme: ThemeDef, mode: Appearance) {
+  const own = theme.variants?.[mode] ?? {}
+  return (own.canvas && toHex6(own.canvas)) || (mode === 'dark' ? theme.dark : theme.light)
 }
 
 // ── Theme files: what's exported, imported, and published in the themes folder

@@ -207,8 +207,10 @@ impl WordView {
             (Some(office_core::model::Align::Right), false) | (Some(office_core::model::Align::Left) | None, true) => "right",
             _ => "left",
         });
-        st.line_spacing = match p.props.line_spacing {
+        // What the paragraph shows, its style's included: Word's own default is single spacing.
+        st.line_spacing = match para.line_spacing {
             Some(LineSpacing::Multiple(m)) => Some((m.fraction() * 100.0).round() / 100.0),
+            None => Some(1.0),
             _ => None,
         };
         if self.story == StoryId::Body {

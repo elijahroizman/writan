@@ -8,7 +8,7 @@ import { Spinner } from '../components/ui'
 import type { OpenVsxSort, OpenVsxTheme } from '../lib/openVsx'
 import { confirmDialog, openExternal } from '../lib/platform'
 import type { Appearance, ThemeDef } from '../lib/themes'
-import { orbBackground, themeVars } from '../lib/themes'
+import { flatSwatchColor, themeVars } from '../lib/themes'
 import { allThemes, themeById, useAppearance } from '../state/appearance'
 import { useWorkspace } from '../state/workspace'
 import { ActionRow, CheckRow, Group, NavRow, SwitchRow, useNav } from './SettingsList'
@@ -33,11 +33,11 @@ function Swatch({ theme, mode }: { theme: ThemeDef; mode?: Appearance }) {
   return (
     <span className="ms-swatch" aria-hidden="true">
       {mode ? (
-        <span style={{ background: orbBackground(theme, mode) }} />
+        <span style={{ background: flatSwatchColor(theme, mode) }} />
       ) : (
         <>
-          <span style={{ background: orbBackground(theme, 'light') }} />
-          <span style={{ background: orbBackground(theme, 'dark') }} />
+          <span style={{ background: flatSwatchColor(theme, 'light') }} />
+          <span style={{ background: flatSwatchColor(theme, 'dark') }} />
         </>
       )}
     </span>
@@ -118,8 +118,8 @@ export function AppearancePage({ editing, setEditing }: { editing: boolean; setE
       </Group>
 
       <Group footer="To use one theme in light mode and another in dark, choose each here.">
-        <NavRow icon={<Swatch theme={lightTheme} mode="light" />} label="Light appearance" sub={lightTheme.name} onClick={() => push('theme-light')} />
-        <NavRow icon={<Swatch theme={darkTheme} mode="dark" />} label="Dark appearance" sub={darkTheme.name} onClick={() => push('theme-dark')} />
+        <NavRow icon={<Swatch theme={lightTheme} mode="light" />} label="Light appearance" value={lightTheme.name} onClick={() => push('theme-light')} />
+        <NavRow icon={<Swatch theme={darkTheme} mode="dark" />} label="Dark appearance" value={darkTheme.name} onClick={() => push('theme-dark')} />
       </Group>
     </>
   )
