@@ -42,7 +42,7 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
-import { Button, ColorField, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker, ToolButton } from '../../components/ui'
+import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, IconButton, normalizeHex, NumberField, Section, Segmented, SelectField, TableSizePicker, TEXT_COLORS, ToolButton } from '../../components/ui'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
@@ -612,6 +612,11 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'red', name: 'Red', color: '#ff4d4d' },
 ]
 
+/** The highlights on a phone's swatches: the same hues, softened so the row doesn't glare beside
+ *  the other editors' colours. Word's highlights are a fixed set of names, so the page still
+ *  paints them at full strength. */
+const PHONE_HIGHLIGHTS = HIGHLIGHTS.map((h) => ({ value: h.value, name: `${h.name} highlight`, color: `color-mix(in srgb, ${h.color} 58%, #fff)` }))
+
 function Inspector({
   tab,
   comments,
@@ -673,12 +678,9 @@ function Inspector({
         <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
         <div className="docx-font-row">
           <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
-          <NumberField
-            label={<span className="faint">pt</span>}
+          <FontSizeField
             // The editor speaks half-points (Word's unit); show points.
             value={size.value != null ? Number(size.value) / 2 : null}
-            precision={1}
-            step={1}
             min={1}
             max={400}
             disabled={!size.isEnabled}
@@ -713,25 +715,40 @@ function Inspector({
             <RemoveFormatting size={15} />
           </CommandButton>
         </div>
-        <div className="docx-color-row">
-          <ColorField value={color.value} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Color" />
-          <div className="swatches highlight-swatches" role="group" aria-label="Highlight">
-            {HIGHLIGHTS.map((h) => (
-              <button
-                key={h.value}
-                type="button"
-                aria-label={`${h.name} highlight`}
-                aria-pressed={highlight.value === h.value}
-                title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
-                className={`swatch ${highlight.value === h.value ? 'on' : ''}`}
-                style={{ background: h.color }}
-                disabled={!highlight.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
-              />
-            ))}
+        {/* A phone names text colour and highlight apart, each with its own row of swatches. */}
+        {isMobile ? (
+          <>
+            <ColorPicker name="Text color" value={normalizeHex(color.value)} choices={hexChoices(TEXT_COLORS)} disabled={!color.isEnabled} onPick={(hex) => color.execute(hex)} onCustom={(hex) => color.execute(hex)} />
+            <ColorPicker
+              name="Highlight"
+              value={highlight.value && highlight.value !== 'none' ? highlight.value : null}
+              choices={PHONE_HIGHLIGHTS}
+              disabled={!highlight.isEnabled}
+              none={{ label: 'No highlight', active: !highlight.value || highlight.value === 'none', onPick: () => highlight.execute('none') }}
+              onPick={(name) => highlight.execute(name)}
+            />
+          </>
+        ) : (
+          <div className="docx-color-row">
+            <ColorField value={color.value} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Color" />
+            <div className="swatches highlight-swatches" role="group" aria-label="Highlight">
+              {HIGHLIGHTS.map((h) => (
+                <button
+                  key={h.value}
+                  type="button"
+                  aria-label={`${h.name} highlight`}
+                  aria-pressed={highlight.value === h.value}
+                  title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
+                  className={`swatch ${highlight.value === h.value ? 'on' : ''}`}
+                  style={{ background: h.color }}
+                  disabled={!highlight.isEnabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+                />
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </Section>
 
       <Section title="Paragraph">

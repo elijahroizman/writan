@@ -396,39 +396,72 @@
   right: -9px;
 }
 
-/* Cut, Copy and Paste over the selection, as the system's own edit menu shows. Pages.tsx places
-   it (placeMenu), inside the screen. */
+/* Cut, Copy and Paste over the selection, as the system's own edit menu shows, in the theme's
+   colours. Pages.tsx places it (placeMenu), inside the screen, with its pointer (::after) at the
+   selection: under the menu when it's above, on top when it's below (data-side). */
 .wp-edit-menu {
   position: absolute;
   z-index: 30;
-  display: flex;
   max-width: calc(100vw - 24px);
-  overflow-x: auto;
-  scrollbar-width: none;
   border-radius: 10px;
-  background: rgb(36 36 38 / 0.96);
-  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+  background: var(--raised, #fff);
+  color: var(--fg, #1d1d1f);
+  box-shadow: 0 0 0 1px var(--line, #dadada), 0 8px 28px rgb(0 0 0 / 0.22);
   cursor: default;
   -webkit-user-select: none;
   user-select: none;
 }
 
+.wp-edit-menu::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: var(--arrow-x, 50%);
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--raised, #fff);
+  transform: rotate(45deg);
+}
+
+.wp-edit-menu[data-side='above']::after {
+  bottom: -6px;
+  box-shadow: 1px 1px 0 var(--line, #dadada);
+}
+
+.wp-edit-menu[data-side='below']::after {
+  top: -6px;
+  box-shadow: -1px -1px 0 var(--line, #dadada);
+}
+
+.wp-edit-menu[data-side='over']::after {
+  display: none;
+}
+
+/* Spelling's guesses can run wider than the screen: they scroll, inside the rounded box. */
+.wp-edit-menu-items {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: inherit;
+}
+
 .wp-edit-menu button {
   flex: none;
-  padding: 11px 14px;
+  padding: 10px 14px;
   border: 0;
   background: none;
-  color: #fff;
+  color: inherit;
   font: 500 15px/1 -apple-system, system-ui, sans-serif;
   white-space: nowrap;
 }
 
 .wp-edit-menu button + button {
-  border-left: 1px solid rgb(255 255 255 / 0.16);
+  border-left: 1px solid var(--line, #dadada);
 }
 
 .wp-edit-menu button:active {
-  background: rgb(255 255 255 / 0.14);
+  background: var(--press, rgb(0 0 0 / 0.09));
 }
 
 /* The page fills the screen however little is on it, so a tap anywhere below a short document's
