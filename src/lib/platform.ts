@@ -347,13 +347,15 @@ const IMAGE_TYPES: Record<string, string> = Object.fromEntries(
 
 /** Ask for pictures. Resolves to none when cancelled. */
 export async function pickImages({ multiple = false } = {}): Promise<File[]> {
-  if (!isTauri) {
+  // A phone or tablet uses the web view's picker too: the dialog plugin's paths can't be read
+  // back there. Asking for image/* is what makes iOS offer Photos and the camera as well as Files.
+  if (!isTauri || isMobile) {
     return new Promise((resolve) => {
       const input = document.createElement('input')
       input.type = 'file'
       input.multiple = multiple
       // Extensions as well as types: a browser doesn't know every picture's type (EMF, HEIC).
-      input.accept = [...Object.keys(IMAGE_TYPES).map((ext) => `.${ext}`), ...new Set(Object.values(IMAGE_TYPES))].join(',')
+      input.accept = isMobile ? 'image/*' : [...Object.keys(IMAGE_TYPES).map((ext) => `.${ext}`), ...new Set(Object.values(IMAGE_TYPES))].join(',')
       input.onchange = () => resolve(Array.from(input.files ?? []))
       input.oncancel = () => resolve([])
       input.click()
