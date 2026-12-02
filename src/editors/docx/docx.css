@@ -395,13 +395,12 @@
 
 /* A phone's empty Comments tab: centred in the sheet, like an iOS empty list. */
 .m-empty-comments {
-  min-height: 220px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 12px 24px;
+  padding: 28px 24px 20px;
   text-align: center;
   color: var(--fg-muted);
 }
@@ -416,3 +415,14 @@
   font-size: 15px;
   line-height: 1.35;
 }
+
+/* On phones, Find highlights matches without text-selection lollipops. */
+:root[data-mobile] .docx-stage[data-find-match] .wp-sel-handle {
+  display: none;
+}
+
+:root[data-mobile] .docx-stage[data-find-match] .wp-sel {
+  background: rgba(255, 166, 0, 0.42);
+  border-radius: 3px;
+}
+

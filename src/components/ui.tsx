@@ -3,7 +3,7 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, ChevronRight, ChevronsUpDown, FileText, Minus, Plus } from 'lucide-react'
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, ChevronRight, ChevronsUpDown, FileText, Minus, Plus, RemoveFormatting } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -163,27 +163,6 @@ export function IconButton({
   )
 }
 
-const watchedScrolls = new WeakSet<HTMLElement>()
-
-function watchTabbedScroll(el: HTMLElement | null) {
-  if (!isMobile || !el) return
-  const scroller = el.closest<HTMLElement>('.sidebar-scroll[data-tabbed]')
-  if (!scroller) return
-  const update = () => {
-    const more = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 4
-    if (more) scroller.dataset.canScrollDown = 'true'
-    else delete scroller.dataset.canScrollDown
-  }
-  update()
-  if (watchedScrolls.has(scroller)) return
-  watchedScrolls.add(scroller)
-  scroller.addEventListener('scroll', update, { passive: true })
-  const ro = new ResizeObserver(update)
-  ro.observe(scroller)
-  const mo = new MutationObserver(update)
-  mo.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
-}
-
 export function Section({
   title,
   actions,
@@ -200,12 +179,8 @@ export function Section({
   flush?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
-  const ref = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (isMobile) watchTabbedScroll(ref.current)
-  }, [open])
   return (
-    <section ref={ref} className={`section ${open ? '' : 'collapsed'}`}>
+    <section className={`section ${open ? '' : 'collapsed'}`}>
       <header className="section-header">
         {collapsible ? (
           // The chevron follows the title, so collapsible titles line up with the others.
@@ -664,6 +639,8 @@ export function TextStyleBlock({
   onColor,
   colorDisabled,
   highlight,
+  onClearFormatting,
+  clearFormattingDisabled,
 }: {
   font: string | null
   fonts: readonly string[]
@@ -705,6 +682,8 @@ export function TextStyleBlock({
     onPick: (value: string) => void
     onClear: () => void
   }
+  onClearFormatting?: () => void
+  clearFormattingDisabled?: boolean
 }) {
   const textChoices = hexChoices(SWATCH_PALETTE)
   const textHex = normalizeHex(color)
@@ -741,6 +720,11 @@ export function TextStyleBlock({
         <IconButton label={strikeLabel} active={strike} disabled={strikeDisabled} onMouseDown={keepCaret} onClick={onStrike}>
           <span className="fmt-glyph fmt-s" aria-hidden="true">S</span>
         </IconButton>
+        {onClearFormatting && (
+          <IconButton label="Clear formatting" disabled={clearFormattingDisabled} onMouseDown={keepCaret} onClick={onClearFormatting}>
+            <RemoveFormatting size={16} />
+          </IconButton>
+        )}
       </div>
       <Segmented value={align} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />
       <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
