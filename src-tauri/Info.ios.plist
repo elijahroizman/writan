@@ -10,5 +10,9 @@
 	     question to be answered in App Store Connect. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<!-- Files opened from another app arrive as copies. Editing them where they are, in Files or
+	     iCloud Drive, needs security-scoped access in native code, which comes later. -->
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
 </dict>
 </plist>
