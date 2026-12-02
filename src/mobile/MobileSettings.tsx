@@ -3,7 +3,7 @@
 // and a swipe from the left edge to go back. Only what applies on a phone is here; the desktop's
 // dialog (components/Settings.tsx) also covers AI, shortcuts, plugins, updates and default apps.
 // Both use the same stores.
-import { Check, ChevronLeft, ChevronDown, Download, ExternalLink, FileText, Hand, Info, Palette, ScanText, Trash2, User, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronDown, Download, ExternalLink, FileText, Hand, Info, Palette, Pencil, ScanText, Trash2, User, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -237,7 +237,7 @@ function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state
       break
   }
   return (
-    <Screen state={state} enter={entry.enter} title={PAGE_TITLES[page]} large={page === 'root'} back={back} onBack={pop} right={right}>
+    <Screen page={page} state={state} enter={entry.enter} title={PAGE_TITLES[page]} large={page === 'root'} back={back} onBack={pop} right={right}>
       {body}
     </Screen>
   )
@@ -247,7 +247,7 @@ function PageView({ entry, state, back, onDone, onClose }: { entry: Entry; state
  * One page: a bar with the back button, the title and an action, over a list that scrolls under
  * it. The root page's title is large and moves into the bar as the list scrolls up.
  */
-function Screen({ state, enter, title, large, back, onBack, right, children }: { state: PageState; enter: boolean; title: string; large: boolean; back: string | null; onBack: () => void; right: ReactNode; children: ReactNode }) {
+function Screen({ page, state, enter, title, large, back, onBack, right, children }: { page: PageId; state: PageState; enter: boolean; title: string; large: boolean; back: string | null; onBack: () => void; right: ReactNode; children: ReactNode }) {
   const [scrolled, setScrolled] = useState(false)
   const [collapsed, setCollapsed] = useState(!large)
   const top = state === 'top'
@@ -269,7 +269,7 @@ function Screen({ state, enter, title, large, back, onBack, right, children }: {
     return () => window.removeEventListener('resize', fit)
   }, [back, top])
   return (
-    <section className="ms-page" data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
+    <section className="ms-page" data-page={page} data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
       <header className="ms-bar" data-scrolled={scrolled || undefined} data-collapsed={collapsed || undefined}>
         <div className="ms-bar-side">
           {back && (
@@ -339,21 +339,24 @@ function Profile() {
     <Group label="You">
       <label className="ms-row ms-profile">
         <span className="ms-avatar" aria-hidden="true">
-          {initial || <User size={28} />}
+          {initial || <User size={26} />}
         </span>
         <span className="ms-row-text">
-          <input
-            value={name}
-            placeholder="Your name"
-            autoComplete="name"
-            enterKeyHint="done"
-            aria-label="Your name"
-            onChange={(e) => {
-              setName(e.currentTarget.value)
-              setDisplayName(e.currentTarget.value)
-            }}
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          />
+          <span className="ms-profile-field">
+            <input
+              value={name}
+              placeholder="Your name"
+              autoComplete="name"
+              enterKeyHint="done"
+              aria-label="Your name"
+              onChange={(e) => {
+                setName(e.currentTarget.value)
+                setDisplayName(e.currentTarget.value)
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            />
+            <Pencil size={15} className="ms-profile-edit" aria-hidden="true" />
+          </span>
           <span className="ms-row-sub">Shown to people you edit with</span>
         </span>
       </label>

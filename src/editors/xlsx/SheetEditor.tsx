@@ -31,7 +31,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TEXT_COLORS, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, ColorPicker, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, SWATCH_PALETTE, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
 import { isMobile as phone } from '../../lib/platform'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
@@ -80,7 +80,6 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
 const PHONE_FORMATS = ['General', '#,##0.00', '"$"#,##0.00', '0%', 'mmm d, yyyy', '@'].map((v) => NUMBER_FORMATS.find((f) => f.value === v)!)
 /** A phone's chart types; a chart of another kind keeps it. */
 const PHONE_CHART_KINDS = CHART_KINDS.filter((k) => ['column', 'bar', 'line', 'pie'].includes(k.kind))
-const FILL_SWATCHES = ['FFFFFF', 'F2F2F2', 'FFF2CC', 'E2EFDA', 'DDEBF7', 'FCE4D6', 'FFC7CE', 'E4DFEC']
 const LEGENDS = [
   { value: 'none', label: 'None' },
   { value: 'right', label: 'Right' },
@@ -646,8 +645,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const geometry = engine.geometryOf(sheet)
   const size = range.r1 - range.r0 + 1
   const width = range.c1 - range.c0 + 1
+  const multiCell = size * width > 1
+  const rangeAddress = multiCell
+    ? `${columnName(range.c0)}${range.r0 + 1}:${columnName(range.c1)}${range.r1 + 1}`
+    : (cell?.address ?? '')
+  const cellAlign: 'left' | 'center' | 'right' =
+    cell?.align === 'left' || cell?.align === 'center' || cell?.align === 'right'
+      ? cell.align
+      : cell?.display && /^[\s$€£¥+-]*\d[\d,.\s%]*$/.test(cell.display.trim())
+        ? 'right'
+        : 'left'
+  const cellFonts = [...new Set([...(cell?.font ? [cell.font] : []), ...FONTS])]
 
-  // Shared by the computer's Rows and columns section and the phone's Rows & cols tab.
+  // Shared by the computer's Rows and columns section; phone uses labelled actions below.
   const rowsAndColumns = (
     <>
       <span className="field-caption">Rows</span>
@@ -676,10 +686,39 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       </div>
     </>
   )
+  const phoneRowsAndColumns = (
+    <>
+      <span className="field-caption">Rows</span>
+      <div className="grid-2">
+        <Button onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
+          <ArrowUpToLine size={14} /> Insert above
+        </Button>
+        <Button onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={14} /> Insert below
+        </Button>
+      </div>
+      <Button variant="danger" block onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
+        <Trash2 size={14} /> {size > 1 ? `Delete ${size} rows` : 'Delete row'}
+      </Button>
+      <span className="field-caption">Columns</span>
+      <div className="grid-2">
+        <Button onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
+          <ArrowLeftToLine size={14} /> Insert left
+        </Button>
+        <Button onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={14} /> Insert right
+        </Button>
+      </div>
+      <Button variant="danger" block onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
+        <Trash2 size={14} /> {width > 1 ? `Delete ${width} columns` : 'Delete column'}
+      </Button>
+    </>
+  )
   const sheetSection = !st.csv && (
     <Section title="Sheet" collapsible defaultOpen={false}>
       <TextField
         key={`${sheet}-${engine.sheets[sheet]?.name}`}
+        label={phone ? 'Name' : undefined}
         defaultValue={engine.sheets[sheet]?.name ?? ''}
         aria-label="Sheet name"
         onKeyDown={(e) => {
@@ -693,16 +732,28 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     </Section>
   )
 
-  /** A phone's cell tabs: Cell, Text, Rows & cols and Sheet. Borders, fonts, vertical alignment
+  /** A phone's cell tabs: Cell, Text, Rows & cols and Sheet. Borders, vertical alignment
    *  and the sheet's size stay on the computer; a workbook keeps whatever it has of them. */
   const phoneCells = (
     <>
       <Section title="Cell">
+        {!st.csv && multiCell && (
+          <Button
+            variant="primary"
+            block
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              chartTypeMenu(r.left, r.bottom + 4)
+            }}
+          >
+            <ChartColumn size={15} /> Chart {rangeAddress}
+          </Button>
+        )}
         <SelectField label="Format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
         <ColorPicker
           name="Fill"
           value={normalizeHex(cell?.fill)}
-          choices={hexChoices(FILL_SWATCHES)}
+          choices={hexChoices(SWATCH_PALETTE)}
           none={{ label: 'No fill', active: !cell?.fill, onPick: () => format({ fill: '' }) }}
           onPick={(hex) => format({ fill: hex })}
           onCustom={(hex) => format({ fill: hex })}
@@ -712,10 +763,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <WrapText size={14} /> Wrap text
           </Button>
           <Button variant="danger" onClick={() => run({ cmd: 'clear', sheet, range })}>
-            <Eraser size={14} /> {size * width > 1 ? 'Clear cells' : 'Clear cell'}
+            <Eraser size={14} /> {multiCell ? 'Clear cells' : 'Clear cell'}
           </Button>
         </div>
-        {!st.csv && (
+        {!st.csv && !multiCell && (
           <Button block onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect()
             chartTypeMenu(r.left, r.bottom + 4)
@@ -726,35 +777,33 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         {chartNote && <Hint tone="faint" as="p">{chartNote}</Hint>}
       </Section>
       <Section title="Text">
-        <div className="row cell-text-row">
-          <FontSizeField value={cell?.size ?? 11} min={1} max={409} onCommit={(v) => format({ size: v })} />
-          <div className="toggle-row">
-            <IconButton label="Bold" active={!!cell?.bold} onClick={() => format({ bold: !cell?.bold })}>
-              <Bold size={15} />
-            </IconButton>
-            <IconButton label="Italic" active={!!cell?.italic} onClick={() => format({ italic: !cell?.italic })}>
-              <Italic size={15} />
-            </IconButton>
-            <IconButton label="Underline" active={!!cell?.underline} onClick={() => format({ underline: !cell?.underline })}>
-              <Underline size={15} />
-            </IconButton>
-          </div>
-        </div>
-        <Segmented
-          value={(cell?.align as 'left' | 'center' | 'right' | null) ?? null}
-          onChange={(a) => format({ align: a })}
-          options={[
-            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-          ]}
+        <TextStyleBlock
+          font={cell?.font ?? 'Calibri'}
+          fonts={cellFonts}
+          fontPlaceholder="Font"
+          onFont={(f) => format({ font: f })}
+          size={cell?.size ?? 11}
+          sizeMin={1}
+          sizeMax={409}
+          onSize={(v) => format({ size: v })}
+          bold={!!cell?.bold}
+          italic={!!cell?.italic}
+          underline={!!cell?.underline}
+          strike={!!cell?.strike}
+          onBold={() => format({ bold: !cell?.bold })}
+          onItalic={() => format({ italic: !cell?.italic })}
+          onUnderline={() => format({ underline: !cell?.underline })}
+          onStrike={() => format({ strike: !cell?.strike })}
+          align={cellAlign}
+          onAlign={(a) => format({ align: a })}
+          color={normalizeHex(cell?.color)}
+          onColor={(hex) => format({ color: hex })}
         />
-        <ColorPicker name="Text color" value={normalizeHex(cell?.color)} choices={hexChoices(TEXT_COLORS)} onPick={(hex) => format({ color: hex })} onCustom={(hex) => format({ color: hex })} />
       </Section>
       <Section title="Rows & cols">
-        {rowsAndColumns}
+        {phoneRowsAndColumns}
         {/* Merging takes a range, dragged out by the selection's handles. */}
-        {(cell?.merged || size * width > 1) && (
+        {(cell?.merged || multiCell) && (
           <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
             <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
           </Button>
@@ -892,11 +941,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           className={`formula-bar ${docked ? 'docked' : ''}`}
           style={docked ? ({ '--kb': `${Math.max(0, window.innerHeight - visibleBottom)}px` } as React.CSSProperties) : undefined}
         >
-          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : cell?.address}</span>
+          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : rangeAddress}</span>
           <span className="formula-fx">fx</span>
           <input
             ref={formulaInput}
-            className="formula-input"
+            className={`formula-input ${editing !== null && editing.startsWith('=') ? 'is-formula' : ''}`}
             data-engine-input=""
             aria-label="Cell contents"
             value={editing ?? cell?.input ?? ''}
@@ -940,6 +989,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               e.stopPropagation()
             }}
           />
+          {phone && !st.csv && !docked && multiCell && (
+            <button
+              type="button"
+              className="formula-chart-btn"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                chartTypeMenu(r.right, r.bottom + 4)
+              }}
+            >
+              <ChartColumn size={14} /> Chart
+            </button>
+          )}
           {docked && (
             <button type="button" className="formula-done" aria-label="Done" onMouseDown={(e) => e.preventDefault()} onClick={phoneDone}>
               <Check size={20} />
@@ -1089,13 +1150,33 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
         <Section title="Chart">
           <div className="chart-kinds">
             {PHONE_CHART_KINDS.map((k) => (
-              <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
-                {k.icon}
-              </IconButton>
+              <ToolButton key={k.kind} icon={k.icon} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })} />
             ))}
           </div>
-          <span className="field-caption">Title</span>
-          {titleField}
+          <TextField
+            key={chart.title ?? ''}
+            label="Title"
+            defaultValue={chart.title ?? ''}
+            placeholder="No title"
+            aria-label="Chart title"
+            onKeyDown={commitOnEnter}
+            onBlur={(e) => {
+              if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
+            }}
+          />
+          <TextField
+            key={chart.range ?? ''}
+            label="Data"
+            defaultValue={chart.range ?? ''}
+            placeholder="A1:C7"
+            aria-label="Cells the chart plots"
+            spellCheck={false}
+            onKeyDown={commitOnEnter}
+            onBlur={(e) => {
+              const v = e.currentTarget.value.trim()
+              if (v && v !== (chart.range ?? '')) onChange({ range: v })
+            }}
+          />
           <Button variant="danger" block onClick={onDelete}>
             <Trash2 size={14} /> Delete chart
           </Button>

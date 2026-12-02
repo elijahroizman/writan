@@ -169,6 +169,56 @@
   padding-right: var(--m-safe-right, env(safe-area-inset-right, 0px));
 }
 
+/* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
+:root[data-mobile] .formula-bar {
+  height: 38px;
+  padding: 0 var(--m-side, 16px);
+}
+
+:root[data-mobile] .formula-address {
+  min-width: 44px;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .formula-input {
+  height: 28px;
+  font-family: var(--font-ui);
+}
+
+:root[data-mobile] .formula-input.is-formula {
+  font-family: var(--font-mono);
+}
+
+/* Labelled Chart quick action on the formula bar when a multi-cell range is selected. */
+:root[data-mobile] .formula-chart-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Chart type tiles in the mobile Chart inspector. */
+:root[data-mobile] .chart-kinds {
+  gap: 6px;
+}
+
+:root[data-mobile] .chart-kinds .tool-btn {
+  height: 52px;
+}
+
 /* While a cell is edited, the formula bar sits on the keyboard (--kb is its height), as in
    Numbers: the address, what's typed, and Done. */
 :root[data-mobile] .formula-bar.docked {
@@ -179,7 +229,7 @@
   z-index: 44;
   height: 52px;
   box-sizing: border-box;
-  padding: 0 calc(6px + var(--m-safe-right, env(safe-area-inset-right, 0px))) 0 calc(12px + var(--m-safe-left, env(safe-area-inset-left, 0px)));
+  padding: 0 calc(6px + var(--m-safe-right, env(safe-area-inset-right, 0px))) 0 calc(16px + var(--m-safe-left, env(safe-area-inset-left, 0px)));
   border-top: 1px solid var(--line);
   border-bottom: 0;
   background: var(--raised);
@@ -199,6 +249,10 @@
   height: 38px;
   border-color: var(--accent);
   font-family: var(--font-ui);
+}
+
+:root[data-mobile] .formula-bar.docked .formula-input.is-formula {
+  font-family: var(--font-mono);
 }
 
 .formula-done {

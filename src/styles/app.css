@@ -1762,9 +1762,9 @@ button.section-title:hover {
 
 /* ── A phone's colours: ColorPicker (ui.tsx), the same in every editor ──
    A row naming the colour, with the current one at its end, then one row of swatches across the
-   sheet, all one size. A faint ring keeps black showing on dark and white on light. */
+   sheet, all one size. A clear ring keeps black showing on dark and white on light. */
 .color-picker {
-  --swatch-ring: color-mix(in srgb, var(--fg) 24%, transparent);
+  --swatch-ring: color-mix(in srgb, var(--fg) 36%, transparent);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1777,7 +1777,8 @@ button.section-title:hover {
 
 /* The size of the values in the fields above it. */
 :root[data-mobile] .color-row {
-  font-size: 16px;
+  font-size: 17px;
+  padding: 0 12px;
 }
 
 .color-row-name {
@@ -1793,7 +1794,7 @@ button.section-title:hover {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px var(--swatch-ring);
+  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
 }
 
 .color-row .chevron {
@@ -1814,17 +1815,18 @@ button.section-title:hover {
 .swatch-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 4px;
 }
 
 :root[data-mobile] .swatch-row .swatch {
-  flex: 0 1 32px;
-  width: auto;
+  flex: 0 1 28px;
+  width: 28px;
   min-width: 0;
-  height: auto;
+  height: 28px;
   aspect-ratio: 1;
   border: 0;
-  box-shadow: inset 0 0 0 1px var(--swatch-ring);
+  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
 }
 
 /* The picked colour: a ring in the text's colour, set off from the swatch by the sheet's. */
@@ -1838,25 +1840,158 @@ button.section-title:hover {
 
 /* None: a red stroke across the sheet's own colour. */
 .swatch.none,
-.color-row-well.none {
+.color-row-well.none,
+.color-tab-dot.none {
   background:
     linear-gradient(to top right, transparent calc(50% - 1px), var(--danger) calc(50% - 1px), var(--danger) calc(50% + 1px), transparent calc(50% + 1px)),
     var(--raised);
 }
 
-/* ── A phone's controls: one look for "selected" ──
-   A segment (the sheet's tabs, alignment, Screen | Pages) is a chip lifted off its track. An
-   on/off toggle (bold, Wrap text) and a picked tool take the accent's tint. Buttons and tiles in
-   sheets are filled, with no outline. The computer keeps its own look. */
-:root[data-mobile][data-theme='dark'] {
-  /* Every dark theme's active tab is about the colour of a field, which hides the chip on its
-     track. A phone's tabs are all chips, so the chip is lifted off the theme's own field and text,
-     over the theme's inline colour. */
-  --tab-active: color-mix(in srgb, var(--fg) 11%, var(--field)) !important;
+.swatch-custom {
+  position: relative;
+  overflow: hidden;
+  background: conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #007aff, #af52de, #ff3b30);
 }
 
-:root[data-mobile][data-theme='dark'] .segmented button.on {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px color-mix(in srgb, var(--fg) 14%, transparent);
+.swatch-custom input[type='color'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Shared mobile text-style block (ui.tsx TextStyleBlock) */
+.text-style-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fmt-glyph {
+  display: inline-block;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.fmt-b {
+  font-weight: 800;
+  font-size: 17.5px;
+}
+
+.fmt-i {
+  font-style: italic;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-weight: 500;
+  font-size: 18px;
+}
+
+.fmt-u {
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.5px;
+}
+
+.fmt-s {
+  font-weight: 500;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.color-tab-dot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
+}
+
+.color-tab-dot.empty {
+  background: var(--raised);
+}
+
+/* ── A phone's controls: one neutral "selected" token everywhere ──
+   Exposed as --m-on-bg, --m-on-fg, --m-on-shadow and --m-group-inset so the shell (sidebar,
+   tabs, pill) and every inspector share one neutral chip look: clearly lighter in dark, white
+   in light, with full-contrast labels/glyphs and no heavy border. Desktop keeps its own look. */
+:root[data-mobile] {
+  --m-group-inset: 4px;
+  --m-on-fg: var(--fg);
+}
+
+:root[data-mobile][data-theme='dark'] {
+  --m-on-bg: color-mix(in srgb, var(--fg) 18%, var(--field));
+  --m-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --tab-active: var(--m-on-bg) !important;
+}
+
+:root[data-mobile][data-theme='light'] {
+  --m-on-bg: var(--raised);
+  --m-on-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --tab-active: var(--m-on-bg) !important;
+}
+
+/* One 4pt inset inside every segmented control, toggle group, tab strip and stepper. */
+:root[data-mobile] .pane .segmented,
+:root[data-mobile] .pane .toggle-row,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more {
+  padding: var(--m-group-inset);
+  gap: 4px;
+}
+
+:root[data-mobile] .pane .segmented button,
+:root[data-mobile] .pane .toggle-row .icon-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  border-radius: calc(var(--m-radius-sm) - 3px);
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .pane .color-mode-tabs button {
+  min-height: 32px;
+  height: 32px;
+  font-size: 15px;
+  font-weight: 500;
+  gap: 7px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
+  padding: 0 2px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  border-radius: calc(var(--m-radius-sm) - 3px);
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
+    flex: 1 1 auto;
+    padding: 0 6px;
+  }
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button {
+  border-radius: calc(var(--m-radius-sm) - 3px);
+}
+
+:root[data-mobile] .pane .stepper {
+  padding: var(--m-group-inset);
+  gap: 2px;
+}
+
+:root[data-mobile] .pane .stepper .icon-btn.sm {
+  min-width: 34px;
+  min-height: 34px;
+  height: 34px;
+  border-radius: calc(var(--m-radius-sm) - 3px);
 }
 
 :root[data-mobile] .pane .btn:not(.primary, .quiet),
@@ -1876,21 +2011,222 @@ button.section-title:hover {
   background: var(--field-hover);
 }
 
+/* One selected look for segments, tabs, B/I/U/S, tool tiles, toggle buttons and list rows. */
+:root[data-mobile] .pane .segmented button.on,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button[aria-selected='true'],
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button[aria-selected='true'],
 :root[data-mobile] .icon-btn.active,
+:root[data-mobile] .pane .toggle-row .icon-btn.active,
 :root[data-mobile] .tool-btn.on,
+:root[data-mobile] .pane .tool-btn.on,
 :root[data-mobile] .pane .btn:not(.primary):is(.on, .active-chip, [aria-pressed='true']) {
   border-color: transparent;
-  background: var(--accent-soft);
-  color: var(--accent-text, var(--accent));
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
+}
+
+:root[data-mobile] .pane .list-item.active {
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  font-weight: 500;
+  box-shadow: var(--m-on-shadow);
 }
 
 :root[data-mobile] .tool-btn.on > svg {
   color: inherit;
 }
 
-/* Destructive text and white on the accent, both at 4.5:1. */
+/* iOS form rows: 17pt label left, trailing value / input / chevron right. */
+:root[data-mobile] .field-row,
+:root[data-mobile] .form-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--m-control);
+  padding: 0 12px;
+}
+
+:root[data-mobile] :is(.field-row, .form-row) > .field-label {
+  flex: none;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 400;
+  color: var(--fg);
+}
+
+:root[data-mobile] .field-select-row > .field-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  line-height: 22px;
+  color: var(--fg-muted);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .field-select-row > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+:root[data-mobile] .field-select-row.is-disabled {
+  opacity: 0.45;
+}
+
+:root[data-mobile] .field-row > input {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px !important;
+  text-align: right;
+  color: var(--fg);
+}
+
+:root[data-mobile] .field-row > input::placeholder {
+  color: var(--fg-muted);
+  opacity: 0.72;
+}
+
+:root[data-mobile] .form-row > .form-row-control {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 17px;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .field:not(.field-row) {
+  padding: 0 12px;
+}
+
+/* Compact inspector sections & scroll-fade cue when content overflows a tabbed sheet. */
+:root[data-mobile] .pane > .sidebar-scroll[data-tabbed] {
+  padding-bottom: 2px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] section.section {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] section.section > .section-body {
+  gap: 5px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .text-style-block {
+  gap: 5px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .btn {
+  min-height: 40px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper {
+  height: 40px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper .icon-btn.sm {
+  min-width: 32px;
+  min-height: 32px;
+  height: 32px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .segmented button,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .toggle-row .icon-btn {
+  min-height: 30px;
+  height: 30px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .color-mode-tabs button {
+  min-height: 28px;
+  height: 28px;
+  font-size: 14px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .color-picker {
+  gap: 5px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .swatch-row .swatch {
+  flex: 0 1 26px;
+  width: 26px;
+  height: 26px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field-caption {
+  margin-top: 0;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed][data-can-scroll-down='true']::after {
+  content: '';
+  position: sticky;
+  left: 0;
+  right: 0;
+  bottom: -12px;
+  flex: none;
+  height: 28px;
+  margin-top: -28px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(to bottom, transparent, var(--panel) 88%);
+}
+
+/* Balanced Insert & Annotate grids on mobile with no orphan tiles. */
+:root[data-mobile] .insert-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+:root[data-mobile] .insert-grid > .insert-span {
+  grid-column: 1 / -1;
+}
+
+:root[data-mobile] .tool-grid {
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+}
+
+:root[data-mobile] .tool-grid > :nth-child(-n + 3) {
+  grid-column: span 2;
+}
+
+:root[data-mobile] .tool-grid > :nth-child(n + 4) {
+  grid-column: span 3;
+}
+
+/* Destructive text and white on the accent, both at 4.5:1.
+   Non-primary disabled buttons use a readable neutral muted grey rather than murky red. */
 :root[data-mobile] .btn.danger:not(.primary) {
   color: var(--menu-danger);
+}
+
+:root[data-mobile] .btn:not(.primary):disabled,
+:root[data-mobile] .pane .btn:not(.primary):disabled,
+:root[data-mobile] .btn.danger:not(.primary):disabled,
+:root[data-mobile] .pane .btn.danger:not(.primary):disabled,
+:root[data-mobile] .pane .tool-btn:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--fg) 48%, var(--field));
+}
+
+:root[data-mobile] .pane .tool-btn:disabled > svg {
+  color: inherit;
 }
 
 :root[data-mobile] .btn.primary:not(.danger),

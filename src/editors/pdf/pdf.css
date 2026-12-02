@@ -698,3 +698,13 @@ textarea.form-field {
   flex-direction: column;
   align-items: stretch;
 }
+
+/* Unified neutral selected token on PDF toggles & signature pickers on mobile. */
+:root[data-mobile] .sign-marks .btn.on,
+:root[data-mobile] .pdf-inspector-toggle[aria-pressed='true'],
+:root[data-mobile] .signature-font.on {
+  border-color: transparent;
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
+}
