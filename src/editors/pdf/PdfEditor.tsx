@@ -76,7 +76,8 @@ const TOOLS: { id: ToolId; label: string; icon: React.ReactNode; hint: string }[
  */
 const phone = platform.isMobile
 const PHONE_HINTS: Partial<Record<ToolId, string>> = {
-  select: 'Tap an annotation to move or delete it',
+  select: 'Tap an annotation to move or delete it. Touch and hold text to select it',
+  highlight: 'Drag a finger across text to highlight it. Scroll with two fingers',
   text: 'Tap on a page to add text',
   draw: 'Draw on a page with your finger',
   sign: 'Pick a signature, initials or mark, then tap where it goes',
@@ -128,6 +129,8 @@ interface PdfPageOverlayProps {
   selectedId: string | null
   inkColor: string
   inkThickness: number
+  /** On a phone with the Highlight tool on: its color, for marking text with a finger. */
+  touchHighlight?: string
   fontSize: number
   draftAt: { x: number; y: number } | null
   actions: AnnotationActions
@@ -149,6 +152,7 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   selectedId,
   inkColor,
   inkThickness,
+  touchHighlight,
   fontSize,
   draftAt,
   actions,
@@ -160,7 +164,7 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   return (
     <>
       {hits && <SearchLayer boxes={hits} current={currentHit} />}
-      <TextLayer store={store} index={index} page={p} />
+      <TextLayer store={store} index={index} page={p} highlight={touchHighlight} />
       <AnnotationLayer
         store={store}
         index={index}
@@ -1243,10 +1247,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, visible])
 
-  // Arrow keys and Page Down scroll the pages as soon as the tab is shown.
+  // Arrow keys and Page Down scroll the pages as soon as the tab is shown. Not on a phone: it has
+  // no such keys, and the shell takes what has the focus for what a sheet must keep in sight, so
+  // it would scroll the whole document up whenever a sheet opened.
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (active && store) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
+    if (active && store && !phone) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
   }, [active, store])
 
   const onPageChange = useCallback((i: number) => setPage(i), [])
@@ -1280,6 +1286,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}
           inkThickness={inkThickness}
+          touchHighlight={phone && tool === 'highlight' ? highlightColor : undefined}
           fontSize={fontSize}
           draftAt={draft?.key === p.key ? { x: draft.x, y: draft.y } : null}
           actions={actions}
@@ -1290,7 +1297,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         />
       )
     },
-    [find, currentMatch, ink, tool, selected, inkColor, inkThickness, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
+    [find, currentMatch, ink, tool, selected, inkColor, inkThickness, highlightColor, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
   )
 
   const numPages = pages.length

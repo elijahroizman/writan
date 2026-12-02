@@ -636,3 +636,65 @@ textarea.form-field {
   bottom: auto;
   top: calc(100% + 8px);
 }
+
+/* ── A phone */
+
+/* Only the words take a touch: a long press or double tap on a picture, a diagram or the margin
+   finds no text there, rather than the layer's first line. */
+:root[data-mobile] .text-layer {
+  pointer-events: none;
+}
+
+:root[data-mobile] .text-layer span {
+  pointer-events: auto;
+}
+
+/* The Highlight tool: a finger on the text marks it (layers.tsx, touchHighlight). Touching the
+   margins or between paragraphs still scrolls. */
+.text-layer.touch-highlight span {
+  touch-action: none;
+}
+
+/* What the finger has marked so far, in the highlight's color. The boxes of neighbouring words
+   overlap, so the layer as a whole is see-through and darkens the page, as the highlight will. */
+.touch-highlight-marks {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0.7;
+  mix-blend-mode: multiply;
+}
+
+.touch-highlight-marks > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--mark);
+}
+
+/* The resize handle is drawn small but takes a fingertip. */
+:root[data-mobile] .annot-handle {
+  width: 14px;
+  height: 14px;
+  right: -8px;
+  bottom: -8px;
+  border-radius: 50%;
+}
+
+:root[data-mobile] .annot-handle::before {
+  content: '';
+  position: absolute;
+  inset: -15px;
+}
+
+/* With a sheet up, the end of the document can scroll above it, so what's selected there shows. */
+.m-shell[data-sheet] .pdf-container {
+  padding-bottom: calc(var(--m-sheet-height) + var(--m-edge) + 24px - 112px);
+}
+
+/* A new signature on a phone: the title above its three ways, which take the dialog's width. */
+:root[data-mobile] .signature-head {
+  flex-direction: column;
+  align-items: stretch;
+}

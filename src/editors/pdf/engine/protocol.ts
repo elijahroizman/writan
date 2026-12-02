@@ -79,6 +79,11 @@ export interface TextRun {
   box: Box
   /** Text runs downwards (vertical writing or a rotated line). */
   vertical?: boolean
+  /**
+   * Where each word of a left-to-right line starts in `text`, and its box: a phone lays the words
+   * out one by one, so a selection lands on the letters under the finger.
+   */
+  words?: { at: number; box: Box }[]
   /** One word recognized from the page's picture; `map` is empty because PDFium has no such characters. */
   ocr?: boolean
 }

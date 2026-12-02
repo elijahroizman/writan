@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { wheelZoomFactor } from '../../../lib/pinch'
+import { isMobile } from '../../../lib/platform'
 import { Priority } from '../engine/client'
 import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
@@ -233,16 +234,19 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     type GestureEvent = Event & { scale: number; clientX: number; clientY: number }
     const onGestureStart = (e: Event) => {
       e.preventDefault()
+      // A phone's pinch is the touch events' (below); this only keeps the page itself from zooming.
+      if (isMobile) return
       gestureActive = true
       const g = e as GestureEvent
       begin(g.clientX, g.clientY)
     }
     const onGestureChange = (e: Event) => {
       e.preventDefault()
-      preview((e as GestureEvent).scale)
+      if (!isMobile) preview((e as GestureEvent).scale)
     }
     const onGestureEnd = (e: Event) => {
       e.preventDefault()
+      if (isMobile) return
       gestureActive = false
       commit()
     }
@@ -267,6 +271,67 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       el.removeEventListener('wheel', onWheel)
     }
   }, [zoomTo])
+
+  // A phone: two fingers zoom and move the pages together, whatever tool is on, on iOS and Android
+  // alike. The spot first under the fingers stays under them: the view scrolls with them, and a
+  // transform scales the pages around that spot (and moves them past where scrolling stops). The
+  // real zoom is laid out once, when a finger lifts.
+  useEffect(() => {
+    if (!isMobile) return
+    const el = scrollRef.current!
+    const content = contentRef.current!
+    let pinch: { zoom: number; dist: number; ox: number; oy: number; factor: number; x: number; y: number } | null = null
+    const fingers = (t: TouchList) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2, d: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) })
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinch) return
+      const f = fingers(e.touches)
+      const r = el.getBoundingClientRect()
+      pinch = { zoom: layoutRef.current.zoom, dist: Math.max(f.d, 1), ox: el.scrollLeft + f.x - r.left, oy: el.scrollTop + f.y - r.top, factor: 1, x: f.x, y: f.y }
+      content.style.transformOrigin = `${pinch.ox}px ${pinch.oy}px`
+      content.style.willChange = 'transform'
+      if (e.cancelable) e.preventDefault()
+    }
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length < 2) return
+      if (e.cancelable) e.preventDefault()
+      const f = fingers(e.touches)
+      const r = el.getBoundingClientRect()
+      pinch.factor = clampZoom(pinch.zoom * (f.d / pinch.dist)) / pinch.zoom
+      pinch.x = f.x
+      pinch.y = f.y
+      const sx = pinch.ox - (f.x - r.left)
+      const sy = pinch.oy - (f.y - r.top)
+      el.scrollLeft = sx
+      el.scrollTop = sy
+      content.style.transform = `translate(${el.scrollLeft - sx}px, ${el.scrollTop - sy}px) scale(${pinch.factor})`
+    }
+    const onEnd = (e: TouchEvent) => {
+      if (!pinch || e.touches.length >= 2) return
+      const p = pinch
+      pinch = null
+      content.style.willChange = ''
+      if (Math.abs(p.factor - 1) < 0.01) {
+        content.style.transform = ''
+        content.style.transformOrigin = ''
+        return
+      }
+      const l = layoutRef.current
+      const r = el.getBoundingClientRect()
+      const i = pageAt(l, p.oy)
+      pendingAnchor.current = { index: i, u: (p.ox - pageLeft(l, i)) / l.widths[i], v: (p.oy - l.tops[i]) / l.heights[i], px: p.x - r.left, py: p.y - r.top }
+      setZoomState({ zoom: clampZoom(p.zoom * p.factor), mode: null, fitIndex: currentRef.current })
+    }
+    el.addEventListener('touchstart', onStart, { passive: false })
+    el.addEventListener('touchmove', onMove, { passive: false })
+    el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', onEnd)
+    return () => {
+      el.removeEventListener('touchstart', onStart)
+      el.removeEventListener('touchmove', onMove)
+      el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', onEnd)
+    }
+  }, [])
 
   /** Make a page current and hold it there until the user scrolls or clicks in the viewer. */
   const select = (index: number) => {
