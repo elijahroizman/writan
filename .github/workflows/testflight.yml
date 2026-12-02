@@ -123,6 +123,20 @@ jobs:
         with:
           tool: wasm-bindgen@0.2.129
       - run: npm ci
+      - name: Build number
+        # Each upload needs a build number of its own: this workflow's run number, as the app's
+        # and the Controls extension's CFBundleVersion (they must match).
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("fs")
+            const f = "src-tauri/tauri.ios.conf.json"
+            const j = JSON.parse(fs.readFileSync(f, "utf8"))
+            j.bundle = { ...j.bundle, iOS: { ...(j.bundle && j.bundle.iOS), bundleVersion: process.env.BUILD } }
+            fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n")
+          '
+          cat src-tauri/tauri.ios.conf.json
       - name: Xcode project
         env:
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
@@ -137,8 +151,7 @@ jobs:
           APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.ASC_KEY_ID || secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        # Each upload needs a build number of its own: this workflow's run number.
-        run: npx tauri ios build --export-method app-store-connect --build-number ${{ github.run_number }} --ci
+        run: npx tauri ios build --export-method app-store-connect --ci
       - name: Upload to TestFlight
         env:
           KEY_ID: ${{ secrets.ASC_KEY_ID || secrets.APPLE_API_KEY_ID }}

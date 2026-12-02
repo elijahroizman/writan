@@ -46,6 +46,9 @@
 }
 
 :root[data-mobile] body {
+  /* The editor's background: iOS paints its own views behind the keyboard in this colour
+     (src-tauri/ios/Native/WritanNative.m). */
+  background: var(--canvas);
   overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
