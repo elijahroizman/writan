@@ -843,7 +843,8 @@ export function Grid({
         </div>
         {handles && (
           <>
-            <span className="sg-knob" style={{ left: HEAD_W + selX, top: HEAD_H + selY }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r1, range.c1])} />
+            {/* Over the letters and numbers while its corner is in view, as at A1, where they'd cover half of it. */}
+            <span className={selX >= view.left && selY >= view.top ? 'sg-knob over' : 'sg-knob'} style={{ left: HEAD_W + selX, top: HEAD_H + selY }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r1, range.c1])} />
             <span className="sg-knob" style={{ left: HEAD_W + selX + selW, top: HEAD_H + selY + selH }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r0, range.c0])} />
           </>
         )}

@@ -360,7 +360,8 @@
 }
 
 /* The handles at the selection's corners: a dot to see, a finger's width to hold. Under the
-   column letters and row numbers, which stay in view over them. */
+   column letters and row numbers, which stay in view over them, once the corner scrolls under
+   them; until then over them (Grid.tsx), so a dot at A1 or along row 1 isn't cut in half. */
 .sg-knob {
   position: absolute;
   z-index: 2;
@@ -368,6 +369,10 @@
   height: 40px;
   margin: -20px 0 0 -20px;
   touch-action: none;
+}
+
+.sg-knob.over {
+  z-index: 5;
 }
 
 .sg-knob::after {

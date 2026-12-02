@@ -3,6 +3,10 @@
 .slide-preview {
   position: relative;
   overflow: hidden;
+  /* A thumbnail's text is a few pixels tall (zoom, SlideImage.tsx). Chromium hints it there and
+     rounds each letter's advance to a whole pixel, so spaces vanish ("Readingroomreopened") and
+     letters bunch up. Unhinted outlines keep the slide's own spacing. */
+  text-rendering: geometricPrecision;
 }
 
 .slide-surface {

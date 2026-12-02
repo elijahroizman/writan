@@ -10,8 +10,9 @@ const MAX_AUTO_ZOOM = 1.25
 
 const PAD_TOP = 24
 const GAP = 16
-/** Space beside the pages: less on a phone, where a page runs nearly to the screen's edges. */
-const SIDE = isMobile ? 6 : 24
+/** Space beside the pages: less on a phone, where a page runs nearly to the screen's edges, as far
+ *  in as the sheets (--m-edge, mobile.css), so one open over it shows no strip of page beside it. */
+const SIDE = isMobile ? 8 : 24
 /** Room for the floating zoom bar under the last page. */
 const PAD_BOTTOM = 112
 

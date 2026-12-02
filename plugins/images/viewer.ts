@@ -863,6 +863,16 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     })
     menu.appendChild(item)
   }
+  // On a phone the shell's pill has undo and redo, and turning and copying go under More, so
+  // the row fits across a phone held upright.
+  const onPhone = !!document.documentElement.dataset.mobile
+  if (onPhone) {
+    if (editable) {
+      menuItem('Turn Left', () => rotate(-1))
+      menuItem('Turn Right', () => rotate(1))
+    }
+    menuItem('Copy', () => void copy())
+  }
   if (context.saveFile) {
     menuItem('Save a copy as PNG…', () => void saveCopy('png'))
     menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
@@ -876,8 +886,10 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const editButton = el('button', 'btn img-text-btn')
   if (editable) {
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
-    toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
-    toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
+    if (!onPhone) {
+      toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
+      toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
+    }
     toolbar.append(swatches, cropBar, divider())
   } else if (format && context.openDocument) {
     editButton.type = 'button'
@@ -890,7 +902,8 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     editButton.textContent = `Edit a ${kind} copy`
     editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
   }
-  toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()), button('more', 'more', 'More', toggleMenu))
+  if (!onPhone) toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()))
+  toolbar.append(button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
   function toggleMenu() {
     menu.hidden = !menu.hidden
@@ -1009,6 +1022,8 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     },
     print,
     recognizeText: context.imageOcr ? () => void runOcr() : undefined,
+    undo: editable ? undo : undefined,
+    redo: editable ? redo : undefined,
     search: context.imageOcr ? search : undefined,
     destroy() {
       destroyed = true

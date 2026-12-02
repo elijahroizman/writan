@@ -132,6 +132,51 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return () => setOrientation('auto')
   }, [active])
 
+  // ── A phone held upright: a sheet covers the bottom of the screen, so the slide fits in the room
+  // above it, and the filmstrip goes (pptx.css). The sheets are as tall as what they show, so
+  // this measures the one that's open. A panel at the side (the phone on its side) covers none.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!platform.isMobile || !stage) return
+    const shell = stage.closest('.m-shell')
+    const bench = stage.closest('.workbench')
+    let panel: globalThis.Element | null = null
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const open = shell?.hasAttribute('data-sheet') ? (bench?.querySelector(':scope > .pane.right, :scope > .pane.left') ?? document.querySelector('.share-panel')) : null
+      if (open !== panel) {
+        if (panel) sizes.unobserve(panel)
+        panel = open
+        if (panel) sizes.observe(panel)
+      }
+      const top = panel?.getBoundingClientRect().top ?? innerHeight
+      const cover = panel && top > innerHeight / 3 ? Math.max(0, Math.ceil(stage.getBoundingClientRect().bottom - top)) : 0
+      if (cover) {
+        stage.dataset.sheet = ''
+        stage.style.setProperty('--deck-cover', `${cover}px`)
+      } else if (stage.hasAttribute('data-sheet')) {
+        delete stage.dataset.sheet
+        stage.style.removeProperty('--deck-cover')
+      }
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure)
+    }
+    const sizes = new ResizeObserver(schedule)
+    sizes.observe(stage)
+    // A sheet opens or closes (the shell's data-sheet), or one sheet takes another's place.
+    const changes = new MutationObserver(schedule)
+    if (shell) changes.observe(shell, { attributes: true, attributeFilter: ['data-sheet'] })
+    if (bench) changes.observe(bench, { childList: true })
+    measure()
+    return () => {
+      cancelAnimationFrame(frame)
+      sizes.disconnect()
+      changes.disconnect()
+    }
+  }, [])
+
   // ── Unsaved changes follow the engine's history.
   useEffect(() => {
     // Notes and transitions can change without invalidating a slide's drawing revision, so this
