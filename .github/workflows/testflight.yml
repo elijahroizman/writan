@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  BUNDLE_ID: com.eliroizman.workspace
+  BUNDLE_ID: com.eliroizman.writan
 
 jobs:
   testflight:
