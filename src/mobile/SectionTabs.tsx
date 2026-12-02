@@ -64,9 +64,11 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   }, [active])
 
   const current = titles.find((t) => named(t, active)) ?? titles[0]
-  const overflow = titles.length > SLOTS
-  const visible = overflow ? titles.slice(0, SLOTS - 1) : titles
-  const rest = overflow ? titles.slice(SLOTS - 1) : []
+  // A fifth tab fits when the names are short (Image, Text, Paragraph, Insert, Comments).
+  const slots = titles.length === SLOTS + 1 && titles.join('').length <= 34 ? SLOTS + 1 : SLOTS
+  const overflow = titles.length > slots
+  const visible = overflow ? titles.slice(0, slots - 1) : titles
+  const rest = overflow ? titles.slice(slots - 1) : []
   const pick = (t: string) => {
     setActive(t)
     setMore(false)
