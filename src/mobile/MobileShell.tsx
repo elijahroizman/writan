@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Check, CircleX, CloudAlert, Ellipsis, Files, Folder, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -404,6 +404,8 @@ function usePillAutoHide(shell: React.RefObject<HTMLDivElement | null>, enabled:
     const scroll = (e: Event) => {
       const target = e.target
       if (!(target instanceof HTMLElement) || !target.closest('.m-views')) return
+      // Sideways the pill is in the top row, the one part of the screen that never changes: it stays.
+      if (innerWidth > innerHeight) return show(false)
       const top = target.scrollTop
       const before = last.get(target) ?? top
       last.set(target, top)
@@ -456,7 +458,6 @@ export function MobileShell({ children }: { children: ReactNode }) {
           {/* A tap outside a sheet closes it. Upright, the sheet covers the pill (mobile.css);
               sideways, the pill stays in the top row beside the panel. */}
           {sheet && <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} />}
-          <Pill tab={tab} />
           {/* Always there, so the editor fades as the tabs come out; it only takes taps while they're out. */}
           <div className="m-scrim" onClick={() => setSide(false)} />
           <SideTabs open={side} />
@@ -471,19 +472,52 @@ export function MobileShell({ children }: { children: ReactNode }) {
   )
 }
 
-/** The document's name. Its folder is in the side tabs, so the name gets the room. */
+/**
+ * The top row: the side tabs' toggle with the document's name, the pill (upright it floats at the
+ * bottom; sideways it sits in this row, between the name and Share), and Save and Share. While a
+ * picture is marked up, the markup's own Undo, Redo and Done take the row, as in Photos.
+ */
 function Breadcrumb({ tab }: { tab: DocTab }) {
   const side = useMobile((s) => s.side)
+  const viewer = useViewerState((s) => s[tab.id])
+  if (viewer?.markup) return <MarkupRow tab={tab} viewer={viewer} />
   return (
     <div className="m-crumbs">
-      <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide documents' : 'Show documents'} onClick={() => setSide(!side)}>
-        <span className="m-crumb-toggle" data-on={side || undefined}>
-          <PanelLeft size={18} />
-        </span>
+      <button
+        type="button"
+        className="m-crumb m-glass"
+        aria-label={side ? 'Hide documents' : `Show documents (${tab.title})`}
+        onClick={() => {
+          // The side tabs come out over the document, not under a panel beside it.
+          if (!side) closeSheets(tab)
+          setSide(!side)
+        }}
+      >
+        <PanelLeft size={20} className="m-crumb-toggle" />
         <span className="m-crumb-title">{tab.title}</span>
       </button>
+      <Pill tab={tab} />
       <CrumbEnd tab={tab} />
       <SharePanelSheet tab={tab} />
+    </div>
+  )
+}
+
+/** Marking up a picture: its Undo and Redo at the left and Done at the right, where the name and Share were. */
+function MarkupRow({ tab, viewer }: { tab: DocTab; viewer: ViewerState }) {
+  return (
+    <div className="m-crumbs" data-markup="">
+      <div className="m-crumb-group m-glass" role="toolbar" aria-label="Markup">
+        <button type="button" aria-label="Undo" disabled={!viewer.canUndo} onClick={() => run(tab.id, 'undo')}>
+          <Undo2 size={20} />
+        </button>
+        <button type="button" aria-label="Redo" disabled={!viewer.canRedo} onClick={() => run(tab.id, 'redo')}>
+          <Redo2 size={20} />
+        </button>
+      </div>
+      <button type="button" className="m-done m-glass" onClick={() => run(tab.id, 'markup-done')}>
+        Done
+      </button>
     </div>
   )
 }
@@ -508,7 +542,9 @@ function CrumbEnd({ tab }: { tab: DocTab }) {
 /**
  * Saving, at a glance. Writan keeps documents on the phone, so there's no cloud: a document
  * with changes autosave won't keep (a new one, a copy opened from Files, or autosave off) shows
- * Save; one autosave keeps shows a spinner while it saves and a quiet tick once it's saved.
+ * Save; one autosave keeps shows a spinner while it saves and a quiet page with a tick once it's
+ * saved. Each says it in a quiet grey word, Edited or Saved, never a bare tick: at the top right on
+ * iOS that's Done. All of them take the same width, so nothing in the row moves as they change.
  */
 function SaveState({ tab }: { tab: DocTab }) {
   const autosave = useSettings((s) => s.autosave)
@@ -538,15 +574,15 @@ function SaveState({ tab }: { tab: DocTab }) {
   if (covered && status?.state === 'error') {
     return (
       <button type="button" className="m-save" data-tone="error" aria-label="Couldn’t autosave" onClick={() => void showError(status.message ?? '', 'Couldn’t autosave')}>
-        <CloudAlert size={19} />
+        <FileWarning size={19} />
       </button>
     )
   }
   // Changes autosave will keep in a moment: the tick, faded until it has.
   if (tab.dirty && covered) {
     return (
-      <span className="m-save" data-pending="" role="status" aria-label="Changes save in a moment">
-        <Check size={19} strokeWidth={2.25} />
+      <span className="m-save m-save-word" data-pending="" role="status" aria-label="Changes save in a moment">
+        Edited
       </span>
     )
   }
@@ -562,11 +598,10 @@ function SaveState({ tab }: { tab: DocTab }) {
   return (
     <button
       type="button"
-      className="m-save"
-      aria-label="Saved"
+      className="m-save m-save-word"
       onClick={() => void showMessage(block ? `${block.message} Changes show Save until you save them.` : 'Changes save on their own a moment after you make them.', 'Saved')}
     >
-      <Check size={19} strokeWidth={2.25} />
+      Saved
     </button>
   )
 }
@@ -695,7 +730,8 @@ function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | unde
 
 /** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
 function Pill({ tab }: { tab: DocTab }) {
-  const tools = toolsFor(tab, useMarkdownView(tab), useViewerState((s) => s[tab.id]))
+  const viewer = useViewerState((s) => s[tab.id])
+  const tools = toolsFor(tab, useMarkdownView(tab), viewer)
   // Editing together, for the kinds that can: last, on while the document is shared.
   const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
@@ -832,7 +868,9 @@ function DocRow({
   title,
   sub,
   live,
+  edited,
   current,
+  trailing,
   onOpen,
   action,
   menu,
@@ -841,13 +879,17 @@ function DocRow({
   title: string
   sub: ReactNode
   live?: boolean
+  /** Changes not saved yet: a dot before where it is. */
+  edited?: boolean
   current?: boolean
+  /** The button at the row's end: Close for an open document, More (its menu) for a recent one. */
+  trailing: 'close' | 'more'
   onOpen: () => void
   action: { label: string; run: () => void }
   menu: MenuItem[]
 }) {
   const row = useRef<HTMLDivElement>(null)
-  const front = useRef<HTMLButtonElement>(null)
+  const front = useRef<HTMLDivElement>(null)
   const [menuAt, setMenuAt] = useState<DOMRect | null>(null)
   /** How far the row is swiped open, in points (negative: to the left). */
   const offset = useRef(0)
@@ -950,6 +992,13 @@ function DocRow({
     }
   }, [])
 
+  /** A tap on a row that's swiped open closes it rather than doing anything else. */
+  const settle = () => {
+    if (!offset.current) return false
+    place(0, true)
+    swiped = null
+    return true
+  }
   return (
     <div ref={row} className="m-doc" data-swipe-row="" data-current={current || undefined} data-menu={menuAt ? '' : undefined}>
       <button
@@ -965,33 +1014,43 @@ function DocRow({
       >
         {action.label}
       </button>
-      <button
-        ref={front}
-        type="button"
-        className="m-doc-main"
-        aria-current={current || undefined}
-        onClick={() => {
-          if (offset.current) {
-            place(0, true)
-            swiped = null
-            return
-          }
-          onOpen()
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          setMenuAt(row.current?.getBoundingClientRect() ?? null)
-        }}
-      >
-        <DocBadge kind={kind} size={30} />
-        <span className="m-doc-text">
-          <span className="m-doc-name">{title}</span>
-          <span className="m-doc-sub">
-            {live && <i className="m-live" />}
-            {sub}
+      <div ref={front} className="m-doc-front">
+        <button
+          type="button"
+          className="m-doc-main"
+          aria-current={current || undefined}
+          onClick={() => settle() || onOpen()}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            setMenuAt(row.current?.getBoundingClientRect() ?? null)
+          }}
+        >
+          <DocBadge kind={kind} size={30} />
+          <span className="m-doc-text">
+            <span className="m-doc-name">{title}</span>
+            <span className="m-doc-sub">
+              {live ? <i className="m-live" /> : edited ? <i className="m-edited" aria-label="Not saved" /> : null}
+              <span className="m-doc-where">{sub}</span>
+            </span>
           </span>
-        </span>
-      </button>
+        </button>
+        {trailing === 'close' ? (
+          <button type="button" className="m-doc-trail" aria-label={`Close ${title}`} onClick={() => settle() || action.run()}>
+            <X size={15} strokeWidth={2.5} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="m-doc-trail"
+            data-more=""
+            aria-label={`More for ${title}`}
+            aria-haspopup="menu"
+            onClick={() => settle() || setMenuAt(row.current?.getBoundingClientRect() ?? null)}
+          >
+            <Ellipsis size={20} />
+          </button>
+        )}
+      </div>
       {menuAt && <RowMenu at={menuAt} items={menu} onClose={() => setMenuAt(null)} />}
     </div>
   )
@@ -1008,10 +1067,11 @@ interface MenuItem {
 function RowMenu({ at, items, onClose }: { at: DOMRect; items: MenuItem[]; onClose: () => void }) {
   const below = at.bottom + 8 + items.length * 48 < innerHeight - 40
   const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
-  style.left = Math.max(8, at.left + 8)
+  // At the row's end, under its More, as iOS opens a button's menu.
+  style.right = Math.max(8, innerWidth - at.right + 8)
   return createPortal(
     <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="m-menu" role="menu" style={style} onClick={(e) => e.stopPropagation()}>
+      <div className="m-menu" role="menu" style={style} data-below={below || undefined} onClick={(e) => e.stopPropagation()}>
         {items.map((item) => (
           <button
             key={item.label}
@@ -1047,7 +1107,9 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
       title={tab.title}
       sub={[state, where].filter(Boolean).join(' · ')}
       live={live}
+      edited={tab.dirty}
       current={active}
+      trailing="close"
       onOpen={() => (active ? setSide(false) : useWorkspace.getState().activate(tab.id))}
       action={{ label: 'Close', run: close }}
       menu={[
@@ -1060,14 +1122,19 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
 
 function RecentRow({ recent }: { recent: RecentFile }) {
   const remove = () => useWorkspace.getState().removeRecent(recent.path)
+  const open = () => void useWorkspace.getState().openPaths([recent.path])
   return (
     <DocRow
       kind={recent.kind}
       title={recentTitle(recent.path)}
       sub={[openedWhen(recent.openedAt), folderOf(recent.path)].filter(Boolean).join(' · ')}
-      onOpen={() => void useWorkspace.getState().openPaths([recent.path])}
+      trailing="more"
+      onOpen={open}
       action={{ label: 'Remove', run: remove }}
-      menu={[{ label: 'Remove from Recent', icon: <X size={18} />, run: remove, destructive: true }]}
+      menu={[
+        { label: 'Open', icon: <FolderOpen size={18} />, run: open },
+        { label: 'Remove from Recent', icon: <X size={18} />, run: remove, destructive: true },
+      ]}
     />
   )
 }
@@ -1108,83 +1175,95 @@ function SideTabs({ open }: { open: boolean }) {
   const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
+      {/* The same in both orientations: close where the breadcrumb's toggle was, so the same spot
+          opens and closes it, then Writan's mark and the title, and Settings at the end. */}
       <div className="m-side-nav">
         <button type="button" className="m-nav-btn" aria-label="Hide documents" onClick={() => setSide(false)}>
           <PanelLeftClose size={22} />
         </button>
-        {/* Sideways the screen is short: the title sits in the bar, as iOS's do in compact height. */}
-        <span className="m-nav-title" aria-hidden="true">
-          Documents
-        </span>
+        <h2 className="m-side-title">
+          <Logo size={26} />
+          <span>Documents</span>
+        </h2>
         <button type="button" className="m-nav-btn" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>
           <Settings size={22} />
         </button>
       </div>
       <div ref={scroll} className="m-side-scroll">
-        <h2 className="m-large-title">Documents</h2>
         <SearchField value={query} onChange={setQuery} />
         {shown.length > 0 && (
           <section className="m-section" aria-label="Open">
             <h3 className="m-section-head">Open</h3>
-            {shown.map((t) => (
-              <TabRow key={t.id} tab={t} active={t.id === activeId} />
-            ))}
+            <div className="m-group">
+              {shown.map((t) => (
+                <TabRow key={t.id} tab={t} active={t.id === activeId} />
+              ))}
+            </div>
           </section>
         )}
         <section className="m-section" aria-label="Recent">
           <h3 className="m-section-head">Recent</h3>
-          {recent.map((r) => (
-            <RecentRow key={r.path} recent={r} />
-          ))}
+          {recent.length > 0 && (
+            <div className="m-group">
+              {recent.map((r) => (
+                <RecentRow key={r.path} recent={r} />
+              ))}
+            </div>
+          )}
           {!recent.length && (
             <p className="m-quiet">{query.trim() ? `Nothing called “${query.trim()}”.` : 'Documents you close stay here, so you can open them again.'}</p>
           )}
         </section>
       </div>
-      <nav className="m-side-tools" aria-label="Add a document">
-        {createActions().map((a) => (
-          <button key={a.label} type="button" onClick={a.label === 'Scan' ? a.run : fromSide(a.run)}>
-            {a.icon}
-            <span>{a.label}</span>
-          </button>
-        ))}
-      </nav>
+      <CreateButtons className="m-side-tools" onRun={(a) => (a.label === 'Scan' ? a.run() : fromSide(a.run)())} />
     </aside>
   )
 }
 
-/** Nothing open: New, Open, Join and Scan, then recent files. */
+/**
+ * New, Open, Join and Scan, as filled buttons with their names: on Home and at the foot of the side
+ * tabs, the same four in the same order. Filled, so they read as things to do, not as a tab bar.
+ */
+function CreateButtons({ className, onRun }: { className: string; onRun: (a: ReturnType<typeof createActions>[number]) => void }) {
+  return (
+    <nav className={`m-actions ${className}`} aria-label="Add a document">
+      {createActions().map((a) => (
+        <button key={a.label} type="button" className="m-action" onClick={() => onRun(a)}>
+          {a.icon}
+          <span>{a.label}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+/** Nothing open: New, Open, Join and Scan, then recent files. Sideways, the actions and the list sit side by side. */
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
   const [query, setQuery] = useState('')
   const shown = recents.filter((r) => matches(query, prettyName(r.path))).slice(0, 30)
   return (
-    <div className="m-start">
-      <div className="m-start-nav">
-        <button type="button" className="m-nav-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
-          <Settings size={22} />
-        </button>
-      </div>
+    <div className="m-start" data-empty={recents.length ? undefined : ''}>
       <div className="m-start-scroll">
         <div className="m-start-head">
           <Logo size={34} />
           <h1 className="m-large-title">Writan</h1>
+          <button type="button" className="m-nav-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
+            <Settings size={22} />
+          </button>
         </div>
-        <div className="m-actions">
-          {createActions().map((a) => (
-            <button key={a.label} type="button" className="m-action" onClick={() => void a.run()}>
-              {a.icon}
-              <span>{a.label}</span>
-            </button>
-          ))}
-        </div>
+        <CreateButtons className="m-start-actions" onRun={(a) => void a.run()} />
         {recents.length ? (
-          <section className="m-section" aria-label="Recent">
+          <section className="m-section m-start-recent" aria-label="Recent">
             <h3 className="m-section-head">Recent</h3>
             {recents.length > 6 && <SearchField value={query} onChange={setQuery} />}
-            {shown.map((r) => (
-              <RecentRow key={r.path} recent={r} />
-            ))}
+            {shown.length > 0 && (
+              <div className="m-group">
+                {shown.map((r) => (
+                  <RecentRow key={r.path} recent={r} />
+                ))}
+              </div>
+            )}
             {!shown.length && <p className="m-quiet">Nothing called “{query.trim()}”.</p>}
           </section>
         ) : (
@@ -1194,9 +1273,6 @@ function MobileStart() {
             </span>
             <h2>No recent documents</h2>
             <p>Word, Excel, PowerPoint and PDF files you open, create or scan show up here.</p>
-            <button type="button" className="m-empty-btn" onClick={() => void useWorkspace.getState().openDialog()}>
-              Open from Files
-            </button>
           </div>
         )}
       </div>
