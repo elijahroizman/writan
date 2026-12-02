@@ -31,36 +31,53 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   }, [requested])
   const activeRef = useRef(active)
   const titlesRef = useRef<string[]>([])
-  /** The tabs the sheet's height was last measured for, and the tallest tab's height so far. */
-  const measured = useRef('')
-  const tallest = useRef(0)
   activeRef.current = active
 
   /**
-   * The sheet is as tall as its tallest tab (up to a cap, mobile.css), and stays that tall while
-   * it's open, so the tabs never move under the thumb as you switch. It only grows: a tab whose
-   * content comes in late (fonts, comments) makes it taller once, never shorter.
+   * The sheet is the same width for every tab, but each tab sets its height: as tall as what it
+   * shows, up to a cap (mobile.css), so a short tab (Insert, Comments) leaves the document its room.
+   * It springs between heights as you switch. A tab taller than the cap scrolls, and the sheet
+   * ends in the gap under the last card that fits whole, never through one.
    */
   const measure = () => {
     const el = box.current
     if (!el) return
-    const sections = sectionsIn(el)
-    const shown = sections.map((s) => s.hidden)
+    // Sideways the inspector is a panel as tall as the screen allows: nothing to fit.
+    if (document.documentElement.dataset.mobile === 'phone' && innerWidth > innerHeight) return el.style.removeProperty('--m-tabs-height')
+    const before = el.getBoundingClientRect().height
+    // Unsized, the box can't scroll: where it was scrolled to comes back after.
+    const scrolled = el.scrollTop
+    // Measured without the spring, which would report where it is, not where it's going.
+    el.style.transition = 'none'
+    // The cap, as mobile.css works it out: the height it gives the box for a very tall tab.
+    el.style.setProperty('--m-tabs-height', '100000px')
+    const cap = el.getBoundingClientRect().height
+    // Its natural height: with no height set, the box is as tall as the tab it shows.
     el.style.removeProperty('--m-tabs-height')
-    let most = tallest.current
-    for (const s of sections) {
-      sections.forEach((o) => (o.hidden = o !== s))
-      most = Math.max(most, el.scrollHeight)
+    const natural = el.scrollHeight
+    let height = natural
+    if (natural > cap) {
+      // The bottoms of the shown tab's cards, from the box's top: the lowest one that fits whole.
+      const top = el.getBoundingClientRect().top - el.scrollTop
+      const section = sectionsIn(el).find((s) => !s.hidden)
+      const cards = [...(section?.querySelectorAll<HTMLElement>(':scope > .section-body > *') ?? [])]
+      const ends = cards.map((c) => c.getBoundingClientRect().bottom - top).filter((b) => b > 0 && b + 12 <= cap)
+      const fits = ends.length ? Math.max(...ends) + 12 : cap
+      // Too little left (a long list): the cap, and the list scrolls under its fade.
+      height = fits >= cap * 0.6 ? fits : cap
     }
-    if (!sections.length) most = Math.max(most, el.scrollHeight)
-    sections.forEach((s, i) => (s.hidden = shown[i]))
-    tallest.current = most
-    el.style.setProperty('--m-tabs-height', `${most}px`)
+    height = Math.round(height)
+    // From where it was, so the change springs (mobile.css), to its new height.
+    el.style.setProperty('--m-tabs-height', `${before}px`)
+    void el.offsetHeight
+    el.style.transition = ''
+    el.style.setProperty('--m-tabs-height', `${height}px`)
+    el.scrollTop = scrolled
   }
   const measureRef = useRef(measure)
   measureRef.current = measure
 
-  // Again once what loads late has come in, and whenever the tab that shows grows.
+  // Again once what loads late has come in, and whenever what the tab shows changes size.
   useEffect(() => {
     const el = box.current
     if (!el) return
@@ -68,15 +85,16 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     let frame = 0
     const resized = new ResizeObserver(() => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        if (el.scrollHeight > tallest.current) measureRef.current()
-      })
+      frame = requestAnimationFrame(() => measureRef.current())
     })
-    for (const child of el.children) resized.observe(child)
-    const added = new MutationObserver(() => {
+    // Each section's content, which is what changes size (the sections themselves are hidden or not).
+    const watch = () => {
       for (const child of el.children) resized.observe(child)
-    })
-    added.observe(el, { childList: true })
+      for (const body of el.querySelectorAll(':scope > section.section > .section-body')) resized.observe(body)
+    }
+    watch()
+    const added = new MutationObserver(watch)
+    added.observe(el, { childList: true, subtree: true })
     return () => {
       timers.forEach(clearTimeout)
       cancelAnimationFrame(frame)
@@ -107,12 +125,8 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       // A tab shows its section open: one the desktop starts collapsed (File, Track changes) opens.
       const current = sections[shown]
       if (current?.classList.contains('collapsed')) current.querySelector<HTMLButtonElement>(':scope > .section-header button.section-title')?.click()
-      // The sheet is as tall as its tallest tab, so its tabs stay put as you move between them.
-      const key = next.join('\n')
-      if (key !== measured.current) {
-        measured.current = key
-        measureRef.current()
-      }
+      // The sheet fits the tab it shows.
+      measureRef.current()
     }
     sync()
     // Sections come and go with the selection; attribute changes (hiding them) aren't watched.
