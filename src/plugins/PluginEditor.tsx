@@ -226,7 +226,11 @@ export default function PluginEditor({ tab, active }: EditorProps) {
         : it.find && (() => it.find!()),
       zoom: it.zoom && ((direction) => it.zoom!(direction)),
       print: it.print && (() => it.print!()),
-      actions: it.recognizeText ? { 'ocr-document': () => it.recognizeText!() } : undefined,
+      actions: {
+        ...(it.recognizeText && { 'ocr-document': () => it.recognizeText!() }),
+        ...(it.undo && { undo: () => it.undo!() }),
+        ...(it.redo && { redo: () => it.redo!() }),
+      },
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
     })
   }, [tab.id, ready])

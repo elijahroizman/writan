@@ -219,3 +219,80 @@
   max-width: 100%;
   max-height: 100%;
 }
+
+/* ── On a phone or tablet (Writan sets data-mobile). Undo, redo, turning and copying aren't in
+   the row there (viewer.ts), so it fits across a phone held upright: the buttons give up a few
+   points before anything goes off the edge. The surface takes the sheets' 16-point radius. */
+:root[data-mobile] .img-viewer > .img-toolbar {
+  /* Between the screen's margins, as wide as the buttons: at left: 50% it could only shrink into
+     half the screen. */
+  left: var(--m-left);
+  right: var(--m-right);
+  width: fit-content;
+  max-width: none;
+  margin: 0 auto;
+  transform: none;
+  gap: 0;
+  overflow: visible;
+  border-radius: var(--m-radius);
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn {
+  flex: 0 1 var(--m-control);
+  width: var(--m-control);
+  min-width: 38px;
+  border-radius: var(--m-radius-sm);
+}
+
+:root[data-mobile] .img-swatch {
+  width: 30px;
+  height: 30px;
+  border-width: 3px;
+}
+
+:root[data-mobile] .img-swatches {
+  gap: 6px;
+  padding: 0 6px;
+}
+
+:root[data-mobile] .img-crop-bar .btn {
+  height: 36px;
+}
+
+/* Upright there's no room beside the tools: the colours, and Crop and Cancel, float under them. */
+@media (orientation: portrait) {
+  :root[data-mobile] .img-swatches,
+  :root[data-mobile] .img-crop-bar {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    height: var(--m-control);
+    padding: 0 8px;
+    border-radius: var(--m-radius);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+  }
+
+  :root[data-mobile] .img-crop-bar {
+    gap: 8px;
+    padding: 0 6px;
+    white-space: nowrap;
+  }
+}
+
+/* Under the row of tools rather than the desktop's 54 points down, which is the breadcrumb. */
+:root[data-mobile] .img-menu {
+  top: calc(var(--m-crumb-space) + 58px);
+  min-width: 220px;
+  padding: 6px;
+  border-radius: var(--m-radius);
+}
+
+:root[data-mobile] .img-menu-item {
+  min-height: var(--m-control);
+  white-space: nowrap;
+  padding: 0 12px;
+  border-radius: var(--m-radius-sm);
+  font-size: 16px;
+}

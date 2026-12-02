@@ -137,6 +137,9 @@ export interface PluginEditor {
   zoom?(direction: 'in' | 'out' | 'reset'): void
   print?(): Promise<void>
   recognizeText?(): void
+  /** Undo and redo for the phone's pill, which stands in for the editor's own buttons there. */
+  undo?(): void
+  redo?(): void
   /**
    * For source-and-preview editors: what each view shows, as the switch's tooltips put it
    * (`{ read: 'Diagram', split: 'Source and diagram', write: 'Source' }`). With this, Writan

@@ -344,11 +344,12 @@
 }
 
 /* ── A phone or tablet (PptxEditor's deck-phone, PhoneSlides) ──
-   Portrait: the slide across the screen with the filmstrip under it, the two centred between
-   the breadcrumb and the pill. Landscape: the filmstrip down the left and the slide filling the
-   rest, inside the safe areas either side of the notch (--m-safe-left and --m-safe-right, mobile.css). */
+   Portrait: the slide across the screen just under the breadcrumb, with the filmstrip under it,
+   and the room left over above the pill. Landscape: the filmstrip down the left and the slide
+   filling the rest, inside the safe areas either side of the notch (--m-safe-left and
+   --m-safe-right, mobile.css). */
 :root[data-mobile] .deck-stage.deck-phone {
-  justify-content: center;
+  justify-content: flex-start;
   gap: 4px;
   padding: 0 0 var(--m-pill-space);
 }
@@ -365,6 +366,18 @@
 :root[data-mobile] .deck-stage.deck-phone[data-zoomed] > .deck-slide {
   flex: 1 1 0;
   aspect-ratio: auto;
+}
+
+/* A sheet up (PptxEditor measures how much of the stage it covers): the slide fits in the room
+   above it. The strip goes, rather than show half its numbers. */
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] {
+  padding-bottom: calc(var(--deck-cover, 0px) + 4px);
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .phone-slides {
+    display: none;
+  }
 }
 
 /* Typing: the keyboard covers the bottom, so the slide sits above it and the strip goes. */
