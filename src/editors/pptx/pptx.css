@@ -712,3 +712,60 @@
 :root[data-mobile] .workbench:has(> .pane.left) .deck-phone .sc-edit-menu {
   display: none;
 }
+
+/* A phone, upright: the slide's notes fill the room between the filmstrip and the pill, as in
+   PowerPoint on a phone. Landscape, a sheet or the keyboard for the slide: no notes. Typing in
+   them: they take the slide's place above the keyboard. */
+:root[data-mobile] .deck-stage.deck-phone > .notes-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  margin: 4px 16px 0;
+  border: 0;
+  border-radius: var(--m-radius);
+  background: var(--m-group);
+  overflow: hidden;
+}
+
+/* Named like the side tabs' groups, so a note never reads as part of the slide. */
+:root[data-mobile] .deck-stage.deck-phone > .notes-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+:root[data-mobile] .deck-stage.deck-phone > .notes-pane::before {
+  content: 'Notes';
+  padding: 10px 16px 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+:root[data-mobile] .deck-stage.deck-phone > .notes-pane textarea {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 16px 12px;
+  font-size: 17px;
+  line-height: 1.4;
+}
+
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] > .notes-pane,
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone > .notes-pane:not(:focus-within) {
+  display: none;
+}
+
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone:has(> .notes-pane:focus-within) > .deck-slide {
+  display: none;
+}
+
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone:has(> .notes-pane:focus-within) > .notes-pane {
+  margin-top: 8px;
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile] .deck-stage.deck-phone > .notes-pane {
+    display: none;
+  }
+}
