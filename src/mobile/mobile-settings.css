@@ -472,7 +472,9 @@
 
 /* ── You: your initial and your name, at the top like an account ── */
 :root[data-mobile] .ms-profile {
-  min-height: 80px;
+  min-height: 84px;
+  padding-top: 10px;
+  padding-bottom: 10px;
   cursor: text;
 }
 
@@ -480,31 +482,56 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 56px;
-  height: 56px;
+  width: 54px;
+  height: 54px;
   border-radius: 50%;
   background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
   color: var(--accent-fg);
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 600;
 }
 
+:root[data-mobile] .ms-profile-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  margin-bottom: 4px;
+  padding: 0 11px;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent);
+  transition: box-shadow 0.15s;
+}
+
+:root[data-mobile] .ms-profile-field:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
 :root[data-mobile] .ms-profile input {
+  flex: 1;
+  min-width: 0;
   width: 100%;
-  height: 28px;
+  height: 100%;
   padding: 0;
   border: 0;
   background: none;
   color: var(--fg);
   font: inherit;
-  font-size: 20px;
-  font-weight: 600;
+  font-size: 17px !important;
+  font-weight: 500;
   outline: none;
 }
 
 :root[data-mobile] .ms-profile input::placeholder {
-  color: var(--fg-faint);
-  font-weight: 500;
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+
+:root[data-mobile] .ms-profile-edit {
+  flex: none;
+  color: var(--fg-muted);
+  pointer-events: none;
 }
 
 /* ── Appearance: pictures of light and dark, like iOS's Display page ── */
@@ -985,4 +1012,123 @@
 
 :root[data-mobile] .ms-licenses input {
   font-size: 16px;
+}
+
+/* ── Add a theme: colour previews for Popular themes instead of magnifying glasses ── */
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap .ms-lead-icon {
+  display: none;
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap::after {
+  content: '';
+  order: -1;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 30%, transparent);
+}
+
+/* Matches POPULAR order in AddTheme.tsx: Dracula, Catppuccin, Nord, Tokyo Night, Solarized. */
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(1)::after {
+  background: linear-gradient(90deg, #bd93f9 50%, #282a36 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(2)::after {
+  background: linear-gradient(90deg, #eff1f5 50%, #1e1e2e 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(3)::after {
+  background: linear-gradient(90deg, #d8dee9 50%, #2e3440 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(4)::after {
+  background: linear-gradient(90deg, #7aa2f7 50%, #1a1b26 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(5)::after {
+  background: linear-gradient(90deg, #fdf6e3 50%, #002b36 50%);
+}
+
+/* ── Landscape Appearance: place the theme list beside the Light/Dark previews ── */
+@media (orientation: landscape) {
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content {
+    max-width: min(760px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+    display: grid;
+    grid-template-columns: minmax(250px, 0.9fr) minmax(0, 1.1fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(3) {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(4) {
+    grid-column: 1;
+    grid-row: 3;
+    margin-top: 18px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-looks {
+    gap: 36px;
+    padding: 14px 12px 12px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-shot {
+    width: 60px;
+    height: 112px;
+    border-radius: 12px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-crumb {
+    top: 10px;
+    height: 9px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-page {
+    top: 24px;
+    height: 60px;
+    gap: 4px;
+    padding: 7px 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-pill {
+    bottom: 8px;
+    width: 32px;
+    height: 9px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-group-head {
+    margin-bottom: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-row {
+    min-height: 40px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    font-size: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-swatch {
+    width: 26px;
+    height: 26px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-theme-row {
+    --ms-sep: 56px;
+  }
 }

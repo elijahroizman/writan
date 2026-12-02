@@ -378,15 +378,15 @@
 .sg-knob::after {
   content: '';
   position: absolute;
-  left: 13px;
-  top: 13px;
-  width: 14px;
-  height: 14px;
+  left: 15px;
+  top: 15px;
+  width: 10px;
+  height: 10px;
   box-sizing: border-box;
-  border: 2px solid #fff;
+  border: 1.5px solid #fff;
   border-radius: 50%;
   background: var(--accent, #4f8cff);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 35%);
 }
 
 /* What's being typed into the bar above the keyboard, shown in the cell. */

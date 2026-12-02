@@ -56,7 +56,7 @@ import { InspectorHeader } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, TableSizePicker, TextField, ToolButton } from '../../components/ui'
+import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, SWATCH_PALETTE, TableSizePicker, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -176,7 +176,8 @@ export function Inspector({
         {!phone && <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />}
         <ToolButton
           icon={<Plus size={15} />}
-          label="Slide"
+          label={phone ? 'New slide' : 'Slide'}
+          className={phone ? 'insert-span' : undefined}
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect()
@@ -212,7 +213,7 @@ export function Inspector({
     <>
       <InspectorHeader kind="pptx">Presentation</InspectorHeader>
 
-      {!(phone && selected) && insert}
+      {!phone && insert}
 
       {!phone && (
       <Section title="Design">
@@ -296,7 +297,7 @@ export function Inspector({
       ) : (
         slide && (
           <>
-          <Section title={`Slide ${activeIndex + 1} of ${slides.length}`}>
+          <Section title={phone ? 'Slide' : `Slide ${activeIndex + 1} of ${slides.length}`}>
             {engine.layouts.length > 1 && (
               <SelectField
                 label="Layout"
@@ -329,7 +330,7 @@ export function Inspector({
         )
       )}
 
-      {phone && selected && insert}
+      {phone && insert}
 
       {/* With something selected, a phone's four tabs are the selection's and Insert. */}
       {!(phone && selected) && (
@@ -479,6 +480,45 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
   const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
   const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean) as string[]))
   const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
+  if (phone) {
+    return (
+      <Section title="Text">
+        <TextStyleBlock
+          font={style.fontFamily ?? null}
+          fonts={fonts}
+          fontPlaceholder="Theme font"
+          onFont={(f) => set({ fontFamily: f })}
+          size={style.fontSize ?? null}
+          sizeMin={1}
+          sizeMax={400}
+          onSize={(v) => set({ fontSize: v })}
+          bold={!!style.bold}
+          italic={!!style.italic}
+          underline={!!style.underline}
+          strike={!!style.strikethrough}
+          boldLabel={withKeys('Bold', 'text.bold')}
+          italicLabel={withKeys('Italic', 'text.italic')}
+          underlineLabel={withKeys('Underline', 'text.underline')}
+          onBold={() => set({ bold: !style.bold })}
+          onItalic={() => set({ italic: !style.italic })}
+          onUnderline={() => set({ underline: !style.underline })}
+          onStrike={() => set({ strikethrough: !style.strikethrough })}
+          align={align === 'justify' ? 'left' : align}
+          onAlign={(a) => set({ align: a })}
+          color={normalizeHex(style.color)}
+          onColor={(hex) => set({ color: `#${hex}` })}
+        />
+        <div className="grid-2">
+          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+            <List size={15} /> Bullets
+          </Button>
+          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+            <ListOrdered size={15} /> Numbered
+          </Button>
+        </div>
+      </Section>
+    )
+  }
   return (
     <Section title="Text">
       <div className="docx-font-row">
@@ -495,11 +535,9 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
         <IconButton label={withKeys('Underline', 'text.underline')} active={!!style.underline} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ underline: !style.underline })}>
           <Underline size={15} />
         </IconButton>
-        {!phone && (
-          <IconButton label="Strikethrough" active={!!style.strikethrough} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ strikethrough: !style.strikethrough })}>
-            <Strikethrough size={15} />
-          </IconButton>
-        )}
+        <IconButton label="Strikethrough" active={!!style.strikethrough} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ strikethrough: !style.strikethrough })}>
+          <Strikethrough size={15} />
+        </IconButton>
         <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
           <List size={15} />
         </IconButton>
@@ -518,7 +556,7 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
         ]}
       />
       <TextColor value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
-      {!phone && <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>}
+      <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>
     </Section>
   )
 }
@@ -535,7 +573,7 @@ function FillSection({ deck, el }: { deck: Deck; el: Element }) {
           <ColorPicker
             name="Line"
             value={s.strokeColor && s.strokeWidth ? normalizeHex(s.strokeColor) : null}
-            choices={hexChoices(SWATCHES)}
+            choices={hexChoices(SWATCH_PALETTE)}
             onPick={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
             onCustom={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
           />
@@ -755,8 +793,39 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   const all = (key: 'bold' | 'italic' | 'underline' | 'strikethrough') => texts.every((t) => !!t.textStyle?.[key])
   const color = normalizeHex(shared('color') as string | undefined)
   const align = shared('align')
+  if (phone) {
+    return (
+      <Section title="Text">
+        <TextStyleBlock
+          font={(shared('fontFamily') as string | undefined) ?? null}
+          fonts={fonts}
+          fontPlaceholder="Mixed fonts"
+          onFont={(f) => set({ fontFamily: f })}
+          size={(shared('fontSize') as number | undefined) ?? null}
+          sizeMin={1}
+          sizeMax={400}
+          onSize={(v) => set({ fontSize: v })}
+          bold={all('bold')}
+          italic={all('italic')}
+          underline={all('underline')}
+          strike={all('strikethrough')}
+          boldLabel={withKeys('Bold', 'text.bold')}
+          italicLabel={withKeys('Italic', 'text.italic')}
+          underlineLabel={withKeys('Underline', 'text.underline')}
+          onBold={() => set({ bold: !all('bold') })}
+          onItalic={() => set({ italic: !all('italic') })}
+          onUnderline={() => set({ underline: !all('underline') })}
+          onStrike={() => set({ strikethrough: !all('strikethrough') })}
+          align={align === 'center' || align === 'right' || align === 'left' ? align : null}
+          onAlign={(a) => set({ align: a })}
+          color={color}
+          onColor={(hex) => set({ color: `#${hex}` })}
+        />
+      </Section>
+    )
+  }
   return (
-    <Section title={texts.length === 1 || phone ? 'Text' : `Text · ${texts.length} boxes`}>
+    <Section title={texts.length === 1 ? 'Text' : `Text · ${texts.length} boxes`}>
       <div className="docx-font-row">
         <SelectField value={(shared('fontFamily') as string | undefined) ?? null} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
         <FontSizeField value={(shared('fontSize') as number | undefined) ?? null} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
@@ -890,7 +959,7 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
 
 /** Text colour: a phone's ColorPicker, or the computer's field and swatches. */
 function TextColor({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
-  if (phone) return <ColorPicker name="Text color" value={value} choices={hexChoices(SWATCHES)} onPick={onPick} onCustom={onPick} />
+  if (phone) return <ColorPicker name="Text color" value={value} choices={hexChoices(SWATCH_PALETTE)} onPick={onPick} onCustom={onPick} />
   return (
     <>
       <ColorField value={value} label="Text color" name="Text color" onChange={onPick} />
@@ -901,7 +970,7 @@ function TextColor({ value, onPick }: { value: string | null; onPick: (hex: stri
 
 /** A phone's fill colour, with None first. `onPick(null)` takes the fill away. */
 function FillColor({ value, none, onPick }: { value: string | null; none: boolean; onPick: (hex: string | null) => void }) {
-  return <ColorPicker name="Fill" value={value} choices={hexChoices(SWATCHES)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
+  return <ColorPicker name="Fill" value={value} choices={hexChoices(SWATCH_PALETTE)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
 }
 
 function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {

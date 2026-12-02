@@ -10,7 +10,6 @@ import {
   Bold,
   Crop,
   FileSpreadsheet,
-  FileStack,
   Hash,
   Image as ImageIcon,
   IndentDecrease,
@@ -27,6 +26,7 @@ import {
   Plus,
   Redo2,
   RemoveFormatting,
+  SeparatorHorizontal,
   Sigma,
   Strikethrough,
   Subscript,
@@ -42,7 +42,7 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
-import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, IconButton, normalizeHex, NumberField, Section, Segmented, SelectField, TableSizePicker, TEXT_COLORS, ToolButton } from '../../components/ui'
+import { Button, ColorField, FontSizeField, IconButton, normalizeHex, NumberField, Section, Segmented, SelectField, TableSizePicker, TextStyleBlock, ToolButton } from '../../components/ui'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
@@ -646,6 +646,11 @@ function Inspector({
   const color = useEditorValueCommand('text.color')
   const highlight = useEditorValueCommand('text.highlight')
   const spacing = useEditorValueCommand('list.lineSpacing')
+  const bold = useEditorCommand('text.bold')
+  const italic = useEditorCommand('text.italic')
+  const underline = useEditorCommand('text.underline')
+  const strike = useEditorCommand('text.strike')
+  const clearFormat = useEditorCommand('format.clear')
   const alignLeft = useEditorCommand('alignment.left')
   const alignCenter = useEditorCommand('alignment.center')
   const alignRight = useEditorCommand('alignment.right')
@@ -675,93 +680,120 @@ function Inspector({
     <>
       <InspectorHeader kind="docx">Document</InspectorHeader>
       <Section title="Text">
-        <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
-        <div className="docx-font-row">
-          <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
-          <FontSizeField
-            // The editor speaks half-points (Word's unit); show points.
-            value={size.value != null ? Number(size.value) / 2 : null}
-            min={1}
-            max={400}
-            disabled={!size.isEnabled}
-            onCommit={(v) => size.execute(Math.round(v * 2))}
-          />
-        </div>
-        <div className="toggle-row">
-          <CommandButton slot="text.bold" label="Bold (⌘B)">
-            <Bold size={15} />
-          </CommandButton>
-          <CommandButton slot="text.italic" label="Italic (⌘I)">
-            <Italic size={15} />
-          </CommandButton>
-          <CommandButton slot="text.underline" label="Underline (⌘U)">
-            <Underline size={15} />
-          </CommandButton>
-          <CommandButton slot="text.strike" label="Strikethrough">
-            <Strikethrough size={15} />
-          </CommandButton>
-          {/* A phone keeps the row to the everyday ones, on one line. */}
-          {!isMobile && (
-            <>
+        {isMobile ? (
+          <>
+            <SelectField label="Style" value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
+            <TextStyleBlock
+              font={family.value}
+              fonts={family.options}
+              fontPlaceholder="Font"
+              fontDisabled={!family.isEnabled}
+              onFont={family.setValue}
+              size={size.value != null ? Number(size.value) / 2 : null}
+              sizeMin={1}
+              sizeMax={400}
+              sizeDisabled={!size.isEnabled}
+              onSize={(v) => size.execute(Math.round(v * 2))}
+              bold={bold.isActive}
+              italic={italic.isActive}
+              underline={underline.isActive}
+              strike={strike.isActive}
+              boldDisabled={!bold.isEnabled}
+              italicDisabled={!italic.isEnabled}
+              underlineDisabled={!underline.isEnabled}
+              strikeDisabled={!strike.isEnabled}
+              onBold={() => bold.execute()}
+              onItalic={() => italic.execute()}
+              onUnderline={() => underline.execute()}
+              onStrike={() => strike.execute()}
+              align={alignment}
+              justify
+              onAlign={(v) => alignCommands[v].execute()}
+              color={normalizeHex(color.value)}
+              colorDisabled={!color.isEnabled}
+              onColor={(hex) => color.execute(hex)}
+              highlight={{
+                value: highlight.value && highlight.value !== 'none' ? highlight.value : null,
+                choices: PHONE_HIGHLIGHTS,
+                disabled: !highlight.isEnabled,
+                onPick: (name) => highlight.execute(name),
+                onClear: () => highlight.execute('none'),
+              }}
+            />
+          </>
+        ) : (
+          <>
+            <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
+            <div className="docx-font-row">
+              <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
+              <FontSizeField
+                // The editor speaks half-points (Word's unit); show points.
+                value={size.value != null ? Number(size.value) / 2 : null}
+                min={1}
+                max={400}
+                disabled={!size.isEnabled}
+                onCommit={(v) => size.execute(Math.round(v * 2))}
+              />
+            </div>
+            <div className="toggle-row">
+              <CommandButton slot="text.bold" label="Bold (⌘B)">
+                <Bold size={15} />
+              </CommandButton>
+              <CommandButton slot="text.italic" label="Italic (⌘I)">
+                <Italic size={15} />
+              </CommandButton>
+              <CommandButton slot="text.underline" label="Underline (⌘U)">
+                <Underline size={15} />
+              </CommandButton>
+              <CommandButton slot="text.strike" label="Strikethrough">
+                <Strikethrough size={15} />
+              </CommandButton>
               <CommandButton slot="script.super" label="Superscript">
                 <Superscript size={15} />
               </CommandButton>
               <CommandButton slot="script.sub" label="Subscript">
                 <Subscript size={15} />
               </CommandButton>
-            </>
-          )}
-          <CommandButton slot="format.clear" label="Clear formatting">
-            <RemoveFormatting size={15} />
-          </CommandButton>
-        </div>
-        {/* A phone names text colour and highlight apart, each with its own row of swatches. */}
-        {isMobile ? (
-          <>
-            <ColorPicker name="Text color" value={normalizeHex(color.value)} choices={hexChoices(TEXT_COLORS)} disabled={!color.isEnabled} onPick={(hex) => color.execute(hex)} onCustom={(hex) => color.execute(hex)} />
-            <ColorPicker
-              name="Highlight"
-              value={highlight.value && highlight.value !== 'none' ? highlight.value : null}
-              choices={PHONE_HIGHLIGHTS}
-              disabled={!highlight.isEnabled}
-              none={{ label: 'No highlight', active: !highlight.value || highlight.value === 'none', onPick: () => highlight.execute('none') }}
-              onPick={(name) => highlight.execute(name)}
-            />
-          </>
-        ) : (
-          <div className="docx-color-row">
-            <ColorField value={color.value} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Color" />
-            <div className="swatches highlight-swatches" role="group" aria-label="Highlight">
-              {HIGHLIGHTS.map((h) => (
-                <button
-                  key={h.value}
-                  type="button"
-                  aria-label={`${h.name} highlight`}
-                  aria-pressed={highlight.value === h.value}
-                  title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
-                  className={`swatch ${highlight.value === h.value ? 'on' : ''}`}
-                  style={{ background: h.color }}
-                  disabled={!highlight.isEnabled}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
-                />
-              ))}
+              <CommandButton slot="format.clear" label="Clear formatting">
+                <RemoveFormatting size={15} />
+              </CommandButton>
             </div>
-          </div>
+            <div className="docx-color-row">
+              <ColorField value={color.value} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Color" />
+              <div className="swatches highlight-swatches" role="group" aria-label="Highlight">
+                {HIGHLIGHTS.map((h) => (
+                  <button
+                    key={h.value}
+                    type="button"
+                    aria-label={`${h.name} highlight`}
+                    aria-pressed={highlight.value === h.value}
+                    title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
+                    className={`swatch ${highlight.value === h.value ? 'on' : ''}`}
+                    style={{ background: h.color }}
+                    disabled={!highlight.isEnabled}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+                  />
+                ))}
+              </div>
+            </div>
+          </>
         )}
       </Section>
 
       <Section title="Paragraph">
-        <Segmented
-          value={alignment}
-          onChange={(v) => alignCommands[v].execute()}
-          options={[
-            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-            { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-          ]}
-        />
+        {!isMobile && (
+          <Segmented
+            value={alignment}
+            onChange={(v) => alignCommands[v].execute()}
+            options={[
+              { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
+              { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
+              { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
+              { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
+            ]}
+          />
+        )}
         <div className="toggle-row">
           <CommandButton slot="list.bullet" label="Bulleted list">
             <List size={15} />
@@ -795,6 +827,11 @@ function Inspector({
           // Nothing set on the paragraph itself: it spaces lines as its style says.
           placeholder="From style"
         />
+        {isMobile && (
+          <Button block disabled={!clearFormat.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => clearFormat.execute()}>
+            <RemoveFormatting size={15} /> Clear formatting
+          </Button>
+        )}
       </Section>
 
       <Section title="Insert">
@@ -805,7 +842,7 @@ function Inspector({
             <span>Image</span>
           </ImageInsertTrigger>
           <LinkButton />
-          <ToolButton icon={<FileStack size={15} />} label="Break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
+          <ToolButton icon={<SeparatorHorizontal size={15} />} label="Break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
           {/* A phone leaves out headers and footers, linked Excel, LaTeX math, track changes and
               page setup: documents keep them, there's just no control for them there. */}
           {!isMobile && (

@@ -3,8 +3,8 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { ChevronDown, ChevronRight, FileText, Minus, Plus } from 'lucide-react'
-import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, ChevronRight, ChevronsUpDown, FileText, Minus, Plus } from 'lucide-react'
+import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
@@ -146,6 +146,27 @@ export function IconButton({
   )
 }
 
+const watchedScrolls = new WeakSet<HTMLElement>()
+
+function watchTabbedScroll(el: HTMLElement | null) {
+  if (!isMobile || !el) return
+  const scroller = el.closest<HTMLElement>('.sidebar-scroll[data-tabbed]')
+  if (!scroller) return
+  const update = () => {
+    const more = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 4
+    if (more) scroller.dataset.canScrollDown = 'true'
+    else delete scroller.dataset.canScrollDown
+  }
+  update()
+  if (watchedScrolls.has(scroller)) return
+  watchedScrolls.add(scroller)
+  scroller.addEventListener('scroll', update, { passive: true })
+  const ro = new ResizeObserver(update)
+  ro.observe(scroller)
+  const mo = new MutationObserver(update)
+  mo.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
+}
+
 export function Section({
   title,
   actions,
@@ -162,8 +183,12 @@ export function Section({
   flush?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (isMobile) watchTabbedScroll(ref.current)
+  }, [open])
   return (
-    <section className={`section ${open ? '' : 'collapsed'}`}>
+    <section ref={ref} className={`section ${open ? '' : 'collapsed'}`}>
       <header className="section-header">
         {collapsible ? (
           // The chevron follows the title, so collapsible titles line up with the others.
@@ -383,6 +408,24 @@ export function SelectField({
 }) {
   const known = value != null && options.some((o) => o.value === value)
   const select = useRef<HTMLSelectElement>(null)
+  if (isMobile && label) {
+    const shown = known ? options.find((o) => o.value === value)?.label : (value ?? placeholder ?? '—')
+    return (
+      <label className={`field field-row field-select-row ${disabled ? 'is-disabled' : ''}`}>
+        <span className="field-label">{label}</span>
+        <span className="field-value">{shown}</span>
+        <ChevronsUpDown size={15} className="chevron" aria-hidden />
+        <select ref={select} value={known ? value! : ''} disabled={disabled} onChange={(e) => onChange(e.currentTarget.value)}>
+          {!known && <option value="">{value ?? placeholder ?? '—'}</option>}
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    )
+  }
   return (
     <label
       className="field"
@@ -408,7 +451,7 @@ export function SelectField({
           </option>
         ))}
       </select>
-      <ChevronDown size={14} className="chevron" />
+      {isMobile ? <ChevronsUpDown size={15} className="chevron" aria-hidden /> : <ChevronDown size={14} className="chevron" />}
     </label>
   )
 }
@@ -474,8 +517,11 @@ export function ColorField({
   )
 }
 
-/** Text colours every editor offers on a phone: Office's standard ones. */
-export const TEXT_COLORS = ['000000', '595959', 'C00000', 'E26B0A', '00B050', '0070C0', '7030A0', 'FFFFFF']
+/** One swatch palette in one fixed order across Word, Excel and PowerPoint. */
+export const SWATCH_PALETTE: readonly string[] = ['000000', '6B6B70', 'FFFFFF', 'E5484D', 'F08C2E', '2FA36B', '4F8CFF', '8B5CF6']
+
+/** Text colours every editor offers on a phone: same order as SWATCH_PALETTE. */
+export const TEXT_COLORS: readonly string[] = SWATCH_PALETTE
 
 /** A colour a ColorPicker offers: what it sets, how it shows, and its name for VoiceOver. */
 export interface ColorChoice {
@@ -551,6 +597,223 @@ export function ColorPicker({
           )
         })}
       </div>
+    </div>
+  )
+}
+
+export type TextAlign = 'left' | 'center' | 'right' | 'justify'
+
+/**
+ * Shared mobile text-style block across Word, Excel and PowerPoint:
+ * font + size, B/I/U/S, alignment, and text colour (plus optional highlight toggle in Word),
+ * all using the single swatch palette and unified selected token.
+ */
+export function TextStyleBlock({
+  font,
+  fonts,
+  fontPlaceholder = 'Font',
+  fontDisabled,
+  onFont,
+  size,
+  sizeMin = 1,
+  sizeMax = 400,
+  sizeDisabled,
+  onSize,
+  bold,
+  italic,
+  underline,
+  strike,
+  onBold,
+  onItalic,
+  onUnderline,
+  onStrike,
+  boldLabel = 'Bold (⌘B)',
+  italicLabel = 'Italic (⌘I)',
+  underlineLabel = 'Underline (⌘U)',
+  strikeLabel = 'Strikethrough',
+  boldDisabled,
+  italicDisabled,
+  underlineDisabled,
+  strikeDisabled,
+  align,
+  onAlign,
+  justify = false,
+  alignDisabled,
+  color,
+  onColor,
+  colorDisabled,
+  highlight,
+}: {
+  font: string | null
+  fonts: readonly string[]
+  fontPlaceholder?: string
+  fontDisabled?: boolean
+  onFont: (family: string) => void
+  size: number | null
+  sizeMin?: number
+  sizeMax?: number
+  sizeDisabled?: boolean
+  onSize: (pt: number) => void
+  bold: boolean
+  italic: boolean
+  underline: boolean
+  strike: boolean
+  onBold: () => void
+  onItalic: () => void
+  onUnderline: () => void
+  onStrike: () => void
+  boldLabel?: string
+  italicLabel?: string
+  underlineLabel?: string
+  strikeLabel?: string
+  boldDisabled?: boolean
+  italicDisabled?: boolean
+  underlineDisabled?: boolean
+  strikeDisabled?: boolean
+  align: TextAlign | null
+  onAlign: (a: TextAlign) => void
+  justify?: boolean
+  alignDisabled?: boolean
+  color: string | null
+  onColor: (hex: string) => void
+  colorDisabled?: boolean
+  highlight?: {
+    value: string | null
+    choices: ColorChoice[]
+    disabled?: boolean
+    onPick: (value: string) => void
+    onClear: () => void
+  }
+}) {
+  const [colorTab, setColorTab] = useState<'text' | 'highlight'>('text')
+  const mode = highlight ? colorTab : 'text'
+  const textChoices = hexChoices(SWATCH_PALETTE)
+  const textHex = normalizeHex(color)
+  const textWell = textHex ? `#${textHex}` : null
+  const hlCurrent = highlight?.choices.find((c) => highlight.value != null && c.value.toLowerCase() === highlight.value.toLowerCase())
+  const alignOptions: { value: TextAlign; icon: ReactNode; title: string }[] = [
+    { value: 'left', icon: <AlignLeft size={16} />, title: 'Align left' },
+    { value: 'center', icon: <AlignCenter size={16} />, title: 'Center' },
+    { value: 'right', icon: <AlignRight size={16} />, title: 'Align right' },
+    ...(justify ? [{ value: 'justify' as const, icon: <AlignJustify size={16} />, title: 'Justify' }] : []),
+  ]
+  const keepCaret = (e: ReactMouseEvent) => e.preventDefault()
+
+  return (
+    <div className="text-style-block">
+      <div className="docx-font-row">
+        <SelectField
+          value={font}
+          placeholder={fontPlaceholder}
+          disabled={fontDisabled}
+          options={fonts.map((f) => ({ value: f, label: f }))}
+          onChange={onFont}
+        />
+        <FontSizeField value={size} min={sizeMin} max={sizeMax} disabled={sizeDisabled} onCommit={onSize} />
+      </div>
+      <div className="toggle-row text-style-marks" role="group" aria-label="Text style">
+        <IconButton label={boldLabel} active={bold} disabled={boldDisabled} onMouseDown={keepCaret} onClick={onBold}>
+          <span className="fmt-glyph fmt-b" aria-hidden="true">B</span>
+        </IconButton>
+        <IconButton label={italicLabel} active={italic} disabled={italicDisabled} onMouseDown={keepCaret} onClick={onItalic}>
+          <span className="fmt-glyph fmt-i" aria-hidden="true">I</span>
+        </IconButton>
+        <IconButton label={underlineLabel} active={underline} disabled={underlineDisabled} onMouseDown={keepCaret} onClick={onUnderline}>
+          <span className="fmt-glyph fmt-u" aria-hidden="true">U</span>
+        </IconButton>
+        <IconButton label={strikeLabel} active={strike} disabled={strikeDisabled} onMouseDown={keepCaret} onClick={onStrike}>
+          <span className="fmt-glyph fmt-s" aria-hidden="true">S</span>
+        </IconButton>
+      </div>
+      <Segmented value={align} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />
+      {highlight ? (
+        <div className="color-picker color-picker-dual">
+          <div className="segmented color-mode-tabs" role="tablist" aria-label="Color target">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'text'}
+              className={mode === 'text' ? 'on' : ''}
+              onMouseDown={keepCaret}
+              onClick={() => setColorTab('text')}
+            >
+              <span className={`color-tab-dot ${textWell ? '' : 'empty'}`} style={textWell ? { background: textWell } : undefined} />
+              <span>Text color</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'highlight'}
+              className={mode === 'highlight' ? 'on' : ''}
+              onMouseDown={keepCaret}
+              onClick={() => setColorTab('highlight')}
+            >
+              <span className={`color-tab-dot ${hlCurrent ? '' : 'none'}`} style={hlCurrent ? { background: hlCurrent.color } : undefined} />
+              <span>Highlight</span>
+            </button>
+          </div>
+          {mode === 'text' ? (
+            <div className="swatch-row" role="group" aria-label="Text color">
+              {textChoices.map((c) => {
+                const on = textHex != null && textHex.toLowerCase() === c.value.toLowerCase()
+                return (
+                  <button
+                    key={c.value}
+                    type="button"
+                    aria-label={c.name}
+                    aria-pressed={on}
+                    className={`swatch ${on ? 'on' : ''}`}
+                    style={{ background: c.color }}
+                    disabled={colorDisabled}
+                    onMouseDown={keepCaret}
+                    onClick={() => onColor(c.value)}
+                  />
+                )
+              })}
+              <label className="swatch swatch-custom" title="Custom color" aria-label="Custom text color">
+                <input
+                  type="color"
+                  aria-label="Custom text color"
+                  disabled={colorDisabled}
+                  value={`#${textHex ?? '000000'}`}
+                  onChange={(e) => onColor(e.currentTarget.value.slice(1).toUpperCase())}
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="swatch-row" role="group" aria-label="Highlight">
+              <button
+                type="button"
+                aria-label="No highlight"
+                aria-pressed={!highlight.value}
+                title="No highlight"
+                className={`swatch none ${!highlight.value ? 'on' : ''}`}
+                disabled={highlight.disabled}
+                onMouseDown={keepCaret}
+                onClick={highlight.onClear}
+              />
+              {highlight.choices.map((c) => {
+                const on = highlight.value != null && highlight.value.toLowerCase() === c.value.toLowerCase()
+                return (
+                  <button
+                    key={c.value}
+                    type="button"
+                    aria-label={c.name}
+                    aria-pressed={on}
+                    className={`swatch ${on ? 'on' : ''}`}
+                    style={{ background: c.color }}
+                    disabled={highlight.disabled}
+                    onMouseDown={keepCaret}
+                    onClick={() => highlight.onPick(c.value)}
+                  />
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
+      )}
     </div>
   )
 }
@@ -900,10 +1163,33 @@ export function Checkbox({
   )
 }
 
+/**
+ * An iOS-style form row: a 17pt label on the left and the value, input, stepper or disclosure
+ * chevron on the right. Shared across mobile inspectors and available for sheets (Join, Share).
+ */
+export function FormRow({
+  label,
+  children,
+  className = '',
+  as: Tag = 'div',
+}: {
+  label: ReactNode
+  children: ReactNode
+  className?: string
+  as?: 'div' | 'label'
+}) {
+  return (
+    <Tag className={`field form-row ${className}`}>
+      <span className="field-label">{label}</span>
+      <span className="form-row-control">{children}</span>
+    </Tag>
+  )
+}
+
 /** A text input in the field style, with an optional leading icon (a search box, a name). */
 export function TextField({ icon, label, className = '', ...rest }: InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode; label?: ReactNode }) {
   return (
-    <label className={`field ${className}`}>
+    <label className={`field ${isMobile && label ? 'field-row' : ''} ${className}`}>
       {icon}
       {label && <span className="field-label">{label}</span>}
       <input spellCheck={false} {...rest} />
