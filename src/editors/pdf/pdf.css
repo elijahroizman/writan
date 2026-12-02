@@ -608,3 +608,31 @@ textarea.form-field {
   margin: 10px 0 0;
   font-size: 11px;
 }
+
+/* A phone's Page tab has five buttons: Delete takes the last row. */
+.grid-2 > .pdf-span {
+  grid-column: 1 / -1;
+}
+
+/* A phone has no Delete key: a button over the selected annotation removes it. */
+.annot-delete {
+  position: absolute;
+  right: -2px;
+  bottom: calc(100% + 8px);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--danger, #e5484d);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  z-index: 2;
+}
+
+.annot-delete.below {
+  bottom: auto;
+  top: calc(100% + 8px);
+}

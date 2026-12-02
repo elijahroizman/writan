@@ -1632,6 +1632,58 @@ button.section-title:hover {
   gap: 6px;
 }
 
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 2px 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.stepper .field-label {
+  flex: 1;
+}
+
+.stepper-value {
+  min-width: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone's font size: − size +, wide enough for a finger, beside the font list. */
+.font-stepper {
+  padding: 0 2px;
+  justify-content: space-between;
+}
+
+.font-stepper .stepper-value {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.docx-font-row:has(> .font-stepper) {
+  grid-template-columns: 1fr auto;
+}
+
+:root[data-mobile] .stepper {
+  min-height: var(--m-control);
+}
+
+.color-field-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table-picker-touch {
+  align-items: stretch;
+}
+
 /* Insert-table size picker */
 .table-picker {
   display: flex;

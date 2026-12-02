@@ -154,3 +154,8 @@
   white-space: nowrap;
   font-size: 12px;
 }
+
+/* A phone's Text tab: the size stepper beside bold, italic and underline. */
+.cell-text-row > .toggle-row {
+  flex: 1;
+}

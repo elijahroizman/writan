@@ -7,6 +7,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
+  Eraser,
   ChartArea,
   ChartBar,
   ChartColumn,
@@ -29,7 +30,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, Hint, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, FontSizeField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { isMobile as phone } from '../../lib/platform'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -73,6 +75,12 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
   { kind: 'doughnut', label: 'Doughnut', icon: <Donut size={15} /> },
   { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
 ]
+/** A phone's number formats: the everyday ones. A cell with another keeps it and shows it. */
+const PHONE_FORMATS = ['General', '#,##0.00', '"$"#,##0.00', '0%', 'mmm d, yyyy', '@'].map((v) => NUMBER_FORMATS.find((f) => f.value === v)!)
+/** A phone's chart types; a chart of another kind keeps it. */
+const PHONE_CHART_KINDS = CHART_KINDS.filter((k) => ['column', 'bar', 'line', 'pie'].includes(k.kind))
+const TEXT_SWATCHES = ['000000', '595959', 'C00000', 'E26B0A', '00B050', '0070C0', '7030A0', 'FFFFFF']
+const FILL_SWATCHES = ['FFFFFF', 'F2F2F2', 'FFF2CC', 'E2EFDA', 'DDEBF7', 'FCE4D6', 'FFC7CE', 'E4DFEC']
 const LEGENDS = [
   { value: 'none', label: 'None' },
   { value: 'right', label: 'Right' },
@@ -428,7 +436,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
   const chartTypeMenu = (x: number, y: number) =>
-    setMenu({ x, y, items: CHART_KINDS.map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+    setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
@@ -587,6 +595,124 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const size = range.r1 - range.r0 + 1
   const width = range.c1 - range.c0 + 1
 
+  // Shared by the computer's Rows and columns section and the phone's Rows & cols tab.
+  const rowsAndColumns = (
+    <>
+      <span className="field-caption">Rows</span>
+      <div className="toggle-row">
+        <IconButton label="Insert row above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
+          <ArrowUpToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert row below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete rows" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+      <span className="field-caption">Columns</span>
+      <div className="toggle-row">
+        <IconButton label="Insert column left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
+          <ArrowLeftToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert column right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete columns" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+    </>
+  )
+  const sheetSection = !st.csv && (
+    <Section title="Sheet" collapsible defaultOpen={false}>
+      <TextField
+        key={`${sheet}-${engine.sheets[sheet]?.name}`}
+        defaultValue={engine.sheets[sheet]?.name ?? ''}
+        aria-label="Sheet name"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
+        }}
+        onBlur={(e) => run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
+      />
+      <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
+        <Trash2 size={14} /> Delete sheet
+      </Button>
+    </Section>
+  )
+
+  /** A phone's cell tabs: Cell, Text, Rows & cols and Sheet. Borders, fonts, vertical alignment
+   *  and the sheet's size stay on the computer; a workbook keeps whatever it has of them. */
+  const phoneCells = (
+    <>
+      <Section title="Cell">
+        <SelectField label="Format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
+        <CellSwatches colors={FILL_SWATCHES} value={cell?.fill ?? null} onPick={(hex) => format({ fill: hex })} />
+        <div className="docx-color-row">
+          <ColorField value={cell?.fill ?? null} label="Fill" name="Fill color" onChange={(hex) => format({ fill: hex })} />
+          <Button className={cell?.fill ? '' : 'active-chip'} onClick={() => format({ fill: '' })}>
+            No fill
+          </Button>
+        </div>
+        <div className="grid-2">
+          <Button className={cell?.wrap ? 'active-chip' : ''} aria-pressed={!!cell?.wrap} onClick={() => format({ wrap: !cell?.wrap })}>
+            <WrapText size={14} /> Wrap text
+          </Button>
+          <Button variant="danger" onClick={() => run({ cmd: 'clear', sheet, range })}>
+            <Eraser size={14} /> {size * width > 1 ? 'Clear cells' : 'Clear cell'}
+          </Button>
+        </div>
+        {!st.csv && (
+          <Button block onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            chartTypeMenu(r.left, r.bottom + 4)
+          }}>
+            <ChartColumn size={14} /> Insert chart
+          </Button>
+        )}
+        {chartNote && <Hint tone="faint" as="p">{chartNote}</Hint>}
+      </Section>
+      <Section title="Text">
+        <div className="row cell-text-row">
+          <FontSizeField value={cell?.size ?? 11} min={1} max={409} onCommit={(v) => format({ size: v })} />
+          <div className="toggle-row">
+            <IconButton label="Bold" active={!!cell?.bold} onClick={() => format({ bold: !cell?.bold })}>
+              <Bold size={15} />
+            </IconButton>
+            <IconButton label="Italic" active={!!cell?.italic} onClick={() => format({ italic: !cell?.italic })}>
+              <Italic size={15} />
+            </IconButton>
+            <IconButton label="Underline" active={!!cell?.underline} onClick={() => format({ underline: !cell?.underline })}>
+              <Underline size={15} />
+            </IconButton>
+          </div>
+        </div>
+        <Segmented
+          value={(cell?.align as 'left' | 'center' | 'right' | null) ?? null}
+          onChange={(a) => format({ align: a })}
+          options={[
+            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
+            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
+            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
+          ]}
+        />
+        <span className="field-caption">Color</span>
+        <CellSwatches colors={TEXT_SWATCHES} value={cell?.color ?? null} onPick={(hex) => format({ color: hex })} />
+        <ColorField value={cell?.color ?? null} label="Text" name="Text color" onChange={(hex) => format({ color: hex })} />
+      </Section>
+      <Section title="Rows & cols">
+        {rowsAndColumns}
+        {/* Merging needs a range dragged out; undoing a merge the file has doesn't. */}
+        {cell?.merged && (
+          <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
+            <Merge size={14} /> Unmerge cells
+          </Button>
+        )}
+      </Section>
+      {sheetSection}
+    </>
+  )
+
   return (
     <Workbench
       tab={tab}
@@ -604,6 +730,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               setChartSel(null)
             }}
           />
+        ) : phone ? (
+        <>
+          <InspectorHeader kind={tab.kind}>{st.csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
+          {phoneCells}
+        </>
         ) : (
         <>
           <InspectorHeader kind={tab.kind}>{st.csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
@@ -689,51 +820,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <Hint tone="faint" as="p">
               {st.csv ? 'How many the sheet shows while it’s open. CSV files keep only cells.' : 'How many the sheet has, saved with the file. It never cuts off cells in use.'}
             </Hint>
-            <span className="field-caption">Rows</span>
-            <div className="toggle-row">
-              <IconButton label="Insert row above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
-                <ArrowUpToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert row below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
-                <ArrowDownToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete rows" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
-            <span className="field-caption">Columns</span>
-            <div className="toggle-row">
-              <IconButton label="Insert column left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
-                <ArrowLeftToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert column right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
-                <ArrowRightToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete columns" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
+            {rowsAndColumns}
             <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
               <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
             </Button>
             <Hint tone="faint" as="p">Drag a column or row edge in the headers to resize it.</Hint>
           </Section>
-          {!st.csv && (
-            <Section title="Sheet" collapsible defaultOpen={false}>
-              <TextField
-                key={`${sheet}-${engine.sheets[sheet]?.name}`}
-                defaultValue={engine.sheets[sheet]?.name ?? ''}
-                aria-label="Sheet name"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
-                }}
-                onBlur={(e) => run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
-              />
-              <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
-                <Trash2 size={14} /> Delete sheet
-              </Button>
-            </Section>
-          )}
+          {sheetSection}
           <Section title="File" collapsible defaultOpen={false}>
             <p className="faint" style={{ margin: 0, fontSize: 12 }}>
               {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
@@ -868,6 +961,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   )
 }
 
+/** A phone's color choices for cells: a row of dots. */
+function CellSwatches({ colors, value, onPick }: { colors: string[]; value: string | null; onPick: (hex: string) => void }) {
+  const on = normalizeHex(value)
+  return (
+    <div className="swatches">
+      {colors.map((c) => (
+        <button key={c} type="button" aria-label={`#${c}`} className={`swatch ${on === c ? 'on' : ''}`} style={{ background: `#${c}` }} onClick={() => onPick(c)} />
+      ))}
+    </div>
+  )
+}
+
 /** A cell in a circular reference as Excel's status bar names it: `A1`, or `Sheet2!A1` on another sheet. */
 function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col: number }) {
   const cell = `${columnName(c.col)}${c.row + 1}`
@@ -897,6 +1002,41 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
       }}
     />
   )
+  const titleField = (
+    <TextField
+      key={chart.title ?? ''}
+      defaultValue={chart.title ?? ''}
+      placeholder="No title"
+      aria-label="Chart title"
+      onKeyDown={commitOnEnter}
+      onBlur={(e) => {
+        if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
+      }}
+    />
+  )
+  // A phone has one Chart tab: the basic types, the title and Delete. Stacking, axis titles, the
+  // cells it plots, series colors and the legend stay on the computer; the chart keeps them.
+  if (phone) {
+    return (
+      <>
+        <InspectorHeader kind={kind}>Chart</InspectorHeader>
+        <Section title="Chart">
+          <div className="chart-kinds">
+            {PHONE_CHART_KINDS.map((k) => (
+              <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
+                {k.icon}
+              </IconButton>
+            ))}
+          </div>
+          <span className="field-caption">Title</span>
+          {titleField}
+          <Button variant="danger" block onClick={onDelete}>
+            <Trash2 size={14} /> Delete chart
+          </Button>
+        </Section>
+      </>
+    )
+  }
   return (
     <>
       <InspectorHeader kind={kind}>Chart</InspectorHeader>
@@ -921,18 +1061,7 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
           />
         )}
       </Section>
-      <Section title="Title">
-        <TextField
-          key={chart.title ?? ''}
-          defaultValue={chart.title ?? ''}
-          placeholder="No title"
-          aria-label="Chart title"
-          onKeyDown={commitOnEnter}
-          onBlur={(e) => {
-            if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
-          }}
-        />
-      </Section>
+      <Section title="Title">{titleField}</Section>
       {!pie && chart.kind !== 'other' && (
         <Section title="Axis titles">
           {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}

@@ -69,6 +69,32 @@ const TOOLS: { id: ToolId; label: string; icon: React.ReactNode; hint: string }[
   { id: 'sign', label: 'Sign', icon: <Signature size={15} />, hint: 'Pick a signature, initials or mark, then click where it goes' },
 ]
 
+/**
+ * A phone's Annotate tab: no Image stamp (signing keeps its pictures), touch wording, and presets
+ * in place of the sliders. Metadata, duplicating, inserting and extracting pages and the
+ * flattened copy stay on the computer.
+ */
+const phone = platform.isMobile
+const PHONE_HINTS: Partial<Record<ToolId, string>> = {
+  select: 'Tap an annotation to move or delete it',
+  text: 'Tap on a page to add text',
+  draw: 'Draw on a page with your finger',
+  sign: 'Pick a signature, initials or mark, then tap where it goes',
+}
+const SHOWN_TOOLS = phone ? TOOLS.filter((t) => t.id !== 'image') : TOOLS
+const THICKNESSES = [
+  { value: '1', label: 'Thin' },
+  { value: '2', label: 'Medium' },
+  { value: '4', label: 'Thick' },
+  { value: '8', label: 'Heavy' },
+]
+const TEXT_SIZES = [
+  { value: '10', label: 'Small' },
+  { value: '12', label: 'Medium' },
+  { value: '18', label: 'Large' },
+  { value: '24', label: 'Huge' },
+]
+
 /** Default widths, in points, of a placed signature and initials. */
 const SIGNATURE_WIDTH = { signature: 150, initials: 54 }
 const MARK_SIZE = 14
@@ -1307,34 +1333,38 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     </>
   )
 
+  const editText = (
+    <Section title="Edit text">
+      <Button
+        block
+        variant="primary"
+        disabled={!store || !!wordJob}
+        title="Open an editable Word copy of this PDF, with its text, pictures and tables"
+        onClick={() => void usePdfToWord.getState().start(tab.id)}
+      >
+        <FilePen size={14} /> {wordJob ? 'Converting…' : 'Edit as Word document'}
+      </Button>
+      {wordJob ? (
+        <p className="tool-hint faint" role="status">
+          {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
+        </p>
+      ) : (
+        <p className="tool-hint faint">Opens a copy in a new tab. The PDF stays as it is, and the copy may not look exactly like it.</p>
+      )}
+    </Section>
+  )
+
   const right = (
     <>
       <InspectorHeader kind="pdf">PDF</InspectorHeader>
-      <Section title="Edit text">
-        <Button
-          block
-          variant="primary"
-          disabled={!store || !!wordJob}
-          title="Open an editable Word copy of this PDF, with its text, pictures and tables"
-          onClick={() => void usePdfToWord.getState().start(tab.id)}
-        >
-          <FilePen size={14} /> {wordJob ? 'Converting…' : 'Edit as Word document'}
-        </Button>
-        {wordJob ? (
-          <p className="tool-hint faint" role="status">
-            {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
-          </p>
-        ) : (
-          <p className="tool-hint faint">Opens a copy in a new tab. The PDF stays as it is, and the copy may not look exactly like it.</p>
-        )}
-      </Section>
+      {!phone && editText}
       <Section title="Annotate">
         <div className="tool-grid">
-          {TOOLS.map((t) => (
+          {SHOWN_TOOLS.map((t) => (
             <ToolButton key={t.id} icon={t.icon} label={t.label} active={tool === t.id} title={t.hint} onClick={() => selectTool(t.id)} disabled={!store} />
           ))}
         </div>
-        <p className="tool-hint faint">{currentTool.hint}.</p>
+        <p className="tool-hint faint">{(phone && PHONE_HINTS[currentTool.id]) || currentTool.hint}.</p>
         {tool === 'highlight' && (
           <div className="swatches">
             {HIGHLIGHT_COLORS.map((c) => (
@@ -1350,7 +1380,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
                 <button key={c} type="button" aria-label={`Color ${c}`} className={`swatch ${inkColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setInkColor(c)} />
               ))}
             </div>
-            {tool === 'draw' ? (
+            {phone ? (
+              tool === 'draw' ? (
+                <Segmented value={String(inkThickness)} options={THICKNESSES} onChange={(v) => setInkThickness(Number(v))} />
+              ) : (
+                <Segmented value={String(fontSize)} options={TEXT_SIZES} onChange={(v) => setFontSize(Number(v))} />
+              )
+            ) : tool === 'draw' ? (
               <label className="slider-row">
                 <span className="muted">Thickness</span>
                 <input type="range" min={1} max={20} value={inkThickness} onChange={(e) => setInkThickness(Number(e.currentTarget.value))} />
@@ -1386,9 +1422,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               <SquareDashed size={14} /> Show fields
             </Button>
           </div>
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
+          {!phone && (
+            <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed">
+              <Stamp size={14} /> Save flattened copy…
+            </Button>
+          )}
         </Section>
       )}
       <Section title={numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
@@ -1405,25 +1443,34 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <Button disabled={!store || page >= numPages - 1} onClick={() => movePage(page, page + 1)}>
             <ArrowDownToLine size={14} /> Move down
           </Button>
-          <Button disabled={!store} onClick={() => duplicatePage(page)}>
-            <Copy size={14} /> Duplicate
-          </Button>
-          <Button variant="danger" disabled={!store || numPages <= 1} onClick={() => deletePage(page)}>
+          {!phone && (
+            <Button disabled={!store} onClick={() => duplicatePage(page)}>
+              <Copy size={14} /> Duplicate
+            </Button>
+          )}
+          <Button variant="danger" className={phone ? 'pdf-span' : undefined} disabled={!store || numPages <= 1} onClick={() => deletePage(page)}>
             <Trash2 size={14} /> Delete
           </Button>
         </div>
-        <Button block disabled={!store} onClick={() => void insertFromFile(page)}>
-          <FilePlus2 size={14} /> Insert pages from file…
-        </Button>
-        <Button block disabled={!store} onClick={() => void extract([page])}>
-          <FileOutput size={14} /> Extract page as PDF…
-        </Button>
-        {!hasForm && (
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
+        {!phone && (
+          <>
+            <Button block disabled={!store} onClick={() => void insertFromFile(page)}>
+              <FilePlus2 size={14} /> Insert pages from file…
+            </Button>
+            <Button block disabled={!store} onClick={() => void extract([page])}>
+              <FileOutput size={14} /> Extract page as PDF…
+            </Button>
+            {!hasForm && (
+              <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed">
+                <Stamp size={14} /> Save flattened copy…
+              </Button>
+            )}
+          </>
         )}
       </Section>
+      {/* The phone's tools open on Annotate; converting to Word comes after the page. */}
+      {phone && editText}
+      {!phone && (
       <Section title="Document" collapsible>
         <dl className="stats">
           {meta.title && (
@@ -1464,6 +1511,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           )}
         </dl>
       </Section>
+      )}
     </>
   )
 
