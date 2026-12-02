@@ -8,6 +8,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
+  Check,
   Crop,
   FileSpreadsheet,
   Hash,
@@ -42,7 +43,7 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
-import { Button, ColorField, FontSizeField, IconButton, normalizeHex, NumberField, Section, Segmented, SelectField, TableSizePicker, TextStyleBlock, ToolButton } from '../../components/ui'
+import { Button, ColorField, FontSizeField, Hint, IconButton, normalizeHex, NumberField, Section, Segmented, SelectField, TableSizePicker, TextStyleBlock, ToolButton } from '../../components/ui'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
@@ -568,22 +569,44 @@ function useWordCount(editor: WordEngine | null) {
 
 function Outline() {
   const outline = useDocumentOutline()
+  const editor = useDocxEditor()
+  useEditorState((s) => s.selection)
   if (outline.isEmpty) return <div className="empty-hint">{isMobile ? 'Headings in the document appear here. Tap Aa and choose a Heading style to add one.' : 'Headings in the document appear here. Use the Heading styles in the inspector to add them.'}</div>
+  let activeId = outline.selectedBlockId
+  if (!activeId && editor && outline.items.length) {
+    try {
+      const sel = JSON.parse(editor.doc.selection()) as { focus: [number[], number]; body: boolean }
+      if (sel.body) {
+        const top = sel.focus[0][0]
+        for (const it of outline.items) {
+          if (Number(it.heading.blockId.split('.')[0]) <= top) activeId = it.heading.blockId
+        }
+      }
+    } catch {
+      // Ignore selection read errors.
+    }
+    if (!activeId) activeId = outline.items[0].heading.blockId
+  }
   return (
     <nav className="list" aria-label="Outline">
-      {outline.items.map(({ heading, depth }) => (
-        <button
-          key={heading.blockId}
-          type="button"
-          className={`list-item outline-item ${outline.selectedBlockId === heading.blockId ? 'active' : ''}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          onClick={() => outline.goTo(heading.blockId)}
-        >
-          <span className="label" style={{ fontWeight: depth === 0 ? 550 : 400 }}>
-            {heading.text || 'Untitled heading'}
-          </span>
-        </button>
-      ))}
+      {outline.items.map(({ heading, depth }) => {
+        const active = activeId === heading.blockId
+        return (
+          <button
+            key={heading.blockId}
+            type="button"
+            className={`list-item outline-item ${active ? 'active' : ''}`}
+            data-depth={depth}
+            style={{ paddingLeft: (isMobile ? 12 : 8) + depth * (isMobile ? 18 : 14) }}
+            onClick={() => outline.goTo(heading.blockId)}
+          >
+            <span className="label" style={{ fontWeight: depth === 0 ? (isMobile ? 600 : 550) : depth === 1 ? 500 : 400 }}>
+              {heading.text || 'Untitled heading'}
+            </span>
+            {isMobile && active && <Check size={18} strokeWidth={2.5} className="list-check" aria-hidden="true" />}
+          </button>
+        )
+      })}
     </nav>
   )
 }
@@ -612,10 +635,12 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'red', name: 'Red', color: '#ff4d4d' },
 ]
 
-/** The highlights on a phone's swatches: the same hues, softened so the row doesn't glare beside
- *  the other editors' colours. Word's highlights are a fixed set of names, so the page still
- *  paints them at full strength. */
-const PHONE_HIGHLIGHTS = HIGHLIGHTS.map((h) => ({ value: h.value, name: `${h.name} highlight`, color: `color-mix(in srgb, ${h.color} 58%, #fff)` }))
+/** Seven Word highlight presets (plus leading None = 8 swatches, matching every ColorPicker row). */
+const PHONE_HIGHLIGHTS = [
+  ...HIGHLIGHTS,
+  { value: 'blue', name: 'Blue', color: '#4f8cff' },
+  { value: 'lightGray', name: 'Gray', color: '#c0c0c0' },
+].map((h) => ({ value: h.value, name: `${h.name} highlight`, color: `color-mix(in srgb, ${h.color} 58%, #fff)` }))
 
 function Inspector({
   tab,
@@ -651,6 +676,10 @@ function Inspector({
   const underline = useEditorCommand('text.underline')
   const strike = useEditorCommand('text.strike')
   const clearFormat = useEditorCommand('format.clear')
+  const bullet = useEditorCommand('list.bullet')
+  const numbered = useEditorCommand('list.numbered')
+  const outdent = useEditorCommand('list.outdent')
+  const indent = useEditorCommand('list.indent')
   const alignLeft = useEditorCommand('alignment.left')
   const alignCenter = useEditorCommand('alignment.center')
   const alignRight = useEditorCommand('alignment.right')
@@ -678,7 +707,7 @@ function Inspector({
 
   return (
     <>
-      <InspectorHeader kind="docx">Document</InspectorHeader>
+      <InspectorHeader kind="docx">{isMobile ? 'Format' : 'Document'}</InspectorHeader>
       <Section title="Text">
         {isMobile ? (
           <>
@@ -720,6 +749,9 @@ function Inspector({
                 onClear: () => highlight.execute('none'),
               }}
             />
+            <Button block disabled={!clearFormat.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => clearFormat.execute()}>
+              <RemoveFormatting size={15} /> Clear formatting
+            </Button>
           </>
         ) : (
           <>
@@ -782,55 +814,76 @@ function Inspector({
       </Section>
 
       <Section title="Paragraph">
-        {!isMobile && (
-          <Segmented
-            value={alignment}
-            onChange={(v) => alignCommands[v].execute()}
-            options={[
-              { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-              { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-              { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-              { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-            ]}
-          />
-        )}
-        <div className="toggle-row">
-          <CommandButton slot="list.bullet" label="Bulleted list">
-            <List size={15} />
-          </CommandButton>
-          <CommandButton slot="list.numbered" label="Numbered list">
-            <ListOrdered size={15} />
-          </CommandButton>
-          <CommandButton slot="list.outdent" label="Decrease indent">
-            <IndentDecrease size={15} />
-          </CommandButton>
-          <CommandButton slot="list.indent" label="Increase indent">
-            <IndentIncrease size={15} />
-          </CommandButton>
-          {!isMobile && (
-            <>
+        {isMobile ? (
+          <>
+            <span className="field-caption">Lists</span>
+            <div className="grid-2">
+              <Button className={bullet.isActive ? 'active-chip' : ''} aria-pressed={bullet.isActive} disabled={!bullet.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => bullet.execute()}>
+                <List size={15} /> Bullets
+              </Button>
+              <Button className={numbered.isActive ? 'active-chip' : ''} aria-pressed={numbered.isActive} disabled={!numbered.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => numbered.execute()}>
+                <ListOrdered size={15} /> Numbered
+              </Button>
+            </div>
+            <span className="field-caption">Indent</span>
+            <div className="grid-2">
+              <Button disabled={!outdent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => outdent.execute()}>
+                <IndentDecrease size={15} /> Decrease
+              </Button>
+              <Button disabled={!indent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => indent.execute()}>
+                <IndentIncrease size={15} /> Increase
+              </Button>
+            </div>
+            <span className="field-caption">Line spacing</span>
+            <Segmented
+              value={spacing.value != null ? String(spacing.value) : null}
+              options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: v === 1 || v === 2 ? `${v}.0` : String(v) }))}
+              onChange={(v) => spacing.execute(Number(v))}
+              disabled={!spacing.isEnabled}
+            />
+          </>
+        ) : (
+          <>
+            <Segmented
+              value={alignment}
+              onChange={(v) => alignCommands[v].execute()}
+              options={[
+                { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
+                { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
+                { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
+                { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
+              ]}
+            />
+            <div className="toggle-row">
+              <CommandButton slot="list.bullet" label="Bulleted list">
+                <List size={15} />
+              </CommandButton>
+              <CommandButton slot="list.numbered" label="Numbered list">
+                <ListOrdered size={15} />
+              </CommandButton>
+              <CommandButton slot="list.outdent" label="Decrease indent">
+                <IndentDecrease size={15} />
+              </CommandButton>
+              <CommandButton slot="list.indent" label="Increase indent">
+                <IndentIncrease size={15} />
+              </CommandButton>
               <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
                 <PilcrowRight size={15} />
               </CommandButton>
               <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
                 <PilcrowLeft size={15} />
               </CommandButton>
-            </>
-          )}
-        </div>
-        <SelectField
-          label="Line spacing"
-          value={spacing.value != null ? String(spacing.value) : null}
-          options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
-          onChange={(v) => spacing.execute(Number(v))}
-          disabled={!spacing.isEnabled}
-          // Nothing set on the paragraph itself: it spaces lines as its style says.
-          placeholder="From style"
-        />
-        {isMobile && (
-          <Button block disabled={!clearFormat.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => clearFormat.execute()}>
-            <RemoveFormatting size={15} /> Clear formatting
-          </Button>
+            </div>
+            <SelectField
+              label="Line spacing"
+              value={spacing.value != null ? String(spacing.value) : null}
+              options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
+              onChange={(v) => spacing.execute(Number(v))}
+              disabled={!spacing.isEnabled}
+              // Nothing set on the paragraph itself: it spaces lines as its style says.
+              placeholder="From style"
+            />
+          </>
         )}
       </Section>
 
@@ -882,6 +935,11 @@ function Inspector({
             </>
           )}
         </div>
+        {isMobile && !hasSelection && (
+          <Hint tone="faint" as="p" className="m-disabled-hint">
+            Select text to add a link.
+          </Hint>
+        )}
         {tableOpen && (
           <TableSizePicker
             onPick={(rows, cols) => {

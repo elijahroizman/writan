@@ -17,6 +17,8 @@
   /* iOS's red, for deleting: a theme's danger color can be anything. */
   --ms-red: #ff3b30;
   --ms-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  /* One content column width across every Settings page and the nav bar. */
+  --ms-col-max: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
   position: fixed;
   inset: 0;
   z-index: 92;
@@ -145,13 +147,19 @@
   left: 0;
   right: 0;
   z-index: 2;
+  height: calc(var(--m-top) + 44px);
+  padding: var(--m-top) var(--m-safe-right) 0 var(--m-safe-left);
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+:root[data-mobile] .ms-bar-inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
-  height: calc(var(--m-top) + 44px);
-  /* Sideways, Back and Done stay clear of the notch. */
-  padding: var(--m-top) max(8px, var(--m-safe-right)) 0 max(8px, var(--m-safe-left));
-  transition: background-color 0.2s, box-shadow 0.2s;
+  height: 44px;
+  max-width: var(--ms-col-max);
+  margin: 0 auto;
+  padding: 0 calc(var(--m-side) - 8px);
 }
 
 /* Once the list scrolls under it, the bar frosts over, with a hairline under it. */
@@ -239,11 +247,11 @@
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  padding: calc(var(--m-top) + 44px) 0 calc(var(--m-bottom) + 40px);
+  padding: calc(var(--m-top) + 44px) var(--m-safe-right) calc(var(--m-bottom) + 40px) var(--m-safe-left);
 }
 
 :root[data-mobile] .ms-large {
-  max-width: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+  max-width: var(--ms-col-max);
   margin: 0 auto;
   padding: 2px var(--m-side) 0;
   color: var(--fg);
@@ -253,11 +261,15 @@
   letter-spacing: 0.01em;
 }
 
-/* On a tablet the column stays phone-wide. */
+/* On a tablet or landscape phone, every Settings page keeps one column width. */
 :root[data-mobile] .ms-content {
-  max-width: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+  max-width: var(--ms-col-max);
   margin: 0 auto;
   padding: 0 var(--m-side);
+}
+
+:root[data-mobile] .ms-col-group {
+  display: contents;
 }
 
 :root[data-mobile] .ms-group {
@@ -265,6 +277,7 @@
 }
 
 :root[data-mobile] .ms-content > .ms-group:first-child,
+:root[data-mobile] .ms-content > .ms-col-group:first-child > .ms-group:first-child,
 :root[data-mobile] .ms-content > .ms-search:first-child {
   margin-top: 12px;
 }
@@ -495,37 +508,35 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 38px;
-  margin-bottom: 4px;
-  padding: 0 11px;
-  border-radius: var(--m-radius-sm);
-  background: var(--ms-control-fill);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent);
-  transition: box-shadow 0.15s;
+  min-height: 26px;
+  margin-bottom: 2px;
+  padding: 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.15s;
 }
 
 :root[data-mobile] .ms-profile-field:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  border-bottom-color: var(--accent);
 }
 
 :root[data-mobile] .ms-profile input {
   flex: 1;
   min-width: 0;
   width: 100%;
-  height: 100%;
+  height: 26px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--fg);
   font: inherit;
-  font-size: 17px !important;
-  font-weight: 500;
+  font-size: 19px !important;
+  font-weight: 600;
   outline: none;
 }
 
 :root[data-mobile] .ms-profile input::placeholder {
   color: var(--fg-muted);
-  font-weight: 400;
+  font-weight: 500;
 }
 
 :root[data-mobile] .ms-profile-edit {
@@ -905,9 +916,9 @@
   align-self: flex-end;
 }
 
-/* ── Text in scanned PDFs: a checkbox for each language, and get or remove ── */
+/* ── Text in scanned PDFs: trailing blue checkmark matching CheckRow, plus get or remove ── */
 :root[data-mobile] .ms .ms-lang {
-  --ms-sep: 54px;
+  --ms-sep: 16px;
   gap: 4px;
   padding: 0 8px 0 0;
 }
@@ -916,15 +927,23 @@
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
   min-height: 60px;
-  padding: 6px 0 6px 16px;
+  padding: 6px 8px 6px 16px;
   border: 0;
   background: none;
   color: var(--fg);
   text-align: left;
   transition: background-color 0.35s;
+}
+
+:root[data-mobile] .ms .ms-lang:not(:has(> .ms-pack-btn)) {
+  padding-right: 0;
+}
+
+:root[data-mobile] .ms .ms-lang:not(:has(> .ms-pack-btn)) .ms-lang-pick {
+  padding-right: 16px;
 }
 
 :root[data-mobile] .ms-lang-pick:active:not([aria-disabled]) {
@@ -934,22 +953,6 @@
 
 :root[data-mobile] .ms-lang-pick[aria-disabled] {
   cursor: default;
-}
-
-:root[data-mobile] .ms-check {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 28%, transparent);
-  color: var(--accent-fg);
-}
-
-:root[data-mobile] [aria-checked='true'] > .ms-check {
-  background: var(--accent);
-  box-shadow: none;
 }
 
 :root[data-mobile] .ms-progress {
@@ -1050,10 +1053,53 @@
   background: linear-gradient(90deg, #fdf6e3 50%, #002b36 50%);
 }
 
-/* ── Landscape Appearance: place the theme list beside the Light/Dark previews ── */
+/* ── Landscape Settings: one shared width across every page, with two columns on longer pages ── */
 @media (orientation: landscape) {
+  :root[data-mobile] .ms {
+    --ms-col-max: min(760px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+  }
+
+  :root[data-mobile] .ms-large {
+    font-size: 28px;
+    line-height: 34px;
+  }
+
+  :root[data-mobile] .ms-group {
+    margin-top: 20px;
+  }
+
+  /* Root: Profile + Privacy/About beside Appearance/Documents/OCR so all rows fit without scrolling. */
+  :root[data-mobile] .ms-page[data-page='root'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-content > :nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-content > :nth-child(2) {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-content > :nth-child(3) {
+    grid-column: 1;
+    grid-row: 2;
+    margin-top: 14px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-row:not(.ms-profile) {
+    min-height: 44px;
+  }
+
+  /* Appearance: Light/Dark + per-mode rows beside Theme list. */
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content {
-    max-width: min(760px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
     display: grid;
     grid-template-columns: minmax(250px, 0.9fr) minmax(0, 1.1fr);
     column-gap: 20px;
@@ -1063,53 +1109,58 @@
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(1) {
     grid-column: 1;
     grid-row: 1;
-    margin-top: 10px;
+    margin-top: 6px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(2) {
     grid-column: 1;
     grid-row: 2;
+    margin-top: 4px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(3) {
     grid-column: 2;
     grid-row: 1 / span 4;
-    margin-top: 10px;
+    margin-top: 6px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(4) {
     grid-column: 1;
     grid-row: 3;
-    margin-top: 18px;
+    margin-top: 10px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-looks {
     gap: 36px;
-    padding: 14px 12px 12px;
+    padding: 8px 12px 8px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look {
+    gap: 5px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-shot {
-    width: 60px;
-    height: 112px;
-    border-radius: 12px;
+    width: 50px;
+    height: 84px;
+    border-radius: 10px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-crumb {
-    top: 10px;
-    height: 9px;
+    top: 7px;
+    height: 7px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-page {
-    top: 24px;
-    height: 60px;
-    gap: 4px;
-    padding: 7px 6px;
+    top: 18px;
+    height: 44px;
+    gap: 3px;
+    padding: 5px 5px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-pill {
-    bottom: 8px;
-    width: 32px;
-    height: 9px;
+    bottom: 6px;
+    width: 26px;
+    height: 7px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-group-head {
@@ -1118,8 +1169,8 @@
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-row {
     min-height: 40px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    padding-top: 3px;
+    padding-bottom: 3px;
     font-size: 16px;
   }
 
@@ -1130,5 +1181,70 @@
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-theme-row {
     --ms-sep: 56px;
+  }
+
+  /* Documents: Save automatically + delay in column 1, Version history in column 2. */
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group {
+    display: block;
+    min-width: 0;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group > .ms-group:first-child {
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group > .ms-group + .ms-group {
+    margin-top: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-row {
+    min-height: 44px;
+  }
+
+  /* Add a theme: Search across the top, Popular/Results beside From a file. */
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search,
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-error {
+    grid-column: 1 / -1;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search:first-child {
+    margin-top: 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search input {
+    height: 38px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group {
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group-head {
+    margin-bottom: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-row:not(.ms-paste, .ms-result) {
+    min-height: 38px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    font-size: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group-foot {
+    margin-top: 5px;
   }
 }

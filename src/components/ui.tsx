@@ -62,8 +62,25 @@ export function Wordmark({ size = 32, variant }: { size?: number; variant?: Logo
   )
 }
 
+/** A distinct PDF icon: folded page with crisp PDF lettering, clearly separate from text files. */
+function PdfKindIcon({ size = 14, strokeWidth = 1.75 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <g strokeWidth={1.5}>
+        <path d="M6.4 17.5v-5h1.5a1.25 1.25 0 0 1 0 2.5H6.4" />
+        <path d="M11 12.5h1.1a2 2.5 0 0 1 0 5H11Z" />
+        <path d="M15.6 17.5v-5h2" />
+        <path d="M15.6 15h1.5" />
+      </g>
+    </svg>
+  )
+}
+
 /** A file type's icon, as drawn in tabs and lists. */
 export function KindIcon({ kind, size = 14 }: { kind: DocKind; size?: number }) {
+  if (kind === 'pdf') return <PdfKindIcon size={size} strokeWidth={1.75} />
   const Icon = KINDS[kind]?.icon ?? FileText
   return <Icon size={size} strokeWidth={1.75} />
 }
@@ -520,6 +537,9 @@ export function ColorField({
 /** One swatch palette in one fixed order across Word, Excel and PowerPoint. */
 export const SWATCH_PALETTE: readonly string[] = ['000000', '6B6B70', 'FFFFFF', 'E5484D', 'F08C2E', '2FA36B', '4F8CFF', '8B5CF6']
 
+/** Seven swatches used alongside a leading None swatch (Fill), keeping every row at 8 swatches. */
+export const FILL_SWATCH_PALETTE: readonly string[] = SWATCH_PALETTE.slice(0, 7)
+
 /** Text colours every editor offers on a phone: same order as SWATCH_PALETTE. */
 export const TEXT_COLORS: readonly string[] = SWATCH_PALETTE
 
@@ -534,9 +554,10 @@ export interface ColorChoice {
 export const hexChoices = (hexes: readonly string[]): ColorChoice[] => hexes.map((h) => ({ value: h, color: `#${h}`, name: `#${h}` }))
 
 /**
- * A colour on a phone, the same in every editor: a row naming it ("Text color", "Highlight",
- * "Fill") with the current colour at its end, then one row of swatches across the sheet. With
- * `onCustom` the row opens the system's colour picker; `none` puts a None swatch first.
+ * A colour on a phone, the same in every editor: one rounded control with a header naming it
+ * ("Text color", "Highlight", "Fill", "Line") and its current colour at the right, followed by
+ * one row of 8 equal-sized swatches. With `onCustom` the header opens the system colour picker;
+ * `none` puts a None swatch first.
  */
 export function ColorPicker({
   name,
@@ -562,16 +583,16 @@ export function ColorPicker({
   const shown = current?.color ?? (hex ? `#${hex}` : null)
   const well = <span className={`color-row-well ${shown ? '' : none?.active ? 'none' : 'empty'}`} style={shown ? { background: shown } : undefined} />
   return (
-    <div className="color-picker">
+    <div className={`color-picker ${disabled ? 'is-disabled' : ''}`}>
       {onCustom ? (
-        <label className="field color-row">
+        <label className="color-row color-row-custom">
           <span className="color-row-name">{name}</span>
           {well}
-          <ChevronRight size={16} className="chevron" aria-hidden />
+          <ChevronRight size={15} className="chevron" aria-hidden />
           <input type="color" aria-label={name} disabled={disabled} value={`#${hex ?? normalizeHex(current?.color) ?? '000000'}`} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
         </label>
       ) : (
-        <div className="field color-row">
+        <div className="color-row">
           <span className="color-row-name">{name}</span>
           {well}
         </div>
@@ -605,8 +626,8 @@ export type TextAlign = 'left' | 'center' | 'right' | 'justify'
 
 /**
  * Shared mobile text-style block across Word, Excel and PowerPoint:
- * font + size, B/I/U/S, alignment, and text colour (plus optional highlight toggle in Word),
- * all using the single swatch palette and unified selected token.
+ * font + size, B/I/U/S, alignment, and unified ColorPicker rows for text colour
+ * (and Highlight as its own row in Word).
  */
 export function TextStyleBlock({
   font,
@@ -685,12 +706,8 @@ export function TextStyleBlock({
     onClear: () => void
   }
 }) {
-  const [colorTab, setColorTab] = useState<'text' | 'highlight'>('text')
-  const mode = highlight ? colorTab : 'text'
   const textChoices = hexChoices(SWATCH_PALETTE)
   const textHex = normalizeHex(color)
-  const textWell = textHex ? `#${textHex}` : null
-  const hlCurrent = highlight?.choices.find((c) => highlight.value != null && c.value.toLowerCase() === highlight.value.toLowerCase())
   const alignOptions: { value: TextAlign; icon: ReactNode; title: string }[] = [
     { value: 'left', icon: <AlignLeft size={16} />, title: 'Align left' },
     { value: 'center', icon: <AlignCenter size={16} />, title: 'Center' },
@@ -726,93 +743,16 @@ export function TextStyleBlock({
         </IconButton>
       </div>
       <Segmented value={align} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />
-      {highlight ? (
-        <div className="color-picker color-picker-dual">
-          <div className="segmented color-mode-tabs" role="tablist" aria-label="Color target">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'text'}
-              className={mode === 'text' ? 'on' : ''}
-              onMouseDown={keepCaret}
-              onClick={() => setColorTab('text')}
-            >
-              <span className={`color-tab-dot ${textWell ? '' : 'empty'}`} style={textWell ? { background: textWell } : undefined} />
-              <span>Text color</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'highlight'}
-              className={mode === 'highlight' ? 'on' : ''}
-              onMouseDown={keepCaret}
-              onClick={() => setColorTab('highlight')}
-            >
-              <span className={`color-tab-dot ${hlCurrent ? '' : 'none'}`} style={hlCurrent ? { background: hlCurrent.color } : undefined} />
-              <span>Highlight</span>
-            </button>
-          </div>
-          {mode === 'text' ? (
-            <div className="swatch-row" role="group" aria-label="Text color">
-              {textChoices.map((c) => {
-                const on = textHex != null && textHex.toLowerCase() === c.value.toLowerCase()
-                return (
-                  <button
-                    key={c.value}
-                    type="button"
-                    aria-label={c.name}
-                    aria-pressed={on}
-                    className={`swatch ${on ? 'on' : ''}`}
-                    style={{ background: c.color }}
-                    disabled={colorDisabled}
-                    onMouseDown={keepCaret}
-                    onClick={() => onColor(c.value)}
-                  />
-                )
-              })}
-              <label className="swatch swatch-custom" title="Custom color" aria-label="Custom text color">
-                <input
-                  type="color"
-                  aria-label="Custom text color"
-                  disabled={colorDisabled}
-                  value={`#${textHex ?? '000000'}`}
-                  onChange={(e) => onColor(e.currentTarget.value.slice(1).toUpperCase())}
-                />
-              </label>
-            </div>
-          ) : (
-            <div className="swatch-row" role="group" aria-label="Highlight">
-              <button
-                type="button"
-                aria-label="No highlight"
-                aria-pressed={!highlight.value}
-                title="No highlight"
-                className={`swatch none ${!highlight.value ? 'on' : ''}`}
-                disabled={highlight.disabled}
-                onMouseDown={keepCaret}
-                onClick={highlight.onClear}
-              />
-              {highlight.choices.map((c) => {
-                const on = highlight.value != null && highlight.value.toLowerCase() === c.value.toLowerCase()
-                return (
-                  <button
-                    key={c.value}
-                    type="button"
-                    aria-label={c.name}
-                    aria-pressed={on}
-                    className={`swatch ${on ? 'on' : ''}`}
-                    style={{ background: c.color }}
-                    disabled={highlight.disabled}
-                    onMouseDown={keepCaret}
-                    onClick={() => highlight.onPick(c.value)}
-                  />
-                )
-              })}
-            </div>
-          )}
-        </div>
-      ) : (
-        <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
+      <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
+      {highlight && (
+        <ColorPicker
+          name="Highlight"
+          value={highlight.value}
+          choices={highlight.choices}
+          disabled={highlight.disabled}
+          none={{ label: 'No highlight', active: !highlight.value, onPick: highlight.onClear }}
+          onPick={highlight.onPick}
+        />
       )}
     </div>
   )

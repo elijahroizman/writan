@@ -30,7 +30,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, TextField, ToolButton } from '../../components/ui'
+import { Button, CenterState, Hint, IconButton, LinkButton, PopoverMenu, Section, Segmented, TextField, ToolButton } from '../../components/ui'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { usePdfToWord } from '../../state/pdfToWord'
@@ -80,8 +80,10 @@ const PHONE_HINTS: Partial<Record<ToolId, string>> = {
   highlight: 'Drag a finger across text to highlight it. Scroll with two fingers',
   text: 'Tap on a page to add text',
   draw: 'Draw on a page with your finger',
+  image: 'Pick an image to place on the current page',
   sign: 'Pick a signature, initials or mark, then tap where it goes',
 }
+// A phone leaves out the picture stamp (the owner's call); the other five sit in one row.
 const SHOWN_TOOLS = phone ? TOOLS.filter((t) => t.id !== 'image') : TOOLS
 const THICKNESSES = [
   { value: '1', label: 'Thin' },
@@ -1363,10 +1365,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const right = (
     <>
-      <InspectorHeader kind="pdf">PDF</InspectorHeader>
+      <InspectorHeader kind="pdf">{phone ? 'Tools' : 'PDF'}</InspectorHeader>
       {!phone && editText}
       <Section title="Annotate">
-        <div className="tool-grid">
+        <div className="tool-grid" style={phone ? { gridTemplateColumns: `repeat(${SHOWN_TOOLS.length}, minmax(0, 1fr))` } : undefined}>
           {SHOWN_TOOLS.map((t) => (
             <ToolButton key={t.id} icon={t.icon} label={t.label} active={tool === t.id} title={t.hint} onClick={() => selectTool(t.id)} disabled={!store} />
           ))}
@@ -1436,7 +1438,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           )}
         </Section>
       )}
-      <Section title={numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
+      <Section title={phone ? 'Page' : numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
+        {phone && numPages > 0 && <span className="field-caption">Page {page + 1} of {numPages}</span>}
         <div className="grid-2">
           <Button disabled={!store} title="Turn the page a quarter turn counterclockwise" onClick={() => rotatePage(page, -1)}>
             <RotateCcw size={14} /> Rotate left
@@ -1459,6 +1462,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             <Trash2 size={14} /> Delete
           </Button>
         </div>
+        {phone && numPages <= 1 && (
+          <Hint tone="faint" as="p" className="m-disabled-hint">
+            This PDF has only one page.
+          </Hint>
+        )}
         {!phone && (
           <>
             <Button block disabled={!store} onClick={() => void insertFromFile(page)}>

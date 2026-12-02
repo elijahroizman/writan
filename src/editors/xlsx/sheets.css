@@ -172,11 +172,122 @@
 /* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
 :root[data-mobile] .formula-bar {
   height: 38px;
+  gap: 6px;
   padding: 0 var(--m-side, 16px);
 }
 
+/* Sheet-name chip on the formula row so the active sheet is always visible and one tap from switching. */
+:root[data-mobile] .formula-sheet-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 116px;
+  height: 28px;
+  padding: 0 7px 0 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .formula-sheet-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-mobile] .formula-sheet-chip:active {
+  background: var(--press);
+}
+
+:root[data-mobile] .formula-chart-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+:root[data-mobile] .formula-chart-info > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+:root[data-mobile] .formula-chart-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .formula-chart-range {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .formula-chart-del {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--menu-danger, var(--danger));
+}
+
+:root[data-mobile] .formula-chart-del:active {
+  background: var(--press);
+}
+
+:root[data-mobile] .sheet-list-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+:root[data-mobile] .sheet-list-row > .list-item {
+  flex: 1;
+  min-width: 0;
+}
+
+:root[data-mobile] .sheet-row-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--m-control, 44px);
+  height: var(--m-control, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-radius-sm, 8px);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .sheet-row-more:active {
+  background: var(--press);
+  color: var(--fg);
+}
+
+:root[data-mobile] .list .add-sheet {
+  color: var(--accent-text, var(--accent));
+  font-weight: 500;
+}
+
 :root[data-mobile] .formula-address {
-  min-width: 44px;
+  min-width: 36px;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;

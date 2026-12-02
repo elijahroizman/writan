@@ -8,6 +8,7 @@ import {
   ArrowUpToLine,
   Bold,
   Check,
+  ChevronDown,
   Eraser,
   ChartArea,
   ChartBar,
@@ -19,6 +20,7 @@ import {
   Italic,
   Merge,
   Minus,
+  MoreHorizontal,
   Plus,
   Redo2,
   Strikethrough,
@@ -31,7 +33,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, ColorPicker, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, SWATCH_PALETTE, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
+import { Button, CenterState, ColorField, ColorPicker, FILL_SWATCH_PALETTE, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
 import { isMobile as phone } from '../../lib/platform'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
@@ -143,7 +145,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
   const [zoom, setZoom] = useState(1)
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; align?: 'start' | 'end'; items: MenuEntry[] } | null>(null)
+  const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen[tab.kind]))
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -563,10 +566,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
 
-  const sheetMenu = (index: number, x: number, y: number) =>
+  const sheetMenu = (index: number, x: number, y: number, align?: 'start' | 'end') =>
     setMenu({
       x,
       y,
+      align,
       items: [
         { label: 'Rename…', onSelect: () => setRenamingSheet(index) },
         ...(index > 0 ? [{ label: 'Move up', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index - 1 }) }] : []),
@@ -612,6 +616,37 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             finishSheetRename(i, e.key === 'Enter' ? e.currentTarget.value : undefined)
           }}
         />
+      ) : phone ? (
+        <div key={`${i}-${s.name}`} className={`sheet-list-row ${i === sheet ? 'active' : ''}`}>
+          <button
+            type="button"
+            className={`list-item ${i === sheet ? 'active' : ''}`}
+            ref={(el) => {
+              if (el && restoreSheetFocus.current === i) {
+                restoreSheetFocus.current = null
+                el.focus()
+              }
+            }}
+            onClick={() => openSheet(i)}
+          >
+            <span className="label">{s.name}</span>
+            <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
+            {i === sheet && <Check size={18} strokeWidth={2.5} className="list-check" aria-hidden="true" />}
+          </button>
+          {!st.csv && (
+            <button
+              type="button"
+              className="sheet-row-more"
+              aria-label={`Actions for ${s.name}`}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                sheetMenu(i, r.right, r.bottom + 4, 'end')
+              }}
+            >
+              <MoreHorizontal size={18} />
+            </button>
+          )}
+        </div>
       ) : (
         <button
           key={`${i}-${s.name}`}
@@ -636,7 +671,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       )))}
       {!st.csv && (
         <button type="button" className="list-item add-sheet" onClick={() => run({ cmd: 'addSheet' })}>
-          <Plus size={13} /> <span className="label">Add sheet</span>
+          <Plus size={phone ? 16 : 13} /> <span className="label">Add sheet</span>
         </button>
       )}
     </nav>
@@ -729,6 +764,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
         <Trash2 size={14} /> Delete sheet
       </Button>
+      {phone && engine.sheets.length <= 1 && (
+        <Hint tone="faint" as="p" className="m-disabled-hint">
+          A workbook needs at least one sheet.
+        </Hint>
+      )}
     </Section>
   )
 
@@ -753,7 +793,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         <ColorPicker
           name="Fill"
           value={normalizeHex(cell?.fill)}
-          choices={hexChoices(SWATCH_PALETTE)}
+          choices={hexChoices(FILL_SWATCH_PALETTE)}
           none={{ label: 'No fill', active: !cell?.fill, onPick: () => format({ fill: '' }) }}
           onPick={(hex) => format({ fill: hex })}
           onCustom={(hex) => format({ fill: hex })}
@@ -832,7 +872,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           />
         ) : phone ? (
         <>
-          <InspectorHeader kind={tab.kind}>{st.csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
+          <InspectorHeader kind={tab.kind}>Format</InspectorHeader>
           {phoneCells}
         </>
         ) : (
@@ -937,10 +977,61 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       }
     >
       <div className="sheet-stage">
+        {phone && !docked && chart ? (
+          <div className="formula-bar is-chart">
+            {!st.csv && (
+              <button
+                type="button"
+                className="formula-sheet-chip"
+                aria-label={`Sheet: ${engine.sheets[sheet]?.name ?? 'Sheet'}. Open sheets`}
+                onClick={() => useWorkspace.getState().toggleLeft(tab.kind, tab.id)}
+              >
+                <span>{engine.sheets[sheet]?.name ?? 'Sheet'}</span>
+                <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
+              </button>
+            )}
+            <div className="formula-chart-info">
+              {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={15} />}
+              <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
+              {chart.range && <span className="formula-chart-range">{chart.range}</span>}
+            </div>
+            <button
+              type="button"
+              className="formula-chart-btn"
+              onClick={() => {
+                if (!rightOpen) useWorkspace.getState().toggleRight(tab.kind, tab.id)
+              }}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              className="formula-chart-del"
+              aria-label="Delete chart"
+              onClick={() => {
+                run({ cmd: 'deleteChart', sheet, index: chartSel! })
+                setChartSel(null)
+              }}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        ) : (
         <div
           className={`formula-bar ${docked ? 'docked' : ''}`}
           style={docked ? ({ '--kb': `${Math.max(0, window.innerHeight - visibleBottom)}px` } as React.CSSProperties) : undefined}
         >
+          {phone && !st.csv && !docked && (
+            <button
+              type="button"
+              className="formula-sheet-chip"
+              aria-label={`Sheet: ${engine.sheets[sheet]?.name ?? 'Sheet'}. Open sheets`}
+              onClick={() => useWorkspace.getState().toggleLeft(tab.kind, tab.id)}
+            >
+              <span>{engine.sheets[sheet]?.name ?? 'Sheet'}</span>
+              <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
+            </button>
+          )}
           <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : rangeAddress}</span>
           <span className="formula-fx">fx</span>
           <input
@@ -1007,6 +1098,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             </button>
           )}
         </div>
+        )}
         <div className="sheet-grid" ref={gridRef}>
           <Grid
             engine={engine}
@@ -1146,8 +1238,9 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
   if (phone) {
     return (
       <>
-        <InspectorHeader kind={kind}>Chart</InspectorHeader>
+        <InspectorHeader kind={kind}>Format</InspectorHeader>
         <Section title="Chart">
+          <span className="field-caption">Chart type</span>
           <div className="chart-kinds">
             {PHONE_CHART_KINDS.map((k) => (
               <ToolButton key={k.kind} icon={k.icon} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })} />
@@ -1166,7 +1259,7 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
           />
           <TextField
             key={chart.range ?? ''}
-            label="Data"
+            label="Edit range"
             defaultValue={chart.range ?? ''}
             placeholder="A1:C7"
             aria-label="Cells the chart plots"
@@ -1177,6 +1270,7 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
               if (v && v !== (chart.range ?? '')) onChange({ range: v })
             }}
           />
+          <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
           <Button variant="danger" block onClick={onDelete}>
             <Trash2 size={14} /> Delete chart
           </Button>

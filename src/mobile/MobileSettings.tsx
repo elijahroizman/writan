@@ -271,18 +271,20 @@ function Screen({ page, state, enter, title, large, back, onBack, right, childre
   return (
     <section className="ms-page" data-page={page} data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
       <header className="ms-bar" data-scrolled={scrolled || undefined} data-collapsed={collapsed || undefined}>
-        <div className="ms-bar-side">
-          {back && (
-            <button type="button" className="ms-bar-btn ms-back" onClick={onBack}>
-              <ChevronLeft size={30} strokeWidth={2.25} aria-hidden="true" />
-              <span ref={backText}>{short ? 'Back' : back}</span>
-            </button>
-          )}
+        <div className="ms-bar-inner">
+          <div className="ms-bar-side">
+            {back && (
+              <button type="button" className="ms-bar-btn ms-back" onClick={onBack}>
+                <ChevronLeft size={30} strokeWidth={2.25} aria-hidden="true" />
+                <span ref={backText}>{short ? 'Back' : back}</span>
+              </button>
+            )}
+          </div>
+          <h2 className="ms-bar-title" id={large ? undefined : top ? 'ms-title' : undefined} aria-hidden={large || undefined}>
+            {title}
+          </h2>
+          <div className="ms-bar-side ms-bar-right">{right}</div>
         </div>
-        <h2 className="ms-bar-title" id={large ? undefined : top ? 'ms-title' : undefined} aria-hidden={large || undefined}>
-          {title}
-        </h2>
-        <div className="ms-bar-side ms-bar-right">{right}</div>
       </header>
       <div
         className="ms-scroll"
@@ -371,19 +373,23 @@ function DocumentsPage() {
   const setHistory = useSettings((s) => s.setHistory)
   return (
     <>
-      <Group footer={autosave.enabled ? undefined : 'Files save only when you tap Save.'}>
-        <SwitchRow label="Save automatically" checked={autosave.enabled} onChange={(enabled) => setAutosave({ enabled })} />
-      </Group>
-      {autosave.enabled && (
-        <Group header="Save after you stop editing for">
-          {DELAYS.map((d) => (
-            <CheckRow key={d} label={d === 1 ? '1 second' : `${d} seconds`} checked={autosave.delay === d} onClick={() => setAutosave({ delay: d })} />
-          ))}
+      <div className="ms-col-group">
+        <Group footer={autosave.enabled ? undefined : 'Files save only when you tap Save.'}>
+          <SwitchRow label="Save automatically" checked={autosave.enabled} onChange={(enabled) => setAutosave({ enabled })} />
         </Group>
-      )}
-      <Group footer="Version history keeps a copy each time a file is saved, so you can go back to an earlier version. Copies stay on this device.">
-        <SwitchRow label="Version history" checked={history} onChange={setHistory} />
-      </Group>
+        {autosave.enabled && (
+          <Group header="Save after you stop editing for">
+            {DELAYS.map((d) => (
+              <CheckRow key={d} label={d === 1 ? '1 second' : `${d} seconds`} checked={autosave.delay === d} onClick={() => setAutosave({ delay: d })} />
+            ))}
+          </Group>
+        )}
+      </div>
+      <div className="ms-col-group">
+        <Group footer="Version history keeps a copy each time a file is saved, so you can go back to an earlier version. Copies stay on this device.">
+          <SwitchRow label="Version history" checked={history} onChange={setHistory} />
+        </Group>
+      </div>
     </>
   )
 }
@@ -453,7 +459,7 @@ function OcrPage() {
             const action = download ? 'cancel' : cached?.sha256Verified ? 'remove' : 'download'
             const only = selected && selectedLangs.length === 1
             return (
-              <div key={pack.code} className="ms-row ms-lang" data-icon="">
+              <div key={pack.code} className="ms-row ms-lang">
                 <button
                   type="button"
                   role="checkbox"
@@ -467,7 +473,6 @@ function OcrPage() {
                     if (!selected && action === 'download') void updatePack(pack.code, 'download')
                   }}
                 >
-                  <span className="ms-check">{selected && <Check size={15} strokeWidth={3} />}</span>
                   <span className="ms-row-text">
                     <span className="ms-row-label">{pack.name}</span>
                     <span className="ms-row-sub">
@@ -484,6 +489,9 @@ function OcrPage() {
                         {errors[pack.code]}
                       </span>
                     )}
+                  </span>
+                  <span className="ms-checkmark" aria-hidden="true">
+                    {selected && <Check size={20} strokeWidth={2.75} />}
                   </span>
                 </button>
                 {!cached?.builtIn && (
