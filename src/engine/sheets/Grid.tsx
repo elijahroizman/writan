@@ -45,6 +45,11 @@ interface Props {
   onSelectChart?: (index: number | null) => void
   onChartMenu?: (index: number, x: number, y: number) => void
   workbookSource?: { tabId: string; name: string; path: string | null }
+  /**
+   * A phone or tablet: the screen's y above which the grid can be seen while a cell is edited (the
+   * top of the bar docked above the keyboard). The edited cell is kept above it.
+   */
+  visibleBottom?: number | null
 }
 
 export interface EditorHooks {
@@ -75,6 +80,7 @@ export function Grid({
   onSelectChart,
   onChartMenu,
   workbookSource,
+  visibleBottom = null,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -176,6 +182,12 @@ export function Grid({
   const curW = (g.x(fc + 1) - g.x(fc)) * z
   const curH = (g.y(fr + 1) - g.y(fr)) * z
 
+  /** How much of the grid's foot is hidden while a cell is edited on a phone: the keyboard and the bar above it. */
+  const hiddenBelow = () => {
+    const el = scroller.current
+    if (!el || visibleBottom === null || editing === null) return 0
+    return Math.max(0, Math.min(el.clientHeight - HEAD_H - 8, el.getBoundingClientRect().bottom - visibleBottom))
+  }
   /** Keeps the focused cell in view. */
   const reveal = (r: number, c: number) => {
     const el = scroller.current!
@@ -183,11 +195,21 @@ export function Grid({
     const y = g.y(r) * z
     const w = (g.x(c + 1) - g.x(c)) * z
     const h = (g.y(r + 1) - g.y(r)) * z
+    // While editing on a phone, room under the cell for the formula's hint above the keyboard,
+    // when the screen has it.
+    const hidden = hiddenBelow()
+    const seen = el.clientHeight - (hidden ? hidden + Math.min(80, Math.max(12, (el.clientHeight - hidden - HEAD_H) / 3)) : 0)
     if (x < el.scrollLeft) el.scrollLeft = x
     else if (x + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = x + w - el.clientWidth + HEAD_W
     if (y < el.scrollTop) el.scrollTop = y
-    else if (y + h > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = y + h - el.clientHeight + HEAD_H
+    else if (y + h > el.scrollTop + seen - HEAD_H) el.scrollTop = y + h - seen + HEAD_H
   }
+  // On a phone, the cell being edited stays above the keyboard as it comes up, and as Return moves on.
+  const editingCell = isMobile && editing !== null && editingHere ? `${sheet}:${fr}:${fc}` : null
+  useEffect(() => {
+    if (editingCell) reveal(fr, fc)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingCell, visibleBottom])
 
   const select = (anchor: [number, number], focus: [number, number], scroll = true) => {
     if (editing !== null) onCommit(editing, 'none')
@@ -216,7 +238,8 @@ export function Grid({
     focusInput()
     const at = cellAt(e)
     // A second tap on the selected cell edits it, as in Numbers (a phone has no double click to rely on).
-    const again = isMobile && !e.shiftKey && st.anchor[0] === at[0] && st.anchor[1] === at[1] && st.focus[0] === at[0] && st.focus[1] === at[1]
+    // While the keyboard is up, a tap on another cell puts what was typed in and edits that one.
+    const again = isMobile && !e.shiftKey && ((st.anchor[0] === at[0] && st.anchor[1] === at[1] && st.focus[0] === at[0] && st.focus[1] === at[1]) || editing !== null)
     if (e.detail >= 2 || again) {
       select(at, at)
       onEdit(engine.cell?.input ?? '')
@@ -237,7 +260,9 @@ export function Grid({
       setResize({ kind: 'col', index: col, size: g.x(col + 1) - g.x(col) })
       return
     }
-    select([0, e.shiftKey ? st.anchor[1] : c], [g.info.rows - 1, c])
+    // A phone keeps the column's first cell as the one shown, and the view where it is.
+    if (isMobile) select([g.info.rows - 1, c], [0, c], false)
+    else select([0, e.shiftKey ? st.anchor[1] : c], [g.info.rows - 1, c])
     drag.current = { kind: 'cols', from: [0, c] }
   }
   const onRowHeadDown = (e: React.MouseEvent, r: number) => {
@@ -251,7 +276,8 @@ export function Grid({
       setResize({ kind: 'row', index: row, size: g.y(row + 1) - g.y(row) })
       return
     }
-    select([e.shiftKey ? st.anchor[0] : r, 0], [r, g.info.cols - 1])
+    if (isMobile) select([r, g.info.cols - 1], [r, 0], false)
+    else select([e.shiftKey ? st.anchor[0] : r, 0], [r, g.info.cols - 1])
     drag.current = { kind: 'rows', from: [r, 0] }
   }
   const dragCtxRef = useRef<{ z: number; sheet: number; g: typeof g; cellAt: typeof cellAt; select: typeof select; onPoint: typeof onPoint }>({
@@ -351,12 +377,108 @@ export function Grid({
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
+    // A finger moving a chart sends no mouse events.
+    if (isMobile) {
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', up)
+      window.addEventListener('pointercancel', up)
+    }
     return () => {
       if (raf) cancelAnimationFrame(raf)
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
     }
   }, [engine])
+
+  // ── Touch: a finger selects a range by dragging the selection's corner handles, by dragging
+  // from the selected cell, or along the column letters or row numbers. Elsewhere it scrolls.
+  const touch = useRef<null | {
+    id: number
+    kind: 'cells' | 'cols' | 'rows'
+    /** The fixed corner of the range (for headers, the column or row the finger started on). */
+    from: [number, number]
+    x: number
+    y: number
+    moved: boolean
+    last: { clientX: number; clientY: number }
+  }>(null)
+  const autoScroll = useRef(0)
+  const touchCtx = useRef({ cellAt, select, g })
+  touchCtx.current = { cellAt, select, g }
+  /** Selects from the drag's fixed corner to the cell under the finger. */
+  const touchSelect = () => {
+    const t = touch.current
+    if (!t) return
+    const { cellAt: at0, select: sel, g: geo } = touchCtx.current
+    const at = at0(t.last)
+    if (t.kind === 'cells') sel(t.from, at, false)
+    else if (t.kind === 'cols') sel([geo.info.rows - 1, t.from[1]], [0, at[1]], false)
+    else sel([t.from[0], geo.info.cols - 1], [at[0], 0], false)
+  }
+  /** Scrolls while the finger is near an edge of the grid, so a range can run past the screen. */
+  const stepAutoScroll = () => {
+    autoScroll.current = 0
+    const t = touch.current
+    const el = scroller.current
+    if (!t || !t.moved || !el) return
+    const r = el.getBoundingClientRect()
+    const foot = Math.min(parseFloat(getComputedStyle(el).paddingBottom) || 0, r.height / 3)
+    const zone = 36
+    const pull = (d: number) => (d < zone ? Math.ceil(((zone - d) / zone) * 14) : 0)
+    const dx = t.kind === 'rows' ? 0 : pull(r.right - t.last.clientX) - pull(t.last.clientX - (r.left + HEAD_W))
+    const dy = t.kind === 'cols' ? 0 : pull(r.bottom - foot - t.last.clientY) - pull(t.last.clientY - (r.top + HEAD_H))
+    if (!dx && !dy) return
+    const left = el.scrollLeft
+    const top = el.scrollTop
+    el.scrollLeft += dx
+    el.scrollTop += dy
+    if (el.scrollLeft !== left || el.scrollTop !== top) touchSelect()
+    autoScroll.current = requestAnimationFrame(stepAutoScroll)
+  }
+  useEffect(() => () => cancelAnimationFrame(autoScroll.current), [])
+  const onTouchDown = (e: React.PointerEvent, kind: 'cells' | 'cols' | 'rows', from: [number, number]) => {
+    if (!isMobile || e.pointerType === 'mouse' || touch.current || editing !== null) return
+    touch.current = { id: e.pointerId, kind, from, x: e.clientX, y: e.clientY, moved: false, last: { clientX: e.clientX, clientY: e.clientY } }
+  }
+  const onTouchMove = (e: PointerEvent) => {
+    const t = touch.current
+    if (!t || t.id !== e.pointerId) return
+    t.last = { clientX: e.clientX, clientY: e.clientY }
+    if (!t.moved) {
+      if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 6) return
+      t.moved = true
+      onSelectChart?.(null)
+    }
+    touchSelect()
+    if (!autoScroll.current) autoScroll.current = requestAnimationFrame(stepAutoScroll)
+  }
+  const onTouchUp = (e: PointerEvent) => {
+    if (touch.current?.id !== e.pointerId) return
+    touch.current = null
+    cancelAnimationFrame(autoScroll.current)
+    autoScroll.current = 0
+  }
+  // On the window: the header a drag started on can scroll out of view and go.
+  const touchMoves = useRef({ onTouchMove, onTouchUp })
+  touchMoves.current = { onTouchMove, onTouchUp }
+  useEffect(() => {
+    if (!isMobile) return
+    const move = (e: PointerEvent) => touchMoves.current.onTouchMove(e)
+    const up = (e: PointerEvent) => touchMoves.current.onTouchUp(e)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+  }, [])
+  const touchHandlers = (kind: 'cells' | 'cols' | 'rows', from: () => [number, number]) =>
+    isMobile ? { onPointerDown: (e: React.PointerEvent) => onTouchDown(e, kind, from()) } : {}
 
   // ── Keyboard (while not editing a cell)
   const endCutGesture = () => {
@@ -550,6 +672,8 @@ export function Grid({
   const rows: number[] = []
   for (let r = r0; r < r1; r++) rows.push(r)
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi
+  // A phone's handles at the selection's corners, as in Numbers, for dragging out a range.
+  const handles = isMobile && editing === null && selectedChart === null
   // Right-click on a header: keep a selection it is already part of, else select what it
   // stands for — all without revealing, so the menu opens where the click happened.
   const onCornerMenu = (e: React.MouseEvent) => {
@@ -586,7 +710,7 @@ export function Grid({
         }} onContextMenu={onCornerMenu} />
         <div className="sg-colheads" style={{ width: g.width * z }}>
           {cols.map((c) => (
-            <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
+            <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)} {...touchHandlers('cols', () => [0, c])}>
               {columnName(c)}
               <span className="sg-edge" data-edge={c} />
             </div>
@@ -594,7 +718,7 @@ export function Grid({
         </div>
         <div className="sg-rowheads" style={{ height: g.height * z }}>
           {rows.map((r) => (
-            <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
+            <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)} {...touchHandlers('rows', () => [r, 0])}>
               {r + 1}
               <span className="sg-edge" data-edge={r} />
             </div>
@@ -604,6 +728,8 @@ export function Grid({
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
           <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
           <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
+          {/* A finger dragging from the selected cell selects from it, rather than scrolling. A tap goes through to the cell. */}
+          {handles && <div className="sg-grab" style={{ left: curX, top: curY, width: curW, height: curH }} {...touchHandlers('cells', () => [fr, fc])} />}
           {peerRanges.map(({ peers, moves, item: [pr0, pc0, pr1, pc1] }) => (
             <PeerBox
               key={peers[0].client}
@@ -672,6 +798,8 @@ export function Grid({
                 aria-label={c.title ? `Chart: ${c.title}` : 'Chart'}
                 style={{ left: box.x * z, top: box.y * z, width: box.w * z, height: box.h * z }}
                 onMouseDown={(e) => onChartDown(e, i, 'move')}
+                // A finger moves a selected chart; on one that isn't, it scrolls and a tap selects.
+                onPointerDown={isMobile ? (e) => on && e.pointerType !== 'mouse' && onChartDown(e, i, 'move') : undefined}
                 onKeyDown={(e) => onChartKey(e, i)}
                 onContextMenu={(e) => {
                   e.preventDefault()
@@ -685,7 +813,7 @@ export function Grid({
                 </div>
                 {on &&
                   ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
-                    <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} />
+                    <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} onPointerDown={isMobile ? (e) => e.pointerType !== 'mouse' && onChartDown(e, i, h) : undefined} />
                   ))}
               </div>
             )
@@ -696,7 +824,13 @@ export function Grid({
               style={resize.kind === 'col' ? { left: (g.x(resize.index) + resize.size) * z, top: 0, width: 1, height: '100%' } : { top: (g.y(resize.index) + resize.size) * z, left: 0, height: 1, width: '100%' }}
             />
           )}
-          {editing !== null && editingHere && (
+          {editing !== null && editingHere && isMobile && (
+            // A phone types into the bar above the keyboard; the cell shows what's typed.
+            <div className="sg-editor sg-editor-preview" style={{ left: curX, top: curY, minWidth: curW, minHeight: curH, fontSize: Math.max(11, (engine.cell?.size ?? 11) * (96 / 72) * z) }}>
+              {editing}
+            </div>
+          )}
+          {editing !== null && editingHere && !isMobile && (
             <CellEditor
               hooks={editorHooks}
               value={editing}
@@ -707,6 +841,12 @@ export function Grid({
             />
           )}
         </div>
+        {handles && (
+          <>
+            <span className="sg-knob" style={{ left: HEAD_W + selX, top: HEAD_H + selY }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r1, range.c1])} />
+            <span className="sg-knob" style={{ left: HEAD_W + selX + selW, top: HEAD_H + selY + selH }} onMouseDown={onCellsDown} {...touchHandlers('cells', () => [range.r0, range.c0])} />
+          </>
+        )}
         <textarea
           ref={inputRef}
           className="sg-input"

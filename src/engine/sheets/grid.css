@@ -336,3 +336,71 @@
 .sg-dropdown-list li:hover {
   background: var(--hover, #e8f0fe);
 }
+
+/* ── A phone or tablet ── */
+
+/* A drag along the column letters selects columns, and along the row numbers rows; the other
+   direction still scrolls. Resizing is the computer's. */
+:root[data-mobile] .sg-colhead {
+  touch-action: pan-y;
+}
+
+:root[data-mobile] .sg-rowhead {
+  touch-action: pan-x;
+}
+
+:root[data-mobile] .sg-edge {
+  display: none;
+}
+
+/* The selected cell, for a finger to drag a range out of. */
+.sg-grab {
+  position: absolute;
+  touch-action: none;
+}
+
+/* The handles at the selection's corners: a dot to see, a finger's width to hold. Under the
+   column letters and row numbers, which stay in view over them. */
+.sg-knob {
+  position: absolute;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  touch-action: none;
+}
+
+.sg-knob::after {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 13px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--accent, #4f8cff);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
+}
+
+/* What's being typed into the bar above the keyboard, shown in the cell. */
+.sg-editor-preview {
+  pointer-events: none;
+  min-height: 0;
+}
+
+/* A selected chart moves under a finger, by its handles with room to hold them. */
+:root[data-mobile] .sg-chart.on {
+  touch-action: none;
+}
+
+:root[data-mobile] .sg-handle {
+  touch-action: none;
+}
+
+:root[data-mobile] .sg-handle::after {
+  content: '';
+  position: absolute;
+  inset: -14px;
+}
