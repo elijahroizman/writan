@@ -418,8 +418,11 @@
   pointer-events: none;
 }
 
-/* Upright, a sheet comes up where the pill is: the pill makes way. */
-.m-shell[data-sheet] .m-pill-wrap {
+/* Upright, a sheet comes up where the pill is: the pill makes way. So it does while Find is
+   open, in either orientation: Find has the top row, its own search field and Done, and the
+   document gets the room (the pill's own Find would be a second one). */
+.m-shell[data-sheet] .m-pill-wrap,
+.m-shell:has(.view[data-active='true'] .find-bar) .m-pill-wrap {
   display: none;
 }
 
@@ -455,12 +458,17 @@
 
 /* The document switcher: a drawer attached to the screen's left edge, top to bottom, 300 points
    wide so its edge falls between the Dynamic Island and the status bar's icons (sideways, 320 past
-   the island). Like Files' and Notes' lists: a bar in the breadcrumb's row with close, Writan's mark
-   and the title, and Settings; a search field; Open and Recent as inset grouped lists, as Settings
-   and New draw theirs; and New, Open, Join and Scan as filled buttons at the bottom, above the
-   home indicator. */
+   the island). Only its left side meets the screen's curve; where it meets the top and bottom
+   edges on its right its corners are square, so no sliver of the document shows past them, and a
+   hairline and a soft shadow draw its edge. Like Files' and Notes' lists: one title row with
+   Writan's mark and Settings; a search field; Open and Recent as inset grouped lists on a grouped
+   background, as Home and Settings draw theirs; and a light toolbar with New, Open, Join and Scan
+   at the bottom, above the home indicator. */
 .m-side {
   --m-side-width: min(300px, calc(100vw - 56px));
+  /* Light: white lists on the grey that Home and Settings put behind theirs. */
+  --m-side-bg: var(--canvas);
+  --m-side-edge: rgba(0, 0, 0, 0.14);
   position: fixed;
   top: 0;
   bottom: 0;
@@ -470,16 +478,18 @@
   display: flex;
   flex-direction: column;
   padding-top: var(--m-crumb-top);
-  border-radius: 0 var(--m-radius) var(--m-radius) 0;
-  background: var(--panel);
-  box-shadow: 1px 0 0 var(--line), 8px 0 32px rgba(0, 0, 0, 0.18);
+  border-radius: 0;
+  background: var(--m-side-bg);
+  box-shadow: 0.5px 0 0 var(--m-side-edge), 2px 0 6px rgba(0, 0, 0, 0.06), 10px 0 30px rgba(0, 0, 0, 0.16);
   transform: translateX(calc((var(--m-open) - 1) * (100% + 40px)));
   transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* In light, a pale drawer over a grey dim needs a shadow you can see along its edge. */
-:root[data-theme='light'] .m-side {
-  box-shadow: 0.5px 0 0 rgba(0, 0, 0, 0.12), 2px 0 6px rgba(0, 0, 0, 0.06), 10px 0 30px rgba(0, 0, 0, 0.16);
+/* Dark: a raised surface over the dimmed document, with a hairline you can see against it. */
+:root[data-theme='dark'] .m-side {
+  --m-side-bg: var(--panel);
+  --m-side-edge: rgba(255, 255, 255, 0.16);
+  box-shadow: 0.5px 0 0 var(--m-side-edge), 10px 0 32px rgba(0, 0, 0, 0.5);
 }
 
 /* What floats over the document (the breadcrumb, Share, the pill) fades with it as the side tabs
@@ -497,14 +507,15 @@
   transition: none;
 }
 
-/* Its bar: close where the breadcrumb's toggle was, so the same spot opens and closes it. */
+/* Its title row, in the breadcrumb's: Writan's mark and the title on the lists' 16-point edge, and
+   Settings at the end. */
 .m-side-nav {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   height: var(--m-control);
-  padding: 0 4px 0 8px;
+  padding: 0 4px 0 16px;
 }
 
 .m-side-title {
@@ -512,16 +523,26 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 0 4px;
-  font-size: 20px;
+  gap: 10px;
+  margin: 0;
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--fg);
 }
 
-.m-side-title .logo {
+/* Writan's mark as its app icon, the same tile in both themes: in dark a hairline keeps the dark
+   tile from sinking into the surface behind it. */
+.m-side-title .logo,
+.m-start-head .logo {
   flex: none;
+  border-radius: 22.5%;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1);
+}
+
+:root[data-theme='dark'] .m-side-title .logo,
+:root[data-theme='dark'] .m-start-head .logo {
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.26);
 }
 
 .m-side-title span {
@@ -586,6 +607,11 @@
   flex: none;
 }
 
+/* On a grouped grey (Home, the side tabs) a light field is a step darker than it, as iOS's is. */
+:root[data-theme='light'] :is(.m-side, .m-start) .m-search {
+  background: color-mix(in srgb, var(--fg) 8%, var(--canvas));
+}
+
 .m-search input {
   flex: 1;
   min-width: 0;
@@ -625,15 +651,15 @@
   margin-top: 20px;
 }
 
-/* As Settings heads its groups: on the rows' text edge, inside the group's. */
+/* A list's name, as Files and the sidebars of iOS head theirs: in words, not capitals, a step
+   in from the group's edge. */
 .m-section-head {
-  margin: 0 32px 6px;
-  color: var(--fg-muted);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 18px;
-  letter-spacing: 0.01em;
-  text-transform: uppercase;
+  margin: 0 20px 6px;
+  color: var(--fg);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
 }
 
 .m-quiet {
@@ -663,8 +689,8 @@
   --m-group-fill: color-mix(in srgb, var(--fg) 8%, var(--canvas));
 }
 
-/* A document's row: its badge, its name and where it is, and Close or More at the end. Swiping it
-   left shows its action (Close, Remove) behind it. */
+/* A document's row: its badge, its name and where it is, with the row's whole width for them.
+   Swiping it left shows its action (Close, Remove) behind it; holding it shows its menu. */
 .m-doc {
   position: relative;
   overflow: hidden;
@@ -700,9 +726,10 @@
   min-width: 0;
   display: flex;
   align-items: center;
+  position: relative;
   gap: 12px;
   min-height: 58px;
-  padding: 7px 0 7px 14px;
+  padding: 7px 16px 7px 14px;
   border: 0;
   border-radius: 0;
   background: none;
@@ -714,14 +741,34 @@
   border-radius: 7px;
 }
 
-/* The document in front: an accent tint across the row, as Files and Notes mark theirs. Its text
-   keeps its weight, so nothing moves. */
-.m-doc[data-current] .m-doc-front {
-  background: color-mix(in srgb, var(--accent) 16%, var(--m-group-fill));
+/* The document in front: an iOS sidebar's selection, a tinted rounded row inset in its group,
+   and a tick at its end, so it isn't told by colour alone. What says where it is keeps 4.5:1 on
+   the tint. */
+.m-doc {
+  --m-current: color-mix(in srgb, var(--accent) 15%, var(--m-group-fill));
 }
 
-:root[data-theme='dark'] .m-doc[data-current] .m-doc-front {
-  background: color-mix(in srgb, var(--accent) 26%, var(--m-group-fill));
+:root[data-theme='dark'] .m-doc {
+  --m-current: color-mix(in srgb, var(--accent) 28%, var(--m-group-fill));
+}
+
+.m-doc[data-current] .m-doc-front::before {
+  content: '';
+  position: absolute;
+  inset: 4px 6px;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-current);
+  pointer-events: none;
+}
+
+.m-doc[data-current] .m-doc-sub {
+  color: color-mix(in srgb, var(--fg-muted) 45%, var(--fg));
+}
+
+.m-doc-check {
+  flex: none;
+  margin-left: 4px;
+  color: var(--accent-text, var(--accent));
 }
 
 .m-doc[data-current] + .m-doc::before,
@@ -732,36 +779,6 @@
 .m-doc-front:has(.m-doc-main:active),
 .m-doc[data-menu] .m-doc-front {
   background: color-mix(in srgb, var(--fg) 10%, var(--m-group-fill));
-}
-
-/* Close (an open document) or More (a recent one), at the row's end: a 44-point target. */
-.m-shell .m-doc-trail,
-.m-start .m-doc-trail {
-  flex: none;
-  width: var(--m-control);
-  height: var(--m-control);
-  margin-right: 4px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  color: var(--fg-muted);
-}
-
-/* Close sits in a small grey circle, as Safari's tabs draw theirs. */
-.m-doc-trail:not([data-more]) svg {
-  box-sizing: content-box;
-  padding: 5px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--fg) 10%, transparent);
-}
-
-.m-shell .m-doc-trail:active,
-.m-start .m-doc-trail:active {
-  background: none;
-  opacity: 0.4;
 }
 
 /* Behind the row, shown as it's swiped: Close, in iOS's red. */
@@ -942,15 +959,33 @@
   background: color-mix(in srgb, var(--fg) 12%, var(--m-action-fill, var(--raised)));
 }
 
+/* In the side tabs the same four are a light toolbar, as Files and Notes end theirs: tinted icons
+   with their names, no tiles, over a hairline. Home keeps the filled buttons. */
 .m-side-tools {
   flex: none;
-  padding-top: 10px;
-  padding-bottom: var(--m-home-space);
+  gap: 0;
+  padding: 6px 8px var(--m-home-space);
+  background: var(--m-side-bg);
+  box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--fg) 18%, var(--m-side-bg));
 }
 
 .m-shell .m-side-tools .m-action {
-  height: 58px;
+  height: 52px;
+  gap: 4px;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
   font-size: 12px;
+  font-weight: 500;
+}
+
+.m-shell .m-side-tools .m-action:active {
+  background: var(--press);
+}
+
+.m-side-tools .m-action svg {
+  width: 24px;
+  height: 24px;
 }
 
 /* ── Nothing open ── */
@@ -1349,9 +1384,10 @@
   padding: 10px 16px;
 }
 
-/* The inspector's sections as tabs (SectionTabs.tsx). Its sheet is one height while it's open: its
-   tallest tab's (--m-tabs-height), up to 55% of the screen, so the tabs don't move as you switch
-   between them. A shorter tab shows its content at the top; a taller one scrolls. */
+/* The inspector's sections as tabs (SectionTabs.tsx). Every tab has the sheet's width, and each its
+   own height (--m-tabs-height): as tall as what it shows, up to 55% of the screen, so a short tab
+   leaves the document its room. The sheet springs between heights as you switch. A taller tab
+   scrolls, and the sheet ends in the gap under the last card that fits whole. */
 :root[data-mobile] {
   --m-inspector-height: min(55vh, 480px);
 }
@@ -1366,6 +1402,7 @@
   overflow-y: auto;
   flex: none;
   height: min(var(--m-tabs-height, auto), calc(var(--m-inspector-height) - var(--m-home-space)));
+  transition: height 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* The sheet's title, close button and tabs stay put while its content scrolls. */
@@ -1601,6 +1638,42 @@
   line-height: 18px;
 }
 
+/* New, Join and Edit together: one sheet surface, and one raised fill for what sits on it (New's
+   list, the fields, Paste), so a field shows as clearly as New's list does. In light the sheet is a
+   grouped grey under white, as Settings is. A placeholder is secondary text, 4.5:1 on its field. */
+:root[data-mobile] {
+  --m-sheet-grouped: var(--panel);
+}
+
+:root[data-mobile][data-theme='light'] {
+  --m-sheet-grouped: color-mix(in srgb, var(--canvas) 55%, var(--panel));
+}
+
+:root[data-mobile] .modal-backdrop > :is(.new-file, .share-join),
+:root[data-mobile] .share-panel {
+  background: var(--m-sheet-grouped);
+}
+
+:root[data-mobile] :is(.share-join, .share-panel) .field,
+:root[data-mobile] :is(.share-join, .share-panel) .field:hover,
+:root[data-mobile] .join-paste,
+:root[data-mobile] .new-file-list {
+  background: var(--m-group);
+}
+
+:root[data-mobile] :is(.share-join, .share-panel) .field input::placeholder {
+  color: var(--fg-muted);
+}
+
+/* A primary button that can't be pressed yet (Join before there's a code) is plainly off, as iOS
+   draws one: a grey fill and grey text, not a faded accent that looks like a rendering fault. */
+:root[data-mobile] .share-join .dialog-actions .btn.primary:disabled,
+:root[data-mobile] .share-foot .btn.primary:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--fg) 10%, var(--m-sheet-grouped));
+  color: var(--fg-muted);
+}
+
 /* Join: the code with Paste beside it, then the name, and one full-width Join. */
 :root[data-mobile] .join-code-row {
   display: flex;
@@ -1629,7 +1702,7 @@
 }
 
 :root[data-mobile] .join-paste:active {
-  background: var(--field-hover);
+  background: color-mix(in srgb, var(--fg) 8%, var(--m-group));
 }
 
 /* One primary button everywhere a sheet or a screen has one (Welcome's Start, Join, Share, the
@@ -1806,6 +1879,16 @@
   margin: 0 4px;
 }
 
+/* One gutter: in a sheet or panel, a list's selected row, a segmented control and a card all start
+   16 points from its edge, as everything else in it does. */
+:root[data-mobile] .pane .list {
+  padding: 4px 16px;
+}
+
+:root[data-mobile] .pane .sidebar-tabs {
+  padding: 8px 16px 6px;
+}
+
 /* ── The desktop's controls, at a finger's size ── */
 :root[data-mobile] .btn,
 :root[data-mobile] .field,
@@ -1891,15 +1974,31 @@
     min-width: 36px;
   }
 
+  /* A tool that's on keeps the chip it has upright, 4 points inside the pill's top and bottom,
+     though the pill is shorter here and its buttons fill its height. */
+  :root[data-mobile='phone'] .m-pill button[data-on] {
+    position: relative;
+    background: none;
+    box-shadow: none;
+  }
+
+  :root[data-mobile='phone'] .m-pill button[data-on]::before {
+    content: '';
+    position: absolute;
+    inset: 4px 1px;
+    border-radius: var(--m-radius-sm);
+    background: var(--m-on-bg);
+    box-shadow: var(--m-on-shadow);
+  }
+
+  :root[data-mobile='phone'] .m-pill button[data-on] > * {
+    position: relative;
+  }
+
   /* Up there it's on the band too, with the breadcrumb: no shadow, the breadcrumb's surface. */
   :root[data-mobile='phone'] .m-crumbs .m-pill.m-glass {
     background: var(--panel);
     box-shadow: none;
-  }
-
-  /* Find takes the whole row. */
-  :root[data-mobile='phone'] .m-shell:has(.view[data-active='true'] .find-bar) .m-pill-wrap {
-    display: none;
   }
 
   :root[data-mobile='phone'] .m-crumb {
@@ -1920,33 +2019,36 @@
      outline at the left, like the side tabs; Format at the right. Share, New and Join stay
      sheets at the bottom. A panel takes its width from the document, which fits itself to what's
      left (the editors follow their size), rather than lying over it.
-     On the island's side a panel keeps clear of it; on the other it runs to --m-edge from the
-     screen's edge, its corners there following the screen's (useIslandSide in MobileShell.tsx). */
+     Both panels have one shape: --m-edge from the screen's edge they're at, with corners there
+     that follow the screen's, and a surface's corners on the side toward the document. On the
+     island's side the panel runs behind it, as the side tabs do, and keeps its content clear of
+     it (useIslandSide in MobileShell.tsx). Navigators (Outline, Sheets, Slides, Pages) are
+     narrower than Format, which has controls to fit. */
   :root[data-mobile='phone'] {
     /* 300 points: the document keeps most of the width, and a left panel's corner stays clear of
        the home indicator in the middle of the bottom edge. */
     --m-panel-width: min(300px, calc(100vw - var(--m-edge-left) - var(--m-edge-right) - 120px));
-    --m-panel-left: var(--m-edge-left);
-    --m-panel-right: var(--m-edge-right);
-    --m-panel-left-radius: var(--m-radius);
-    --m-panel-right-radius: var(--m-radius);
+    --m-nav-width: min(248px, var(--m-panel-width));
+    /* What a panel keeps clear of the notch or the island, inside its edge. */
+    --m-panel-pad-left: max(0px, calc(var(--m-safe-left) - var(--m-edge)));
+    --m-panel-pad-right: max(0px, calc(var(--m-safe-right) - var(--m-edge)));
+    /* Each panel's whole width, from the screen's edge's --m-edge in. */
+    --m-left-panel: calc(var(--m-nav-width) + var(--m-panel-pad-left));
+    --m-right-panel: calc(var(--m-panel-width) + var(--m-panel-pad-right));
   }
 
   :root[data-mobile='phone'][data-island='left'] {
-    --m-panel-right: var(--m-edge);
-    --m-panel-right-radius: var(--m-edge-radius);
+    --m-panel-pad-right: 0px;
   }
 
   :root[data-mobile='phone'][data-island='right'] {
-    --m-panel-left: var(--m-edge);
-    --m-panel-left-radius: var(--m-edge-radius);
+    --m-panel-pad-left: 0px;
   }
 
   :root[data-mobile='phone'] .workbench > .pane.left,
   :root[data-mobile='phone'] .workbench > .pane.right {
     top: var(--m-crumb-top) !important;
     bottom: var(--m-edge);
-    width: var(--m-panel-width) !important;
     max-width: none;
     max-height: none !important;
     margin: 0;
@@ -1955,18 +2057,30 @@
   }
 
   :root[data-mobile='phone'] .workbench > .pane.left {
-    left: var(--m-panel-left) !important;
+    left: var(--m-edge) !important;
     right: auto;
-    border-radius: var(--m-panel-left-radius) var(--m-radius) var(--m-radius) var(--m-panel-left-radius);
+    width: var(--m-left-panel) !important;
+    padding-left: var(--m-panel-pad-left);
+    border-radius: var(--m-edge-radius) var(--m-radius) var(--m-radius) var(--m-edge-radius);
   }
 
   :root[data-mobile='phone'] .workbench > .pane.right {
     left: auto !important;
-    right: var(--m-panel-right);
-    border-radius: var(--m-radius) var(--m-panel-right-radius) var(--m-panel-right-radius) var(--m-radius);
+    right: var(--m-edge);
+    width: var(--m-right-panel) !important;
+    padding-right: var(--m-panel-pad-right);
+    border-radius: var(--m-radius) var(--m-edge-radius) var(--m-edge-radius) var(--m-radius);
   }
 
-  /* Inside a corner that follows the screen's, the title and close button keep clear of its curve. */
+  /* The left panel's title bar and footer run under the island too, so their dividers span the
+     panel; what's in them starts past it. */
+  :root[data-mobile='phone'] .workbench > .pane.left > :is(.sidebar-header, .sidebar-footer) {
+    margin-left: calc(-1 * var(--m-panel-pad-left));
+    padding-left: calc(16px + var(--m-panel-pad-left));
+  }
+
+  /* Inside a corner that follows the screen's, the title and close button keep clear of its curve
+     (on the island's side, the panel's inset already does). */
   :root[data-mobile='phone'][data-island='left'] .workbench > .pane.right .sidebar-header {
     padding-right: 12px;
   }
@@ -2016,33 +2130,31 @@
     display: flex;
   }
 
+  /* The document's name stays, shortened, so you still know what's open: the pill's buttons
+     narrow a little before it goes below a few letters. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb {
-    width: var(--m-control);
-    padding: 0;
-    justify-content: center;
-  }
-
-  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-title {
-    display: none;
+    min-width: 100px;
+    gap: 6px;
+    padding: 0 10px;
   }
 
   :root[data-mobile='phone'] .m-shell[data-sheet='left'] .m-crumbs {
-    left: calc(var(--m-panel-left) + var(--m-panel-width) + 8px);
+    left: calc(var(--m-edge) + var(--m-left-panel) + 8px);
   }
 
   :root[data-mobile='phone'] .m-shell[data-sheet='right'] .m-crumbs {
-    right: calc(var(--m-panel-right) + var(--m-panel-width) + 8px);
+    right: calc(var(--m-edge) + var(--m-right-panel) + 8px);
   }
 
   /* The document beside an open panel: it ends 8 points short of it, rather than clear of the
      notch, which the panel covers. */
   :root[data-mobile='phone'] .workbench:has(> .pane.left) > .canvas {
-    margin-left: calc(var(--m-panel-left) + var(--m-panel-width));
+    margin-left: calc(var(--m-edge) + var(--m-left-panel));
     --m-safe-left: var(--m-edge);
   }
 
   :root[data-mobile='phone'] .workbench:has(> .pane.right) > .canvas {
-    margin-right: calc(var(--m-panel-right) + var(--m-panel-width));
+    margin-right: calc(var(--m-edge) + var(--m-right-panel));
     --m-safe-right: var(--m-edge);
   }
 
@@ -2056,29 +2168,67 @@
      indicator (--m-home-space). */
 
   /* The side tabs keep their shape: attached to the left edge, top to bottom, one column 320
-     points wide past the notch's inset, as Files' and Notes' sidebars are, with the same bar as
-     upright and their buttons above the home indicator. The screen is short, so the buttons put
-     their names beside their icons in one row. */
+     points wide past the notch's inset, as Files' and Notes' sidebars are, with the same title row
+     as upright. The screen is short, so everything is a step tighter (the search field, the lists'
+     heads and rows) and the toolbar is one short row with names beside icons, so Recent starts in
+     the first view. The home indicator is in the middle of the bottom edge, past the toolbar. */
   :root[data-mobile='phone'] .m-side {
     --m-side-width: calc(var(--m-safe-left) + 320px);
     padding-left: var(--m-safe-left);
   }
 
+  :root[data-mobile='phone'] .m-side .m-search {
+    height: 34px;
+    margin: 0 16px 2px;
+  }
+
+  :root[data-mobile='phone'] .m-side-scroll {
+    padding-top: 2px;
+  }
+
   :root[data-mobile='phone'] .m-side .m-section {
-    margin-top: 14px;
+    margin-top: 10px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-section-head {
+    margin-bottom: 4px;
+    font-size: 15px;
+    line-height: 20px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-doc-main {
+    min-height: 48px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-doc-name {
+    font-size: 16px;
+    line-height: 21px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-doc .doc-icon {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  /* Its hairline runs the drawer's whole width, past the island's inset too. */
+  :root[data-mobile='phone'] .m-side-tools {
+    margin-left: calc(-1 * var(--m-safe-left));
+    padding: 4px 8px 6px calc(var(--m-safe-left) + 8px);
   }
 
   :root[data-mobile='phone'] .m-shell .m-side-tools .m-action {
-    height: 44px;
+    height: 40px;
     flex-direction: row;
-    gap: 5px;
-    border-radius: var(--m-radius-sm);
-    font-size: 13px;
+    gap: 6px;
+    font-size: 15px;
+    font-weight: 400;
   }
 
   :root[data-mobile='phone'] .m-side-tools .m-action svg {
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by

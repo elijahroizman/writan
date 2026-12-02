@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { Check, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -860,9 +860,10 @@ export async function shareDocument(tab: DocTab) {
 let swiped: (() => void) | null = null
 
 /**
- * A row of the side tabs or Recent: a document's badge, name and where it is. Swiping it left
+ * A row of the side tabs or Recent: a document's badge, name and where it is, and nothing at its
+ * end, so the name and where it is get the row's width, as in Files and Notes. Swiping it left
  * shows its action (Close, Remove), and a long way left does it; pressing and holding offers
- * the same in a menu.
+ * the same in a menu. The document in front is marked with a tick as well as its tint.
  */
 function DocRow({
   kind,
@@ -871,7 +872,6 @@ function DocRow({
   live,
   edited,
   current,
-  trailing,
   onOpen,
   action,
   menu,
@@ -883,8 +883,6 @@ function DocRow({
   /** Changes not saved yet: a dot before where it is. */
   edited?: boolean
   current?: boolean
-  /** The button at the row's end: Close for an open document, More (its menu) for a recent one. */
-  trailing: 'close' | 'more'
   onOpen: () => void
   action: { label: string; run: () => void }
   menu: MenuItem[]
@@ -1034,23 +1032,8 @@ function DocRow({
               <span className="m-doc-where">{sub}</span>
             </span>
           </span>
+          {current && <Check size={18} strokeWidth={2.5} className="m-doc-check" aria-hidden="true" />}
         </button>
-        {trailing === 'close' ? (
-          <button type="button" className="m-doc-trail" aria-label={`Close ${title}`} onClick={() => settle() || action.run()}>
-            <X size={15} strokeWidth={2.5} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="m-doc-trail"
-            data-more=""
-            aria-label={`More for ${title}`}
-            aria-haspopup="menu"
-            onClick={() => settle() || setMenuAt(row.current?.getBoundingClientRect() ?? null)}
-          >
-            <Ellipsis size={20} />
-          </button>
-        )}
       </div>
       {menuAt && <RowMenu at={menuAt} items={menu} onClose={() => setMenuAt(null)} />}
     </div>
@@ -1110,7 +1093,6 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
       live={live}
       edited={tab.dirty}
       current={active}
-      trailing="close"
       onOpen={() => (active ? setSide(false) : useWorkspace.getState().activate(tab.id))}
       action={{ label: 'Close', run: close }}
       menu={[
@@ -1129,7 +1111,6 @@ function RecentRow({ recent }: { recent: RecentFile }) {
       kind={recent.kind}
       title={recentTitle(recent.path)}
       sub={[openedWhen(recent.openedAt), folderOf(recent.path)].filter(Boolean).join(' · ')}
-      trailing="more"
       onOpen={open}
       action={{ label: 'Remove', run: remove }}
       menu={[
@@ -1176,14 +1157,11 @@ function SideTabs({ open }: { open: boolean }) {
   const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
-      {/* The same in both orientations: close where the breadcrumb's toggle was, so the same spot
-          opens and closes it, then Writan's mark and the title, and Settings at the end. */}
+      {/* One title row, as Files and Notes have: Writan's mark and the title, and Settings at the
+          end. A tap on the dimmed document or a swipe to the left puts the tabs away. */}
       <div className="m-side-nav">
-        <button type="button" className="m-nav-btn" aria-label="Hide documents" onClick={() => setSide(false)}>
-          <PanelLeftClose size={22} />
-        </button>
         <h2 className="m-side-title">
-          <Logo size={26} />
+          <Logo size={28} />
           <span>Documents</span>
         </h2>
         <button type="button" className="m-nav-btn" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>

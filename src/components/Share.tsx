@@ -146,7 +146,10 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isMobile ? 'Edit together' : isTauri ? 'Share' : 'Share on your network'}</h2>
           <p>
             {state?.message ??
-              `${isTauri || isMobile ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
+              (isMobile
+                ? // On a phone, in plain words: who can join, and that the file stays yours.
+                  `${tab?.path ? '' : 'Once it’s saved, '}${tab?.path ? 'People' : 'people'} you give the code to and let in can edit “${tab?.title ?? 'this document'}” with you while it’s open here. The file stays with you, and you save it as usual.`
+                : `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`)}
           </p>
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
