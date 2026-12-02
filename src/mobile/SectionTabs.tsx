@@ -30,6 +30,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     if (requested) setActive(requested)
   }, [requested])
   const activeRef = useRef(active)
+  const titlesRef = useRef<string[]>([])
   activeRef.current = active
 
   useLayoutEffect(() => {
@@ -38,6 +39,13 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     const sync = () => {
       const sections = sectionsIn(el)
       const next = sections.map((s) => s.querySelector('.section-title')?.textContent?.trim() || 'More')
+      // Selecting something adds its own tab in front (Image, Table, Text box): show it.
+      const before = titlesRef.current
+      if (before.length && next[0] && next[0] !== before[0] && !before.includes(next[0])) {
+        activeRef.current = next[0]
+        setActive(next[0])
+      }
+      titlesRef.current = next
       setTitles((prev) => (prev.length === next.length && prev.every((t, i) => t === next[i]) ? prev : next))
       const shown = Math.max(0, next.findIndex((t) => named(t, activeRef.current)))
       sections.forEach((s, i) => {
