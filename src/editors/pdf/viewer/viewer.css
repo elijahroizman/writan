@@ -1,30 +1,184 @@
-/* An upright phone's button between the reading zoom and the whole page (Viewer.tsx): a small
-   round glass button at the view's top corner, shown while the pages move. */
-.pdf-fit-chip {
+/* Upright phone reflowed reading view for text-layer PDFs (Reader.tsx) and the persistent
+   Read / Fit view switch. */
+
+.pdf-reader {
+  background: #fff;
+  color: #1d1d1f;
+  -webkit-overflow-scrolling: touch;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-reader-body {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 16px 20px calc(var(--m-pill-space, 112px) + 56px);
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  font-size: 15.5px;
+  line-height: 1.48;
+  color: #1d1d1f;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pdf-reader-page > :first-child {
+  margin-top: 0;
+}
+
+.pdf-reader-page h1 {
+  margin: 0 0 6px;
+  font-size: 20.5px;
+  line-height: 1.24;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #111;
+}
+
+.pdf-reader-page h2 {
+  margin: 15px 0 3px;
+  font-size: 15.5px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #111;
+}
+
+.pdf-reader-page p {
+  margin: 0 0 8px;
+  overflow-wrap: break-word;
+}
+
+.pdf-reader-page p.pdf-reader-li {
+  padding-left: 14px;
+  text-indent: -14px;
+  margin-bottom: 8px;
+}
+
+.pdf-reader-page .b {
+  font-weight: 600;
+}
+
+.pdf-reader-page .i {
+  font-style: italic;
+}
+
+.pdf-reader-page a {
+  color: #0066cc;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pdf-reader-hit {
+  background: rgba(255, 214, 10, 0.5);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.pdf-reader-hit.current {
+  background: rgba(255, 149, 0, 0.65);
+  box-shadow: 0 0 0 1.5px rgba(255, 149, 0, 0.7);
+}
+
+.pdf-reader-break {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 26px 0 18px;
+  color: #6b6b70;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-reader-break::before,
+.pdf-reader-break::after {
+  content: '';
+  flex: 1;
+  height: 0.5px;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.pdf-reader-empty {
+  color: #6b6b70;
+  font-size: 14px;
+  text-align: center;
+  padding: 32px 0;
+}
+
+.pdf-reader-loading {
+  height: 160px;
+}
+
+/* Persistent, reachable Read / Fit segmented glass pill on an upright phone. */
+.pdf-view-switch {
   position: fixed;
-  z-index: 5;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--raised, #fff) 88%, transparent);
-  color: var(--fg, #1d1d1f);
-  box-shadow: 0 0 0 0.5px var(--line, #dadada), 0 2px 10px rgb(0 0 0 / 0.18);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
+  right: var(--m-right, 16px);
+  bottom: calc(var(--m-pill-bottom, 42px) + 52px + 12px);
+  z-index: 48;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  height: 38px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel, #1c1c1e) 86%, transparent);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 4px 16px rgba(0, 0, 0, 0.34);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  transition: bottom 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s;
+}
+
+:root[data-theme='light'] .pdf-view-switch {
+  background: color-mix(in srgb, var(--raised, #fff) 92%, transparent);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.m-shell[data-pill-hidden] .pdf-view-switch {
+  bottom: var(--m-pill-bottom, 42px);
+}
+
+.m-shell[data-sheet] .pdf-view-switch,
+:root[data-keyboard] .pdf-view-switch {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s;
 }
 
-.pdf-fit-chip[data-shown] {
-  opacity: 1;
-  pointer-events: auto;
+.pdf-view-switch button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
 }
 
-.pdf-fit-chip:active {
-  filter: brightness(0.9);
+.pdf-view-switch button[aria-pressed='true'] {
+  background: var(--m-on-bg, rgba(255, 255, 255, 0.22));
+  color: var(--m-on-fg, var(--fg));
+  font-weight: 600;
+  box-shadow: var(--m-on-shadow);
+}
+
+:root[data-theme='light'] .pdf-view-switch button {
+  color: #55555a;
+}
+
+:root[data-theme='light'] .pdf-view-switch button[aria-pressed='true'] {
+  background: var(--field, rgba(0, 0, 0, 0.08));
+  color: var(--fg, #1d1d1f);
+  box-shadow: none;
+}
+
+.pdf-view-switch button:active {
+  opacity: 0.8;
 }

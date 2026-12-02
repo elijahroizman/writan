@@ -1,4 +1,3 @@
-import { Expand, ZoomIn } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { wheelZoomFactor } from '../../../lib/pinch'
@@ -7,7 +6,7 @@ import { Priority } from '../engine/client'
 import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { Layout, TextExtent, ZoomMode } from './layout'
-import { clampZoom, computeLayout, CSS_UNITS, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, READING_MARGIN, readingZoom, stepZoom } from './layout'
+import { clampZoom, computeLayout, CSS_UNITS, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, READING_MARGIN, stepZoom } from './layout'
 import { clearTextSelection } from './layers'
 import { PageRenderer } from './PageRenderer'
 import './viewer.css'
@@ -48,6 +47,8 @@ interface Props {
    * same key mounts again (a PDF reloaded in place, like a LaTeX build opened in its own tab).
    */
   positionKey?: string
+  /** Optional initial zoom mode override (e.g. 'page-width' when the user chose Fit on a phone). */
+  initialMode?: ZoomMode
 }
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
@@ -56,7 +57,7 @@ type Anchor = { index: number; u: number; v: number; px: number; py: number }
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey }, ref) {
+export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, initialMode }, ref) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
@@ -64,7 +65,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
    * A fixed zoom, or a fit mode measured against one page (the current one when it was chosen).
    * An upright phone opens at the reading zoom: the page's text, not its paper, across the screen.
    */
-  const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({ zoom: 1, mode: isMobile && innerHeight > innerWidth ? 'reading' : 'auto', fitIndex: 0 })
+  const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({
+    zoom: 1,
+    mode: initialMode ?? (isMobile && innerHeight > innerWidth ? 'reading' : 'auto'),
+    fitIndex: 0,
+  })
   const [range, setRange] = useState<[number, number]>([0, -1])
   const [current, setCurrent] = useState(0)
   const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
@@ -402,6 +407,25 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         const l = layoutRef.current
         if (!el || index >= l.tops.length) return
         select(index)
+        // On an upright phone in fixed-page view, bring tiny Find hits into view at a legible reading size.
+        if (isMobile && el.clientHeight > el.clientWidth && box.h > 0 && box.h * l.unit < 13) {
+          const p = pages[index]
+          if (p) {
+            const wZoom = el.clientWidth / (p.width * CSS_UNITS)
+            const target = clampZoom(Math.min(wZoom * 2.2, Math.max(l.zoom, 15 / (box.h * CSS_UNITS))))
+            if (target > l.zoom * 1.08) {
+              pendingAnchor.current = {
+                index,
+                u: (box.x + box.w / 2) / p.width,
+                v: (box.y + box.h / 2) / p.height,
+                px: el.clientWidth / 2,
+                py: el.clientHeight * 0.34,
+              }
+              setZoomState({ zoom: target, mode: null, fitIndex: index })
+              return
+            }
+          }
+        }
         const top = l.tops[index] + box.y * l.unit
         const bottom = top + box.h * l.unit
         if (top < el.scrollTop + 40 || bottom > el.scrollTop + el.clientHeight - 100) el.scrollTop = top - el.clientHeight / 3
@@ -451,35 +475,6 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const slots: number[] = []
   if (awake && viewport.width) for (let i = range[0]; i <= range[1] && i < pages.length; i++) slots.push(i)
 
-  // An upright phone's way between the reading zoom and the whole page's width: a button at the
-  // view's top corner, there while the pages move and for a moment after, as iOS shows a page
-  // number. Only where the two differ, which is a page with wide margins.
-  const upright = isMobile && viewport.width > 0 && viewport.height > viewport.width
-  const widthZoom = fitPage ? viewport.width / (fitPage.width * CSS_UNITS) : 1
-  const differs = upright && !!fitText && readingZoom(widthZoom, viewport.width, fitText) > widthZoom * 1.04
-  const reading = zoomState.mode === 'reading'
-  const [chip, setChip] = useState({ top: 0, right: 0, shown: false })
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!differs || !el || (!reading && zoomState.mode !== 'page-width')) {
-      setChip((c) => (c.shown ? { ...c, shown: false } : c))
-      return
-    }
-    let timer = 0
-    const show = () => {
-      const r = el.getBoundingClientRect()
-      setChip({ top: r.top + 10, right: innerWidth - r.right + 12, shown: true })
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => setChip((c) => ({ ...c, shown: false })), 2500)
-    }
-    show()
-    el.addEventListener('scroll', show, { passive: true })
-    return () => {
-      window.clearTimeout(timer)
-      el.removeEventListener('scroll', show)
-    }
-  }, [differs, reading, zoomState.mode])
-
   return (
     <div ref={scrollRef} className={`pdf-container ${className ?? ''}`} tabIndex={-1}>
       <div ref={contentRef} className="pdf-pages" style={{ width: layout.width, height: layout.height }}>
@@ -498,31 +493,6 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
           </PageView>
         ))}
       </div>
-      {differs && (
-        <button
-          type="button"
-          className="pdf-fit-chip"
-          data-shown={chip.shown ? '' : undefined}
-          style={{ top: chip.top, right: chip.right }}
-          aria-label={reading ? 'Show the whole page' : 'Fit the text to the screen'}
-          onClick={() => {
-            const el = scrollRef.current
-            const index = currentRef.current
-            const l = layoutRef.current
-            if (!el || !l.tops.length) return
-            const v = Math.max(0, (el.scrollTop - l.tops[index]) / l.heights[index])
-            if (reading) {
-              pendingAnchor.current = { index, u: 0.5, v, px: el.clientWidth / 2, py: 0 }
-              setZoomState({ zoom: layoutRef.current.zoom, mode: 'page-width', fitIndex: index })
-            } else {
-              pendingAnchor.current = fitText && fitPage ? { index, u: fitText.x0 / fitPage.width, v, px: READING_MARGIN, py: 0 } : null
-              setZoomState({ zoom: layoutRef.current.zoom, mode: 'reading', fitIndex: zoomState.fitIndex })
-            }
-          }}
-        >
-          {reading ? <Expand size={17} /> : <ZoomIn size={17} />}
-        </button>
-      )}
     </div>
   )
 })

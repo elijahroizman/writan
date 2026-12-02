@@ -113,7 +113,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       y += h * zoom + GAP
       if (w > maxW) maxW = w
     }
-    return { tops: t, height: y + 48, width: maxW * zoom + SIDE * 2 }
+    return { tops: t, height: y + (isMobile ? 72 : 48), width: maxW * zoom + SIDE * 2 }
   }, [sizes, zoom, TOP, GAP, SIDE])
   // Pages are centered in the mount's actual width, which can exceed its minimum width.
   // CSS keeps overlays aligned during window and panel resizing without a layout read.
@@ -303,8 +303,9 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       if (Math.abs(want - scrollTop) > 2) sc.scrollTop = want
       return
     }
+    const padBottom = isMobile ? Math.max(96, (parseFloat(getComputedStyle(sc).paddingBottom) || 0) + 20) : 72
     if (top < scrollTop + 24) sc.scrollTop = top - 48
-    else if (bottom > scrollTop + height - 72) sc.scrollTop = bottom - height + 96
+    else if (bottom > scrollTop + height - padBottom) sc.scrollTop = bottom - height + padBottom + 24
   }
 
   const run = (cmd: Record<string, unknown> & { cmd: string }, reveal = true) => {
@@ -1076,9 +1077,24 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
   // Everyone else's carets and selections; people whose carets are at one place share a marker.
   const remote = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
   const peerCarets = together(remote.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+  const emptyDoc = useMemo(() => {
+    if (!isMobile || sizes.length !== 1) return false
+    if (engine.doc.wordCount() > 0) return false
+    const ctx = engine.caretContext()
+    return !!ctx && ctx.text.length === 0 && ctx.prev === null
+  }, [engine, sizes.length, engine.revision])
+  const showEmptyCue = emptyDoc && !!overlay.caret && !engine.state.hasSelection && !overlay.image && !engine.state.table
 
   return (
-    <div className={`docx-content-mount${screen ? ' screen-view' : ''}`} ref={mountRef} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
+    <div
+      className={`docx-content-mount${screen ? ' screen-view' : ''}`}
+      data-empty={showEmptyCue ? '' : undefined}
+      ref={mountRef}
+      style={{ height, minWidth: width }}
+      onMouseDown={onMouseDown}
+      onMouseOver={onMouseOver}
+      onContextMenu={onContextMenu}
+    >
       <div className="docx-pages">
         {/* Only the pages near the screen have frames: a 500-page document doesn't keep 500
             page boxes in the DOM. The window follows scrolling (see draw). */}
@@ -1116,6 +1132,20 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
         ))}
         {overlay.caret && !engine.state.hasSelection && !overlay.image && (
           <div ref={caretRef} className="wp-caret" style={{ ...place(overlay.caret[0], overlay.caret[1], overlay.caret[2], 0, overlay.caret[3]), width: undefined }} />
+        )}
+        {showEmptyCue && overlay.caret && (
+          <div
+            className="wp-empty-placeholder"
+            aria-hidden="true"
+            style={{
+              left: pageX(overlay.caret[0], overlay.caret[1] + 5),
+              top: tops[overlay.caret[0]] + overlay.caret[2] * zoom,
+              lineHeight: `${overlay.caret[3] * zoom}px`,
+              fontSize: `${Math.max(15, Math.min(18, overlay.caret[3] * zoom * 0.78))}px`,
+            }}
+          >
+            Start typing…
+          </div>
         )}
       </div>
       {overlay.image && sizes[overlay.image[0]] && (

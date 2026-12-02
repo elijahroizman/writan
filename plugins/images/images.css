@@ -241,19 +241,15 @@
   background: #000;
 }
 
-:root[data-mobile] .img-viewer > .img-stage {
-  padding: var(--m-top, 0px) var(--m-safe-right, 0px) var(--m-home-inset, 0px) var(--m-safe-left, 0px);
-}
-
-/* The bars away: the picture in the middle of the whole screen, as in Photos, clear of the
-   island at either side so it stays centred. */
+:root[data-mobile] .img-viewer > .img-stage,
 :root[data-mobile] .img-viewer[data-bare] > .img-stage {
   padding: 0 max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
 }
 
-/* Marking up, the picture fits between the breadcrumb and the bar, so neither covers it. */
+/* Marking up, keep vertical padding symmetric so the picture stays centred at the exact same
+   vertical midpoint as normal and bare viewing while tall photos still clear both bars. */
 :root[data-mobile] .img-viewer[data-markup] > .img-stage {
-  padding: var(--m-crumb-space) var(--m-safe-right, 0px) var(--m-pill-space) var(--m-safe-left, 0px);
+  padding: max(var(--m-crumb-space, 0px), var(--m-pill-space, 0px)) max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
 }
 
 /* The bar: the pill's place and shape (mobile.css .m-pill). */

@@ -599,7 +599,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
 
   const left = (
-    <nav className="list" aria-label="Sheets">
+    <nav className="list sheet-list" aria-label="Sheets">
       {engine.sheets.map((s, i) => !s.hidden && (renamingSheet === i ? (
         <TextField
           key={`${i}-${s.name}`}

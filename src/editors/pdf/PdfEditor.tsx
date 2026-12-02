@@ -47,6 +47,8 @@ import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
 import type { AnnotationActions, Stroke } from './viewer/layers'
 import { AnnotationLayer, clearTextSelection, DrawLayer, InkPreview, SearchLayer, selectedCharacters, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
+import type { ReaderHandle } from './viewer/Reader'
+import { PdfReader } from './viewer/Reader'
 import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
 import './pdf.css'
@@ -212,10 +214,39 @@ const union = (boxes: Box[]): Box => {
 }
 const isEditable = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 
+type PhonePdfView = 'read' | 'fit'
+function loadPdfView(key: string): PhonePdfView {
+  try {
+    return localStorage.getItem(key) === 'fit' ? 'fit' : 'read'
+  } catch {
+    return 'read'
+  }
+}
+function storePdfView(key: string, mode: PhonePdfView) {
+  try {
+    localStorage.setItem(key, mode)
+  } catch {}
+}
+
 export default function PdfEditor({ tab, active, visible = false }: EditorProps) {
   const wordJob = usePdfToWord((s) => s.jobs[tab.id])
   const viewer = useRef<ViewerHandle>(null)
+  const reader = useRef<ReaderHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
+  const viewKey = `writan:pdf-view:${tab.path ?? tab.title}`
+  const [upright, setUpright] = useState(() => phone && window.innerHeight > window.innerWidth)
+  const [pdfView, setPdfView] = useState<PhonePdfView>(() => loadPdfView(viewKey))
+  const [hasTextLayer, setHasTextLayer] = useState<boolean | null>(null)
+  useEffect(() => {
+    setPdfView(loadPdfView(viewKey))
+    setHasTextLayer(null)
+  }, [viewKey])
+  useEffect(() => {
+    if (!phone) return
+    const onResize = () => setUpright(window.innerHeight > window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
   const [store, setStore] = useState<DocStore | null>(null)
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
@@ -1306,10 +1337,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const currentTool = TOOLS.find((t) => t.id === tool)!
   const currentPage = pages[page]
   const hist = history.current
+  const showReader = upright && pdfView === 'read' && tool === 'select' && !hasForm && hasTextLayer !== false
+  const setPhonePdfView = (next: PhonePdfView) => {
+    setPdfView(next)
+    storePdfView(viewKey, next)
+    if (hasTextLayer === false) viewer.current?.setZoom(next === 'read' ? 'reading' : 'page-width')
+  }
 
   const left = (
     <>
-      <div className="sidebar-tabs">
+      <div className="sidebar-tabs pdf-sidebar-tabs">
         <Segmented
           value={sideTab}
           onChange={setSideTab}
@@ -1326,7 +1363,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             store={store}
             pages={pages}
             current={page}
-            onSelect={(n) => viewer.current?.goTo(n)}
+            onSelect={(n) => (showReader ? reader.current?.goTo(n) : viewer.current?.goTo(n))}
             onMenu={(index, x, y) => setMenu({ index, x, y })}
             onMove={movePage}
           />
@@ -1334,8 +1371,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <Outline
             store={store}
             onNavigate={(item: OutlineItem) => {
-              if (item.page !== undefined) viewer.current?.goTo(item.page, item.y)
-              else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)
+              if (item.page !== undefined) {
+                if (showReader) reader.current?.goTo(item.page)
+                else viewer.current?.goTo(item.page, item.y)
+              } else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)
             }}
           />
         ))}
@@ -1368,7 +1407,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       <InspectorHeader kind="pdf">{phone ? 'Tools' : 'PDF'}</InspectorHeader>
       {!phone && editText}
       <Section title="Annotate">
-        <div className="tool-grid" style={phone ? { gridTemplateColumns: `repeat(${SHOWN_TOOLS.length}, minmax(0, 1fr))` } : undefined}>
+        <div className={`tool-grid${phone ? ' pdf-tool-grid' : ''}`}>
           {SHOWN_TOOLS.map((t) => (
             <ToolButton key={t.id} icon={t.icon} label={t.label} active={tool === t.id} title={t.hint} onClick={() => selectTool(t.id)} disabled={!store} />
           ))}
@@ -1539,8 +1578,44 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       </span>
     ) : undefined}>
       <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
-        {store && (
-          <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
+        {store &&
+          (showReader ? (
+            <PdfReader
+              ref={reader}
+              store={store}
+              pages={pages}
+              awake={awake}
+              currentPage={page}
+              findQuery={find?.query ?? ''}
+              currentMatch={currentMatch}
+              onPageChange={onPageChange}
+              onOpenLink={(url) => {
+                if (/^(https?:|mailto:)/i.test(url)) void platform.openExternal(url)
+              }}
+              onTextLayer={setHasTextLayer}
+            />
+          ) : (
+            <Viewer
+              ref={viewer}
+              store={store}
+              pages={pages}
+              awake={awake}
+              onPageChange={onPageChange}
+              onZoomChange={onZoomChange}
+              renderPage={renderPage}
+              positionKey={tab.id}
+              initialMode={upright ? (pdfView === 'fit' ? 'page-width' : 'reading') : undefined}
+            />
+          ))}
+        {store && upright && tool === 'select' && !hasForm && (
+          <div className="pdf-view-switch" role="group" aria-label="PDF reading mode">
+            <button type="button" aria-pressed={pdfView === 'read'} onClick={() => setPhonePdfView('read')}>
+              Read
+            </button>
+            <button type="button" aria-pressed={pdfView === 'fit'} onClick={() => setPhonePdfView('fit')}>
+              Fit
+            </button>
+          </div>
         )}
       </div>
       {!store && !error && !password && <CenterState spinner />}
