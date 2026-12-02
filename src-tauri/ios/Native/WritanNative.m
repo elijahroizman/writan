@@ -76,6 +76,10 @@ static __weak WKWebView *bridged;
     [WritanNative share:body from:message.webView reply:reply];
   } else if ([cmd isEqualToString:@"alert"]) {
     [WritanNative alert:body from:message.webView reply:reply];
+  } else if ([cmd isEqualToString:@"openSettings"]) {
+    // Writan's own page in the Settings app (the camera, for one).
+    [UIApplication.sharedApplication openURL:[NSURL URLWithString:UIApplicationOpenSettingsURLString] options:@{} completionHandler:nil];
+    reply(@YES, nil);
   } else {
     reply(nil, [NSString stringWithFormat:@"Unknown command %@", cmd]);
   }
