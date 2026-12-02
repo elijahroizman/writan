@@ -3,11 +3,14 @@
 
    One grid: 16px from the screen's sides for anything floating, 12px for sheets, 8px inside
    them. Two corner radii: --m-radius for surfaces, --m-radius-sm for the controls in them. Every
-   control is at least 44 points. Nothing sits under the status bar or the home indicator. */
+   control is at least 44 points. Nothing sits under the status bar; the home indicator hides
+   itself, so layers run to the bottom edge. */
 
 :root[data-mobile] {
   --m-top: env(safe-area-inset-top, 0px);
-  --m-bottom: env(safe-area-inset-bottom, 0px);
+  /* No room is kept for the home indicator: it hides itself a few seconds after a touch, and the
+     document gets the space. (env(safe-area-inset-bottom) would keep 34 points empty.) */
+  --m-bottom: 0px;
   --m-side: 16px;
   --m-control: 44px;
   /* The breadcrumb and the pill float over a document; documents leave room for them. */
@@ -15,13 +18,21 @@
   --m-crumb-space: calc(var(--m-crumb-top) + var(--m-control) + 12px);
   --m-pill-bottom: calc(var(--m-bottom) + 8px);
   --m-pill-space: calc(var(--m-pill-bottom) + 52px + 12px);
-  /* Every sheet (format, outline, share, new, join) has this shape: 12px from the sides, above the
-     home indicator, at most 420px wide. Sheets of tools also share one height. */
+  /* Every sheet (format, outline, share) has this shape: --m-edge from the sides and the bottom, at
+     most 420px wide, as tall as its content up to --m-sheet-height. */
   --m-sheet-side: 12px;
   --m-sheet-bottom: calc(var(--m-bottom) + 8px);
   --m-sheet-height: min(46vh, 400px);
   --m-radius: 16px;
   --m-radius-sm: 10px;
+  /* Layers that reach the bottom of the screen (the side tabs, sheets) sit --m-edge from it, with
+     corners that follow the display's own: its radius less that gap. iPhones with a Dynamic
+     Island have about 55-point corners. */
+  --m-screen-radius: 55px;
+  --m-edge: 8px;
+  --m-edge-radius: calc(var(--m-screen-radius) - var(--m-edge));
+  /* Padding at the bottom of such a layer, enough to keep its content clear of those corners. */
+  --m-home-space: 20px;
   /* The desktop's controls, inside sheets, take the same two radii. */
   --radius: var(--m-radius);
   --radius-sm: var(--m-radius-sm);
@@ -70,9 +81,18 @@
   flex: 1;
 }
 
-/* With the side tabs out, the rest of the screen is the editor's own background. */
-.m-shell[data-side] .m-views {
-  opacity: 0;
+/* --m-open is how far out the side tabs are: 0 or 1, or in between while a finger drags them. */
+.m-shell {
+  --m-open: 0;
+}
+
+.m-shell[data-side] {
+  --m-open: 1;
+}
+
+.m-shell[data-dragging] .m-side,
+.m-shell[data-dragging] .m-scrim {
+  transition: none;
 }
 
 .m-shell[data-home] .m-views {
@@ -257,31 +277,36 @@
 }
 
 /* ── Side tabs ── */
+/* The editor stays behind the side tabs, darkened as they come out. */
 .m-scrim {
   position: fixed;
   inset: 0;
   z-index: 45;
+  background: rgba(0, 0, 0, 0.5);
+  opacity: var(--m-open);
+  pointer-events: none;
+  transition: opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-shell[data-side] .m-scrim {
+  pointer-events: auto;
 }
 
 .m-side {
   position: fixed;
   top: var(--m-crumb-top);
-  bottom: calc(var(--m-bottom) - 8px);
-  left: 12px;
+  bottom: var(--m-edge);
+  left: var(--m-edge);
   width: min(340px, calc(100vw - 56px));
   z-index: 50;
   display: flex;
   flex-direction: column;
-  padding: 8px;
-  border-radius: var(--m-radius);
+  padding: 8px 8px var(--m-home-space);
+  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
-  transform: translateX(calc(-100% - 24px));
+  transform: translateX(calc((var(--m-open) - 1) * (100% + 24px)));
   transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.m-side[data-open] {
-  transform: none;
 }
 
 /* Header, rows and footer share one column: 44-point icon cell, then text. */
@@ -294,8 +319,16 @@
   padding: 0 8px 0 0;
 }
 
-.m-side-head .m-crumb-toggle {
+/* The Writan logo, where the breadcrumb's folder button sits; it closes the tabs. */
+.m-side-logo {
   justify-self: center;
+  width: var(--m-control);
+  height: var(--m-control);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .m-side-title {
@@ -671,9 +704,9 @@
 :root[data-mobile] .share-panel {
   position: fixed;
   top: auto !important;
-  left: var(--m-sheet-side) !important;
-  right: var(--m-sheet-side);
-  bottom: var(--m-sheet-bottom);
+  left: var(--m-edge) !important;
+  right: var(--m-edge);
+  bottom: var(--m-edge);
   width: auto !important;
   max-width: 420px;
   height: auto !important;
@@ -682,8 +715,9 @@
   z-index: 60;
   display: flex;
   flex-direction: column;
+  padding-bottom: var(--m-home-space);
   border: 0;
-  border-radius: var(--m-radius);
+  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
@@ -821,10 +855,28 @@
   padding-bottom: 4px;
 }
 
-/* Dialogs (New, Join, Version history…) are sheets of the same width; their height varies. */
-:root[data-mobile] .modal-backdrop {
-  align-items: flex-end;
+/* Dialogs (closing an unsaved document, Version history…) sit in the middle of the screen,
+   like an iOS alert, at the sheets' width; their height varies. One with a field to type in (Join)
+   sits high instead, so the keyboard doesn't cover it. */
+:root[data-mobile] .modal-backdrop,
+:root[data-mobile] .modal-backdrop.modal-top {
+  align-items: center;
   padding: var(--m-crumb-top) var(--m-sheet-side) var(--m-sheet-bottom);
+}
+
+:root[data-mobile] .modal-backdrop:has(input:not([type]), input[type='text'], input[type='search'], textarea) {
+  align-items: flex-start;
+}
+
+/* New is a sheet at the bottom, like Share and the inspector. */
+:root[data-mobile] .modal-backdrop:has(> .new-file) {
+  align-items: flex-end;
+  padding: var(--m-crumb-top) var(--m-edge) var(--m-edge);
+}
+
+:root[data-mobile] .modal-backdrop > .new-file {
+  padding-bottom: var(--m-home-space);
+  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
 }
 
 :root[data-mobile] .modal-backdrop > * {

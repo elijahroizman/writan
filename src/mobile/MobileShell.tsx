@@ -73,6 +73,83 @@ function openSheet(tab: DocTab, sheet: 'left' | 'right' | 'share', inspectorTab:
   else useSharePanel.setState({ tabId: tab.id })
 }
 
+/** How far from the screen's left edge a swipe has to start to bring the side tabs out. */
+const EDGE = 24
+
+/**
+ * Swiping in from the left edge brings the side tabs out, and swiping left puts them away. The
+ * tabs follow the finger (--m-open, 0 to 1, on the shell) and settle open or closed when it lifts,
+ * by how far they got and how fast the finger moved.
+ */
+function useSideSwipe(shell: React.RefObject<HTMLDivElement | null>, enabled: boolean) {
+  useEffect(() => {
+    const el = shell.current
+    if (!enabled || !el) return
+    let start: { x: number; y: number; t: number; open: boolean } | null = null
+    let dragging = false
+    let progress = 0
+    // The finger's last two positions, for its speed when it lifts.
+    let last = { x: 0, t: 0 }
+    let before = { x: 0, t: 0 }
+    const blocked = () => useMobile.getState().camera || !!document.querySelector('.modal-backdrop, .ms, .m-sheet-scrim')
+    const down = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || blocked()) return
+      const t = e.touches[0]
+      const open = useMobile.getState().side
+      if (!open && t.clientX > EDGE) return
+      start = { x: t.clientX, y: t.clientY, t: e.timeStamp, open }
+      last = before = { x: t.clientX, t: e.timeStamp }
+    }
+    const move = (e: TouchEvent) => {
+      if (!start) return
+      const t = e.touches[0]
+      const dx = t.clientX - start.x
+      const dy = t.clientY - start.y
+      if (!dragging) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+        // Scrolling, or a swipe the wrong way: not ours.
+        if (Math.abs(dy) > Math.abs(dx) || (start.open ? dx > 0 : dx < 0)) {
+          start = null
+          return
+        }
+        dragging = true
+        if (!start.open) release()
+        el.dataset.dragging = ''
+      }
+      e.preventDefault()
+      const width = el.querySelector('.m-side')?.getBoundingClientRect().width || 320
+      progress = Math.min(1, Math.max(0, (start.open ? 1 : 0) + dx / width))
+      el.style.setProperty('--m-open', String(progress))
+      before = last
+      last = { x: t.clientX, t: e.timeStamp }
+    }
+    const up = (e: TouchEvent) => {
+      const began = start
+      start = null
+      if (!began || !dragging) return
+      dragging = false
+      // Points per millisecond over the last move; a finger that stopped before lifting has none.
+      const speed = e.timeStamp - last.t > 100 ? 0 : (last.x - before.x) / Math.max(1, last.t - before.t)
+      const open = Math.abs(speed) > 0.4 ? speed > 0 : progress > 0.5
+      // Set the end state before handing back to the transition, so nothing flashes between.
+      el.toggleAttribute('data-side', open)
+      delete el.dataset.dragging
+      el.style.removeProperty('--m-open')
+      setSide(open)
+    }
+    window.addEventListener('touchstart', down, { passive: true, capture: true })
+    window.addEventListener('touchmove', move, { passive: false, capture: true })
+    window.addEventListener('touchend', up, { capture: true })
+    window.addEventListener('touchcancel', up, { capture: true })
+    return () => {
+      window.removeEventListener('touchstart', down, { capture: true })
+      window.removeEventListener('touchmove', move, { capture: true })
+      window.removeEventListener('touchend', up, { capture: true })
+      window.removeEventListener('touchcancel', up, { capture: true })
+    }
+  }, [shell, enabled])
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
   const activeId = useWorkspace((s) => s.activeId)
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId))
@@ -83,9 +160,11 @@ export function MobileShell({ children }: { children: ReactNode }) {
 
   // Opening a document from the side tabs puts it in front and the tabs away.
   useEffect(() => setSide(false), [activeId])
+  const shell = useRef<HTMLDivElement>(null)
+  useSideSwipe(shell, !home)
 
   return (
-    <div className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined}>
+    <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined}>
       <div className="m-views">{children}</div>
       {home ? (
         <MobileStart />
@@ -94,7 +173,8 @@ export function MobileShell({ children }: { children: ReactNode }) {
           <Breadcrumb tab={tab} />
           {/* A sheet takes the pill's place; a tap outside the sheet closes it. */}
           {sheet ? <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} /> : <Pill tab={tab} />}
-          {side && <div className="m-scrim" onClick={() => setSide(false)} />}
+          {/* Always there, so the editor fades as the tabs come out; it only takes taps while they're out. */}
+          <div className="m-scrim" onClick={() => setSide(false)} />
           <SideTabs open={side} />
         </>
       )}
@@ -278,8 +358,8 @@ function SideTabs({ open }: { open: boolean }) {
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Tabs" inert={!open}>
       <div className="m-side-head">
-        <button type="button" className="m-crumb-toggle" data-on aria-label="Hide tabs" onClick={() => setSide(false)}>
-          <FolderOpen size={18} />
+        <button type="button" className="m-side-logo" aria-label="Hide tabs" onClick={() => setSide(false)}>
+          <Logo size={30} />
         </button>
         <span className="m-side-title">Writan</span>
       </div>
