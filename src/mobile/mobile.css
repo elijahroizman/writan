@@ -1807,9 +1807,22 @@
 
   /* The side tabs keep their shape: attached to the left edge, top to bottom, with their content
      starting after the notch's inset and their toolbar above the home indicator. */
+  /* Wider than in portrait, with Open and Recent side by side under the search, so neither list
+     hides below the toolbar on a short screen. */
   :root[data-mobile='phone'] .m-side {
-    --m-side-width: calc(var(--m-safe-left) + 300px);
+    --m-side-width: calc(var(--m-safe-left) + min(560px, 64vw));
     padding-left: var(--m-safe-left);
+  }
+
+  :root[data-mobile='phone'] .m-side .m-side-scroll {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 16px;
+    align-content: start;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-side-scroll > :not(.m-section) {
+    grid-column: 1 / -1;
   }
 
   :root[data-mobile='phone'] .m-side .m-large-title {

@@ -205,6 +205,15 @@ fn a_chart_for_a_phone_goes_under_its_cells_at_the_screens_width() {
 }
 
 #[test]
+fn a_phone_chart_of_part_of_a_table_goes_under_the_whole_table() {
+    let mut v = book();
+    // Charting Jan and Feb (rows 2-3) puts the chart under Mar (row 4) too, not over it.
+    assert_eq!(v.add_chart_within(0, range("A1:C3"), ChartKind::Column, Some(300.0)), Some(0));
+    let row5 = v.grid(0).y(4);
+    assert!(v.charts(0)[0].y >= row5, "{:?}", v.charts(0)[0].y);
+}
+
+#[test]
 fn axis_titles_read_and_write() {
     let mut v = book();
     v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
