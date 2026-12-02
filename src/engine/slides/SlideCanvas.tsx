@@ -8,6 +8,7 @@
 // picks it up to move, and lifting without moving shows its menu. Swiping across the slide turns
 // to the next or previous one, or pans it while zoomed in.
 
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -49,9 +50,9 @@ interface Props {
   caption?: ReactNode
   /**
    * A phone's edit menu over the picked frames, as Keynote's: Edit Text (the canvas's own), then
-   * these (the editor's Cut, Copy, Duplicate and Delete).
+   * these (the editor's Cut, Copy, Delete, and secondary actions such as Duplicate under More).
    */
-  frameActions?: () => { label: string; run: () => void }[]
+  frameActions?: () => { label: string; run: () => void; secondary?: boolean }[]
 }
 
 /** A finger resting this long picks up what's under it, if it drifted less than SLOP points. */
@@ -757,9 +758,14 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
 
   // ── A phone's edit menu over the picked frames, as in Keynote: shown while they're picked and
   // still, and not while a sheet covers the slide (pptx.css). Above them, clear of the rotation
-  // knob, where the view has room; else under them; else over their top.
+  // knob and handles, where the view has room; else under them, clear of other text boxes; else over.
   const editMenu = isMobile && frameActions && st.frames.length > 0 && st.boxes.length > 0 && !st.editing && !drag && !menu
   const editMenuRef = useRef<HTMLDivElement>(null)
+  const [menuPage, setMenuPage] = useState<0 | 1>(0)
+  const selectionKey = `${st.active}:${st.frames.join(',')}`
+  useEffect(() => {
+    setMenuPage(0)
+  }, [selectionKey])
   const editable = st.frames.length === 1 && ['text', 'shape', 'table'].includes(engine.elements.find((x) => x.id === st.frames[0])?.type ?? '')
   const editText = () => {
     const b = st.boxes[0]
@@ -768,10 +774,17 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     run({ cmd: 'beginEdit', id: Number(st.frames[0]), x: b.x + b.w - 1, y: b.y + b.h - 1 })
     focusInput()
   }
+  const allActions = editMenu ? frameActions!() : []
+  const primaryActions = [...(editable ? [{ label: 'Edit Text', run: editText }] : []), ...allActions.filter((a) => !a.secondary)]
+  const secondaryActions = allActions.filter((a) => a.secondary)
+  const splitOverflow = secondaryActions.length > 0 && primaryActions.length + secondaryActions.length > 4
+  const shownActions = splitOverflow ? (menuPage === 0 ? primaryActions : secondaryActions) : [...primaryActions, ...secondaryActions]
+
   useLayoutEffect(() => {
     const m = editMenuRef.current
     const vp = viewport.current
     if (!m || !vp || !st.boxes.length) return
+    const vpRect = vp.getBoundingClientRect()
     const sx = vp.scrollLeft
     const sy = vp.scrollTop
     const x0 = left + Math.min(...st.boxes.map((b) => b.x)) * px
@@ -781,19 +794,116 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     const knob = st.boxes.length === 1 ? knobPlace(roomAround(st.boxes[0])) : null
     const w = m.offsetWidth
     const h = m.offsetHeight
-    // Past the handles' dots, and the knob's when it's on that side.
-    const upAbove = y0 - (knob?.side === 'above' ? knob.stem + 7 : 6) - 10 - h
-    const downBelow = y1 + (knob?.side === 'below' ? knob.stem + 7 : 6) + 10
+    // At least 16pt from both screen edges and 8pt inside the canvas viewport.
+    const padLeft = Math.max(8, 16 - vpRect.left)
+    const padRight = Math.max(8, 16 - (window.innerWidth - vpRect.right))
+    const minX = sx + padLeft
+    const maxX = Math.max(minX, sx + view.w - padRight - w)
+    const clampX = (cx: number) => Math.max(minX, Math.min(maxX, cx))
+
+    // Past the handles' dots (7px radius) + caret tip (7px) + clear breathing gap (8px),
+    // and past the rotation knob when it sits on that side.
+    const clearHandle = 22
+    const clearKnob = (stem: number) => stem + 24
+    const upAbove = y0 - (knob?.side === 'above' ? clearKnob(knob.stem) : clearHandle) - h
+    const downBelow = y1 + (knob?.side === 'below' ? clearKnob(knob.stem) : clearHandle)
+    const canAbove = upAbove >= sy + 6
+    const canBelow = downBelow + h <= sy + view.h - 6
+
+    // Measure other elements' rendered content so the menu stays clear of sibling text boxes.
+    const obstacles: { x0: number; y0: number; x1: number; y1: number }[] = []
+    const surface = slideRef.current?.querySelector('.slide-surface')
+    if (surface) {
+      const selected = new Set(st.frames)
+      for (const gr of surface.querySelectorAll<HTMLElement>(':scope > .gr[data-id]')) {
+        if (selected.has(gr.dataset.id!)) continue
+        const spans = Array.from(gr.querySelectorAll<HTMLElement>('span')).filter((s) => s.textContent?.trim())
+        const targets = spans.length ? spans : [gr]
+        let ox0 = Infinity
+        let oy0 = Infinity
+        let ox1 = -Infinity
+        let oy1 = -Infinity
+        for (const t of targets) {
+          const r = t.getBoundingClientRect()
+          if (r.width < 1 || r.height < 1) continue
+          ox0 = Math.min(ox0, r.left - vpRect.left + sx)
+          oy0 = Math.min(oy0, r.top - vpRect.top + sy)
+          ox1 = Math.max(ox1, r.right - vpRect.left + sx)
+          oy1 = Math.max(oy1, r.bottom - vpRect.top + sy)
+        }
+        if (ox0 < ox1 && oy0 < oy1) obstacles.push({ x0: ox0 - 4, y0: oy0 - 4, x1: ox1 + 4, y1: oy1 + 4 })
+      }
+    }
+    const overlapArea = (cx: number, cy: number) => {
+      let area = 0
+      for (const o of obstacles) {
+        const iw = Math.min(cx + w, o.x1) - Math.max(cx, o.x0)
+        const ih = Math.min(cy + h, o.y1) - Math.max(cy, o.y0)
+        if (iw > 0 && ih > 0) area += iw * ih
+      }
+      return area
+    }
+
+    const mid = (x0 + x1) / 2
+    const centeredX = clampX(mid - w / 2)
+    // Candidate positions for a given side: centered first, then shifted horizontally past any
+    // blocking text box while still pointing at the selected box.
+    const pickOnSide = (cy: number): { x: number; area: number } => {
+      const cArea = overlapArea(centeredX, cy)
+      if (cArea === 0) return { x: centeredX, area: 0 }
+      let best = { x: centeredX, area: cArea, dist: 0 }
+      const tries: number[] = []
+      for (const o of obstacles) {
+        if (cy + h <= o.y0 || cy >= o.y1) continue
+        tries.push(clampX(o.x1 + 8), clampX(o.x0 - 8 - w))
+      }
+      for (const tx of tries) {
+        // Must still overlap the selected shape horizontally so the caret attaches to it cleanly.
+        if (Math.min(tx + w, x1) - Math.max(tx, x0) < 28) continue
+        const a = overlapArea(tx, cy)
+        const d = Math.abs(tx - centeredX)
+        if (a < best.area || (a === best.area && d < best.dist)) best = { x: tx, area: a, dist: d }
+      }
+      return { x: best.x, area: best.area }
+    }
+
+    let x = centeredX
     let y: number
     let side: string
-    if (upAbove >= sy + 6) [y, side] = [upAbove, 'above']
-    else if (downBelow + h <= sy + view.h - 6) [y, side] = [downBelow, 'below']
-    else [y, side] = [Math.max(sy + 6, y0 + 12), 'over']
-    const mid = (x0 + x1) / 2
-    const x = Math.max(sx + 8, Math.min(sx + view.w - 8 - w, mid - w / 2))
+    if (canAbove) {
+      const above = pickOnSide(upAbove)
+      if (above.area === 0 || !canBelow) {
+        ;[x, y, side] = [above.x, upAbove, 'above']
+      } else {
+        const below = pickOnSide(downBelow)
+        ;[x, y, side] = below.area < above.area ? [below.x, downBelow, 'below'] : [above.x, upAbove, 'above']
+      }
+    } else if (canBelow) {
+      const below = pickOnSide(downBelow)
+      ;[x, y, side] = [below.x, downBelow, 'below']
+    } else {
+      ;[x, y, side] = [centeredX, Math.max(sy + 6, y0 + 12), 'over']
+    }
+
+    // Aim the caret at the selected shape: centered on `mid` when the menu is centered, or
+    // centered on the menu itself (within the shape's span and clear of resize handles) when the
+    // menu shifted sideways to avoid another text box.
+    const overlapLo = Math.max(x + 16, x0 + 18)
+    const overlapHi = Math.min(x + w - 16, x1 - 18)
+    const shifted = Math.abs(x - centeredX) > 12
+    let targetX = shifted ? x + w / 2 : mid
+    if (overlapLo <= overlapHi) {
+      targetX = Math.max(overlapLo, Math.min(overlapHi, targetX))
+      if (shifted && Math.abs(targetX - mid) < 16) {
+        if (mid + 18 <= overlapHi) targetX = mid + 18
+        else if (mid - 18 >= overlapLo) targetX = mid - 18
+      }
+    }
+    const arrowX = Math.max(16, Math.min(w - 16, targetX - x))
+
     m.style.left = `${x}px`
     m.style.top = `${y}px`
-    m.style.setProperty('--arrow-x', `${Math.max(16, Math.min(w - 16, mid - x))}px`)
+    m.style.setProperty('--arrow-x', `${arrowX}px`)
     m.dataset.side = side
     m.style.visibility = 'visible'
   })
@@ -936,11 +1046,21 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
       {editMenu && (
         // Placed once it's measured (above); hidden until then.
         <div ref={editMenuRef} className="sc-edit-menu" role="menu" style={{ visibility: 'hidden' }} onMouseDown={(e) => e.preventDefault()} onPointerDown={(e) => e.stopPropagation()}>
-          {[...(editable ? [{ label: 'Edit Text', run: editText }] : []), ...frameActions!()].map((a) => (
+          {splitOverflow && menuPage === 1 && (
+            <button type="button" role="menuitem" className="sc-edit-more" aria-label="Back" onClick={() => setMenuPage(0)}>
+              <ChevronLeft size={16} />
+            </button>
+          )}
+          {shownActions.map((a) => (
             <button key={a.label} type="button" role="menuitem" onClick={a.run}>
               {a.label}
             </button>
           ))}
+          {splitOverflow && menuPage === 0 && (
+            <button type="button" role="menuitem" className="sc-edit-more" aria-label="More" onClick={() => setMenuPage(1)}>
+              <ChevronRight size={16} />
+            </button>
+          )}
         </div>
       )}
       {menu && (

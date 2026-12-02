@@ -58,9 +58,9 @@ export const PhoneSlides = memo(function PhoneSlides({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const landscape = useLandscape()
-  // Across the foot of an upright phone there's width to spare: thumbnails big enough to tell
-  // apart, about two and a half in view. Down the side in landscape, narrow ones.
-  const thumbWidth = landscape ? 92 : 132
+  // Across the foot of an upright phone, three thumbnails plus + fit inside the 16pt gutters.
+  // Down the side in landscape, narrow thumbnails leave room for the pinned Add slide button.
+  const thumbWidth = landscape ? 84 : 95
   const thumbHeight = (thumbWidth * engine.height) / engine.width
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
@@ -153,48 +153,53 @@ export const PhoneSlides = memo(function PhoneSlides({
     window.addEventListener('pointercancel', up)
   }
 
+  const addButton = (
+    <button
+      type="button"
+      className="phone-slide-new"
+      aria-label="New slide"
+      style={landscape ? { width: thumbWidth } : { width: thumbHeight, height: thumbHeight }}
+      onClick={onNew}
+    >
+      <Plus size={20} />
+    </button>
+  )
+
   return (
-    <div className="phone-slides" ref={listRef} role="listbox" aria-label="Slides" aria-orientation={landscape ? 'vertical' : 'horizontal'}>
-      {slides.map((slide, i) => (
-        <button
-          type="button"
-          key={slide.id}
-          role="option"
-          aria-selected={i === activeIndex}
-          aria-label={`Slide ${i + 1}${slide.hidden ? ', hidden' : ''}`}
-          className="phone-slide"
-          data-index={i}
-          data-active={i === activeIndex || undefined}
-          data-hidden={slide.hidden || undefined}
-          data-lifted={lift?.from === i || undefined}
-          data-drop={lift && lift.target === i && lift.target !== lift.from && lift.target !== lift.from + 1 ? 'before' : lift && i === slides.length - 1 && lift.target === slides.length && lift.from !== i ? 'after' : undefined}
-          onPointerDown={(e) => press(e, i)}
-          onContextMenu={(e) => e.preventDefault()}
-          onClick={() => {
-            if (skipClick.current) {
-              skipClick.current = false
-              return
-            }
-            onSelect(i)
-          }}
-        >
-          <span className="phone-slide-thumb">
-            <SlideImage engine={engine} index={i} revision={i === activeIndex ? activeRevision : slide.revision} width={thumbWidth} />
-          </span>
-          <span className="phone-slide-number">{i + 1}</span>
-        </button>
-      ))}
-      <button
-        type="button"
-        className="phone-slide-new"
-        aria-label="New slide"
-        // As tall as a slide: across the strip it's square, one more rather than a slide of its
-        // own; down the side it's as wide as the slides, as a short strip's last row.
-        style={{ width: landscape ? thumbWidth : thumbHeight, height: thumbHeight }}
-        onClick={onNew}
-      >
-        <Plus size={20} />
-      </button>
+    <div className="phone-slides-wrap">
+      <div className="phone-slides" ref={listRef} role="listbox" aria-label="Slides" aria-orientation={landscape ? 'vertical' : 'horizontal'}>
+        {slides.map((slide, i) => (
+          <button
+            type="button"
+            key={slide.id}
+            role="option"
+            aria-selected={i === activeIndex}
+            aria-label={`Slide ${i + 1}${slide.hidden ? ', hidden' : ''}`}
+            className="phone-slide"
+            data-index={i}
+            data-active={i === activeIndex || undefined}
+            data-hidden={slide.hidden || undefined}
+            data-lifted={lift?.from === i || undefined}
+            data-drop={lift && lift.target === i && lift.target !== lift.from && lift.target !== lift.from + 1 ? 'before' : lift && i === slides.length - 1 && lift.target === slides.length && lift.from !== i ? 'after' : undefined}
+            onPointerDown={(e) => press(e, i)}
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={() => {
+              if (skipClick.current) {
+                skipClick.current = false
+                return
+              }
+              onSelect(i)
+            }}
+          >
+            <span className="phone-slide-thumb">
+              <SlideImage engine={engine} index={i} revision={i === activeIndex ? activeRevision : slide.revision} width={thumbWidth} />
+            </span>
+            <span className="phone-slide-number">{i + 1}</span>
+          </button>
+        ))}
+        {!landscape && addButton}
+      </div>
+      {landscape && <div className="phone-slides-foot">{addButton}</div>}
     </div>
   )
 })

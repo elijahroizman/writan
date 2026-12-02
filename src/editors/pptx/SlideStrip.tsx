@@ -52,7 +52,7 @@ export const SlideStrip = memo(function SlideStrip({
         // A phone's sheet shows them in a grid, two or three across (pptx.css).
         const cols = list.clientWidth >= 560 ? 3 : 2
         list.style.setProperty('--slide-cols', String(cols))
-        setThumbWidth(Math.max(80, Math.floor((list.clientWidth - 28 - (cols - 1) * 12) / cols - 24)))
+        setThumbWidth(Math.max(80, Math.floor((list.clientWidth - 32 - (cols - 1) * 12) / cols - 24)))
         return
       }
       setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 40)))
@@ -266,12 +266,15 @@ export const SlideStrip = memo(function SlideStrip({
         </div>
       ))}
       {isMobile && onNew && (
-        <button type="button" className="slide-add" onClick={onNew}>
-          <span className="slide-add-tile">
-            <Plus size={22} />
-          </span>
-          Add slide
-        </button>
+        <div className="slide-item slide-add-row">
+          <span className="slide-number" aria-hidden="true" />
+          <button type="button" className="slide-add" onClick={onNew}>
+            <span className="slide-add-tile">
+              <Plus size={22} />
+            </span>
+            Add slide
+          </button>
+        </div>
       )}
     </div>
   )

@@ -558,8 +558,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         if (frames !== '[]') copied.current = frames
       },
     },
-    { label: 'Duplicate', run: () => engine.run({ cmd: 'duplicate' }) },
     { label: 'Delete', run: () => engine.run({ cmd: 'delete' }) },
+    { label: 'Duplicate', secondary: true, run: () => engine.run({ cmd: 'duplicate' }) },
+    ...(copied.current ? [{ label: 'Paste', secondary: true, run: () => engine.run({ cmd: 'pasteFrames', json: copied.current! }) }] : []),
   ]
 
   // Shortcut actions (see state/shortcuts.ts); they read the deck through refs.
@@ -727,20 +728,33 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         >
           <div className="deck-slide">{canvas}</div>
           {slides.length > 0 && (
-            <PhoneSlides
-              engine={engine}
-              slides={slides}
-              activeIndex={activeIndex}
-              editing={!!st.editing}
-              onSelect={strip.go}
-              onMenu={strip.onMenu}
-              onMove={strip.onMove}
-              onNew={strip.onNew}
-            />
+            <>
+              <PhoneSlides
+                engine={engine}
+                slides={slides}
+                activeIndex={activeIndex}
+                editing={!!st.editing}
+                onSelect={strip.go}
+                onMenu={strip.onMenu}
+                onMove={strip.onMove}
+                onNew={strip.onNew}
+              />
+              <div className="phone-slide-pager" role="navigation" aria-label="Slide navigation">
+                <button type="button" className="phone-pager-btn" aria-label="Previous slide" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}>
+                  <ChevronLeft size={18} />
+                </button>
+                <span className="phone-pager-count">
+                  {activeIndex + 1} / {slides.length}
+                </span>
+                <button type="button" className="phone-pager-btn" aria-label="Next slide" disabled={activeIndex >= slides.length - 1} onClick={() => go(activeIndex + 1)}>
+                  <ChevronRight size={18} />
+                </button>
+              </div>
+            </>
           )}
-          {/* Upright, the room under the filmstrip is for the slide's notes, as in PowerPoint on a phone (pptx.css). */}
-          {slides[activeIndex] && (
-            <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} placeholder="Tap to add notes" onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />
+          {/* Upright, a compact speaker-notes preview card sits above the pill and expands to read or edit. */}
+          {!landscape && slides[activeIndex] && (
+            <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} compact placeholder="Tap to add notes" onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />
           )}
         </div>
       ) : (
