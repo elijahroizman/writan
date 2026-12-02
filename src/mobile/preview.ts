@@ -37,7 +37,7 @@ export const SCREENS: { id: string; title: string; query: string }[] = [
   { id: 'powerpoint', title: 'PowerPoint', query: 'screen=doc&doc=Board Deck.pptx' },
   { id: 'pdf', title: 'PDF', query: 'screen=doc&doc=Lease.pdf' },
   { id: 'markdown', title: 'Markdown', query: 'screen=doc&doc=Trip notes.md' },
-  { id: 'tabs', title: 'Side tabs', query: 'screen=tabs&doc=Library Update.docx' },
+  { id: 'tabs', title: 'Side tabs', query: 'screen=tabs&doc=Library Update.docx&docs=sample' },
   { id: 'new', title: 'New', query: 'screen=new' },
   { id: 'join', title: 'Join', query: 'screen=join' },
   { id: 'camera', title: 'Camera', query: 'screen=camera' },
@@ -88,6 +88,25 @@ export async function startPreview() {
     return
   }
   useSetup.getState().finish()
+
+  // `&docs=sample`: a few documents open and a few more in Recent, as a phone in use has, for
+  // the side tabs and Home. The one in `doc` opens last, in front.
+  if (q.get('docs') === 'sample') {
+    const at = (path: string) => `/dev-samples/${path}`
+    await ws.openPaths([at('Q4 Budget.xlsx'), at('Trip notes.md')])
+    const now = Date.now()
+    const minutes = (n: number) => now - n * 60_000
+    // Within Settings' default of three days, or launch forgets them (pruneRecents).
+    useWorkspace.setState({
+      recents: [
+        { path: at('Trip notes.md'), kind: 'md', openedAt: minutes(4) },
+        { path: at('Q4 Budget.xlsx'), kind: 'xlsx', openedAt: minutes(38) },
+        { path: at('Board Deck.pptx'), kind: 'pptx', openedAt: minutes(60 * 26) },
+        { path: at('Lease.pdf'), kind: 'pdf', openedAt: minutes(60 * 30) },
+        { path: at('Harbour.jpg'), kind: 'image', openedAt: minutes(60 * 50) },
+      ],
+    })
+  }
 
   const doc = q.get('doc')
   if (doc) {
@@ -161,5 +180,8 @@ export async function startPreview() {
     const button = [...document.querySelectorAll<HTMLButtonElement>('.m-tabs button')].find((b) => b.textContent?.trim() === tabName)
     button?.click()
   }
+  // The shell loads on its own (App.tsx, lazily): ready means it's on screen.
+  await element('.m-shell', 20000)
+  await wait(300)
   root.dataset.previewReady = ''
 }

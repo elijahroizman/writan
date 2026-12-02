@@ -3,6 +3,22 @@
 // this web view preview when it lands.
 import { SwitchCamera, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { hasNative, native } from './native'
+
+/** Writan's page in the phone's Settings app, where the camera is allowed. */
+async function openAppSettings() {
+  try {
+    if (hasNative()) return void (await native('openSettings'))
+  } catch {
+    // An older build without the command: try the URL.
+  }
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    await openUrl('app-settings:')
+  } catch {
+    // Nothing opens it here (the browser preview).
+  }
+}
 
 /** The viewfinder's four corners, drawn as one picture so WebKit paints them over the video. */
 function Reticle() {
@@ -69,7 +85,16 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
         data-playing={playing || undefined}
       />
       {playing && <Reticle />}
-      {failed && <p className="m-camera-note">{failed === 'none' ? 'This device has no camera.' : 'Writan can’t use the camera. Allow it in Settings.'}</p>}
+      {failed === 'none' && <p className="m-camera-note">This device has no camera.</p>}
+      {failed === 'denied' && (
+        <div className="m-camera-denied">
+          <h2>Allow the camera</h2>
+          <p>Writan needs the camera to scan. Turn it on for Writan in Settings.</p>
+          <button type="button" onClick={() => void openAppSettings()}>
+            Open Settings
+          </button>
+        </div>
+      )}
       <div className="m-camera-top">
         <button type="button" className="m-round m-glass" aria-label="Close" onClick={onClose}>
           <X size={20} />

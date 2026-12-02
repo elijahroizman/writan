@@ -29,7 +29,8 @@
   /* The breadcrumb and the pill float over a document; documents leave room for them. */
   --m-crumb-top: calc(var(--m-top) + 8px);
   --m-crumb-space: calc(var(--m-crumb-top) + var(--m-control) + 12px);
-  --m-pill-bottom: calc(var(--m-bottom) + 24px);
+  /* The pill, like every control at the bottom, ends 8 points above the home indicator's strip. */
+  --m-pill-bottom: max(24px, calc(var(--m-home-inset) + 8px));
   --m-pill-space: calc(var(--m-pill-bottom) + 52px + 12px);
   /* Every sheet (format, outline, Share, New, Join) has this shape: --m-edge from the sides and
      the bottom, at most --m-sheet-width wide, as tall as its content up to --m-sheet-height.
@@ -46,18 +47,32 @@
   --m-edge-radius: calc(var(--m-screen-radius) - var(--m-edge));
   --m-edge-left: max(var(--m-edge), var(--m-safe-left));
   --m-edge-right: max(var(--m-edge), var(--m-safe-right));
-  /* Padding at the bottom of a layer attached to the bottom edge, enough to keep its content (a
-     row of buttons 8 points in from the side) clear of the screen's corners. */
-  --m-home-space: 26px;
+  /* Padding at the bottom of a layer attached to the bottom edge (a sheet, the side tabs'
+     toolbar): its last control ends 8 points above the home indicator's strip, clear of the
+     screen's corners too. */
+  --m-home-space: max(24px, calc(var(--m-home-inset) + 8px));
   /* What iOS keeps clear for the home indicator. A full-screen form (Welcome) keeps its last
      button above it; documents and sheets don't (see --m-bottom). */
   --m-home-inset: env(safe-area-inset-bottom, 0px);
+  --m-row-press: color-mix(in srgb, var(--fg) 10%, var(--panel));
+  /* What's behind a modal layer (the side tabs, Share, New, Join) dims by this much. */
+  --m-dim: rgba(0, 0, 0, 0.3);
+  /* iOS's red, for closing and removing: a theme's danger colour can be anything. */
+  --m-red: #ff3b30;
+  /* An inset grouped list on a sheet (New's kinds), a step off the sheet, as Settings' lists are. */
+  --m-group: var(--raised);
   /* The desktop's controls, inside sheets, take the same two radii. */
   --radius: var(--m-radius);
   --radius-sm: var(--m-radius-sm);
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
+}
+
+:root[data-mobile][data-theme='dark'] {
+  --m-group: color-mix(in srgb, var(--fg) 7%, var(--panel));
+  --m-dim: rgba(0, 0, 0, 0.55);
+  --m-red: #ff453a;
 }
 
 :root[data-mobile] body {
@@ -198,6 +213,8 @@
 /* Saved or Save, and Share: one piece of glass, like the breadcrumb. */
 .m-crumb-end {
   flex: none;
+  /* At the right end, also when the breadcrumb makes way (sideways, beside a panel). */
+  margin-left: auto;
   height: var(--m-control);
   display: flex;
   flex-wrap: nowrap;
@@ -211,7 +228,8 @@
 }
 
 .m-people,
-.m-save {
+.m-save,
+.m-share {
   flex: none;
   height: var(--m-control);
   min-width: var(--m-control);
@@ -228,6 +246,11 @@
   color: var(--fg-muted);
 }
 
+/* Changes autosave will keep in a moment. */
+.m-save[data-pending] {
+  opacity: 0.4;
+}
+
 .m-save[data-tone='error'] {
   color: var(--danger);
 }
@@ -239,14 +262,19 @@
   font-weight: 600;
 }
 
-/* Two in the glass: a hairline between them. */
-.m-save + .m-people {
-  box-shadow: inset 1px 0 0 var(--line);
-  border-radius: 0 var(--m-radius) var(--m-radius) 0;
+/* Two or three in one piece of glass, as iOS groups a bar's buttons: no lines between them. */
+.m-crumb-end > :not(:first-child) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
-.m-crumb-end > :first-child:not(:last-child) {
-  border-radius: var(--m-radius) 0 0 var(--m-radius);
+.m-crumb-end > :not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.m-crumb-end > .m-share {
+  padding: 0 10px 0 6px;
 }
 
 .m-spin {
@@ -267,14 +295,10 @@
   margin-left: -7px;
 }
 
-/* Over the band above a document the breadcrumb and Share need no shadow, which would only smudge
-   the page's top edge. Markdown's page runs under them, so there they float, shadow and all. */
+/* Every editor, Markdown too, starts below one band that holds the breadcrumb and Share, so they
+   need no shadow, which would only smudge the page's top edge. */
 .m-crumbs .m-glass {
   box-shadow: none;
-}
-
-.m-shell:has(.view[data-active='true'] .md-split) .m-crumbs .m-glass {
-  box-shadow: var(--shadow-pop);
 }
 
 /* ── Pill ── */
@@ -312,10 +336,11 @@
   background: none;
 }
 
-/* A tool that's on (Markdown's source), in the accent, like the breadcrumb's tabs button. */
+/* A tool that's on (Markdown's source, editing together): the phone's one selected chip (app.css). */
 .m-pill button[data-on] {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
 }
 
 .m-sep {
@@ -324,10 +349,6 @@
   height: 22px;
   margin: 0 4px;
   background: var(--line);
-}
-
-.m-shell .m-accent {
-  color: var(--accent);
 }
 
 .m-aa {
@@ -342,11 +363,34 @@
   display: none;
 }
 
-/* While a sheet is open, a tap outside it closes it. */
+/* Reading, the pill gets out of the way (MobileShell.tsx, usePillAutoHide), as Safari's bar does. */
+.m-pill-wrap {
+  transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s;
+}
+
+.m-shell[data-pill-hidden] .m-pill-wrap {
+  transform: translateY(calc(100% + var(--m-pill-bottom)));
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Upright, a sheet comes up where the pill is: the pill makes way. */
+.m-shell[data-sheet] .m-pill-wrap {
+  display: none;
+}
+
+/* While a sheet is open, a tap outside it closes it. The format and outline sheets leave the
+   document as it is, so what they change stays readable; Share, a task of its own, dims it, as
+   New and Join do. */
 .m-sheet-scrim {
   position: fixed;
   inset: 0;
   z-index: 55;
+}
+
+.m-shell[data-sheet='share'] .m-sheet-scrim {
+  background: var(--m-dim);
+  animation: m-fade 0.2s ease-out;
 }
 
 /* ── Side tabs ── */
@@ -355,7 +399,7 @@
   position: fixed;
   inset: 0;
   z-index: 45;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--m-dim);
   opacity: var(--m-open);
   pointer-events: none;
   transition: opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -365,190 +409,358 @@
   pointer-events: auto;
 }
 
-/* A drawer attached to the screen's left edge, top to bottom, so nothing of the document shows
-   past it; its header lines up with the breadcrumb's row, and its right corners are a surface's. */
+/* The document switcher: a drawer attached to the screen's left edge, top to bottom, 300 points
+   wide so its edge falls between the Dynamic Island and the status bar's icons. Like Files' and
+   Notes' lists: a bar with its close and Settings buttons in the breadcrumb's row, a large title,
+   a search field, plain rows on one 16-point edge, and a toolbar of labelled actions at the bottom,
+   clear of the home indicator. */
 .m-side {
+  --m-side-width: min(300px, calc(100vw - 56px));
   position: fixed;
   top: 0;
   bottom: 0;
   left: 0;
-  width: min(348px, calc(100vw - 48px));
+  width: var(--m-side-width);
   z-index: 50;
   display: flex;
   flex-direction: column;
-  padding: var(--m-crumb-top) 8px var(--m-home-space);
+  padding-top: var(--m-crumb-top);
   border-radius: 0 var(--m-radius) var(--m-radius) 0;
   background: var(--panel);
-  box-shadow: var(--shadow-pop);
-  transform: translateX(calc((var(--m-open) - 1) * (100% + 24px)));
+  box-shadow: 1px 0 0 var(--line), 8px 0 32px rgba(0, 0, 0, 0.18);
+  transform: translateX(calc((var(--m-open) - 1) * (100% + 40px)));
   transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Header, rows and footer share one column: 44-point icon cell, then text. */
-.m-side-head {
-  display: grid;
-  grid-template-columns: var(--m-control) minmax(0, 1fr);
+/* Its bar: close where the breadcrumb's toggle was, so the same spot opens and closes it. */
+.m-side-nav,
+.m-start-nav {
+  flex: none;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
   height: var(--m-control);
-  padding: 0 8px 0 0;
+  padding: 0 8px;
 }
 
-/* The Writan logo, where the breadcrumb's folder button sits; it closes the tabs. */
-.m-side-logo {
-  justify-self: center;
+.m-start-nav {
+  justify-content: flex-end;
+}
+
+.m-nav-title {
+  display: none;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.m-shell .m-nav-btn {
+  flex: none;
   width: var(--m-control);
   height: var(--m-control);
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
+  border-radius: var(--m-radius-sm);
   background: none;
+  color: var(--accent-text, var(--accent));
 }
 
-.m-side-title {
-  font-weight: 600;
-  font-size: 16px;
+.m-shell .m-nav-btn:active {
+  background: none;
+  opacity: 0.35;
 }
 
 .m-side-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+  padding-bottom: 16px;
 }
 
-.m-label {
+.m-large-title {
+  margin: 0;
+  padding: 2px 16px 0;
+  color: var(--fg);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 41px;
+  letter-spacing: 0.01em;
+}
+
+.m-search {
   display: flex;
-  justify-content: space-between;
-  padding: 16px 8px 6px;
-  font-size: 13px;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  margin: 8px 16px 4px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--m-radius-sm);
+  background: var(--field);
   color: var(--fg-muted);
 }
 
-.m-tab {
-  display: flex;
-  align-items: center;
-  border-radius: var(--m-radius-sm);
+.m-search svg {
+  flex: none;
 }
 
-.m-tab[data-active] {
-  background: var(--tab-active);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.m-tab-main {
+.m-search input {
   flex: 1;
   min-width: 0;
-  display: grid;
-  grid-template-columns: var(--m-control) minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  min-height: 56px;
+  height: 100%;
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius-sm);
+  outline: none;
   background: none;
-  text-align: left;
+  color: var(--fg);
+  font: inherit;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
-.m-kind {
+.m-search input::placeholder {
+  color: var(--fg-muted);
+}
+
+.m-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.m-shell .m-search-clear {
   flex: none;
-  justify-self: center;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
-  border-radius: var(--m-radius-sm);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-faint);
 }
 
-.m-tab-text {
+.m-section {
+  margin-top: 18px;
+}
+
+/* As Settings heads its groups. */
+.m-section-head {
+  margin: 0 16px 4px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+.m-quiet {
+  margin: 4px 16px 0;
+  color: var(--fg-muted);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+/* A document's row: its badge on the 16-point edge, its name and where it is. The highlight and
+   a swipe's action reach 8 points in from the sides. */
+.m-doc {
+  position: relative;
+  margin: 0 8px;
+  border-radius: var(--m-radius-sm);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.m-shell .m-doc-main,
+.m-start .m-doc-main {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--panel);
+  color: var(--fg);
+  text-align: left;
+  touch-action: pan-y;
+}
+
+.m-start .m-doc-main {
+  background: var(--canvas);
+}
+
+.m-doc .doc-icon {
+  border-radius: 7px;
+}
+
+/* The document in front: the phone's one selected chip (app.css), as segments and toggles have. */
+/* The shadow on the row itself, which clips a swipe's action; the fill on what slides. */
+.m-doc[data-current] {
+  box-shadow: var(--m-on-shadow);
+}
+
+.m-doc[data-current] .m-doc-main {
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+}
+
+.m-shell .m-doc-main:active,
+.m-doc[data-menu] .m-doc-main {
+  background: var(--m-row-press);
+}
+
+/* Behind the row, shown as it's swiped: Close, in iOS's red. */
+.m-shell .m-doc-action,
+.m-start .m-doc-action {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 18px;
+  border: 0;
+  background: var(--m-red);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  visibility: hidden;
+}
+
+.m-doc[data-swiped] .m-doc-action {
+  visibility: visible;
+}
+
+.m-doc-text {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 1px;
 }
 
-.m-tab-name,
-.m-file-name {
-  font-size: 15px;
-  font-weight: 600;
+.m-doc-name {
+  font-size: 17px;
+  line-height: 22px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.m-tab-sub {
+.m-doc[data-current] .m-doc-name {
+  font-weight: 600;
+}
+
+.m-doc-sub {
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   font-size: 13px;
+  line-height: 18px;
   color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .m-live {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--success);
 }
 
-.m-tab-close {
-  flex: none;
-  width: var(--m-control);
-  height: var(--m-control);
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
-  color: var(--fg-faint);
+/* A row's menu, from a long press. */
+.m-menu-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(0, 0, 0, 0.18);
+  animation: m-fade 0.18s ease-out;
 }
 
-.m-file {
+.m-menu {
+  position: fixed;
+  min-width: 230px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: 0 0 0 0.5px var(--line), 0 12px 40px rgba(0, 0, 0, 0.35);
+  animation: m-pop 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform-origin: top left;
+}
+
+.m-menu button {
   width: 100%;
-  display: grid;
-  grid-template-columns: var(--m-control) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 0 8px 0 0;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
-  text-align: left;
-}
-
-.m-file .m-kind {
-  width: 32px;
-  height: 32px;
-}
-
-.m-file-name {
-  min-width: 0;
-  font-weight: 500;
-}
-
-.m-file-where {
-  font-size: 13px;
-  color: var(--fg-faint);
-}
-
-.m-foot {
+  height: 46px;
   display: flex;
-  gap: 6px;
-  padding-top: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 17px;
 }
 
-.m-foot button {
-  flex: 1;
-  height: var(--m-control);
+.m-menu button + button {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
+.m-menu button:active {
+  background: var(--press);
+}
+
+.m-menu button[data-destructive] {
+  color: var(--m-red);
+}
+
+@keyframes m-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes m-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+/* New, Open, Join and Scan, each with its name, in a toolbar above the home indicator. */
+.m-side-tools {
+  flex: none;
   display: grid;
-  place-items: center;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 6px 8px var(--m-home-space);
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
+.m-shell .m-side-tools button {
+  height: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   padding: 0;
   border: 0;
   border-radius: var(--m-radius-sm);
-  background: var(--field);
+  background: none;
+  color: var(--fg);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 /* ── Nothing open ── */
@@ -558,55 +770,58 @@
   z-index: 30;
   display: flex;
   flex-direction: column;
-  padding: calc(var(--m-top) + 12px) var(--m-right) calc(var(--m-bottom) + 12px) var(--m-left);
+  padding: var(--m-crumb-top) var(--m-safe-right) 0 var(--m-safe-left);
   background: var(--canvas);
+  color: var(--fg);
 }
 
-.m-start > * {
+.m-start button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.m-start-nav,
+.m-start-scroll > * {
   width: 100%;
-  max-width: 560px;
+  max-width: 600px;
   margin-left: auto;
   margin-right: auto;
+}
+
+.m-start-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding-bottom: var(--m-home-space);
 }
 
 .m-start-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: var(--m-control);
+  padding: 0 16px;
+}
+
+.m-start-head .m-large-title {
+  padding: 0;
 }
 
 .m-start-head .logo {
   flex: none;
 }
 
-.m-start-title {
-  flex: 1;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.m-icon-btn {
-  flex: none;
-  width: var(--m-control);
-  height: var(--m-control);
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: var(--field);
-}
-
 .m-actions {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin: 16px auto 8px;
+  padding: 16px 16px 0;
 }
 
-.m-action {
+/* All four alike: none of them is more the answer than another. */
+.m-start .m-action {
   height: 76px;
   display: flex;
   flex-direction: column;
@@ -617,25 +832,73 @@
   border: 0;
   border-radius: var(--m-radius);
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--fg);
   font-size: 13px;
+  font-weight: 500;
 }
 
-.m-action[data-accent] {
-  color: var(--accent-text, var(--accent));
+.m-start .m-action:active {
+  background: var(--press);
 }
 
-.m-start-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.m-start .m-section {
+  margin-top: 28px;
 }
 
+.m-start .m-search {
+  margin: 0 16px 8px;
+}
+
+/* First run: what will be here, and the way to start. In the middle of the space left. */
 .m-empty {
-  margin: 20px 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 320px !important;
+  padding: 24px 16px 48px;
+  text-align: center;
+}
+
+.m-empty-icon {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  background: var(--raised);
+  color: var(--fg-muted);
+}
+
+.m-empty h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 25px;
+}
+
+.m-empty p {
+  margin: 6px 0 0;
   color: var(--fg-muted);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 20px;
+}
+
+.m-start .m-empty-btn {
+  height: var(--m-control);
+  margin-top: 14px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font-size: 17px;
+}
+
+.m-start .m-empty-btn:active {
+  opacity: 0.35;
 }
 
 /* ── Camera ── */
@@ -679,6 +942,51 @@
   text-align: center;
   color: rgba(255, 255, 255, 0.75);
   font-size: 15px;
+}
+
+/* No camera allowed: why, and the way to Settings. */
+.m-camera-denied {
+  position: absolute;
+  left: 32px;
+  right: 32px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.m-camera-denied h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 25px;
+}
+
+.m-camera-denied p {
+  max-width: 30ch;
+  margin: 6px 0 0;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.m-camera-denied button {
+  height: 50px;
+  margin-top: 20px;
+  padding: 0 28px;
+  border: 0;
+  border-radius: 25px;
+  background: #fff;
+  color: #000;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.m-camera-denied button:active {
+  opacity: 0.7;
 }
 
 .m-camera-top,
@@ -778,23 +1086,18 @@
   padding: 12px 16px;
 }
 
-/* Markdown: the page runs to the edges, with the breadcrumb and pill over it. */
-:root[data-mobile] .canvas:has(.md-split) {
-  padding-top: 0;
-  background: var(--md-paper);
-}
-
+/* Markdown: below the band, like every document, its page runs to the sides and ends above the pill. */
 :root[data-mobile] .md-body {
-  padding: calc(var(--m-crumb-space) + 8px) calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
+  padding: 16px calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
 }
 
-/* The source starts below the breadcrumb and ends above the pill, like the page. */
+/* The source has the page's gutters, so switching between them moves no text sideways. */
 :root[data-mobile] .md-source .cm-scroller {
   padding: 0;
 }
 
 :root[data-mobile] .md-source .cm-content {
-  padding: calc(var(--m-crumb-space) + 8px) calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
+  padding: 16px calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
 }
 
 /* ── Sheets ── */
@@ -825,6 +1128,32 @@
   background: var(--panel);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
+}
+
+/* Every sheet from the bottom has iOS's grabber at the top: 36 by 5 points, and dragging it (or
+   the sheet's title) down puts the sheet away (MobileShell.tsx, useSheetDrag). */
+:root[data-mobile] .workbench > .pane.left::before,
+:root[data-mobile] .workbench > .pane.right::before,
+:root[data-mobile] .share-panel::before,
+:root[data-mobile] .modal-backdrop > :is(.new-file, .share-join)::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  z-index: 5;
+  width: 36px;
+  height: 5px;
+  margin-left: -18px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
+  pointer-events: none;
+}
+
+/* In light, a white sheet over a white page: a hairline and a soft shadow above it keep them apart. */
+:root[data-mobile][data-theme='light'] .workbench > .pane.left,
+:root[data-mobile][data-theme='light'] .workbench > .pane.right,
+:root[data-mobile][data-theme='light'] .share-panel {
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.16), 0 -4px 24px rgba(0, 0, 0, 0.12);
 }
 
 :root[data-mobile] .share-close {
@@ -900,7 +1229,6 @@
   display: flex;
   gap: 2px;
   margin: 8px 16px 8px;
-  padding: 2px;
   border-radius: var(--m-radius-sm);
   background: var(--field);
 }
@@ -915,7 +1243,7 @@
   gap: 2px;
   padding: 0 8px;
   border: 0;
-  border-radius: calc(var(--m-radius-sm) - 2px);
+  border-radius: calc(var(--m-radius-sm) - var(--m-group-inset));
   background: none;
   color: var(--fg-muted);
   font: inherit;
@@ -935,11 +1263,11 @@
   flex: none;
 }
 
-:root[data-mobile] .m-tabs button[aria-selected='true'] {
-  background: var(--tab-active);
-  color: var(--fg);
-  /* The same chip as the inspector's segmented controls (app.css). */
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 0 0 0.5px color-mix(in srgb, var(--fg) 14%, transparent);
+:root[data-mobile] .m-tabs button[aria-selected='true'],
+:root[data-mobile] .m-tabs-more button[aria-selected='true'] {
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
 }
 
 /* The rest of the sections, when they don't all fit, in a list under More. */
@@ -955,7 +1283,6 @@
   grid-template-columns: 1fr 1fr;
   gap: 2px;
   margin: 0 16px 8px;
-  padding: 2px;
   border-radius: var(--m-radius-sm);
   background: var(--field);
 }
@@ -964,7 +1291,7 @@
   height: 40px;
   padding: 0 12px;
   border: 0;
-  border-radius: calc(var(--m-radius-sm) - 2px);
+  border-radius: calc(var(--m-radius-sm) - var(--m-group-inset));
   background: none;
   color: var(--fg-muted);
   font: inherit;
@@ -972,10 +1299,7 @@
   text-align: left;
 }
 
-:root[data-mobile] .m-tabs-more button[aria-selected='true'] {
-  background: var(--tab-active);
-  color: var(--fg);
-}
+
 
 /* The tab names the section, so an open section drops its own heading and the divider under it. */
 :root[data-mobile] [data-tabbed] section.section:not(.collapsed) > .section-header {
@@ -1005,11 +1329,12 @@
   font-size: 15px;
 }
 
-/* New and Join are sheets at the bottom, like Share and the inspector. Join's has a field to type
-   in: with the keyboard up it sits on top of it. */
+/* New and Join are sheets at the bottom, like Share and the inspector, and dim what's behind them
+   as Share does. Join's has a field to type in: with the keyboard up it sits on top of it. */
 :root[data-mobile] .modal-backdrop:has(> .new-file, > .share-join) {
   align-items: flex-end;
   padding: var(--m-crumb-top) 0 var(--m-keyboard);
+  background: var(--m-dim);
 }
 
 :root[data-mobile] .modal-backdrop > :is(.new-file, .share-join) {
@@ -1055,20 +1380,95 @@
 }
 
 :root[data-mobile] .new-file {
-  padding: 8px 8px 0;
+  padding: 8px 16px 0;
+  background: var(--panel);
 }
 
 :root[data-mobile] .new-file h2 {
-  margin: 10px 12px 8px;
+  margin: 10px 0 12px;
+}
+
+/* New's kinds: one inset grouped list, as Settings draws its rows, with hairlines from the text. */
+:root[data-mobile] .new-file-list {
+  gap: 0;
+  overflow: hidden;
+  border-radius: var(--m-radius);
+  background: var(--m-group);
+}
+
+:root[data-mobile] .new-file-item {
+  position: relative;
+  min-height: 56px;
+  gap: 14px;
+  padding: 6px 16px;
+  border-radius: 0;
+}
+
+:root[data-mobile] .new-file-item + .new-file-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 60px;
+  right: 0;
+  height: 0.5px;
+  background: var(--line);
+}
+
+:root[data-mobile] .new-file-item:active {
+  background: var(--m-row-press);
+}
+
+:root[data-mobile] .new-file-item .doc-icon {
+  border-radius: 7px;
 }
 
 :root[data-mobile] .new-file-item strong {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 22px;
 }
 
 :root[data-mobile] .new-file-text .muted {
   font-size: 13px;
+  line-height: 18px;
+}
+
+/* Join: the code with Paste beside it, then the name, and one full-width Join. */
+:root[data-mobile] .join-code-row {
+  display: flex;
+  gap: 8px;
+}
+
+:root[data-mobile] .join-code-row > .field {
+  flex: 1;
+  min-width: 0;
+}
+
+:root[data-mobile] .join-paste {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--m-control);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--field);
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+:root[data-mobile] .join-paste:active {
+  background: var(--field-hover);
+}
+
+:root[data-mobile] .share-join .dialog-actions .btn.block {
+  flex: 1;
+  height: 50px;
+  font-size: 17px;
+  font-weight: 600;
 }
 
 :root[data-mobile] .share-error,
@@ -1098,11 +1498,6 @@
   display: none;
 }
 
-/* Markdown's page runs under the row, so Find floats there, as the breadcrumb does. */
-.m-shell:has(.view[data-active='true'] .md-split) .find-bar {
-  box-shadow: var(--shadow-pop);
-}
-
 /* With Replace showing, Find is two rows tall: the document starts below both. */
 .m-shell:has(.view[data-active='true'] .find-bar > .find-row + .find-row) {
   --m-crumb-space: calc(var(--m-crumb-top) + 2 * var(--m-control) + 1px + 12px);
@@ -1121,9 +1516,48 @@
   gap: 0;
 }
 
-:root[data-mobile] .find-row > .lucide-search {
+:root[data-mobile] .find-row > .find-lead {
   flex: none;
-  margin: 0 8px 0 14px;
+  height: var(--m-control);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  margin: 0;
+  padding: 0 6px 0 14px;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .find-row > button.find-lead:active {
+  opacity: 0.4;
+}
+
+:root[data-mobile] .find-bar .icon-btn {
+  color: var(--fg);
+}
+
+:root[data-mobile] .find-bar .icon-btn:disabled {
+  color: var(--fg-faint);
+  opacity: 0.6;
+}
+
+:root[data-mobile] .find-done {
+  flex: none;
+  height: var(--m-control);
+  margin: 0 0 0 2px;
+  padding: 0 14px 0 10px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+:root[data-mobile] .find-done:active {
+  opacity: 0.4;
 }
 
 :root[data-mobile] .find-bar input {
@@ -1153,7 +1587,7 @@
 }
 
 :root[data-mobile] .find-bar .find-gap {
-  width: 10px;
+  width: 14px;
 }
 
 :root[data-mobile] .find-bar .find-btn + .find-btn {
@@ -1223,13 +1657,9 @@
     height: var(--m-control);
   }
 
-  /* Up there it's on the band too, with the breadcrumb: no shadow, but over Markdown's page. */
+  /* Up there it's on the band too, with the breadcrumb: no shadow. */
   :root[data-mobile='phone'] .m-pill.m-glass {
     box-shadow: none;
-  }
-
-  :root[data-mobile='phone'] .m-shell:has(.view[data-active='true'] .md-split) .m-pill.m-glass {
-    box-shadow: var(--shadow-pop);
   }
 
   /* Find takes the whole row. */
@@ -1258,7 +1688,9 @@
      On the island's side a panel keeps clear of it; on the other it runs to --m-edge from the
      screen's edge, its corners there following the screen's (useIslandSide in MobileShell.tsx). */
   :root[data-mobile='phone'] {
-    --m-panel-width: min(360px, calc(100vw - var(--m-edge-left) - var(--m-edge-right) - 120px));
+    /* 300 points: the document keeps most of the width, and a left panel's corner stays clear of
+       the home indicator in the middle of the bottom edge. */
+    --m-panel-width: min(300px, calc(100vw - var(--m-edge-left) - var(--m-edge-right) - 120px));
     --m-panel-left: var(--m-edge-left);
     --m-panel-right: var(--m-edge-right);
     --m-panel-left-radius: var(--m-radius);
@@ -1313,6 +1745,45 @@
     padding-bottom: 12px;
   }
 
+  /* A panel runs top to bottom, so its list takes the height and its footer (2 sheets, 3 slides)
+     sits at the bottom, as the outline's does. */
+  :root[data-mobile='phone'] .pane > .sidebar-scroll {
+    flex: 1 1 auto;
+  }
+
+  /* Panels at the side are no sheets: no grabber, and nothing to drag. */
+  :root[data-mobile='phone'] .workbench > .pane.left::before,
+  :root[data-mobile='phone'] .workbench > .pane.right::before {
+    display: none;
+  }
+
+  /* Beside a panel the top row stays: undo, redo, the document's tools, Save and Share, in the
+     space the panel leaves, above the scrim that closes it. The panel has the document's name. */
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) :is(.m-crumbs, .m-pill-wrap) {
+    z-index: 56;
+  }
+
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-pill-wrap {
+    display: flex;
+    right: calc(var(--m-right) + 2 * var(--m-control) + 8px);
+  }
+
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb {
+    display: none;
+  }
+
+  :root[data-mobile='phone'] .m-shell[data-sheet='left'] :is(.m-crumbs, .m-pill-wrap) {
+    left: calc(var(--m-panel-left) + var(--m-panel-width) + 8px);
+  }
+
+  :root[data-mobile='phone'] .m-shell[data-sheet='right'] .m-crumbs {
+    right: calc(var(--m-panel-right) + var(--m-panel-width) + 8px);
+  }
+
+  :root[data-mobile='phone'] .m-shell[data-sheet='right'] .m-pill-wrap {
+    right: calc(var(--m-panel-right) + var(--m-panel-width) + 8px + 2 * var(--m-control) + 8px);
+  }
+
   /* The document beside an open panel: it ends 8 points short of it, rather than clear of the
      notch, which the panel covers. */
   :root[data-mobile='phone'] .workbench:has(> .pane.left) > .canvas {
@@ -1331,20 +1802,34 @@
     padding-bottom: var(--m-pill-space);
   }
 
-  /* New, Join and Share sit in the middle of the bottom edge, clear of the screen's corners. */
-  :root[data-mobile='phone'] .modal-backdrop > :is(.new-file, .share-join),
-  :root[data-mobile='phone'] .share-panel {
-    padding-bottom: 16px;
+  /* New, Join and Share sit in the middle of the bottom edge, their buttons clear of the home
+     indicator (--m-home-space). */
+
+  /* The side tabs keep their shape: attached to the left edge, top to bottom, with their content
+     starting after the notch's inset and their toolbar above the home indicator. */
+  :root[data-mobile='phone'] .m-side {
+    --m-side-width: calc(var(--m-safe-left) + 300px);
+    padding-left: var(--m-safe-left);
   }
 
-  /* The side tabs start beside the notch, away from the screen's corners, top to bottom. */
-  :root[data-mobile='phone'] .m-side {
-    top: var(--m-crumb-top);
-    bottom: var(--m-edge);
-    left: var(--m-edge-left);
-    padding-top: 8px;
-    border-radius: var(--m-radius);
-    transform: translateX(calc((var(--m-open) - 1) * (100% + var(--m-edge-left) + 24px)));
+  :root[data-mobile='phone'] .m-side .m-large-title {
+    display: none;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-nav-title {
+    display: block;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-search {
+    margin-top: 4px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-section {
+    margin-top: 12px;
+  }
+
+  :root[data-mobile='phone'] .m-side-tools button {
+    height: 44px;
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by
@@ -1367,14 +1852,9 @@
     grid-column: 1 / -1;
   }
 
-  /* New's kinds in two columns, so the sheet stays short. */
-  :root[data-mobile='phone'] .modal-backdrop > .new-file {
-    max-width: 560px;
-  }
-
-  :root[data-mobile='phone'] .new-file-list {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+  /* New's list is short enough to fit sideways too. */
+  :root[data-mobile='phone'] .new-file-item {
+    min-height: 50px;
   }
 
   :root[data-mobile='phone'] .m-actions {
@@ -1758,22 +2238,35 @@
 
 
 /* ── Pictures (the Images plugin) ── */
-
-/* The picture uses the whole screen, with no frame or shadow; its tools sit under the breadcrumb. */
-:root[data-mobile] .img-stage {
-  padding: calc(var(--m-crumb-space) + 52px) 0 var(--m-pill-space);
-}
-
+/* The plugin lays out its stage and markup tools (plugins/images/images.css). */
 :root[data-mobile] .img-page {
   box-shadow: none;
-}
-
-/* Its tools sit under the breadcrumb; their shape is the plugin's (plugins/images/images.css). */
-:root[data-mobile] .img-toolbar {
-  top: var(--m-crumb-space);
 }
 
 /* The size and zoom badge sat in the screen's corner; Photos shows none. */
 :root[data-mobile] .img-status {
   display: none;
+}
+
+/* Markup's tools take the pill's place. */
+.m-shell:has(.view[data-active='true'] .img-viewer[data-markup]) .m-pill-wrap {
+  display: none;
+}
+
+/* A tap on the picture puts Writan's bars away, to see it on its own, and another brings them back. */
+.m-crumbs,
+.m-pill-wrap {
+  transition: opacity 0.2s, transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-shell:has(.view[data-active='true'] .img-viewer[data-bare]) :is(.m-crumbs, .m-pill-wrap) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Actual Size, as Photos and Preview write it. */
+.m-one-to-one {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }

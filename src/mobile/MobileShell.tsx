@@ -1,18 +1,22 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Camera, CloudAlert, CloudCheck, CloudUpload, Folder, Hash, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, SquarePen, Undo2, X } from 'lucide-react'
+import { Check, CircleX, CloudAlert, Ellipsis, Files, Folder, ListTree, LoaderCircle, MessageSquare, PanelLeft, PanelLeftClose, PenLine, PenTool, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
 import { basename, dirname, showError, showMessage } from '../lib/platform'
 import { useNewFile, useSharePanel, showJoinDialog } from '../state/modals'
 import { useSettings } from '../state/settings'
-import { getEditor, HOME_TAB_ID, useWorkspace, type DocTab } from '../state/workspace'
+import { getEditor, HOME_TAB_ID, useWorkspace, type DocTab, type RecentFile } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
-import { KindIcon, Logo } from '../components/ui'
+import { DocBadge, Logo } from '../components/ui'
+import { useViewerState } from '../plugins/viewerState'
+import type { ViewerState } from '../plugins/api'
+import { hasNative, shareFile } from './native'
 import { useMobile } from './store'
 import './mobile.css'
 
@@ -37,15 +41,6 @@ function folderOf(path: string | null): string | null {
   if (!path || /^[a-z]+:/i.test(path)) return null
   const dir = basename(dirname(path))
   return dir || null
-}
-
-function KindChip({ kind }: { kind: DocKind }) {
-  const color = KINDS[kind]?.color ?? 'var(--kind-txt)'
-  return (
-    <span className="m-kind" style={{ color, background: `color-mix(in srgb, ${color} 20%, transparent)` }}>
-      <KindIcon kind={kind} size={16} />
-    </span>
-  )
 }
 
 /** Which of the document's sheets is open: its sidebar, its inspector or Share. One at a time. */
@@ -192,6 +187,8 @@ function useSideSwipe(shell: React.RefObject<HTMLDivElement | null>, enabled: bo
       const t = e.touches[0]
       const open = useMobile.getState().side
       if (!open && t.clientX > EDGE) return
+      // A row swipes on its own, to close its document.
+      if (open && e.target instanceof Element && e.target.closest('[data-swipe-row], .m-menu-layer')) return
       start = { x: t.clientX, y: t.clientY, t: e.timeStamp, open }
       last = before = { x: t.clientX, t: e.timeStamp }
     }
@@ -313,6 +310,121 @@ function useIslandSide() {
   }, [])
 }
 
+/** Sheets that come up from the bottom: the document's, Share's, and New's and Join's. */
+const SHEETS = '.workbench > .pane.left, .workbench > .pane.right, .share-panel, .modal-backdrop > .new-file, .modal-backdrop > .share-join'
+
+/**
+ * Dragging a sheet down by its grabber or title puts it away, as on iOS; let go early and it
+ * springs back. Only sheets attached to the bottom edge: sideways the document's are panels.
+ */
+function useSheetDrag(tab: DocTab | undefined) {
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  useEffect(() => {
+    let drag: { el: HTMLElement; y: number; x: number; t: number; dy: number; moving: boolean } | null = null
+    const down = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || !(e.target instanceof Element)) return
+      const el = e.target.closest<HTMLElement>(SHEETS)
+      if (!el || e.target.closest('input, textarea, select, [contenteditable]')) return
+      const rect = el.getBoundingClientRect()
+      const t = e.touches[0]
+      // Its top: the grabber and the title row.
+      if (rect.bottom < innerHeight - 1 || t.clientY - rect.top > 56) return
+      drag = { el, y: t.clientY, x: t.clientX, t: e.timeStamp, dy: 0, moving: false }
+    }
+    const move = (e: TouchEvent) => {
+      if (!drag) return
+      const t = e.touches[0]
+      const dy = t.clientY - drag.y
+      if (!drag.moving) {
+        if (Math.abs(dy) < 6 && Math.abs(t.clientX - drag.x) < 6) return
+        if (dy <= 0 || Math.abs(t.clientX - drag.x) > dy) {
+          drag = null
+          return
+        }
+        drag.moving = true
+      }
+      e.preventDefault()
+      drag.dy = Math.max(0, dy)
+      drag.el.style.transition = 'none'
+      drag.el.style.transform = `translateY(${drag.dy}px)`
+    }
+    const up = (e: TouchEvent) => {
+      const d = drag
+      drag = null
+      if (!d?.moving) return
+      const speed = d.dy / Math.max(1, e.timeStamp - d.t)
+      const away = d.dy > Math.min(120, d.el.offsetHeight / 3) || speed > 0.6
+      d.el.style.transition = 'transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1)'
+      d.el.style.transform = away ? 'translateY(100%)' : ''
+      if (!away) return
+      window.setTimeout(() => {
+        const current = tabRef.current
+        if (d.el.matches('.workbench > .pane, .share-panel') && current) closeSheets(current)
+        else d.el.querySelector<HTMLButtonElement>('.share-close')?.click()
+        // If it's still there (Join, busy), it comes back.
+        requestAnimationFrame(() => {
+          d.el.style.transition = ''
+          d.el.style.transform = ''
+        })
+      }, 200)
+    }
+    window.addEventListener('touchstart', down, { passive: true, capture: true })
+    window.addEventListener('touchmove', move, { passive: false, capture: true })
+    window.addEventListener('touchend', up, { capture: true })
+    window.addEventListener('touchcancel', up, { capture: true })
+    return () => {
+      window.removeEventListener('touchstart', down, { capture: true })
+      window.removeEventListener('touchmove', move, { capture: true })
+      window.removeEventListener('touchend', up, { capture: true })
+      window.removeEventListener('touchcancel', up, { capture: true })
+    }
+  }, [])
+}
+
+/**
+ * The pill gets out of the way while you read, as Safari's bar does: scrolling down the document
+ * hides it, and scrolling back up, reaching the end, or a tap brings it back (data-pill-hidden on
+ * the shell). Only a finger's scrolling counts, not the editor's own (Find, a sheet opening).
+ */
+function usePillAutoHide(shell: React.RefObject<HTMLDivElement | null>, enabled: boolean) {
+  useEffect(() => {
+    const el = shell.current
+    if (!enabled || !el) return
+    let touched = 0
+    const last = new WeakMap<EventTarget, number>()
+    const show = (hidden: boolean) => el.toggleAttribute('data-pill-hidden', hidden)
+    const touch = () => {
+      touched = Date.now()
+    }
+    // Momentum keeps scrolling for a while after the finger lifts.
+    const release = () => {
+      touched = Date.now()
+    }
+    const scroll = (e: Event) => {
+      const target = e.target
+      if (!(target instanceof HTMLElement) || !target.closest('.m-views')) return
+      const top = target.scrollTop
+      const before = last.get(target) ?? top
+      last.set(target, top)
+      if (Date.now() - touched > 1200) return
+      const end = top + target.clientHeight >= target.scrollHeight - 24
+      if (top < 40 || end) show(false)
+      else if (top - before > 6) show(true)
+      else if (before - top > 6) show(false)
+    }
+    window.addEventListener('touchmove', touch, { passive: true, capture: true })
+    window.addEventListener('touchend', release, { passive: true, capture: true })
+    window.addEventListener('scroll', scroll, { passive: true, capture: true })
+    return () => {
+      window.removeEventListener('touchmove', touch, { capture: true })
+      window.removeEventListener('touchend', release, { capture: true })
+      window.removeEventListener('scroll', scroll, { capture: true })
+      show(false)
+    }
+  }, [shell, enabled])
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
   useKeyboardInset()
   useIslandSide()
@@ -328,17 +440,23 @@ export function MobileShell({ children }: { children: ReactNode }) {
   useEffect(() => setSide(false), [activeId])
   const shell = useRef<HTMLDivElement>(null)
   useSideSwipe(shell, !home)
+  usePillAutoHide(shell, !home)
+  useSheetDrag(home ? undefined : tab)
+  // A new document, or a sheet closing, brings the pill back.
+  useEffect(() => shell.current?.removeAttribute('data-pill-hidden'), [activeId, sheet])
 
   return (
-    <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined} data-sheet={sheet && !home ? '' : undefined}>
+    <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined} data-sheet={(!home && sheet) || undefined}>
       <div className="m-views">{children}</div>
       {home ? (
         <MobileStart />
       ) : (
         <>
           <Breadcrumb tab={tab} />
-          {/* A sheet takes the pill's place; a tap outside the sheet closes it. */}
-          {sheet ? <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} /> : <Pill tab={tab} />}
+          {/* A tap outside a sheet closes it. Upright, the sheet covers the pill (mobile.css);
+              sideways, the pill stays in the top row beside the panel. */}
+          {sheet && <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} />}
+          <Pill tab={tab} />
           {/* Always there, so the editor fades as the tabs come out; it only takes taps while they're out. */}
           <div className="m-scrim" onClick={() => setSide(false)} />
           <SideTabs open={side} />
@@ -358,33 +476,39 @@ function Breadcrumb({ tab }: { tab: DocTab }) {
   const side = useMobile((s) => s.side)
   return (
     <div className="m-crumbs">
-      <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide tabs' : 'Show tabs'} onClick={() => setSide(!side)}>
+      <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide documents' : 'Show documents'} onClick={() => setSide(!side)}>
         <span className="m-crumb-toggle" data-on={side || undefined}>
           <PanelLeft size={18} />
         </span>
         <span className="m-crumb-title">{tab.title}</span>
       </button>
       <CrumbEnd tab={tab} />
-    </div>
-  )
-}
-
-/** The breadcrumb's right end: whether the document is saved, and Share, in one piece of glass. */
-function CrumbEnd({ tab }: { tab: DocTab }) {
-  const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
-  // Empty, it hides (mobile.css).
-  return (
-    <div className="m-crumb-end m-glass">
-      <SaveState tab={tab} />
-      {shareable && <People tab={tab} />}
+      <SharePanelSheet tab={tab} />
     </div>
   )
 }
 
 /**
- * Saving, at a glance. A document with changes autosave won't keep (a new one, a copy opened
- * from Files, or autosave off) shows Save; one autosave keeps shows a cloud while its changes
- * are on their way and a ticked cloud once they're saved.
+ * The breadcrumb's right end, the same in every editor: whether the document is saved, and the
+ * system share sheet. Who's editing with you shows here too while a document is shared.
+ */
+function CrumbEnd({ tab }: { tab: DocTab }) {
+  const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
+  return (
+    <div className="m-crumb-end m-glass">
+      {live && <People tab={tab} />}
+      <SaveState tab={tab} />
+      <button type="button" className="m-share" aria-label="Share" onClick={() => void shareDocument(tab)}>
+        <Share size={19} />
+      </button>
+    </div>
+  )
+}
+
+/**
+ * Saving, at a glance. Writan keeps documents on the phone, so there's no cloud: a document
+ * with changes autosave won't keep (a new one, a copy opened from Files, or autosave off) shows
+ * Save; one autosave keeps shows a spinner while it saves and a quiet tick once it's saved.
  */
 function SaveState({ tab }: { tab: DocTab }) {
   const autosave = useSettings((s) => s.autosave)
@@ -395,7 +519,6 @@ function SaveState({ tab }: { tab: DocTab }) {
   if (guest) return null
   const block = autosaveBlock(tab, autosave)
   const covered = !block
-  const onDisk = !!tab.path && !tab.path.startsWith('browser:')
   const save = async () => {
     if (busy) return
     setBusy(true)
@@ -419,21 +542,23 @@ function SaveState({ tab }: { tab: DocTab }) {
       </button>
     )
   }
-  if (tab.dirty && !covered) {
+  // Changes autosave will keep in a moment: the tick, faded until it has.
+  if (tab.dirty && covered) {
+    return (
+      <span className="m-save" data-pending="" role="status" aria-label="Changes save in a moment">
+        <Check size={19} strokeWidth={2.25} />
+      </span>
+    )
+  }
+  if (tab.dirty) {
     return (
       <button type="button" className="m-save m-save-text" onClick={() => void save()}>
         Save
       </button>
     )
   }
-  if (tab.dirty) {
-    return (
-      <span className="m-save" role="status" aria-label="Changes autosave">
-        <CloudUpload size={19} />
-      </span>
-    )
-  }
-  if (!onDisk) return null
+  // A clean copy with no file of its own (one read through the browser's picker) has nothing to say.
+  if (!tab.path || tab.path.startsWith('browser:')) return null
   return (
     <button
       type="button"
@@ -441,37 +566,48 @@ function SaveState({ tab }: { tab: DocTab }) {
       aria-label="Saved"
       onClick={() => void showMessage(block ? `${block.message} Changes show Save until you save them.` : 'Changes save on their own a moment after you make them.', 'Saved')}
     >
-      <CloudCheck size={19} />
+      <Check size={19} strokeWidth={2.25} />
     </button>
   )
 }
 
-/** Who's in the document, or a share button. Opens Share as a sheet. */
+/** Live collaboration: Edit together, in the pill, and who's in the document while it's shared. */
 function People({ tab }: { tab: DocTab }) {
   const state = useCollab((s) => s[tab.id])
-  const openFor = useSharePanel((s) => s.tabId)
-  const button = useRef<HTMLButtonElement>(null)
   const on = state?.status === 'live' || state?.status === 'connecting'
   const peers = on ? state.peers : []
   return (
-    <>
-      <button ref={button} type="button" className="m-people" aria-label="Share" onClick={() => (openFor === tab.id ? closeSheets(tab) : openSheet(tab, 'share'))}>
-        {peers.length ? (
-          <span className="m-avatars">
-            {peers.slice(0, 3).map((p) => (
-              <PeerAvatar key={p.client} peer={p} />
-            ))}
-          </span>
-        ) : (
-          <Share size={18} />
-        )}
-      </button>
-      {openFor === tab.id && (
-        <Suspense fallback={null}>
-          <SharePanel tabId={tab.id} anchor={button} />
-        </Suspense>
+    <button type="button" className="m-people" aria-label="Editing together" onClick={(e) => toggleShare(tab, e.currentTarget)}>
+      {peers.length ? (
+        <span className="m-avatars">
+          {peers.slice(0, 3).map((p) => (
+            <PeerAvatar key={p.client} peer={p} />
+          ))}
+        </span>
+      ) : (
+        <Users size={19} />
       )}
-    </>
+    </button>
+  )
+}
+
+/** The button that opened editing together: a tap on it again closes the panel rather than counting as one outside it. */
+const collabAnchor: { current: HTMLButtonElement | null } = { current: null }
+
+function toggleShare(tab: DocTab, from: HTMLButtonElement) {
+  if (useSharePanel.getState().tabId === tab.id) return closeSheets(tab)
+  collabAnchor.current = from
+  openSheet(tab, 'share')
+}
+
+/** Editing together's panel (Share.tsx), as a sheet, while it's open for the document. */
+function SharePanelSheet({ tab }: { tab: DocTab }) {
+  const openFor = useSharePanel((s) => s.tabId)
+  if (openFor !== tab.id) return null
+  return (
+    <Suspense fallback={null}>
+      <SharePanel tabId={tab.id} anchor={collabAnchor} />
+    </Suspense>
   )
 }
 
@@ -482,7 +618,7 @@ function run(tabId: string, action: string) {
 interface Tool {
   label: string
   icon: ReactNode
-  onClick: () => void
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void
   /** A tool that's on, such as Markdown's source. */
   on?: boolean
 }
@@ -518,7 +654,7 @@ function useMarkdownView(tab: DocTab): string | null {
 }
 
 /** The document's own tools in the pill, by kind. */
-function toolsFor(tab: DocTab, mdView: string | null): Tool[] {
+function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | undefined): Tool[] {
   const format = { label: 'Format', icon: <span className="m-aa">Aa</span>, onClick: () => openSheet(tab, 'right') }
   const insert = { label: 'Insert', icon: <Plus size={20} />, onClick: () => openSheet(tab, 'right', 'Insert') }
   const outline = (label: string) => ({ label, icon: <ListTree size={19} />, onClick: () => openSheet(tab, 'left') })
@@ -539,9 +675,19 @@ function toolsFor(tab: DocTab, mdView: string | null): Tool[] {
       const editing = mdView === 'write'
       return [{ label: 'Edit or read', icon: <SquarePen size={19} />, on: editing, onClick: () => getEditor(tab.id)?.viewMode?.(editing ? 'read' : 'write') }, outline('Outline'), find]
     }
-    case 'image':
-      // A picture has no text to find; its tools are its own.
-      return []
+    case 'image': {
+      // A picture is for looking at, as in Photos: Markup brings out its tools (and takes the
+      // pill's place, mobile.css), then Actual Size or Fit, and More.
+      const tools: Tool[] = []
+      if (viewer?.canMarkup) tools.push({ label: 'Markup', icon: <PenTool size={19} />, onClick: () => run(tab.id, 'markup') })
+      tools.push(
+        viewer?.fitted === false
+          ? { label: 'Fit', icon: <Shrink size={19} />, onClick: () => run(tab.id, 'actual-size') }
+          : { label: 'Actual Size', icon: <span className="m-one-to-one">1:1</span>, onClick: () => run(tab.id, 'actual-size') },
+        { label: 'More', icon: <Ellipsis size={20} />, onClick: () => run(tab.id, 'more') },
+      )
+      return tools
+    }
     default:
       return [find]
   }
@@ -549,7 +695,11 @@ function toolsFor(tab: DocTab, mdView: string | null): Tool[] {
 
 /** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
 function Pill({ tab }: { tab: DocTab }) {
-  const tools = toolsFor(tab, useMarkdownView(tab))
+  const tools = toolsFor(tab, useMarkdownView(tab), useViewerState((s) => s[tab.id]))
+  // Editing together, for the kinds that can: last, on while the document is shared.
+  const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
+  const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
+  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: live, onClick: (e) => toggleShare(tab, e.currentTarget) })
   return (
     <div className="m-pill-wrap">
       <div className="m-pill m-glass" role="toolbar" aria-label="Document">
@@ -570,29 +720,6 @@ function Pill({ tab }: { tab: DocTab }) {
   )
 }
 
-function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
-  const live = useCollab((s) => s[tab.id]?.status === 'live')
-  const guest = useCollab((s) => s[tab.id]?.role === 'guest')
-  // A shared document says so, so two Untitled ones can be told apart.
-  const sub = live ? (guest ? 'Shared with you' : 'Shared') : tab.dirty ? 'Edited' : (folderOf(tab.path) ?? KINDS[tab.kind]?.label)
-  return (
-    <div className="m-tab" data-active={active || undefined}>
-      <button type="button" className="m-tab-main" onClick={() => useWorkspace.getState().activate(tab.id)}>
-        <KindChip kind={tab.kind} />
-        <span className="m-tab-text">
-          <span className="m-tab-name">{tab.title}</span>
-          <span className="m-tab-sub">
-            {live && <i className="m-live" />}
-            {sub}
-          </span>
-        </span>
-      </button>
-      <button type="button" className="m-tab-close" aria-label={`Close ${tab.title}`} onClick={() => void useWorkspace.getState().closeTab(tab.id)}>
-        <X size={17} />
-      </button>
-    </div>
-  )
-}
 
 /** Puts the side tabs away, then does `f`: what it opens shows on its own. */
 const fromSide = (f: () => void) => () => {
@@ -600,112 +727,477 @@ const fromSide = (f: () => void) => () => {
   f()
 }
 
-function Footer() {
-  return (
-    <div className="m-foot">
-      <button type="button" aria-label="New" onClick={fromSide(() => useNewFile.getState().setOpen(true))}>
-        <Plus size={20} />
-      </button>
-      <button type="button" aria-label="Open" onClick={fromSide(() => void useWorkspace.getState().openDialog())}>
-        <Folder size={19} />
-      </button>
-      <button type="button" aria-label="Join" onClick={fromSide(() => showJoinDialog())}>
-        <Hash size={19} />
-      </button>
-      <button type="button" aria-label="Scan" className="m-accent" onClick={openCamera}>
-        <Camera size={19} />
-      </button>
-      <button type="button" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>
-        <Settings size={19} />
-      </button>
-    </div>
-  )
+/** New, Open, Join and Scan, in this order wherever they show: Home and the side tabs. */
+function createActions() {
+  return [
+    { label: 'New', icon: <Plus size={22} />, run: () => useNewFile.getState().setOpen(true) },
+    // Every tap opens the picker afresh: one iOS never said was closed doesn't hold it up.
+    { label: 'Open', icon: <Folder size={21} />, run: () => void useWorkspace.getState().openDialog() },
+    { label: 'Join', icon: <Users size={21} />, run: () => showJoinDialog() },
+    { label: 'Scan', icon: <ScanLine size={21} />, run: openCamera },
+  ]
 }
 
-function SideTabs({ open }: { open: boolean }) {
-  const tabs = useWorkspace((s) => s.tabs)
-  const activeId = useWorkspace((s) => s.activeId)
-  const recents = useWorkspace((s) => s.recents)
-  const openPaths = new Set(tabs.map((t) => t.path))
-  return (
-    <aside className="m-side" data-open={open || undefined} aria-label="Tabs" inert={!open}>
-      <div className="m-side-head">
-        <button type="button" className="m-side-logo" aria-label="Hide tabs" onClick={() => setSide(false)}>
-          <Logo size={30} />
-        </button>
-        <span className="m-side-title">Writan</span>
-      </div>
-      <div className="m-side-scroll">
-        <div className="m-label">
-          <span>Open</span>
-          <span>{tabs.length}</span>
-        </div>
-        {tabs.map((t) => (
-          <TabRow key={t.id} tab={t} active={t.id === activeId} />
-        ))}
-        <RecentList recents={recents.filter((r) => !openPaths.has(r.path)).slice(0, 8)} />
-      </div>
-      <Footer />
-    </aside>
-  )
-}
-
-function RecentList({ recents }: { recents: { path: string; kind: DocKind }[] }) {
-  if (!recents.length) return null
-  return (
-    <>
-      <div className="m-label">
-        <span>Recent</span>
-      </div>
-      {recents.map((r) => (
-        <button key={r.path} type="button" className="m-file" onClick={() => void useWorkspace.getState().openPaths([r.path])}>
-          <KindChip kind={r.kind} />
-          <span className="m-file-name">{prettyName(r.path)}</span>
-          <span className="m-file-where">{folderOf(r.path) ?? ''}</span>
-        </button>
-      ))}
-    </>
-  )
+/** When a document was last opened, as Files says it: Just now, 5 min ago, Today, Yesterday, Monday, 12 Nov. */
+export function openedWhen(at: number, now = Date.now()): string {
+  const ago = now - at
+  if (ago < 60_000) return 'Just now'
+  if (ago < 3_600_000) return `${Math.floor(ago / 60_000)} min ago`
+  const day = new Date(now)
+  day.setHours(0, 0, 0, 0)
+  const start = day.getTime()
+  if (at >= start) return 'Today'
+  if (at >= start - 86_400_000) return 'Yesterday'
+  const date = new Date(at)
+  if (at >= start - 6 * 86_400_000) return date.toLocaleDateString(undefined, { weekday: 'long' })
+  const year = date.getFullYear() === day.getFullYear() ? undefined : 'numeric'
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year })
 }
 
 /** A content URI's last part is percent-encoded and may carry the provider's prefix. */
 function prettyName(path: string) {
-  const last = decodeURIComponent(basename(path))
+  let last = basename(path)
+  try {
+    last = decodeURIComponent(last)
+  } catch {
+    // Not encoded after all.
+  }
   return last.replace(/^.*[:/]/, '')
+}
+
+/** A recent file's name, without the extension its badge already shows. */
+const recentTitle = (path: string) => prettyName(path).replace(/\.[^.]+$/, '') || prettyName(path)
+
+/** The file name a document is sent under: its own, or its title with its kind's extension. */
+function fileNameFor(tab: DocTab): string {
+  const own = tab.path && !tab.path.startsWith('browser:') ? prettyName(tab.path) : ''
+  if (own && /\.[a-z0-9]+$/i.test(own)) return own
+  return `${tab.title}.${KINDS[tab.kind]?.extensions[0] ?? 'txt'}`
+}
+
+/** What a file is, for a share sheet that wants to know. */
+function mimeFor(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  const types: Record<string, string> = {
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    pdf: 'application/pdf',
+    md: 'text/markdown',
+    txt: 'text/plain',
+    csv: 'text/csv',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    heic: 'image/heic',
+    gif: 'image/gif',
+    webp: 'image/webp',
+  }
+  return types[ext] ?? 'application/octet-stream'
+}
+
+/**
+ * The system share sheet (AirDrop, Messages, Mail, Save to Files, Print) for the document as it
+ * is now, unsaved changes and all. The browser preview has no share sheet and does nothing.
+ */
+export async function shareDocument(tab: DocTab) {
+  release()
+  try {
+    const editor = getEditor(tab.id)
+    editor?.prepareSave?.()
+    const bytes = (await editor?.getBytes()) ?? tab.bytes
+    if (!bytes) return
+    const name = fileNameFor(tab)
+    if (hasNative()) {
+      await shareFile(name, bytes)
+      return
+    }
+    const file = new File([bytes as BlobPart], name, { type: mimeFor(name) })
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: tab.title })
+  } catch {
+    // Dismissed, or no share sheet here (the browser preview).
+  }
+}
+
+/** The one row of the side tabs that's swiped open, so opening another closes it. */
+let swiped: (() => void) | null = null
+
+/**
+ * A row of the side tabs or Recent: a document's badge, name and where it is. Swiping it left
+ * shows its action (Close, Remove), and a long way left does it; pressing and holding offers
+ * the same in a menu.
+ */
+function DocRow({
+  kind,
+  title,
+  sub,
+  live,
+  current,
+  onOpen,
+  action,
+  menu,
+}: {
+  kind: DocKind
+  title: string
+  sub: ReactNode
+  live?: boolean
+  current?: boolean
+  onOpen: () => void
+  action: { label: string; run: () => void }
+  menu: MenuItem[]
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  const front = useRef<HTMLButtonElement>(null)
+  const [menuAt, setMenuAt] = useState<DOMRect | null>(null)
+  /** How far the row is swiped open, in points (negative: to the left). */
+  const offset = useRef(0)
+  const ACTION = 88
+  // The latest action, for the listeners, which stay put across renders (a hold's timer with them).
+  const actionRef = useRef(action)
+  actionRef.current = action
+
+  const place = (x: number, animate: boolean) => {
+    offset.current = x
+    const el = front.current
+    if (!el) return
+    el.style.transition = animate ? 'transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1)' : 'none'
+    el.style.transform = x ? `translateX(${x}px)` : ''
+    row.current?.toggleAttribute('data-swiped', x !== 0)
+  }
+
+  useEffect(() => {
+    const el = row.current
+    if (!el) return
+    let start: { x: number; y: number; base: number } | null = null
+    let dragging = false
+    let hold = 0
+    /** The menu came up: lifting the finger mustn't also tap what's under it. */
+    let held = false
+    const width = () => el.getBoundingClientRect().width
+    const down = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return
+      const t = e.touches[0]
+      start = { x: t.clientX, y: t.clientY, base: offset.current }
+      dragging = false
+      held = false
+      if (swiped && offset.current === 0) swiped()
+      // Pressing and holding, still: the menu.
+      clearTimeout(hold)
+      hold = window.setTimeout(() => {
+        if (!start || dragging) return
+        start = null
+        held = true
+        navigator.vibrate?.(8)
+        setMenuAt(el.getBoundingClientRect())
+      }, 480)
+    }
+    const move = (e: TouchEvent) => {
+      if (!start) return
+      const t = e.touches[0]
+      const dx = t.clientX - start.x
+      const dy = t.clientY - start.y
+      if (!dragging) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+        clearTimeout(hold)
+        // Scrolling, or a swipe right on a closed row: not ours.
+        if (Math.abs(dy) > Math.abs(dx) || (start.base === 0 && dx > 0)) {
+          start = null
+          return
+        }
+        dragging = true
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      let x = Math.min(0, start.base + dx)
+      // Past the action it follows the finger more slowly, as iOS's rows do.
+      if (x < -ACTION) x = -ACTION + (x + ACTION) * 0.85
+      place(Math.max(-width(), x), false)
+    }
+    const up = (e: TouchEvent) => {
+      clearTimeout(hold)
+      if (held && e.type === 'touchend') e.preventDefault()
+      held = false
+      const was = dragging
+      start = null
+      dragging = false
+      if (!was) return
+      e.stopPropagation()
+      const x = offset.current
+      if (x < -width() * 0.6) {
+        place(-width(), true)
+        window.setTimeout(() => {
+          place(0, false)
+          actionRef.current.run()
+        }, 200)
+      } else if (x < -ACTION / 2) {
+        place(-ACTION, true)
+        swiped = () => {
+          place(0, true)
+          swiped = null
+        }
+      } else place(0, true)
+    }
+    el.addEventListener('touchstart', down, { passive: true })
+    el.addEventListener('touchmove', move, { passive: false })
+    el.addEventListener('touchend', up)
+    el.addEventListener('touchcancel', up)
+    return () => {
+      clearTimeout(hold)
+      el.removeEventListener('touchstart', down)
+      el.removeEventListener('touchmove', move)
+      el.removeEventListener('touchend', up)
+      el.removeEventListener('touchcancel', up)
+    }
+  }, [])
+
+  return (
+    <div ref={row} className="m-doc" data-swipe-row="" data-current={current || undefined} data-menu={menuAt ? '' : undefined}>
+      <button
+        type="button"
+        className="m-doc-action"
+        aria-label={`${action.label} ${title}`}
+        tabIndex={-1}
+        onClick={() => {
+          place(0, false)
+          swiped = null
+          action.run()
+        }}
+      >
+        {action.label}
+      </button>
+      <button
+        ref={front}
+        type="button"
+        className="m-doc-main"
+        aria-current={current || undefined}
+        onClick={() => {
+          if (offset.current) {
+            place(0, true)
+            swiped = null
+            return
+          }
+          onOpen()
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setMenuAt(row.current?.getBoundingClientRect() ?? null)
+        }}
+      >
+        <DocBadge kind={kind} size={30} />
+        <span className="m-doc-text">
+          <span className="m-doc-name">{title}</span>
+          <span className="m-doc-sub">
+            {live && <i className="m-live" />}
+            {sub}
+          </span>
+        </span>
+      </button>
+      {menuAt && <RowMenu at={menuAt} items={menu} onClose={() => setMenuAt(null)} />}
+    </div>
+  )
+}
+
+interface MenuItem {
+  label: string
+  icon: ReactNode
+  run: () => void
+  destructive?: boolean
+}
+
+/** A row's menu from a long press: under the row, or over it near the bottom, as iOS places one. */
+function RowMenu({ at, items, onClose }: { at: DOMRect; items: MenuItem[]; onClose: () => void }) {
+  const below = at.bottom + 8 + items.length * 48 < innerHeight - 40
+  const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
+  style.left = Math.max(8, at.left + 8)
+  return createPortal(
+    <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
+      <div className="m-menu" role="menu" style={style} onClick={(e) => e.stopPropagation()}>
+        {items.map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            role="menuitem"
+            data-destructive={item.destructive || undefined}
+            onClick={() => {
+              onClose()
+              item.run()
+            }}
+          >
+            <span>{item.label}</span>
+            {item.icon}
+          </button>
+        ))}
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
+  const live = useCollab((s) => s[tab.id]?.status === 'live')
+  const guest = useCollab((s) => s[tab.id]?.role === 'guest')
+  const opened = useWorkspace((s) => (tab.path ? s.recents.find((r) => r.path === tab.path)?.openedAt : undefined))
+  // A shared document says so, so two Untitled ones can be told apart.
+  const state = live ? (guest ? 'Shared with you' : 'Shared') : tab.dirty ? 'Edited' : opened ? openedWhen(opened) : !tab.path ? 'Not saved yet' : null
+  const where = folderOf(tab.path) ?? (live || !tab.path ? null : KINDS[tab.kind]?.label)
+  const close = () => void useWorkspace.getState().closeTab(tab.id)
+  return (
+    <DocRow
+      kind={tab.kind}
+      title={tab.title}
+      sub={[state, where].filter(Boolean).join(' · ')}
+      live={live}
+      current={active}
+      onOpen={() => (active ? setSide(false) : useWorkspace.getState().activate(tab.id))}
+      action={{ label: 'Close', run: close }}
+      menu={[
+        { label: 'Share', icon: <Share size={18} />, run: fromSide(() => void shareDocument(tab)) },
+        { label: 'Close', icon: <X size={18} />, run: close, destructive: true },
+      ]}
+    />
+  )
+}
+
+function RecentRow({ recent }: { recent: RecentFile }) {
+  const remove = () => useWorkspace.getState().removeRecent(recent.path)
+  return (
+    <DocRow
+      kind={recent.kind}
+      title={recentTitle(recent.path)}
+      sub={[openedWhen(recent.openedAt), folderOf(recent.path)].filter(Boolean).join(' · ')}
+      onOpen={() => void useWorkspace.getState().openPaths([recent.path])}
+      action={{ label: 'Remove', run: remove }}
+      menu={[{ label: 'Remove from Recent', icon: <X size={18} />, run: remove, destructive: true }]}
+    />
+  )
+}
+
+/** A search field, as the top of Files' and Notes' lists has. */
+function SearchField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="m-search">
+      <Search size={17} aria-hidden="true" />
+      <input type="search" value={value} placeholder="Search" aria-label="Search documents" enterKeyHint="search" autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+      {value && (
+        <button type="button" className="m-search-clear" aria-label="Clear" onClick={() => onChange('')}>
+          <CircleX size={17} />
+        </button>
+      )}
+    </label>
+  )
+}
+
+const matches = (query: string, name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+
+/** The document switcher: a titled list of what's open and what was, with the ways to add one at the bottom. */
+function SideTabs({ open }: { open: boolean }) {
+  const tabs = useWorkspace((s) => s.tabs)
+  const activeId = useWorkspace((s) => s.activeId)
+  const recents = useWorkspace((s) => s.recents)
+  const [query, setQuery] = useState('')
+  const scroll = useRef<HTMLDivElement>(null)
+  // Each time it comes out it starts at the top, unsearched.
+  useEffect(() => {
+    if (open) return
+    swiped?.()
+    setQuery('')
+    scroll.current?.scrollTo({ top: 0 })
+  }, [open])
+  const openPaths = new Set(tabs.map((t) => t.path))
+  const shown = tabs.filter((t) => matches(query, t.title))
+  const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
+  return (
+    <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
+      <div className="m-side-nav">
+        <button type="button" className="m-nav-btn" aria-label="Hide documents" onClick={() => setSide(false)}>
+          <PanelLeftClose size={22} />
+        </button>
+        {/* Sideways the screen is short: the title sits in the bar, as iOS's do in compact height. */}
+        <span className="m-nav-title" aria-hidden="true">
+          Documents
+        </span>
+        <button type="button" className="m-nav-btn" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>
+          <Settings size={22} />
+        </button>
+      </div>
+      <div ref={scroll} className="m-side-scroll">
+        <h2 className="m-large-title">Documents</h2>
+        <SearchField value={query} onChange={setQuery} />
+        {shown.length > 0 && (
+          <section className="m-section" aria-label="Open">
+            <h3 className="m-section-head">Open</h3>
+            {shown.map((t) => (
+              <TabRow key={t.id} tab={t} active={t.id === activeId} />
+            ))}
+          </section>
+        )}
+        <section className="m-section" aria-label="Recent">
+          <h3 className="m-section-head">Recent</h3>
+          {recent.map((r) => (
+            <RecentRow key={r.path} recent={r} />
+          ))}
+          {!recent.length && (
+            <p className="m-quiet">{query.trim() ? `Nothing called “${query.trim()}”.` : 'Documents you close stay here, so you can open them again.'}</p>
+          )}
+        </section>
+      </div>
+      <nav className="m-side-tools" aria-label="Add a document">
+        {createActions().map((a) => (
+          <button key={a.label} type="button" onClick={a.label === 'Scan' ? a.run : fromSide(a.run)}>
+            {a.icon}
+            <span>{a.label}</span>
+          </button>
+        ))}
+      </nav>
+    </aside>
+  )
 }
 
 /** Nothing open: New, Open, Join and Scan, then recent files. */
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
-  const actions = [
-    { label: 'New', icon: <Plus size={22} />, run: () => useNewFile.getState().setOpen(true) },
-    // Every tap opens the picker afresh: one iOS never said was closed doesn't hold it up.
-    { label: 'Open', icon: <Folder size={21} />, run: () => useWorkspace.getState().openDialog() },
-    { label: 'Join', icon: <Hash size={21} />, run: () => showJoinDialog() },
-    { label: 'Scan', icon: <Camera size={21} />, run: openCamera, accent: true },
-  ]
+  const [query, setQuery] = useState('')
+  const shown = recents.filter((r) => matches(query, prettyName(r.path))).slice(0, 30)
   return (
     <div className="m-start">
-      <div className="m-start-head">
-        <Logo size={34} />
-        <span className="m-start-title">Writan</span>
-        <button type="button" className="m-icon-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
-          <Settings size={19} />
+      <div className="m-start-nav">
+        <button type="button" className="m-nav-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
+          <Settings size={22} />
         </button>
       </div>
-      <div className="m-actions">
-        {actions.map((a) => (
-          <button key={a.label} type="button" className="m-action" data-accent={a.accent || undefined} onClick={() => void a.run()}>
-            {a.icon}
-            <span>{a.label}</span>
-          </button>
-        ))}
-      </div>
       <div className="m-start-scroll">
+        <div className="m-start-head">
+          <Logo size={34} />
+          <h1 className="m-large-title">Writan</h1>
+        </div>
+        <div className="m-actions">
+          {createActions().map((a) => (
+            <button key={a.label} type="button" className="m-action" onClick={() => void a.run()}>
+              {a.icon}
+              <span>{a.label}</span>
+            </button>
+          ))}
+        </div>
         {recents.length ? (
-          <RecentList recents={recents.slice(0, 30)} />
+          <section className="m-section" aria-label="Recent">
+            <h3 className="m-section-head">Recent</h3>
+            {recents.length > 6 && <SearchField value={query} onChange={setQuery} />}
+            {shown.map((r) => (
+              <RecentRow key={r.path} recent={r} />
+            ))}
+            {!shown.length && <p className="m-quiet">Nothing called “{query.trim()}”.</p>}
+          </section>
         ) : (
-          <p className="m-empty">Documents you open show up here. Open one from Files, or join one someone shares with you.</p>
+          <div className="m-empty">
+            <span className="m-empty-icon" aria-hidden="true">
+              <Files size={30} strokeWidth={1.5} />
+            </span>
+            <h2>No recent documents</h2>
+            <p>Word, Excel, PowerPoint and PDF files you open, create or scan show up here.</p>
+            <button type="button" className="m-empty-btn" onClick={() => void useWorkspace.getState().openDialog()}>
+              Open from Files
+            </button>
+          </div>
         )}
       </div>
     </div>
