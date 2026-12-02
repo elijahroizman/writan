@@ -1761,8 +1761,8 @@ button.section-title:hover {
 }
 
 /* ── A phone's colours: ColorPicker (ui.tsx), the same in every editor ──
-   A row naming the colour, with the current one at its end, then one row of swatches across the
-   sheet, all one size. A clear ring keeps black showing on dark and white on light. */
+   One compact rounded card: a header naming the colour with the current one at its end, then
+   one row of 8 equal-sized swatches. A clear ring keeps black showing on dark and white on light. */
 .color-picker {
   --swatch-ring: color-mix(in srgb, var(--fg) 36%, transparent);
   display: flex;
@@ -1770,15 +1770,32 @@ button.section-title:hover {
   gap: 8px;
 }
 
-.color-row {
-  position: relative;
-  gap: 10px;
+:root[data-mobile] .color-picker {
+  padding: 7px 12px 9px;
+  border-radius: var(--m-radius-sm);
+  background: var(--field);
+  gap: 7px;
 }
 
-/* The size of the values in the fields above it. */
+:root[data-mobile] .color-picker.is-disabled {
+  opacity: 0.45;
+}
+
+.color-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
 :root[data-mobile] .color-row {
-  font-size: 17px;
-  padding: 0 12px;
+  font-size: 15px;
+  line-height: 20px;
+}
+
+:root[data-mobile] .color-row-custom {
+  cursor: pointer;
 }
 
 .color-row-name {
@@ -1787,28 +1804,33 @@ button.section-title:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--fg);
 }
 
 .color-row-well {
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
 }
 
+.color-row-well.empty {
+  background: var(--raised);
+}
+
 .color-row .chevron {
   flex: none;
-  margin: 0 -4px 0 -4px;
+  margin-right: -3px;
   color: var(--fg-faint);
 }
 
-/* The system's colour picker opens from anywhere on the row. */
+/* The system's colour picker opens from anywhere on the header row. */
 .color-row input[type='color'] {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: -7px -12px -4px;
+  width: calc(100% + 24px);
+  height: calc(100% + 11px);
   opacity: 0;
 }
 
@@ -1820,18 +1842,25 @@ button.section-title:hover {
 }
 
 :root[data-mobile] .swatch-row .swatch {
-  flex: 0 1 28px;
-  width: 28px;
+  flex: none;
+  width: 26px;
   min-width: 0;
-  height: 28px;
+  height: 26px;
   aspect-ratio: 1;
   border: 0;
   box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
 }
 
-/* The picked colour: a ring in the text's colour, set off from the swatch by the sheet's. */
+@media (orientation: landscape) {
+  :root[data-mobile] .swatch-row .swatch {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* The picked colour: a ring in the text's colour, set off from the swatch by the card's fill. */
 :root[data-mobile] .swatch-row .swatch.on {
-  box-shadow: inset 0 0 0 2px var(--fg), inset 0 0 0 4.5px var(--panel);
+  box-shadow: inset 0 0 0 2px var(--fg), inset 0 0 0 4.5px var(--field);
 }
 
 :root[data-mobile] .swatch-row .swatch:disabled {
@@ -1840,26 +1869,10 @@ button.section-title:hover {
 
 /* None: a red stroke across the sheet's own colour. */
 .swatch.none,
-.color-row-well.none,
-.color-tab-dot.none {
+.color-row-well.none {
   background:
     linear-gradient(to top right, transparent calc(50% - 1px), var(--danger) calc(50% - 1px), var(--danger) calc(50% + 1px), transparent calc(50% + 1px)),
     var(--raised);
-}
-
-.swatch-custom {
-  position: relative;
-  overflow: hidden;
-  background: conic-gradient(#ff3b30, #ff9500, #ffcc00, #34c759, #007aff, #af52de, #ff3b30);
-}
-
-.swatch-custom input[type='color'] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
 }
 
 /* Shared mobile text-style block (ui.tsx TextStyleBlock) */
@@ -1900,18 +1913,6 @@ button.section-title:hover {
   text-decoration-thickness: 1.5px;
 }
 
-.color-tab-dot {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
-}
-
-.color-tab-dot.empty {
-  background: var(--raised);
-}
-
 /* ── A phone's controls: one neutral "selected" token everywhere ──
    Exposed as --m-on-bg, --m-on-fg, --m-on-shadow and --m-group-inset so the shell (sidebar,
    tabs, pill) and every inspector share one neutral chip look: clearly lighter in dark, white
@@ -1950,14 +1951,6 @@ button.section-title:hover {
   height: 36px;
   border-radius: calc(var(--m-radius-sm) - 3px);
   color: var(--fg-muted);
-}
-
-:root[data-mobile] .pane .color-mode-tabs button {
-  min-height: 32px;
-  height: 32px;
-  font-size: 15px;
-  font-weight: 500;
-  gap: 7px;
 }
 
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
@@ -2031,6 +2024,30 @@ button.section-title:hover {
   color: var(--m-on-fg);
   font-weight: 500;
   box-shadow: var(--m-on-shadow);
+}
+
+/* Unified trailing selection checkmark across navigation lists and Settings. */
+:root[data-mobile] .list-check {
+  flex: none;
+  color: var(--accent);
+}
+
+/* Uppercase grouped section labels in mobile inspectors, matching Settings and the sidebar. */
+:root[data-mobile] .field-caption {
+  margin-top: 4px;
+  padding-left: 2px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+:root[data-mobile] .m-disabled-hint {
+  margin: 2px 2px 0;
+  font-size: 13px;
+  line-height: 1.35;
 }
 
 :root[data-mobile] .tool-btn.on > svg {
@@ -2153,24 +2170,13 @@ button.section-title:hover {
   height: 30px;
 }
 
-:root[data-mobile] .sidebar-scroll[data-tabbed] .color-mode-tabs button {
-  min-height: 28px;
-  height: 28px;
-  font-size: 14px;
-}
-
 :root[data-mobile] .sidebar-scroll[data-tabbed] .color-picker {
-  gap: 5px;
-}
-
-:root[data-mobile] .sidebar-scroll[data-tabbed] .swatch-row .swatch {
-  flex: 0 1 26px;
-  width: 26px;
-  height: 26px;
+  padding: 6px 12px 8px;
+  gap: 6px;
 }
 
 :root[data-mobile] .sidebar-scroll[data-tabbed] .field-caption {
-  margin-top: 0;
+  margin-top: 2px;
 }
 
 :root[data-mobile] .sidebar-scroll[data-tabbed][data-can-scroll-down='true']::after {
@@ -2178,7 +2184,7 @@ button.section-title:hover {
   position: sticky;
   left: 0;
   right: 0;
-  bottom: -12px;
+  bottom: 0;
   flex: none;
   height: 28px;
   margin-top: -28px;
@@ -2187,7 +2193,7 @@ button.section-title:hover {
   background: linear-gradient(to bottom, transparent, var(--panel) 88%);
 }
 
-/* Balanced Insert & Annotate grids on mobile with no orphan tiles. */
+/* Balanced Insert & Annotate grids on mobile with equal-width tiles. */
 :root[data-mobile] .insert-grid {
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
@@ -2198,16 +2204,8 @@ button.section-title:hover {
 }
 
 :root[data-mobile] .tool-grid {
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-}
-
-:root[data-mobile] .tool-grid > :nth-child(-n + 3) {
-  grid-column: span 2;
-}
-
-:root[data-mobile] .tool-grid > :nth-child(n + 4) {
-  grid-column: span 3;
 }
 
 /* Destructive text and white on the accent, both at 4.5:1.

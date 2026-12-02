@@ -56,7 +56,7 @@ import { InspectorHeader } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, SWATCH_PALETTE, TableSizePicker, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
+import { Button, ColorField, ColorPicker, FILL_SWATCH_PALETTE, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, SWATCH_PALETTE, TableSizePicker, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -211,7 +211,7 @@ export function Inspector({
 
   return (
     <>
-      <InspectorHeader kind="pptx">Presentation</InspectorHeader>
+      <InspectorHeader kind="pptx">{phone ? 'Format' : 'Presentation'}</InspectorHeader>
 
       {!phone && insert}
 
@@ -648,9 +648,12 @@ function ArrangeSection({
         </Button>
       )}
       {(el.type === 'image') && (
-        <Button block disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()}>
-          <Crop size={14} /> Crop
-        </Button>
+        <>
+          <Button block disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()}>
+            <Crop size={14} /> Crop
+          </Button>
+          {phone && !onCrop && <Hint tone="faint" as="p" className="m-disabled-hint">Rotated or flipped images can’t be cropped.</Hint>}
+        </>
       )}
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       {el.type === 'group' && (
@@ -970,7 +973,7 @@ function TextColor({ value, onPick }: { value: string | null; onPick: (hex: stri
 
 /** A phone's fill colour, with None first. `onPick(null)` takes the fill away. */
 function FillColor({ value, none, onPick }: { value: string | null; none: boolean; onPick: (hex: string | null) => void }) {
-  return <ColorPicker name="Fill" value={value} choices={hexChoices(SWATCH_PALETTE)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
+  return <ColorPicker name="Fill" value={value} choices={hexChoices(FILL_SWATCH_PALETTE)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
 }
 
 function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
