@@ -342,11 +342,17 @@ pub fn run() {
     app.run(|app, event| match event {
         // Finder: double-click, "Open With", or dropping files on the Dock icon.
         #[cfg(any(target_os = "macos", target_os = "ios"))]
+        // On iOS also writan:// links (Scan in Control Centre), which the page handles as they are.
         RunEvent::Opened { urls } => {
             let paths = urls
                 .into_iter()
-                .filter_map(|url| url.to_file_path().ok())
-                .map(|p| p.to_string_lossy().into_owned())
+                .filter_map(|url| match url.scheme() {
+                    "writan" => Some(url.to_string()),
+                    _ => url
+                        .to_file_path()
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                })
                 .collect();
             queue_open(app, paths);
         }

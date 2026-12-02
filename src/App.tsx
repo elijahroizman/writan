@@ -655,7 +655,14 @@ export default function App() {
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {
-      const paths = await platform.takePendingOpens()
+      const pending = await platform.takePendingOpens()
+      // writan:// links come from iOS: Scan in Control Centre or on the Action button.
+      const links = pending.filter((p) => p.startsWith('writan:'))
+      if (links.some((l) => /^writan:\/\/scan\b/.test(l))) {
+        useSettings.getState().setOpen(false)
+        void import('./mobile/store').then((m) => m.useMobile.setState({ camera: true, side: false }))
+      }
+      const paths = pending.filter((p) => !p.startsWith('writan:'))
       if (!paths.length) return
       // Opened from Finder or the command line: show it, not whatever was covering the window.
       useSettings.getState().setOpen(false)

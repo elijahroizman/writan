@@ -14,5 +14,17 @@
 	     iCloud Drive, needs security-scoped access in native code, which comes later. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<!-- writan://scan opens the camera: Control Centre's and the Action button's Scan (ios/Controls). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.eliroizman.writan</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>writan</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
