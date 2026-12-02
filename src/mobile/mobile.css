@@ -1168,6 +1168,28 @@
 @media (orientation: landscape) {
   :root[data-mobile='phone'] {
     --m-sheet-height: calc(100vh - var(--m-crumb-space) - var(--m-edge));
+    /* The pill moves up into the breadcrumb's row (below), so documents keep no room for it at the bottom. */
+    --m-pill-space: 12px;
+  }
+
+  /* The screen is short: the pill sits in the top row, centred between the breadcrumb (without its
+     folder, and narrower) and Share, and the document gets the height it gave up. */
+  :root[data-mobile='phone'] .m-pill-wrap {
+    top: var(--m-crumb-top);
+    bottom: auto;
+  }
+
+  :root[data-mobile='phone'] .m-pill {
+    height: var(--m-control);
+  }
+
+  :root[data-mobile='phone'] .m-crumb {
+    max-width: 210px;
+  }
+
+  :root[data-mobile='phone'] .m-crumb-folder,
+  :root[data-mobile='phone'] .m-crumb-sep {
+    display: none;
   }
 
   /* With the keyboard up only a strip of the document shows: the breadcrumb makes way too, and
