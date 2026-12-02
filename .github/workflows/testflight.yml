@@ -55,7 +55,8 @@ jobs:
           cp "$key_file" ~/.appstoreconnect/private_keys/"AuthKey_$KEY_ID.p8"
           echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
       - name: Check the app exists in App Store Connect
-        # Apple's API can't create the app, so a missing one fails here, before the long build.
+        # Apple's API can't create the app, so a missing one fails here, before the long build. The
+        # bundle ID it can register.
         env:
           KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -72,12 +73,20 @@ jobs:
               algorithm='ES256',
               headers={'kid': os.environ['KEY_ID'], 'typ': 'JWT'},
           )
+          API = 'https://api.appstoreconnect.apple.com/v1/'
+          def call(path, body=None):
+              request = urllib.request.Request(API + path, headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, data=json.dumps(body).encode() if body else None)
+              try:
+                  return json.load(urllib.request.urlopen(request))
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f'App Store Connect refused {path} ({e.code}): {e.read().decode()[:400]}')
           bundle = os.environ['BUNDLE_ID']
-          url = 'https://api.appstoreconnect.apple.com/v1/apps?' + urllib.parse.urlencode({'filter[bundleId]': bundle})
-          try:
-              apps = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': f'Bearer {token}'})))['data']
-          except urllib.error.HTTPError as e:
-              raise SystemExit(f'App Store Connect refused the API key ({e.code}): {e.read().decode()[:300]}')
+          # Register the bundle ID if it isn't, so New App in App Store Connect offers it.
+          ids = call('bundleIds?' + urllib.parse.urlencode({'filter[identifier]': bundle}))['data']
+          if not any(i['attributes']['identifier'] == bundle for i in ids):
+              call('bundleIds', {'data': {'type': 'bundleIds', 'attributes': {'identifier': bundle, 'name': 'Writan', 'platform': 'IOS'}}})
+              print(f'Registered the bundle ID {bundle}.')
+          apps = call('apps?' + urllib.parse.urlencode({'filter[bundleId]': bundle}))['data']
           if not apps:
               raise SystemExit(f'App Store Connect has no app with the bundle ID {bundle}. Add it under Apps, then New App, and run this again.')
           print(f"App Store Connect app: {apps[0]['attributes']['name']} ({bundle})")
