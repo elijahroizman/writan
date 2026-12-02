@@ -41,6 +41,7 @@ import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
+import { setOrientation } from '../../mobile/native'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import type { ExcelLink, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
@@ -52,6 +53,7 @@ import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
+import { PhoneSlides } from './PhoneSlides'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
@@ -122,6 +124,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const pixelScale = useRef(1)
   /** Frames copied here, for the menu's Paste. */
   const copied = useRef<string | null>(null)
+
+  // ── An iPhone turns sideways for a presentation in front, and follows the phone again after.
+  useEffect(() => {
+    if (!platform.isMobile || !active) return
+    setOrientation('landscape')
+    return () => setOrientation('auto')
+  }, [active])
 
   // ── Unsaved changes follow the engine's history.
   useEffect(() => {
@@ -356,7 +365,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const after = deckRef.current.activeIndex
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
     const items: MenuEntry[] = themed ? [] : NEW_SLIDE_TEMPLATES.map((id) => ({ label: templateLabel(id), onSelect: () => engine.run({ cmd: 'addTemplate', after, template: id }) }))
-    if (engine.layouts.length > 1) {
+    // A phone's menu would run off the screen with both lists: the templates are enough there.
+    if (engine.layouts.length > 1 && !(platform.isMobile && items.length)) {
       const layouts = engine.layouts.filter((l) => !l.path.startsWith('ppt/writan-design/default/'))
       layouts.forEach((l, i) => items.push({ label: l.name, separatorBefore: !themed && i === 0, onSelect: () => engine.run({ cmd: 'addSlide', after, layout: l.path }) }))
     }
@@ -480,7 +490,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       layer('Send to Back', 'back', <SendToBack size={14} />),
       { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => engine.run({ cmd: 'delete' }) },
     )
-    setMenu({ x, y, items })
+    // A phone has no keyboard to press them on.
+    setMenu({ x, y, items: platform.isMobile ? items.map((item) => (item.shortcut ? { ...item, shortcut: undefined } : item)) : items })
   }
 
   // Shortcut actions (see state/shortcuts.ts); they read the deck through refs.
@@ -582,6 +593,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onMove: (from: number, to: number) => engine.run({ cmd: 'moveSlide', from, to }),
       onMenu: (index: number, x: number, y: number) => stripRef.current.slideMenu(index, x, y),
       onDelete: () => stripRef.current.deleteSelected(),
+      go: (index: number) => stripRef.current.pickSlide(index, 'only'),
+      // The filmstrip's +: straight away, a slide after the current one in the same layout.
+      onNew: () => engine.run({ cmd: 'addSlide', after: deckRef.current.activeIndex, layout: engine.slides[deckRef.current.activeIndex]?.layout ?? null }),
     }),
     [engine],
   )
@@ -595,6 +609,12 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onMove={strip.onMove}
       onMenu={strip.onMenu}
       onDelete={strip.onDelete}
+    />
+  )
+  const canvas = (
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? 8 : 40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+      onOpenFrame={openFrame}
+      frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
     />
   )
 
@@ -625,12 +645,33 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         />
       }
     >
-      <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
-        <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? 6 : 40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
-          onOpenFrame={openFrame}
-          frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
-        />
-      </div>
+      {platform.isMobile ? (
+        // A phone: the slide, with the filmstrip under it (beside it in landscape).
+        <div
+          className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
+          ref={stageRef}
+          data-zoomed={Math.abs(scale - 1) > 0.001 || undefined}
+          style={{ ['--deck-ratio' as string]: `${engine.width} / ${engine.height}` }}
+        >
+          <div className="deck-slide">{canvas}</div>
+          {slides.length > 0 && (
+            <PhoneSlides
+              engine={engine}
+              slides={slides}
+              activeIndex={activeIndex}
+              editing={!!st.editing}
+              onSelect={strip.go}
+              onMenu={strip.onMenu}
+              onMove={strip.onMove}
+              onNew={strip.onNew}
+            />
+          )}
+        </div>
+      ) : (
+        <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
+          {canvas}
+        </div>
+      )}
       {notesOpen && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
       <FindBar
         open={!!findOpen}
@@ -645,7 +686,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         current={matchIndex}
         placeholder="Find in slides"
       />
-      {slides.length > 0 && (
+      {slides.length > 0 && !platform.isMobile && (
         <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
           <IconButton label="Undo (⌘Z)" size="sm" disabled={!st.canUndo} onClick={() => engine.run({ cmd: 'undo' })}>
             <Undo2 size={14} />
