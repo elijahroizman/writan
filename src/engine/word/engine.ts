@@ -107,6 +107,22 @@ const EMPTY_STATE: WordState = {
 
 let sheets = 0
 
+/** Screen View's layout: the width to lay the text out to and the margin beside it, in the
+ * layout's pixels (see crates/office-word/src/view/screen.rs). */
+export interface ScreenView {
+  width: number
+  margin: number
+}
+
+/** The text around the caret, for a phone's keyboard (see `caretContext` in the engine). */
+export interface CaretContext {
+  path: number[]
+  text: string
+  /** Where the caret is in `text`, in UTF-16 units. */
+  offset: number
+  prev: { path: number[]; text: string } | null
+}
+
 export class WordEngine {
   /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
   collab: { changed(): void } | null = null
@@ -132,6 +148,8 @@ export class WordEngine {
   visiblePage = 1
   /** Goes up when a picture arrives after the pages were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
+  /** Laid out to a screen's width (Screen View), or null on the document's pages. */
+  screen: ScreenView | null = null
   private listeners = new Set<() => void>()
   private visiblePageListeners = new Set<() => void>()
   private revisionList: { revision: number; list: Revision[] } | null = null
@@ -170,7 +188,7 @@ export class WordEngine {
    * document lays out its first blocks, paints them, and completes shortly after (see
    * finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
    */
-  static async open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
+  static async open(bytes: Uint8Array | null, { progressive = false, screen = null as ScreenView | null } = {}): Promise<WordEngine> {
     const t = timer()
     const release = holdEngine()
     let e: WordEngine | undefined
@@ -185,8 +203,11 @@ export class WordEngine {
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       if (fonts.length) await preloadFonts(fonts)
       t('doc fonts')
+      // Screen View is set before the first layout, so the document isn't laid out twice.
+      if (screen) doc.setScreenView(JSON.stringify(screen))
       const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       e = new WordEngine(doc, release)
+      e.screen = screen
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
@@ -364,6 +385,22 @@ export class WordEngine {
 
   focus() {
     this.input?.focus({ preventScroll: true })
+  }
+
+  /** Lays the document out to a screen's width, or (`null`) on its pages again. A view only:
+   * the document, its page setup and what's saved don't change. */
+  setScreenView(screen: ScreenView | null) {
+    const same = (a: ScreenView | null, b: ScreenView | null) => a === b || (!!a && !!b && Math.abs(a.width - b.width) < 0.01 && Math.abs(a.margin - b.margin) < 0.01)
+    if (this.disposed || same(screen, this.screen)) return
+    this.finishProgressive()
+    this.screen = screen
+    this.doc.setScreenView(JSON.stringify(screen))
+    this.refresh(true)
+  }
+
+  /** The caret's paragraph and the one before it; null while something is selected. */
+  caretContext(): CaretContext | null {
+    return JSON.parse(this.doc.caretContext()) as CaretContext | null
   }
 
   /** Where the caret is, for the others while shared (collab/session.ts). */

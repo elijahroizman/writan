@@ -383,3 +383,12 @@
 .revision.movedFrom .revision-text {
   text-decoration: line-through;
 }
+
+/* The foot of the outline on a phone: Screen View or pages, and the word count. */
+.docx-view-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
