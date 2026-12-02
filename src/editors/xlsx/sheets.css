@@ -295,8 +295,18 @@
 }
 
 :root[data-mobile] .formula-input {
+  min-width: 0;
   height: 28px;
   font-family: var(--font-ui);
+}
+
+/* A range selected: its address keeps its width, and fx makes way so Chart always fits. */
+:root[data-mobile] .formula-address {
+  flex: none;
+}
+
+:root[data-mobile] .formula-bar:has(.formula-chart-btn) .formula-fx {
+  display: none;
 }
 
 :root[data-mobile] .formula-input.is-formula {
