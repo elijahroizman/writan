@@ -160,8 +160,13 @@ export function Inspector({
           />
           <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
           <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
-          <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+          {/* A phone leaves out linked Excel and LaTeX math; slides keep them. */}
+          {!platform.isMobile && (
+            <>
+              <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+              <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+            </>
+          )}
           <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
           <ToolButton
             icon={<Plus size={15} />}
@@ -229,14 +234,16 @@ export function Inspector({
         {themeError && <p role="alert">Couldn’t apply the theme.</p>}
       </Section>
 
-      <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!el?.linkTag}>
-        <LinkedExcelSection
-          controller={excelLinks}
-          activeTag={el?.linkTag}
-          onOpenInsert={onOpenExcelModal}
-          onOpenSource={onOpenExcelSource}
-        />
-      </Section>
+      {!platform.isMobile && (
+        <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!el?.linkTag}>
+          <LinkedExcelSection
+            controller={excelLinks}
+            activeTag={el?.linkTag}
+            onOpenInsert={onOpenExcelModal}
+            onOpenSource={onOpenExcelSource}
+          />
+        </Section>
+      )}
 
       {count > 1 ? (
         <MultiSelection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />

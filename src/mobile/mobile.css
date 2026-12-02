@@ -19,7 +19,7 @@
   /* The breadcrumb and the pill float over a document; documents leave room for them. */
   --m-crumb-top: calc(var(--m-top) + 8px);
   --m-crumb-space: calc(var(--m-crumb-top) + var(--m-control) + 12px);
-  --m-pill-bottom: calc(var(--m-bottom) + 8px);
+  --m-pill-bottom: calc(var(--m-bottom) + 24px);
   --m-pill-space: calc(var(--m-pill-bottom) + 52px + 12px);
   /* Every sheet (format, outline, share) has this shape: --m-edge from the sides and the bottom, at
      most 420px wide, as tall as its content up to --m-sheet-height. */
