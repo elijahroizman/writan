@@ -3,13 +3,13 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { ChevronDown, FileText } from 'lucide-react'
+import { ChevronDown, FileText, Minus, Plus } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
-import { shortcut } from '../lib/platform'
+import { isMobile, shortcut } from '../lib/platform'
 
 /* ───────────────────────── Brand ───────────────────────── */
 
@@ -317,6 +317,55 @@ export function NumberField({
   )
 }
 
+/** A small whole number with − and + beside it: table rows and columns. */
+export function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
+  return (
+    <div className="stepper">
+      <span className="field-label">{label}</span>
+      <IconButton label={`Fewer ${label.toLowerCase()}`} size="sm" disabled={value <= min} onClick={() => onChange(value - 1)}>
+        <Minus size={13} />
+      </IconButton>
+      <span className="stepper-value">{value}</span>
+      <IconButton label={`More ${label.toLowerCase()}`} size="sm" disabled={value >= max} onClick={() => onChange(value + 1)}>
+        <Plus size={13} />
+      </IconButton>
+    </div>
+  )
+}
+
+/** The sizes − and + step through, as Pages and Keynote do. */
+const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
+
+/** The next size up (`dir` 1) or down (-1) from `size`. */
+export function stepFontSize(size: number, dir: 1 | -1): number {
+  if (dir > 0) return FONT_SIZES.find((s) => s > size + 0.01) ?? Math.floor(size / 8) * 8 + 8
+  const below = [...FONT_SIZES].reverse().find((s) => s < size - 0.01)
+  return below ?? Math.max(1, Math.ceil(size) - 1)
+}
+
+/**
+ * A font size in points. A computer types it in a NumberField; a phone steps it with − and +,
+ * so the keyboard doesn't come up over the sheet.
+ */
+export function FontSizeField({ value, onCommit, min = 1, max = 400, precision = 1, step = 1 }: { value: number | null; onCommit: (value: number) => void; min?: number; max?: number; precision?: number; step?: number }) {
+  if (!isMobile) return <NumberField label={<span className="faint">pt</span>} value={value} precision={precision} step={step} min={min} max={max} onCommit={onCommit} />
+  const clamp = (v: number) => Math.min(max, Math.max(min, v))
+  const shown = value == null ? '–' : String(Number(value.toFixed(precision)))
+  return (
+    <div className="stepper font-stepper">
+      <IconButton label="Smaller" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={value != null && value <= min} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, -1)))}>
+        <Minus size={14} />
+      </IconButton>
+      <span className="stepper-value">
+        {shown} <span className="faint">pt</span>
+      </span>
+      <IconButton label="Bigger" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={value != null && value >= max} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, 1)))}>
+        <Plus size={14} />
+      </IconButton>
+    </div>
+  )
+}
+
 export function SelectField({
   label,
   value,
@@ -368,11 +417,14 @@ export function ColorField({
   value,
   onChange,
   label,
+  name = 'Custom color',
   disabled,
 }: {
   value: string | null
   onChange: (hex: string) => void
   label?: string
+  /** What a phone shows beside the color well, in place of the hex box. */
+  name?: string
   disabled?: boolean
 }) {
   const hex = normalizeHex(value)
@@ -380,16 +432,29 @@ export function ColorField({
   const shown = hex ? `#${hex}` : ''
   const [text, setText] = useState(shown)
   useEffect(() => setText(shown), [shown])
+  const well = (
+    <span className="color-input" style={{ background: hex ? `#${hex}` : 'transparent' }}>
+      <input
+        type="color"
+        disabled={disabled}
+        aria-label={isMobile ? name : undefined}
+        value={`#${hex ?? '000000'}`}
+        onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())}
+      />
+    </span>
+  )
+  // Nobody types hex on a phone: the well opens the system's color picker.
+  if (isMobile) {
+    return (
+      <label className="field color-field-touch">
+        {well}
+        <span className="color-field-name">{name}</span>
+      </label>
+    )
+  }
   return (
     <label className="field">
-      <span className="color-input" style={{ background: hex ? `#${hex}` : 'transparent' }}>
-        <input
-          type="color"
-          disabled={disabled}
-          value={`#${hex ?? '000000'}`}
-          onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())}
-        />
-      </span>
+      {well}
       <input
         value={text}
         disabled={disabled}
@@ -527,7 +592,28 @@ export function PopoverMenu({
  * Insert-table size picker. The grid grows as the pointer nears its edge, up to `max`,
  * so a big table is one sweep away without a huge empty grid up front.
  */
-export function TableSizePicker({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+export function TableSizePicker(props: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+  return isMobile ? <TableSizeSteppers {...props} /> : <TableSizeGrid {...props} />
+}
+
+/** A phone's table size: no pointer to sweep a grid with, so rows and columns are steppers. */
+function TableSizeSteppers({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+  const [rows, setRows] = useState(3)
+  const [cols, setCols] = useState(3)
+  return (
+    <div className="table-picker table-picker-touch">
+      <div className="grid-2">
+        <Stepper label="Rows" value={rows} min={1} max={max.rows} onChange={setRows} />
+        <Stepper label="Columns" value={cols} min={1} max={max.cols} onChange={setCols} />
+      </div>
+      <Button variant="primary" block onClick={() => onPick(rows, cols)}>
+        Insert {rows} × {cols} table
+      </Button>
+    </div>
+  )
+}
+
+function TableSizeGrid({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
   const [hover, setHover] = useState({ rows: 0, cols: 0 })
   const rows = Math.min(max.rows, Math.max(6, hover.rows + 1))
   const cols = Math.min(max.cols, Math.max(6, hover.cols + 1))

@@ -230,26 +230,6 @@
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.stepper {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 0 2px 0 8px;
-  border-radius: var(--radius-sm);
-  background: var(--field);
-}
-
-.stepper .field-label {
-  flex: 1;
-}
-
-.stepper-value {
-  min-width: 18px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Two slides stacked for a transition (slideshow and the inspector preview).
    Perspective and backface-visibility are only on while a transition plays.
    Left on the resting slide, WebKit flattens the layer and cuts text that

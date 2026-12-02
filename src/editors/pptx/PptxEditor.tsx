@@ -423,7 +423,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   openMathModalRef.current = openMathModal
 
   const openFrame = (id: string) => {
-    if (openMathModal(Number(id))) return true
+    // A phone leaves LaTeX to the computer; the equation stays on the slide as it is.
+    if (!platform.isMobile && openMathModal(Number(id))) return true
     return playVideo(id)
   }
 
@@ -456,7 +457,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       return
     }
     const el = ids.length === 1 ? engine.elements.find((e) => e.id === ids[0]) ?? null : null
-    if (el?.mathTag) {
+    if (el?.mathTag && !platform.isMobile) {
       items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal(Number(el.id)) })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })

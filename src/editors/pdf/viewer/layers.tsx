@@ -9,7 +9,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExt
 import type { Annot, Box, PageInfo, TextRun } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { wordPart } from '../ocr'
-import { isWebLink } from '../../../lib/platform'
+import { Trash2 } from 'lucide-react'
+import { isMobile, isWebLink } from '../../../lib/platform'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -508,7 +509,7 @@ function markupBoxes(a: Annot): Box[] {
   return rects?.length ? rects.map((r) => ({ x: r.origin.x, y: r.origin.y, w: r.size.width, h: r.size.height })) : [a.box]
 }
 
-/** Outline with a resize handle; drag to move, Delete to remove. */
+/** Outline with a resize handle; drag to move, Delete to remove (a phone has a button for it). */
 function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot; unit: number; page: PageInfo; onChange(after: PdfAnnotationObject): void; onDelete(): void }) {
   const [drag, setDrag] = useState<{ dx: number; dy: number; sw: number; sh: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -574,6 +575,22 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
       }}
     >
       {resizable && <div className="annot-handle" onPointerDown={(e) => start(e, 'resize')} />}
+      {isMobile && !drag && (
+        <button
+          type="button"
+          // Above the annotation, or below it when it's at the top of the page.
+          className={`annot-delete ${box.y * unit < 48 ? 'below' : ''}`}
+          aria-label="Delete"
+          title="Delete"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDelete()
+          }}
+        >
+          <Trash2 size={16} />
+        </button>
+      )}
     </div>
   )
 }
