@@ -10,10 +10,13 @@
 	     question to be answered in App Store Connect. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- Files opened from another app arrive as copies. Editing them where they are, in Files or
-	     iCloud Drive, needs security-scoped access in native code, which comes later. -->
+	<!-- Documents Writan saves go to its Documents folder, which Files shows under On My iPhone ›
+	     Writan. Documents another app hands over arrive where they are; lib.rs asks for access to
+	     them (access_in_place), so they're read and saved in place. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
+	<true/>
 	<!-- writan://scan opens the camera: Control Centre's and the Action button's Scan (ios/Controls). -->
 	<key>CFBundleURLTypes</key>
 	<array>
