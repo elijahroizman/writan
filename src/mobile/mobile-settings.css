@@ -948,7 +948,7 @@
 /* Download is the one to notice: the accent, on a tile. */
 :root[data-mobile] .ms .ms-pack-btn[data-action='download'] {
   background: var(--ms-control-fill);
-  color: var(--accent);
+  color: var(--ms-accent-text);
 }
 
 :root[data-mobile] .ms .ms-pack-btn:active {

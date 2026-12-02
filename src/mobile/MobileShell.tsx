@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { BookOpen, Camera, ChevronRight, CloudAlert, CloudCheck, CloudUpload, Folder, Hash, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
+import { Camera, CloudAlert, CloudCheck, CloudUpload, Folder, Hash, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, SquarePen, Undo2, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
@@ -279,8 +279,43 @@ function useKeyboardInset() {
   }, [])
 }
 
+/**
+ * Which side the Dynamic Island or the notch is on when the phone is on its side (data-island on the
+ * root, left or right), so the document's panels can run to the other side's edge. iOS keeps both
+ * sides clear by the same amount (env(safe-area-inset-*)), so only the rotation tells them apart.
+ */
+function useIslandSide() {
+  useEffect(() => {
+    const root = document.documentElement
+    const update = () => {
+      let side: 'left' | 'right' | null = null
+      if (innerWidth > innerHeight) {
+        // The browser preview draws the island at the left (mobile.css).
+        if (root.dataset.preview) side = 'left'
+        else {
+          // 90: turned anticlockwise, so the phone's top, with the island, is at the left.
+          const legacy = (window as { orientation?: number }).orientation
+          const angle = typeof legacy === 'number' ? legacy : screen.orientation?.angle === 270 ? -90 : (screen.orientation?.angle ?? 0)
+          side = angle === 90 ? 'left' : angle === -90 ? 'right' : null
+        }
+      }
+      if (side) root.dataset.island = side
+      else delete root.dataset.island
+    }
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+      delete root.dataset.island
+    }
+  }, [])
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
   useKeyboardInset()
+  useIslandSide()
   const activeId = useWorkspace((s) => s.activeId)
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId))
   const side = useMobile((s) => s.side)
@@ -318,24 +353,15 @@ export function MobileShell({ children }: { children: ReactNode }) {
   )
 }
 
+/** The document's name. Its folder is in the side tabs, so the name gets the room. */
 function Breadcrumb({ tab }: { tab: DocTab }) {
   const side = useMobile((s) => s.side)
-  const folder = folderOf(tab.path)
   return (
     <div className="m-crumbs">
       <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide tabs' : 'Show tabs'} onClick={() => setSide(!side)}>
         <span className="m-crumb-toggle" data-on={side || undefined}>
           <PanelLeft size={18} />
         </span>
-        {folder && (
-          <>
-            <span className="m-crumb-folder">
-              <Folder size={15} />
-              <span>{folder}</span>
-            </span>
-            <ChevronRight size={14} className="m-crumb-sep" />
-          </>
-        )}
         <span className="m-crumb-title">{tab.title}</span>
       </button>
       <CrumbEnd tab={tab} />
@@ -457,10 +483,42 @@ interface Tool {
   label: string
   icon: ReactNode
   onClick: () => void
+  /** A tool that's on, such as Markdown's source. */
+  on?: boolean
+}
+
+/** Which view a Markdown document shows: its page (read) or its source (write). Read off its editor's class. */
+function useMarkdownView(tab: DocTab): string | null {
+  const [view, setView] = useState<string | null>(null)
+  useEffect(() => {
+    if (tab.kind !== 'md') return
+    let split: Element | null = null
+    const read = () => setView(split?.className.match(/\bmode-(\w+)/)?.[1] ?? null)
+    const observer = new MutationObserver(read)
+    // The editor may still be loading: wait for its page to show.
+    const find = () => {
+      split = document.querySelector(`.view[data-report-tab="${CSS.escape(tab.id)}"] .md-split`)
+      if (!split) return false
+      observer.disconnect()
+      observer.observe(split, { attributes: true, attributeFilter: ['class'] })
+      read()
+      return true
+    }
+    let timer = 0
+    const poll = () => {
+      if (!find()) timer = window.setTimeout(poll, 250)
+    }
+    poll()
+    return () => {
+      clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [tab.id, tab.kind])
+  return view
 }
 
 /** The document's own tools in the pill, by kind. */
-function toolsFor(tab: DocTab): Tool[] {
+function toolsFor(tab: DocTab, mdView: string | null): Tool[] {
   const format = { label: 'Format', icon: <span className="m-aa">Aa</span>, onClick: () => openSheet(tab, 'right') }
   const insert = { label: 'Insert', icon: <Plus size={20} />, onClick: () => openSheet(tab, 'right', 'Insert') }
   const outline = (label: string) => ({ label, icon: <ListTree size={19} />, onClick: () => openSheet(tab, 'left') })
@@ -476,8 +534,14 @@ function toolsFor(tab: DocTab): Tool[] {
       return [format, outline('Sheets'), find]
     case 'pdf':
       return [{ label: 'Tools', icon: <PenLine size={19} />, onClick: () => openSheet(tab, 'right') }, outline('Pages'), find]
-    case 'md':
-      return [{ label: 'Edit or read', icon: <BookOpen size={19} />, onClick: () => getEditor(tab.id)?.viewMode?.('cycle') }, outline('Outline'), find]
+    case 'md': {
+      // Read or edit the source, nothing in between on a phone: the button is on while editing.
+      const editing = mdView === 'write'
+      return [{ label: 'Edit or read', icon: <SquarePen size={19} />, on: editing, onClick: () => getEditor(tab.id)?.viewMode?.(editing ? 'read' : 'write') }, outline('Outline'), find]
+    }
+    case 'image':
+      // A picture has no text to find; its tools are its own.
+      return []
     default:
       return [find]
   }
@@ -485,6 +549,7 @@ function toolsFor(tab: DocTab): Tool[] {
 
 /** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
 function Pill({ tab }: { tab: DocTab }) {
+  const tools = toolsFor(tab, useMarkdownView(tab))
   return (
     <div className="m-pill-wrap">
       <div className="m-pill m-glass" role="toolbar" aria-label="Document">
@@ -494,9 +559,9 @@ function Pill({ tab }: { tab: DocTab }) {
         <button type="button" aria-label="Redo" onClick={() => run(tab.id, 'redo')}>
           <Redo2 size={19} />
         </button>
-        <i className="m-sep" />
-        {toolsFor(tab).map((t) => (
-          <button key={t.label} type="button" aria-label={t.label} onClick={t.onClick}>
+        {tools.length > 0 && <i className="m-sep" />}
+        {tools.map((t) => (
+          <button key={t.label} type="button" aria-label={t.label} aria-pressed={t.on ?? undefined} data-on={t.on || undefined} onClick={t.onClick}>
             {t.icon}
           </button>
         ))}

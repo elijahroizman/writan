@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { isMobile } from '../lib/platform'
 import { useNewFile } from '../state/modals'
@@ -70,6 +71,12 @@ export function NewFilePicker() {
             </button>
           ))}
         </div>
+        {/* On a phone New is a sheet like the others, closed with the same X. */}
+        {isMobile && (
+          <button type="button" className="icon-btn share-close" aria-label="Close" onClick={close}>
+            <X size={18} />
+          </button>
+        )}
       </div>
     </Modal>
   )
