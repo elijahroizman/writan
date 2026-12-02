@@ -396,25 +396,25 @@
   right: -9px;
 }
 
-/* Cut, Copy and Paste over the selection, as the system's own edit menu shows. */
+/* Cut, Copy and Paste over the selection, as the system's own edit menu shows. Pages.tsx places
+   it (placeMenu), inside the screen. */
 .wp-edit-menu {
   position: absolute;
   z-index: 30;
   display: flex;
-  /* Clear of the start handle's knob above the line. */
-  transform: translate(-50%, calc(-100% - 28px));
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
   border-radius: 10px;
-  overflow: hidden;
   background: rgb(36 36 38 / 0.96);
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
   cursor: default;
-}
-
-.wp-edit-menu.below {
-  transform: translate(-50%, 0);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .wp-edit-menu button {
+  flex: none;
   padding: 11px 14px;
   border: 0;
   background: none;
@@ -429,4 +429,15 @@
 
 .wp-edit-menu button:active {
   background: rgb(255 255 255 / 0.14);
+}
+
+/* The page fills the screen however little is on it, so a tap anywhere below a short document's
+   text still lands on it (and places the caret at its end). */
+:root[data-mobile] .docx-content-mount {
+  min-height: 100%;
+}
+
+/* Touches go to the page under the text field, not to iOS's own handling of a field. */
+:root[data-mobile] .wp-input {
+  pointer-events: none;
 }

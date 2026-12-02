@@ -370,14 +370,26 @@ function Viewport({ className, children }: { className?: string; children: React
   useLayoutEffect(() => {
     const el = viewport.current
     if (!el) return
+    let frame = 0
     const update = () => {
       if (el.clientWidth === 0) return
+      // In Screen View a new width (a phone turned on its side) wraps the lines again: keep the
+      // place being read by how far down the document it is.
+      const rewrap = !!engine?.screen && Math.abs(el.clientWidth - zoom.viewWidth) > 0.5 && el.scrollTop > 0
+      const along = el.scrollTop / Math.max(1, el.scrollHeight)
       zoom.resize(el.clientWidth, engine?.screen ? zoom.pageWidth : Math.max(...(engine?.sizes.map((s) => s[0]) ?? [794])))
+      if (rewrap) {
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => (el.scrollTop = along * el.scrollHeight))))
+      }
     }
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      cancelAnimationFrame(frame)
+      ro.disconnect()
+    }
   }, [viewport, zoom, engine])
   const screen = useSyncExternalStore(zoom.subscribe, () => zoom.screen)
   return (
