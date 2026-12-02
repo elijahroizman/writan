@@ -8,7 +8,8 @@
 //   and the window take the page's background colour whenever the keyboard is about to show.
 // - A bridge the page calls as window.webkit.messageHandlers.writan.postMessage({cmd, ...}), which
 //   answers (src/mobile/native.ts): iOS's spell checker (UITextChecker) in English and the
-//   phone's languages, and turning the screen to landscape for a presentation.
+//   phone's languages, turning the screen to landscape for a presentation, the system share
+//   sheet for a document, and iOS's own alerts for the app's questions.
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -71,6 +72,10 @@ static __weak WKWebView *bridged;
   } else if ([cmd isEqualToString:@"orientation"]) {
     [WritanNative turnTo:body[@"value"] in:message.webView];
     reply(@YES, nil);
+  } else if ([cmd isEqualToString:@"share"]) {
+    [WritanNative share:body from:message.webView reply:reply];
+  } else if ([cmd isEqualToString:@"alert"]) {
+    [WritanNative alert:body from:message.webView reply:reply];
   } else {
     reply(nil, [NSString stringWithFormat:@"Unknown command %@", cmd]);
   }
@@ -125,6 +130,74 @@ static __weak WKWebView *bridged;
     if (guesses.count) return guesses;
   }
   return @[];
+}
+
+/// The view controller to present over: the top of whatever the web view's window shows.
++ (nullable UIViewController *)presenterFor:(WKWebView *)webView {
+  UIViewController *top = webView.window.rootViewController;
+  while (top.presentedViewController) top = top.presentedViewController;
+  return top;
+}
+
+/// The system share sheet (AirDrop, Messages, Mail, Save to Files, Print…) for one document:
+/// {name, data (base64), }. Answers whether it was sent somewhere.
++ (void)share:(NSDictionary *)body from:(WKWebView *)webView reply:(void (^)(id _Nullable, NSString *_Nullable))reply {
+  NSString *name = [body[@"name"] isKindOfClass:NSString.class] ? body[@"name"] : @"Document";
+  NSData *data = [body[@"data"] isKindOfClass:NSString.class]
+                     ? [[NSData alloc] initWithBase64EncodedString:body[@"data"] options:NSDataBase64DecodingIgnoreUnknownCharacters]
+                     : nil;
+  UIViewController *presenter = [self presenterFor:webView];
+  if (!data || !presenter) {
+    reply(nil, @"Couldn't share the document.");
+    return;
+  }
+  // A folder of its own, so the file keeps exactly its name in the share sheet.
+  NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *safe = [[name componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:"]] componentsJoinedByString:@"-"];
+  NSURL *file = [NSURL fileURLWithPath:[folder stringByAppendingPathComponent:safe]];
+  if (![data writeToURL:file atomically:YES]) {
+    reply(nil, @"Couldn't share the document.");
+    return;
+  }
+  UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ file ] applicationActivities:nil];
+  // An iPad shows it as a popover, which needs a place to point at: the top right, where Share is.
+  sheet.popoverPresentationController.sourceView = webView;
+  sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMaxX(webView.bounds) - 44, webView.safeAreaInsets.top + 8, 44, 44);
+  sheet.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+    reply(@(completed), nil);
+  };
+  [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+/// One of the app's questions as an iOS alert: {title, message, buttons: [{label, style, preferred}]},
+/// style "default", "cancel" or "destructive". Answers the index of the button tapped.
++ (void)alert:(NSDictionary *)body from:(WKWebView *)webView reply:(void (^)(id _Nullable, NSString *_Nullable))reply {
+  UIViewController *presenter = [self presenterFor:webView];
+  NSArray *buttons = [body[@"buttons"] isKindOfClass:NSArray.class] ? body[@"buttons"] : @[];
+  if (!presenter || buttons.count == 0) {
+    reply(nil, @"Couldn't ask.");
+    return;
+  }
+  NSString *title = [body[@"title"] isKindOfClass:NSString.class] ? body[@"title"] : nil;
+  NSString *text = [body[@"message"] isKindOfClass:NSString.class] && [body[@"message"] length] ? body[@"message"] : nil;
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
+  __block BOOL answered = NO;
+  [buttons enumerateObjectsUsingBlock:^(NSDictionary *button, NSUInteger index, BOOL *stop) {
+    NSString *style = [button isKindOfClass:NSDictionary.class] ? button[@"style"] : nil;
+    UIAlertActionStyle actionStyle = [style isEqual:@"cancel"] ? UIAlertActionStyleCancel
+                                     : [style isEqual:@"destructive"] ? UIAlertActionStyleDestructive
+                                                                       : UIAlertActionStyleDefault;
+    NSString *label = [button isKindOfClass:NSDictionary.class] && [button[@"label"] isKindOfClass:NSString.class] ? button[@"label"] : @"OK";
+    UIAlertAction *action = [UIAlertAction actionWithTitle:label style:actionStyle handler:^(UIAlertAction *a) {
+      if (answered) return;
+      answered = YES;
+      reply(@(index), nil);
+    }];
+    [alert addAction:action];
+    if ([button isKindOfClass:NSDictionary.class] && [button[@"preferred"] boolValue]) alert.preferredAction = action;
+  }];
+  [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 /// "landscape" turns an iPhone sideways for a presentation; "auto" lets it follow the phone again.
