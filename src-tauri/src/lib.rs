@@ -64,6 +64,19 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// iOS hands over a document from another app where it is (LSSupportsOpeningDocumentsInPlace),
+/// readable and writable only once the app asks for access. The access is kept for the rest of
+/// the run, so edits can be saved back to the file.
+#[cfg(target_os = "ios")]
+#[allow(unused_unsafe)]
+fn access_in_place(url: &tauri::Url) {
+    use objc2_foundation::{NSString, NSURL};
+    let text = NSString::from_str(url.as_str());
+    if let Some(file) = unsafe { NSURL::URLWithString(&text) } {
+        let _ = unsafe { file.startAccessingSecurityScopedResource() };
+    }
+}
+
 fn queue_open(app: &tauri::AppHandle, paths: Vec<String>) {
     if !paths.is_empty() {
         app.state::<PendingOpens>().push(paths);
@@ -348,10 +361,13 @@ pub fn run() {
                 .into_iter()
                 .filter_map(|url| match url.scheme() {
                     "writan" => Some(url.to_string()),
-                    _ => url
-                        .to_file_path()
-                        .ok()
-                        .map(|p| p.to_string_lossy().into_owned()),
+                    _ => {
+                        #[cfg(target_os = "ios")]
+                        access_in_place(&url);
+                        url.to_file_path()
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                    }
                 })
                 .collect();
             queue_open(app, paths);

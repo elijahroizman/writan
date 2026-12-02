@@ -48,6 +48,11 @@ objc2 = "0.6"
 # NSSpellChecker: spelling in Word documents and presentations (spelling.rs).
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSSpellChecker"] }
 
+# A document another app hands over in place (Files' Share → Writan) is read and saved where it is,
+# which iOS allows only after asking for access to it (lib.rs, RunEvent::Opened).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+
 # Window sizes, updates and restarting: desktop only. A phone's app store updates the app.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-window-state = "2"
