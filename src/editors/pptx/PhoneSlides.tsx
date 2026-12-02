@@ -1,4 +1,4 @@
-// The slides on a phone or tablet: a filmstrip under the slide (beside it in landscape). A tap
+// The slides on a phone or tablet: a filmstrip above the pill (beside the slide in landscape). A tap
 // goes to a slide; holding one picks it up, and dragging it along the strip moves it, while
 // lifting it without moving shows its menu. + at the end adds a slide after the current one
 // (Insert's Slide offers the layouts).
@@ -16,6 +16,8 @@ const subscribeLandscape = (f: () => void) => {
   return () => landscapeQuery?.removeEventListener('change', f)
 }
 const isLandscape = () => !!landscapeQuery?.matches
+/** Whether the screen is wider than tall: the filmstrip goes down the side. */
+export const useLandscape = () => useSyncExternalStore(subscribeLandscape, isLandscape)
 
 /**
  * `value`, held back while `calm` until it has stopped changing for `ms`: the current slide's
@@ -55,8 +57,9 @@ export const PhoneSlides = memo(function PhoneSlides({
   onNew: () => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
-  const landscape = useSyncExternalStore(subscribeLandscape, isLandscape)
-  const thumbWidth = landscape ? 96 : 84
+  const landscape = useLandscape()
+  const thumbWidth = 92
+  const thumbHeight = (thumbWidth * engine.height) / engine.width
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
   const [lift, setLift] = useState<{ from: number; target: number } | null>(null)
@@ -183,7 +186,9 @@ export const PhoneSlides = memo(function PhoneSlides({
         type="button"
         className="phone-slide-new"
         aria-label="New slide"
-        style={{ width: thumbWidth, height: (thumbWidth * engine.height) / engine.width }}
+        // As tall as a slide: across the strip it's square, one more rather than a slide of its
+        // own; down the side it's as wide as the slides, as a short strip's last row.
+        style={{ width: landscape ? thumbWidth : thumbHeight, height: thumbHeight }}
         onClick={onNew}
       >
         <Plus size={20} />

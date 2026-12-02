@@ -344,28 +344,22 @@
 }
 
 /* ── A phone or tablet (PptxEditor's deck-phone, PhoneSlides) ──
-   Portrait: the slide across the screen just under the breadcrumb, with the filmstrip under it,
-   and the room left over above the pill. Landscape: the filmstrip down the left and the slide
-   filling the rest, inside the safe areas either side of the notch (--m-safe-left and
-   --m-safe-right, mobile.css). */
+   Portrait, as in Keynote: the slide in the middle of the room between the breadcrumb and the
+   filmstrip, 16 points in from the sides like the breadcrumb (SlideCanvas's padding), with
+   "2 of 3" under it; the filmstrip sits just above the pill, in reach of the thumb. Landscape:
+   the filmstrip down the left and the slide filling the rest, inside the safe areas either side
+   of the notch (--m-safe-left and --m-safe-right, mobile.css). */
 :root[data-mobile] .deck-stage.deck-phone {
   justify-content: flex-start;
-  gap: 4px;
+  gap: 0;
   padding: 0 0 var(--m-pill-space);
 }
 
 :root[data-mobile] .deck-stage.deck-phone > .deck-slide {
   position: relative;
-  flex: 0 1 auto;
-  width: 100%;
-  max-height: 100%;
-  aspect-ratio: var(--deck-ratio, 16 / 9);
-}
-
-/* Zoomed in, the slide takes all the room there is to move around in. */
-:root[data-mobile] .deck-stage.deck-phone[data-zoomed] > .deck-slide {
   flex: 1 1 0;
-  aspect-ratio: auto;
+  min-height: 0;
+  width: 100%;
 }
 
 /* A sheet up (PptxEditor measures how much of the stage it covers): the slide fits in the room
@@ -374,20 +368,15 @@
   padding-bottom: calc(var(--deck-cover, 0px) + 4px);
 }
 
-@media (orientation: portrait) {
-  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .phone-slides {
-    display: none;
-  }
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] .phone-slides,
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] .sc-caption,
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone .sc-caption {
+  display: none;
 }
 
 /* Typing: the keyboard covers the bottom, so the slide sits above it and the strip goes. */
 :root[data-mobile][data-keyboard] .deck-stage.deck-phone {
   padding-bottom: calc(var(--m-keyboard, 0px) + 8px);
-}
-
-:root[data-mobile][data-keyboard] .deck-stage.deck-phone > .deck-slide {
-  flex: 1 1 0;
-  aspect-ratio: auto;
 }
 
 :root[data-mobile][data-keyboard] .phone-slides {
@@ -399,7 +388,7 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 8px 16px 6px;
+  padding: 6px 16px 8px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior: contain;
@@ -427,12 +416,16 @@
   -webkit-touch-callout: none;
 }
 
+/* A thumbnail has the slide's own square corners (rounded a hair, as Keynote's are); the current
+   one gets a ring a little way out, so the slide itself isn't covered. */
 .phone-slide-thumb {
   display: block;
-  border-radius: var(--m-radius-sm, 10px);
+  border-radius: 2px;
   overflow: hidden;
   box-shadow: 0 0 0 1px var(--line);
-  transition: transform 0.15s, box-shadow 0.15s;
+  outline: 2.5px solid transparent;
+  outline-offset: 2px;
+  transition: transform 0.15s, box-shadow 0.15s, outline-color 0.15s;
 }
 
 .phone-slide[data-active] {
@@ -441,7 +434,14 @@
 }
 
 .phone-slide[data-active] .phone-slide-thumb {
-  box-shadow: 0 0 0 2px var(--accent);
+  outline-color: var(--accent);
+}
+
+/* Upright, "2 of 3" under the slide says where you are; the strip needs no numbers. */
+@media (orientation: portrait) {
+  :root[data-mobile] .phone-slide-number {
+    display: none;
+  }
 }
 
 .phone-slide[data-hidden] .phone-slide-thumb {
@@ -450,7 +450,8 @@
 
 .phone-slide[data-lifted] .phone-slide-thumb {
   transform: scale(1.08);
-  box-shadow: 0 0 0 2px var(--accent), 0 8px 20px rgba(0, 0, 0, 0.35);
+  outline-color: var(--accent);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
 }
 
 /* Where a held slide would go. */
@@ -472,14 +473,16 @@
   right: -7px;
 }
 
+/* + is a slide-sized tile with the same corners, so the row reads as slides and one more. */
 .phone-slide-new {
   flex: none;
   display: grid;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius-sm, 10px);
+  border-radius: 2px;
   background: var(--field);
+  box-shadow: 0 0 0 1px var(--line);
   color: var(--fg-muted);
 }
 
@@ -492,15 +495,30 @@
   :root[data-mobile] .deck-stage.deck-phone {
     flex-direction: row-reverse;
     align-items: stretch;
-    gap: 8px;
+    gap: 0;
     padding: 0 max(var(--m-safe-right, 0px), 8px) var(--m-pill-space) var(--m-safe-left, 0px);
   }
 
   :root[data-mobile] .deck-stage.deck-phone > .deck-slide {
-    flex: 1 1 0;
     width: auto;
     height: auto;
-    aspect-ratio: auto;
+  }
+
+  /* A panel at a side already keeps clear of the notch there: the stage needs no margin of its
+     own on that side, and the slide is centred in what's left. */
+  :root[data-mobile] .workbench:has(> .pane.left) .deck-stage.deck-phone {
+    padding-left: 0;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .deck-stage.deck-phone {
+    padding-right: 0;
+  }
+
+  /* One slide navigator at a time: the Slides panel is the filmstrip made bigger, and the
+     inspector needs the room. The strip makes way for either, so the slide stays as big as it
+     can. */
+  :root[data-mobile] .m-shell[data-sheet] .deck-stage.deck-phone .phone-slides {
+    display: none;
   }
 
   /* With the keyboard up, the breadcrumb makes way (mobile.css), and the slide takes its room. */
@@ -511,7 +529,7 @@
   :root[data-mobile] .phone-slides {
     flex-direction: column;
     align-items: center;
-    padding: 6px 8px 12px max(4px, 16px - var(--m-safe-left, 0px));
+    padding: 6px 6px 12px max(6px, 16px - var(--m-safe-left, 0px));
     overflow-x: hidden;
     overflow-y: auto;
     touch-action: pan-y;
@@ -593,6 +611,22 @@
   -webkit-touch-callout: none;
 }
 
+/* The slide's own corners and the filmstrip's ring (.phone-slide-thumb), a little way out. */
 :root[data-mobile] .slide-thumb {
-  border-radius: var(--m-radius-sm, 10px);
+  border-radius: 2px;
+}
+
+:root[data-mobile] .slide-list .slide-item .slide-thumb {
+  outline: 2.5px solid transparent;
+  outline-offset: 2px;
+}
+
+:root[data-mobile] .slide-list .slide-item.active .slide-thumb,
+:root[data-mobile] .slide-list .slide-item.picked .slide-thumb {
+  box-shadow: 0 0 0 1px var(--line);
+  outline-color: var(--accent);
+}
+
+:root[data-mobile] .slide-list .slide-item.picked:not(.active) .slide-thumb {
+  outline-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }

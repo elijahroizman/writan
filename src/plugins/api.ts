@@ -55,6 +55,23 @@ export interface PluginEditorContext {
   createPdfView?(element: HTMLElement): PdfView
   /** The system's TeX, for plugins whose catalog entry lists the `tex` service. */
   tex?: TexService
+  /** A picture viewer on a phone tells Writan what it shows, for the pill (see ViewerState). */
+  viewerChanged?(state: ViewerState): void
+}
+
+/**
+ * A picture viewer on a phone, as Photos is: the picture on its own, and its markup tools only
+ * after Markup is tapped, in a bar of their own where the pill was.
+ */
+export interface ViewerState {
+  /** The markup tools are out: Writan puts its pill away, as they take its place. */
+  markup: boolean
+  /** The picture can be marked up (PNG and JPEG): the pill offers Markup. */
+  canMarkup: boolean
+  /** The picture fits the screen; false once it's zoomed (Actual Size, a pinch). */
+  fitted: boolean
+  /** A tap on the picture put Writan's bars away, to see it on its own. */
+  chromeHidden: boolean
 }
 
 export interface ImageOcrService {
@@ -140,6 +157,12 @@ export interface PluginEditor {
   /** Undo and redo for the phone's pill, which stands in for the editor's own buttons there. */
   undo?(): void
   redo?(): void
+  /** A picture viewer on a phone: show or put away the markup tools. */
+  markup?(on: boolean): void
+  /** A picture viewer: show it pixel for pixel, or (when it already is) fit it again. */
+  actualSize?(): void
+  /** A picture viewer on a phone: its menu of further actions (turn, copy, save a copy, print), over where the screen was last touched. */
+  more?(): void
   /**
    * For source-and-preview editors: what each view shows, as the switch's tooltips put it
    * (`{ read: 'Diagram', split: 'Source and diagram', write: 'Source' }`). With this, Writan

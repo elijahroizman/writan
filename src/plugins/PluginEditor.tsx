@@ -13,6 +13,7 @@ import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { forgetTexBuild, texService, texTestHook } from '../state/tex'
 import { registerEditor, useWorkspace } from '../state/workspace'
+import { setViewerState } from './viewerState'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
 import type { ImageOcrService, PluginEditor as Instance, PdfView, PluginModule, SearchResult } from './api'
 import { PLUGIN_API_VERSION } from './api'
@@ -166,6 +167,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
             ? imageOcrService(() => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title)
             : undefined,
           tex,
+          viewerChanged: (state) => setViewerState(tab.id, state),
           print: async (content) => {
             const root = document.getElementById('print-root')!
             const page = document.createElement('div')
@@ -191,6 +193,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
       cancelled = true
       mounted?.destroy()
       instance.current = null
+      setViewerState(tab.id, null)
       if (tex) forgetTexBuild(tab.id)
     }
     // The tab remounts with a new loadId (see EditorSlot) when its bytes change.
@@ -230,6 +233,10 @@ export default function PluginEditor({ tab, active }: EditorProps) {
         ...(it.recognizeText && { 'ocr-document': () => it.recognizeText!() }),
         ...(it.undo && { undo: () => it.undo!() }),
         ...(it.redo && { redo: () => it.redo!() }),
+        // A picture on a phone: the pill's Markup, Done, Actual Size or Fit, and More.
+        ...(it.markup && { markup: () => it.markup!(true), 'markup-done': () => it.markup!(false) }),
+        ...(it.actualSize && { 'actual-size': () => it.actualSize!() }),
+        ...(it.more && { more: () => it.more!() }),
       },
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
     })

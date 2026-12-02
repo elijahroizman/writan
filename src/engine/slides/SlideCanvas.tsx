@@ -45,6 +45,8 @@ interface Props {
   onOpenFrame?: (id: string) => boolean
   /** Something shown over one of the slide's frames, such as its video playing. */
   frameOverlay?: { id: string; node: ReactNode } | null
+  /** Shown just under the slide while it fits the view (a phone's "2 of 3"). */
+  caption?: ReactNode
 }
 
 /** A finger resting this long picks up what's under it, if it drifted less than SLOP points. */
@@ -56,6 +58,8 @@ const TAP_NEAR = 24
 /** A finger's touch target around a handle, in points, and how far it leans out of the frame. */
 const TARGET = 44
 const LEAN = 10
+/** Points the rotation knob needs between a frame's edge and the view's: its 34-point stalk and a little more. */
+const ROTATE_ROOM = 44
 
 /** A finger on the slide, until it's clear what it's doing. */
 interface Finger {
@@ -80,11 +84,12 @@ interface Finger {
 type Drag =
   | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean; lifted?: boolean }
   | { kind: 'resize'; box: Box; handle: HandleName; x0: number; y0: number; next: Box; keep: boolean }
-  | { kind: 'rotate'; box: Box; rot: number }
+  /** `from`: a finger's knob can sit under the frame, so the turn follows the finger's angle from where it went down. */
+  | { kind: 'rotate'; box: Box; rot: number; from?: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -336,7 +341,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     const handle = (e.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle as HandleName | 'rot' | undefined
     if (handle && s.boxes.length === 1 && !s.editing) {
       const box = s.boxes[0]
-      startDrag(e.pointerId, handle === 'rot' ? { kind: 'rotate', box, rot: box.rot } : { kind: 'resize', box, handle, x0: p.x, y0: p.y, next: box, keep: false })
+      startDrag(e.pointerId, handle === 'rot' ? { kind: 'rotate', box, rot: box.rot, from: angleFrom(box, p) } : { kind: 'resize', box, handle, x0: p.x, y0: p.y, next: box, keep: false })
       return
     }
     const hit = engine.doc.frameAt(p.x, p.y) ?? null
@@ -465,9 +470,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
           setDrag({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
           break
         case 'rotate': {
-          const cx = d.box.x + d.box.w / 2
-          const cy = d.box.y + d.box.h / 2
-          let rot = (Math.atan2(p.y - cy, p.x - cx) * 180) / Math.PI + 90
+          let rot = d.from === undefined ? angleFrom(d.box, p) + 90 : d.box.rot + angleFrom(d.box, p) - d.from
           if (ev.shiftKey) rot = Math.round(rot / 15) * 15
           setDrag({ ...d, rot: ((rot % 360) + 360) % 360 })
           break
@@ -780,7 +783,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
                   <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />
                 </>
               )}
-              {boxes.length === 1 && !st.editing && isMobile && <FingerHandles box={b} px={px} />}
+              {boxes.length === 1 && !st.editing && isMobile && <FingerHandles box={b} px={px} above={top + b.y * px - (viewport.current?.scrollTop ?? 0)} below={view.h - (top + (b.y + b.h) * px - (viewport.current?.scrollTop ?? 0))} />}
             </div>
           ))}
           {spelling?.slide === engine.slides[st.active]?.id && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
@@ -871,6 +874,11 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
           onPaste={onPaste}
         />
       </div>
+      {caption && Math.abs(scale - 1) < 0.001 && (
+        <div className="sc-caption" style={{ top: Math.round(top + sh) }}>
+          {caption}
+        </div>
+      )}
       {menu && (
         <PopoverMenu
           anchor={menu}
@@ -933,8 +941,12 @@ function isPicture(engine: SlidesEngine, id: string) {
  * that's too short is hidden rather than removed: WebKit sends a touch's moves to the element it
  * started on, and a removed one never passes them on.
  */
-function FingerHandles({ box: b, px }: { box: Box; px: number }) {
+function FingerHandles({ box: b, px, above, below }: { box: Box; px: number; above: number; below: number }) {
   const k = 1 / px
+  // The rotation knob goes above the frame, or under it where the view's edge would cut it off
+  // (a title at the top of a slide that fills the view), or inside it when neither has room.
+  const knob = above >= ROTATE_ROOM ? 'above' : below >= ROTATE_ROOM ? 'below' : 'inside'
+  const knobTop = knob === 'above' ? -34 * k : knob === 'below' ? b.h + 20 * k : 20 * k
   const long = TARGET * 2.2
   const shown = (h: HandleName) => h.length === 2 || (h === 'n' || h === 's' ? b.w : b.h) * px >= long
   const target = (ox: number, oy: number): React.CSSProperties => ({ width: TARGET * k, height: TARGET * k, translate: `calc(-50% + ${ox * LEAN * k}px) calc(-50% + ${oy * LEAN * k}px)` })
@@ -945,11 +957,16 @@ function FingerHandles({ box: b, px }: { box: Box; px: number }) {
           <i className="sc-target" style={target(h.includes('w') ? -1 : h.includes('e') ? 1 : 0, h.includes('n') ? -1 : h.includes('s') ? 1 : 0)} />
         </div>
       ))}
-      <div className="sc-rotate sc-finger" data-handle="rot" style={{ top: -34 * k, width: 14 * k, height: 14 * k, marginLeft: -7 * k, borderWidth: 2 * k }}>
-        <i className="sc-target" style={target(0, -0.5)} />
+      <div className="sc-rotate sc-finger" data-handle="rot" style={{ top: knobTop, width: 14 * k, height: 14 * k, marginLeft: -7 * k, borderWidth: 2 * k }}>
+        <i className="sc-target" style={target(0, knob === 'below' ? 0.5 : knob === 'above' ? -0.5 : 0)} />
       </div>
     </>
   )
+}
+
+/** The angle in degrees from the middle of `b` to `p`. */
+function angleFrom(b: Box, p: { x: number; y: number }) {
+  return (Math.atan2(p.y - (b.y + b.h / 2), p.x - (b.x + b.w / 2)) * 180) / Math.PI
 }
 
 /** A handle's place on a box `w` by `h`. */
