@@ -755,22 +755,28 @@ function Inspector({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => onHeaderFooter('footer')}
           />
-          <ToolButton
-            icon={<FileSpreadsheet size={15} />}
-            label="Excel"
-            title="Link a live range or chart from an open Excel workbook"
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onOpenExcelModal}
-          />
-          <ToolButton
-            icon={<Sigma size={15} />}
-            label="Math"
-            title={shortcut(withKeys('Insert LaTeX math', 'docx.math'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onOpenMathModal}
-          />
+          {/* A phone leaves out linked Excel, LaTeX math, track changes and page setup: documents keep
+              them, there's just no control for them there. */}
+          {!isMobile && (
+            <>
+              <ToolButton
+                icon={<FileSpreadsheet size={15} />}
+                label="Excel"
+                title="Link a live range or chart from an open Excel workbook"
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenExcelModal}
+              />
+              <ToolButton
+                icon={<Sigma size={15} />}
+                label="Math"
+                title={shortcut(withKeys('Insert LaTeX math', 'docx.math'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenMathModal}
+              />
+            </>
+          )}
         </div>
         {tableOpen && (
           <TableSizePicker
@@ -791,20 +797,22 @@ function Inspector({
 
       <CommentsSection store={comments} editor={host} canAdd={hasSelection} />
 
-      <TrackedChangesSection />
+      {!isMobile && <TrackedChangesSection />}
 
       <TableSection />
 
-      <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!editor?.state.linkTag}>
-        <LinkedExcelSection
-          controller={excelLinks}
-          activeTag={editor?.state.linkTag}
-          onOpenInsert={onOpenExcelModal}
-          onOpenSource={onOpenExcelSource}
-        />
-      </Section>
+      {!isMobile && (
+        <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!editor?.state.linkTag}>
+          <LinkedExcelSection
+            controller={excelLinks}
+            activeTag={editor?.state.linkTag}
+            onOpenInsert={onOpenExcelModal}
+            onOpenSource={onOpenExcelSource}
+          />
+        </Section>
+      )}
 
-      <PageSection />
+      {!isMobile && <PageSection />}
       <Section title="File" collapsible defaultOpen={false}>
         <p className="faint" style={{ margin: 0, fontSize: 12 }}>
           {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
