@@ -506,21 +506,34 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     }
     const area = visibleArea()
     const M = 12
-    // Room for the handles' knobs above the start and below the end of a selection.
-    const gap = engine.state.hasSelection && !o.image ? 22 : 10
+    // Just clear of the handles' knobs (11 px above the start and below the end of a selection),
+    // with the pointer reaching down to the text.
+    const gap = engine.state.hasSelection && !o.image ? 15 : 10
     const w = el.offsetWidth
     const h = el.offsetHeight
+    let side: 'above' | 'below' | 'over' = 'above'
     let y = top - gap - h
     if (y < area.top + M) {
+      side = 'below'
       y = bottom + gap
       // Taller than the screen: over the middle of what shows of it.
-      if (y + h > area.bottom - M) y = (Math.max(top, area.top) + Math.min(bottom, area.bottom)) / 2 - h / 2
+      if (y + h > area.bottom - M) {
+        side = 'over'
+        y = (Math.max(top, area.top) + Math.min(bottom, area.bottom)) / 2 - h / 2
+      }
     }
-    y = Math.max(area.top + M, Math.min(y, area.bottom - M - h))
-    const x = Math.max(area.left + M, Math.min((left + right) / 2 - w / 2, area.right - M - w))
+    const clamped = Math.max(area.top + M, Math.min(y, area.bottom - M - h))
+    // Pushed off the selection to stay on the screen: the pointer would point at nothing.
+    if (clamped !== y) side = 'over'
+    y = clamped
+    const mid = (Math.max(left, area.left) + Math.min(right, area.right)) / 2
+    const x = Math.max(area.left + M, Math.min(mid - w / 2, area.right - M - w))
     const r = mount.getBoundingClientRect()
     el.style.left = `${x - r.left}px`
     el.style.top = `${y - r.top}px`
+    el.dataset.side = side
+    // The pointer under the selection's middle, kept off the rounded corners.
+    el.style.setProperty('--arrow-x', `${Math.max(16, Math.min(mid - x, w - 16))}px`)
     // Nothing of the selection on the screen: no menu to point at it.
     el.style.visibility = bottom < area.top || top > area.bottom ? 'hidden' : 'visible'
   }
@@ -1129,25 +1142,27 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       {editMenu && (
         // Placed by placeMenu once it's measured; hidden until then.
         <div ref={menuRef} className="wp-edit-menu" role="menu" style={{ visibility: 'hidden' }} onMouseDown={(e) => e.preventDefault()}>
-          {editMenu.kind === 'spelling'
-            ? editMenu.guesses.map((g) => (
-                <button
-                  key={g.label}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setEditMenu(null)
-                    g.run()
-                  }}
-                >
-                  {g.label}
-                </button>
-              ))
-            : MENUS[editMenu.kind].map(([what, label]) => (
-                <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
-                  {label}
-                </button>
-              ))}
+          <div className="wp-edit-menu-items">
+            {editMenu.kind === 'spelling'
+              ? editMenu.guesses.map((g) => (
+                  <button
+                    key={g.label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setEditMenu(null)
+                      g.run()
+                    }}
+                  >
+                    {g.label}
+                  </button>
+                ))
+              : MENUS[editMenu.kind].map(([what, label]) => (
+                  <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
+                    {label}
+                  </button>
+                ))}
+          </div>
         </div>
       )}
       <textarea

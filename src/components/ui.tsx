@@ -3,7 +3,7 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { ChevronDown, FileText, Minus, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, Minus, Plus } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -347,19 +347,19 @@ export function stepFontSize(size: number, dir: 1 | -1): number {
  * A font size in points. A computer types it in a NumberField; a phone steps it with − and +,
  * so the keyboard doesn't come up over the sheet.
  */
-export function FontSizeField({ value, onCommit, min = 1, max = 400, precision = 1, step = 1 }: { value: number | null; onCommit: (value: number) => void; min?: number; max?: number; precision?: number; step?: number }) {
-  if (!isMobile) return <NumberField label={<span className="faint">pt</span>} value={value} precision={precision} step={step} min={min} max={max} onCommit={onCommit} />
+export function FontSizeField({ value, onCommit, min = 1, max = 400, precision = 1, step = 1, disabled }: { value: number | null; onCommit: (value: number) => void; min?: number; max?: number; precision?: number; step?: number; disabled?: boolean }) {
+  if (!isMobile) return <NumberField label={<span className="faint">pt</span>} value={value} precision={precision} step={step} min={min} max={max} disabled={disabled} onCommit={onCommit} />
   const clamp = (v: number) => Math.min(max, Math.max(min, v))
   const shown = value == null ? '–' : String(Number(value.toFixed(precision)))
   return (
     <div className="stepper font-stepper">
-      <IconButton label="Smaller" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={value != null && value <= min} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, -1)))}>
+      <IconButton label="Smaller" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={disabled || (value != null && value <= min)} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, -1)))}>
         <Minus size={14} />
       </IconButton>
       <span className="stepper-value">
         {shown} <span className="faint">pt</span>
       </span>
-      <IconButton label="Bigger" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={value != null && value >= max} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, 1)))}>
+      <IconButton label="Bigger" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={disabled || (value != null && value >= max)} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, 1)))}>
         <Plus size={14} />
       </IconButton>
     </div>
@@ -471,6 +471,87 @@ export function ColorField({
         }}
       />
     </label>
+  )
+}
+
+/** Text colours every editor offers on a phone: Office's standard ones. */
+export const TEXT_COLORS = ['000000', '595959', 'C00000', 'E26B0A', '00B050', '0070C0', '7030A0', 'FFFFFF']
+
+/** A colour a ColorPicker offers: what it sets, how it shows, and its name for VoiceOver. */
+export interface ColorChoice {
+  value: string
+  color: string
+  name: string
+}
+
+/** Hex colours (without #) as ColorPicker's choices. */
+export const hexChoices = (hexes: readonly string[]): ColorChoice[] => hexes.map((h) => ({ value: h, color: `#${h}`, name: `#${h}` }))
+
+/**
+ * A colour on a phone, the same in every editor: a row naming it ("Text color", "Highlight",
+ * "Fill") with the current colour at its end, then one row of swatches across the sheet. With
+ * `onCustom` the row opens the system's colour picker; `none` puts a None swatch first.
+ */
+export function ColorPicker({
+  name,
+  value,
+  choices,
+  onPick,
+  onCustom,
+  none,
+  disabled,
+}: {
+  name: string
+  /** The current choice's value (a hex colour without #, or a name), or null for none or mixed. */
+  value: string | null
+  choices: ColorChoice[]
+  onPick: (value: string) => void
+  onCustom?: (hex: string) => void
+  none?: { label: string; active: boolean; onPick: () => void }
+  disabled?: boolean
+}) {
+  const same = (a: string | null, b: string) => a != null && a.toLowerCase() === b.toLowerCase()
+  const current = choices.find((c) => same(value, c.value))
+  const hex = current ? null : normalizeHex(value)
+  const shown = current?.color ?? (hex ? `#${hex}` : null)
+  const well = <span className={`color-row-well ${shown ? '' : none?.active ? 'none' : 'empty'}`} style={shown ? { background: shown } : undefined} />
+  return (
+    <div className="color-picker">
+      {onCustom ? (
+        <label className="field color-row">
+          <span className="color-row-name">{name}</span>
+          {well}
+          <ChevronRight size={16} className="chevron" aria-hidden />
+          <input type="color" aria-label={name} disabled={disabled} value={`#${hex ?? normalizeHex(current?.color) ?? '000000'}`} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
+        </label>
+      ) : (
+        <div className="field color-row">
+          <span className="color-row-name">{name}</span>
+          {well}
+        </div>
+      )}
+      <div className="swatch-row" role="group" aria-label={name}>
+        {none && (
+          <button type="button" aria-label={none.label} aria-pressed={none.active} title={none.label} className={`swatch none ${none.active ? 'on' : ''}`} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={none.onPick} />
+        )}
+        {choices.map((c) => {
+          const on = same(value, c.value)
+          return (
+            <button
+              key={c.value}
+              type="button"
+              aria-label={c.name}
+              aria-pressed={on}
+              className={`swatch ${on ? 'on' : ''}`}
+              style={{ background: c.color }}
+              disabled={disabled}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onPick(c.value)}
+            />
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

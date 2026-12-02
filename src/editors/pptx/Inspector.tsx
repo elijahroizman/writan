@@ -56,7 +56,7 @@ import { InspectorHeader } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, FontSizeField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, TableSizePicker, TextField, ToolButton } from '../../components/ui'
+import { Button, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, TableSizePicker, TextField, ToolButton } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -517,8 +517,7 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
           ...JUSTIFY,
         ]}
       />
-      <ColorField value={normalizeHex(style.color)} label="Text color" name="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
+      <TextColor value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
       {!phone && <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>}
     </Section>
   )
@@ -530,16 +529,16 @@ function FillSection({ deck, el }: { deck: Deck; el: Element }) {
   const noFill = s.fillMode === 'none' || (!s.fillColor && s.fillMode !== 'solid')
   return (
     <Section title="Fill & line">
-      <div className="docx-color-row">
-        <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" name="Fill color" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
-        <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
-          None
-        </Button>
-      </div>
-      <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
       {phone ? (
         <>
-          <ColorField value={normalizeHex(s.strokeColor)} label="No line" name="Line color" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
+          <FillColor value={noFill ? null : normalizeHex(s.fillColor)} none={noFill} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
+          <ColorPicker
+            name="Line"
+            value={s.strokeColor && s.strokeWidth ? normalizeHex(s.strokeColor) : null}
+            choices={hexChoices(SWATCHES)}
+            onPick={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
+            onCustom={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
+          />
           <Segmented
             value={!s.strokeColor || !s.strokeWidth ? '0' : (LINE_WIDTHS.find((w) => Number(w) === s.strokeWidth) ?? null)}
             onChange={(w) => engine.run({ cmd: 'line', hex: null, width: Number(w) })}
@@ -547,10 +546,19 @@ function FillSection({ deck, el }: { deck: Deck; el: Element }) {
           />
         </>
       ) : (
-        <div className="grid-2">
-          <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
-          <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
-        </div>
+        <>
+          <div className="docx-color-row">
+            <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" name="Fill color" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
+            <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
+              None
+            </Button>
+          </div>
+          <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
+          <div className="grid-2">
+            <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
+            <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
+          </div>
+        </>
       )}
     </Section>
   )
@@ -779,8 +787,7 @@ function GroupTextSection({ deck }: { deck: Deck }) {
           ...JUSTIFY,
         ]}
       />
-      <ColorField value={color} label="Text color" name="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={color} onPick={(hex) => set({ color: `#${hex}` })} />
+      <TextColor value={color} onPick={(hex) => set({ color: `#${hex}` })} />
     </Section>
   )
 }
@@ -796,11 +803,17 @@ function GroupFillSection({ deck }: { deck: Deck }) {
   const value = fills.every((f) => normalizeHex(f?.fillMode === 'none' ? undefined : f?.fillColor) === first) ? first : null
   return (
     <Section title="Fill">
-      <div className="docx-color-row">
-        <ColorField value={value} label="Fill" name="Fill color" onChange={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
-        <Button onClick={() => set({ fillMode: 'none' })}>None</Button>
-      </div>
-      <Swatches value={value} onPick={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+      {phone ? (
+        <FillColor value={value} none={fills.every((f) => f?.fillMode === 'none')} onPick={(hex) => set(hex ? { fillMode: 'solid', fillColor: `#${hex}` } : { fillMode: 'none' })} />
+      ) : (
+        <>
+          <div className="docx-color-row">
+            <ColorField value={value} label="Fill" name="Fill color" onChange={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+            <Button onClick={() => set({ fillMode: 'none' })}>None</Button>
+          </div>
+          <Swatches value={value} onPick={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+        </>
+      )}
     </Section>
   )
 }
@@ -873,6 +886,22 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
       </Button>
     </Section>
   )
+}
+
+/** Text colour: a phone's ColorPicker, or the computer's field and swatches. */
+function TextColor({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
+  if (phone) return <ColorPicker name="Text color" value={value} choices={hexChoices(SWATCHES)} onPick={onPick} onCustom={onPick} />
+  return (
+    <>
+      <ColorField value={value} label="Text color" name="Text color" onChange={onPick} />
+      <Swatches value={value} onPick={onPick} />
+    </>
+  )
+}
+
+/** A phone's fill colour, with None first. `onPick(null)` takes the fill away. */
+function FillColor({ value, none, onPick }: { value: string | null; none: boolean; onPick: (hex: string | null) => void }) {
+  return <ColorPicker name="Fill" value={value} choices={hexChoices(SWATCHES)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
 }
 
 function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {

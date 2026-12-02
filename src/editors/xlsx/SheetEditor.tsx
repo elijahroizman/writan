@@ -31,7 +31,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, FontSizeField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, ColorPicker, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TEXT_COLORS, TextField } from '../../components/ui'
 import { isMobile as phone } from '../../lib/platform'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
@@ -80,7 +80,6 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
 const PHONE_FORMATS = ['General', '#,##0.00', '"$"#,##0.00', '0%', 'mmm d, yyyy', '@'].map((v) => NUMBER_FORMATS.find((f) => f.value === v)!)
 /** A phone's chart types; a chart of another kind keeps it. */
 const PHONE_CHART_KINDS = CHART_KINDS.filter((k) => ['column', 'bar', 'line', 'pie'].includes(k.kind))
-const TEXT_SWATCHES = ['000000', '595959', 'C00000', 'E26B0A', '00B050', '0070C0', '7030A0', 'FFFFFF']
 const FILL_SWATCHES = ['FFFFFF', 'F2F2F2', 'FFF2CC', 'E2EFDA', 'DDEBF7', 'FCE4D6', 'FFC7CE', 'E4DFEC']
 const LEGENDS = [
   { value: 'none', label: 'None' },
@@ -700,13 +699,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     <>
       <Section title="Cell">
         <SelectField label="Format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
-        <CellSwatches colors={FILL_SWATCHES} value={cell?.fill ?? null} onPick={(hex) => format({ fill: hex })} />
-        <div className="docx-color-row">
-          <ColorField value={cell?.fill ?? null} label="Fill" name="Fill color" onChange={(hex) => format({ fill: hex })} />
-          <Button className={cell?.fill ? '' : 'active-chip'} onClick={() => format({ fill: '' })}>
-            No fill
-          </Button>
-        </div>
+        <ColorPicker
+          name="Fill"
+          value={normalizeHex(cell?.fill)}
+          choices={hexChoices(FILL_SWATCHES)}
+          none={{ label: 'No fill', active: !cell?.fill, onPick: () => format({ fill: '' }) }}
+          onPick={(hex) => format({ fill: hex })}
+          onCustom={(hex) => format({ fill: hex })}
+        />
         <div className="grid-2">
           <Button className={cell?.wrap ? 'active-chip' : ''} aria-pressed={!!cell?.wrap} onClick={() => format({ wrap: !cell?.wrap })}>
             <WrapText size={14} /> Wrap text
@@ -749,9 +749,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
           ]}
         />
-        <span className="field-caption">Color</span>
-        <CellSwatches colors={TEXT_SWATCHES} value={cell?.color ?? null} onPick={(hex) => format({ color: hex })} />
-        <ColorField value={cell?.color ?? null} label="Text" name="Text color" onChange={(hex) => format({ color: hex })} />
+        <ColorPicker name="Text color" value={normalizeHex(cell?.color)} choices={hexChoices(TEXT_COLORS)} onPick={(hex) => format({ color: hex })} onCustom={(hex) => format({ color: hex })} />
       </Section>
       <Section title="Rows & cols">
         {rowsAndColumns}
@@ -1038,18 +1036,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         />
       )}
     </Workbench>
-  )
-}
-
-/** A phone's color choices for cells: a row of dots. */
-function CellSwatches({ colors, value, onPick }: { colors: string[]; value: string | null; onPick: (hex: string) => void }) {
-  const on = normalizeHex(value)
-  return (
-    <div className="swatches">
-      {colors.map((c) => (
-        <button key={c} type="button" aria-label={`#${c}`} className={`swatch ${on === c ? 'on' : ''}`} style={{ background: `#${c}` }} onClick={() => onPick(c)} />
-      ))}
-    </div>
   )
 }
 

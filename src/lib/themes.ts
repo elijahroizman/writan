@@ -155,6 +155,9 @@ function derivedVars(theme: ThemeDef, mode: Appearance, accentColor: string): Re
     '--accent': accentColor,
     '--accent-fg': textOn(accentColor),
     '--accent-soft': `rgba(${accentR}, ${accentG}, ${accentB}, ${mode === 'dark' ? 0.22 : 0.16})`,
+    // app.css darkens Writan's blue under a phone's white button labels; a theme's accent is
+    // already paired with its own --accent-fg.
+    '--accent-fill': accentColor,
   }
   // Writan's own keeps app.css's colors, and its accent unless a variant changes it.
   if (theme.id === DEFAULT_THEME_ID) return accentColor === theme.accent ? {} : accent
@@ -317,6 +320,7 @@ function readable(vars: Record<string, string>, mode: Appearance): Record<string
   // A lighter or darker accent may need the other text color on it.
   const onAccent = vars['--accent-fg'] && parseColor(vars['--accent-fg'])
   if (vars['--accent'] !== accentBefore && (!onAccent || contrast(over(onAccent, solid), solid) < 4.5)) vars['--accent-fg'] = textOn(vars['--accent'])
+  vars['--accent-fill'] = vars['--accent']
   // The accent as text, such as a link or a text button: 4.5:1.
   vars['--accent-text'] = lift(over(accent, base), backgrounds, 4.5, mode) ?? vars['--accent']
   return vars

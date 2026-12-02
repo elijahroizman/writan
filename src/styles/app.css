@@ -44,6 +44,10 @@
   --fg-muted: #a3a3a3;
   --fg-faint: #7c7c7c;
   --accent-soft: rgba(79, 140, 255, 0.18);
+  /* The accent as text (links, a picked tool's label) at 4.5:1 on panels and on its own tint, and
+     as a fill under white text at 4.5:1. Other themes work out their own (lib/themes.ts). */
+  --accent-text: color-mix(in srgb, var(--accent) 75%, #fff);
+  --accent-fill: color-mix(in srgb, var(--accent) 76%, #000);
   --menu-danger: #ff6b6f;
   --home-hint: var(--fg-muted);
   /* A lighter shade of the theme's accent, so a focus ring keeps 4.5:1 on the menu's focus fill. */
@@ -70,6 +74,8 @@
   --fg-muted: #6b6b70;
   --fg-faint: #8b8b90;
   --accent-soft: rgba(79, 140, 255, 0.14);
+  --accent-text: color-mix(in srgb, var(--accent) 66%, #000);
+  --accent-fill: color-mix(in srgb, var(--accent) 76%, #000);
   --menu-danger: #c4282d;
   /* Home's Open… hint sits on the bare canvas, where --fg-muted is a little too light. Mixed from
      the theme's own colours, so it keeps a tinted theme's tone. */
@@ -1752,6 +1758,144 @@ button.section-title:hover {
   grid-template-columns: 1fr auto;
   gap: 10px;
   align-items: center;
+}
+
+/* ── A phone's colours: ColorPicker (ui.tsx), the same in every editor ──
+   A row naming the colour, with the current one at its end, then one row of swatches across the
+   sheet, all one size. A faint ring keeps black showing on dark and white on light. */
+.color-picker {
+  --swatch-ring: color-mix(in srgb, var(--fg) 24%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.color-row {
+  position: relative;
+  gap: 10px;
+}
+
+/* The size of the values in the fields above it. */
+:root[data-mobile] .color-row {
+  font-size: 16px;
+}
+
+.color-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.color-row-well {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--swatch-ring);
+}
+
+.color-row .chevron {
+  flex: none;
+  margin: 0 -4px 0 -4px;
+  color: var(--fg-faint);
+}
+
+/* The system's colour picker opens from anywhere on the row. */
+.color-row input[type='color'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+.swatch-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+:root[data-mobile] .swatch-row .swatch {
+  flex: 0 1 32px;
+  width: auto;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: 1;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--swatch-ring);
+}
+
+/* The picked colour: a ring in the text's colour, set off from the swatch by the sheet's. */
+:root[data-mobile] .swatch-row .swatch.on {
+  box-shadow: inset 0 0 0 2px var(--fg), inset 0 0 0 4.5px var(--panel);
+}
+
+:root[data-mobile] .swatch-row .swatch:disabled {
+  opacity: 0.4;
+}
+
+/* None: a red stroke across the sheet's own colour. */
+.swatch.none,
+.color-row-well.none {
+  background:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--danger) calc(50% - 1px), var(--danger) calc(50% + 1px), transparent calc(50% + 1px)),
+    var(--raised);
+}
+
+/* ── A phone's controls: one look for "selected" ──
+   A segment (the sheet's tabs, alignment, Screen | Pages) is a chip lifted off its track. An
+   on/off toggle (bold, Wrap text) and a picked tool take the accent's tint. Buttons and tiles in
+   sheets are filled, with no outline. The computer keeps its own look. */
+:root[data-mobile][data-theme='dark'] {
+  /* Every dark theme's active tab is about the colour of a field, which hides the chip on its
+     track. A phone's tabs are all chips, so the chip is lifted off the theme's own field and text,
+     over the theme's inline colour. */
+  --tab-active: color-mix(in srgb, var(--fg) 11%, var(--field)) !important;
+}
+
+:root[data-mobile][data-theme='dark'] .segmented button.on {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+
+:root[data-mobile] .pane .btn:not(.primary, .quiet),
+:root[data-mobile] .pane .tool-btn {
+  border-color: transparent;
+  background: var(--field);
+  color: var(--fg);
+}
+
+/* A tap leaves no hover behind; a press darkens the fill. */
+:root[data-mobile] .pane .tool-btn:not(.on):hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--field);
+}
+
+:root[data-mobile] .pane :is(.btn:not(.primary, .quiet), .tool-btn:not(.on)):active:not(:disabled) {
+  background: var(--field-hover);
+}
+
+:root[data-mobile] .icon-btn.active,
+:root[data-mobile] .tool-btn.on,
+:root[data-mobile] .pane .btn:not(.primary):is(.on, .active-chip, [aria-pressed='true']) {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+}
+
+:root[data-mobile] .tool-btn.on > svg {
+  color: inherit;
+}
+
+/* Destructive text and white on the accent, both at 4.5:1. */
+:root[data-mobile] .btn.danger:not(.primary) {
+  color: var(--menu-danger);
+}
+
+:root[data-mobile] .btn.primary:not(.danger),
+:root[data-mobile] .btn.primary:not(.danger):hover:not(:disabled) {
+  background: var(--accent-fill, var(--accent));
 }
 
 /* ───────────────────────── Popover menu ───────────────────────── */
