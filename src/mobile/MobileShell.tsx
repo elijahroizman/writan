@@ -272,7 +272,8 @@ function toolsFor(tab: DocTab): Tool[] {
   const find = { label: 'Find', icon: <Search size={19} />, onClick: () => getEditor(tab.id)?.find?.() }
   switch (tab.kind) {
     case 'docx':
-      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => comment(tab) }]
+      // No room for + as well: Insert is a tab under Aa.
+      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => comment(tab) }]
     case 'pptx':
       return [format, insert, outline('Slides'), find]
     case 'xlsx':

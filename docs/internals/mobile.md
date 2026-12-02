@@ -37,4 +37,6 @@ The simulator app also runs on Linux in [agent-sim](https://github.com/Developin
 
 - Open picks files through the web view, so a file opened this way saves as a copy. A native picker (security-scoped on iOS, the Storage Access Framework on Android) will save back in place and open folders.
 - The camera shows a viewfinder. Reading the handoff dots, and the native camera, come later.
-- The Action button control, the share sheet extension, phone view (Word text wrapped to the screen) and the iPhone Duo's vertical bars aren't built yet.
+- Word opens in Screen View on a phone: the engine lays the document out to the screen's width at a readable size (crates/office-word/src/view/screen.rs, src/engine/word/phone.ts). It's a view; the saved file keeps its pages. Screen | Pages at the foot of the Outline sheet switches.
+- Native iOS code lives in src-tauri/ios: Native/WritanNative.m removes the bar above the keyboard and colours the views behind it, and Controls/ is a widget extension with Scan for Control Centre and the Action button (iOS 18), which opens writan://scan. scripts/ios-project.py adds both to the generated Xcode project.
+- The share sheet extension and the iPhone Duo's vertical bars aren't built yet.
