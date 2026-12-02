@@ -31,7 +31,16 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   }, [requested])
   const activeRef = useRef(active)
   const titlesRef = useRef<string[]>([])
+  const targetHeight = useRef<number | null>(null)
+  const mountedRef = useRef(false)
+  const lastActiveRef = useRef(active)
   activeRef.current = active
+
+  const syncOverflow = () => {
+    const el = box.current
+    if (!el) return
+    el.toggleAttribute('data-more-below', el.scrollHeight - el.scrollTop - el.clientHeight > 8)
+  }
 
   /**
    * The sheet is the same width for every tab, but each tab sets its height: as tall as what it
@@ -43,10 +52,16 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     const el = box.current
     if (!el) return
     // Sideways the inspector is a panel as tall as the screen allows: nothing to fit.
-    if (document.documentElement.dataset.mobile === 'phone' && innerWidth > innerHeight) return el.style.removeProperty('--m-tabs-height')
+    if (document.documentElement.dataset.mobile === 'phone' && innerWidth > innerHeight) {
+      targetHeight.current = null
+      el.style.removeProperty('--m-tabs-height')
+      syncOverflow()
+      return
+    }
     const before = el.getBoundingClientRect().height
     // Unsized, the box can't scroll: where it was scrolled to comes back after.
     const scrolled = el.scrollTop
+    const prevTransition = el.style.transition
     // Measured without the spring, which would report where it is, not where it's going.
     el.style.transition = 'none'
     // The cap, as mobile.css works it out: the height it gives the box for a very tall tab.
@@ -66,13 +81,30 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       // Too little left (a long list): the cap, and the list scrolls under its fade.
       height = fits >= cap * 0.6 ? fits : cap
     }
-    height = Math.round(height)
-    // From where it was, so the change springs (mobile.css), to its new height.
-    el.style.setProperty('--m-tabs-height', `${before}px`)
-    void el.offsetHeight
-    el.style.transition = ''
-    el.style.setProperty('--m-tabs-height', `${height}px`)
+    height = Math.round(Math.min(height, cap))
+    // Avoid restarting an identical height animation when ResizeObserver fires mid-transition.
+    if (mountedRef.current && targetHeight.current !== null && Math.abs(targetHeight.current - height) <= 1) {
+      el.style.setProperty('--m-tabs-height', `${targetHeight.current}px`)
+      el.style.transition = prevTransition
+      el.scrollTop = scrolled
+      syncOverflow()
+      return
+    }
+    targetHeight.current = height
+    if (!mountedRef.current || before <= 0) {
+      mountedRef.current = true
+      el.style.setProperty('--m-tabs-height', `${height}px`)
+      void el.offsetHeight
+      el.style.transition = ''
+    } else {
+      // From where it was, so the change springs (mobile.css), to its new height.
+      el.style.setProperty('--m-tabs-height', `${Math.round(before)}px`)
+      void el.offsetHeight
+      el.style.transition = ''
+      el.style.setProperty('--m-tabs-height', `${height}px`)
+    }
     el.scrollTop = scrolled
+    syncOverflow()
   }
   const measureRef = useRef(measure)
   measureRef.current = measure
@@ -87,6 +119,8 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => measureRef.current())
     })
+    const onScroll = () => syncOverflow()
+    const onWinResize = () => measureRef.current()
     // Each section's content, which is what changes size (the sections themselves are hidden or not).
     const watch = () => {
       for (const child of el.children) resized.observe(child)
@@ -95,17 +129,25 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     watch()
     const added = new MutationObserver(watch)
     added.observe(el, { childList: true, subtree: true })
+    el.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onWinResize)
     return () => {
       timers.forEach(clearTimeout)
       cancelAnimationFrame(frame)
       resized.disconnect()
       added.disconnect()
+      el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onWinResize)
     }
   }, [])
 
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
+    if (lastActiveRef.current !== active) {
+      lastActiveRef.current = active
+      el.scrollTop = 0
+    }
     const sync = () => {
       const sections = sectionsIn(el)
       const next = sections.map((s) => s.querySelector('.section-title')?.textContent?.trim() || 'More')

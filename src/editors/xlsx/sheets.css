@@ -26,8 +26,16 @@
   font: italic 12px var(--font-ui);
 }
 
+.formula-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
 .formula-input {
   flex: 1;
+  min-width: 0;
   height: 24px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -176,47 +184,71 @@
   padding: 0 var(--m-side, 16px);
 }
 
+:root[data-mobile] .formula-bar.is-range,
+:root[data-mobile] .formula-bar.is-chart {
+  gap: 6px;
+}
+
 /* Sheet-name chip on the formula row so the active sheet is always visible and one tap from switching. */
 :root[data-mobile] .formula-sheet-chip {
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
-  max-width: 116px;
+  max-width: 112px;
   height: 30px;
   padding: 0 7px 0 9px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--m-radius-sm, 10px);
   background: var(--field);
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
 }
 
 :root[data-mobile] .formula-sheet-chip > span {
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1;
 }
 
 :root[data-mobile] .formula-sheet-chip:active {
   background: var(--press);
 }
 
-:root[data-mobile] .formula-chart-info {
+:root[data-mobile] .formula-chart-info,
+:root[data-mobile] .formula-chart-source {
   flex: 1;
   min-width: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  height: 30px;
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
 }
 
-:root[data-mobile] .formula-chart-info > svg {
+:root[data-mobile] .formula-chart-source {
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--field);
+  text-align: left;
+}
+
+:root[data-mobile] .formula-chart-source:active {
+  background: var(--press);
+}
+
+:root[data-mobile] .formula-chart-info > svg,
+:root[data-mobile] .formula-chart-source > svg {
   flex: none;
   color: var(--accent);
 }
@@ -226,26 +258,58 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1;
 }
 
 :root[data-mobile] .formula-chart-range {
   flex: none;
   color: var(--fg-muted);
   font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .formula-chart-jump {
+  margin-left: auto;
+  flex: none;
+  color: var(--accent-text, var(--accent));
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Portrait chart bar: keep the source range address unobstructed beside Edit and Delete. */
+@media (orientation: portrait) {
+  :root[data-mobile='phone'] .formula-chart-source .formula-chart-name,
+  :root[data-mobile='phone'] .formula-chart-source .formula-chart-jump {
+    display: none;
+  }
+
+  :root[data-mobile='phone'] .formula-chart-source .formula-chart-range {
+    color: var(--accent-text, var(--accent));
+    font-size: 13px;
+  }
 }
 
 :root[data-mobile] .formula-chart-del {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 28px;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--m-radius-sm, 10px);
   background: var(--field);
-  color: var(--menu-danger, var(--danger));
+  color: var(--m-red, var(--menu-danger, var(--danger)));
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 :root[data-mobile] .formula-chart-del:active {
@@ -310,48 +374,89 @@
 
 :root[data-mobile] .formula-address {
   flex: none;
-  min-width: 36px;
+  min-width: 24px;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 :root[data-mobile] .formula-fx {
   flex: none;
+  line-height: 1;
+}
+
+:root[data-mobile] .formula-input-wrap {
+  height: 30px;
+  padding: 0 8px;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--field);
+  box-sizing: border-box;
+}
+
+:root[data-mobile] .formula-input-wrap:focus-within {
+  border-color: var(--accent);
 }
 
 :root[data-mobile] .formula-bar .formula-input {
+  flex: 1;
   min-width: 0;
-  height: 30px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   font-family: var(--font-ui);
 }
 
-/* A range selected: fx makes way so Chart always fits inside the 16pt gutters. */
-:root[data-mobile] .formula-bar:has(.formula-chart-btn) .formula-fx {
-  display: none;
+:root[data-mobile] .formula-active-cell {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  color: var(--fg-muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 :root[data-mobile] .formula-input.is-formula {
   font-family: var(--font-mono);
 }
 
-/* Labelled Chart quick action on the formula bar when a multi-cell range is selected. */
+/* Labelled Chart / Edit quick action on the formula bar: unified height, radius and centering. */
 :root[data-mobile] .formula-chart-btn {
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   height: 30px;
   padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--m-radius-sm, 10px);
   background: var(--accent-fill, var(--accent));
   color: #fff;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
+}
+
+:root[data-mobile] .formula-chart-btn > span,
+:root[data-mobile] .formula-chart-del > span {
+  line-height: 1;
 }
 
 /* Chart type tiles in the mobile Chart inspector. */
@@ -389,9 +494,14 @@
   font-weight: 600;
 }
 
-:root[data-mobile] .formula-bar.docked .formula-input {
+:root[data-mobile] .formula-bar.docked .formula-input-wrap {
   height: 38px;
   border-color: var(--accent);
+}
+
+:root[data-mobile] .formula-bar.docked .formula-input {
+  height: 100%;
+  border-color: transparent;
   font-family: var(--font-ui);
 }
 

@@ -693,6 +693,26 @@ textarea.form-field {
   padding-bottom: calc(var(--m-sheet-height) + var(--m-edge) + 24px - 112px);
 }
 
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] .m-shell[data-sheet] .workbench:has(> .pane) .pdf-container {
+    padding-bottom: 0;
+  }
+}
+
+/* The foot of Pages on a phone: Read | Fit switch and page count, matching Word's Outline footer. */
+.pdf-view-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+:root[data-mobile] .pdf-view-footer .segmented button {
+  min-width: 48px;
+  padding: 0 12px;
+}
+
 /* A new signature on a phone: the title above its three ways, which take the dialog's width. */
 :root[data-mobile] .signature-head {
   flex-direction: column;

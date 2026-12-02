@@ -6,6 +6,7 @@ import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import { Check } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench } from '../../components/Workbench'
@@ -292,6 +293,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
             <span className="label" style={{ fontWeight: h.level <= 2 ? 550 : 400 }}>
               {h.text || 'Untitled'}
             </span>
+            {platform.isMobile && activeSlug === h.slug && <Check size={16} strokeWidth={2.5} className="list-check" aria-hidden="true" />}
           </button>
         ))}
       </nav>

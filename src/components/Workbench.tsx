@@ -1,4 +1,4 @@
-import { PanelLeft, PanelRight, Search, X, ChevronUp, ChevronDown, ChevronRight } from 'lucide-react'
+import { PanelLeft, PanelRight, Search, X, CircleX, ChevronUp, ChevronDown, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { DocKind } from '../lib/kinds'
@@ -271,6 +271,20 @@ export function FindBar({
             }
           }}
         />
+        {isMobile && query && (
+          <button
+            type="button"
+            className="find-clear"
+            aria-label="Clear"
+            onClick={() => {
+              setQuery('')
+              onQuery('')
+              input.current?.focus()
+            }}
+          >
+            <CircleX size={17} />
+          </button>
+        )}
         <span className="count">{query && count != null ? (count === 0 ? 'No results' : `${(current ?? 0) + 1} of ${count}`) : ''}</span>
         <IconButton label={isMobile ? 'Previous' : 'Previous (⇧↩)'} size="sm" onClick={onPrev} disabled={!count}>
           <ChevronUp size={isMobile ? 20 : 14} />

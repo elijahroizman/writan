@@ -234,19 +234,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const reader = useRef<ReaderHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
   const viewKey = `writan:pdf-view:${tab.path ?? tab.title}`
-  const [upright, setUpright] = useState(() => phone && window.innerHeight > window.innerWidth)
   const [pdfView, setPdfView] = useState<PhonePdfView>(() => loadPdfView(viewKey))
   const [hasTextLayer, setHasTextLayer] = useState<boolean | null>(null)
   useEffect(() => {
     setPdfView(loadPdfView(viewKey))
     setHasTextLayer(null)
   }, [viewKey])
-  useEffect(() => {
-    if (!phone) return
-    const onResize = () => setUpright(window.innerHeight > window.innerWidth)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
   const [store, setStore] = useState<DocStore | null>(null)
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
@@ -1217,6 +1210,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           refreshDirty()
         },
         find: () => setFindOpen(true),
+        viewMode: (mode) => {
+          if (!phone) return
+          const next: PhonePdfView = mode === 'read' ? 'read' : mode === 'cycle' ? (pdfViewRef.current === 'read' ? 'fit' : 'read') : 'fit'
+          setPhonePdfViewRef.current(next)
+        },
         zoom: (dir) => {
           if (dir === 'in') viewer.current?.step(1)
           else if (dir === 'out') viewer.current?.step(-1)
@@ -1337,12 +1335,17 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const currentTool = TOOLS.find((t) => t.id === tool)!
   const currentPage = pages[page]
   const hist = history.current
-  const showReader = upright && pdfView === 'read' && tool === 'select' && !hasForm && hasTextLayer !== false
+  const showReader = phone && pdfView === 'read' && tool === 'select' && !hasForm && hasTextLayer !== false
   const setPhonePdfView = (next: PhonePdfView) => {
+    if (next === 'read' && tool !== 'select') selectTool('select')
     setPdfView(next)
     storePdfView(viewKey, next)
     if (hasTextLayer === false) viewer.current?.setZoom(next === 'read' ? 'reading' : 'page-width')
   }
+  const pdfViewRef = useRef(pdfView)
+  pdfViewRef.current = pdfView
+  const setPhonePdfViewRef = useRef(setPhonePdfView)
+  setPhonePdfViewRef.current = setPhonePdfView
 
   const left = (
     <>
@@ -1569,15 +1572,34 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     </>
   )
 
+  const pageCountLabel = (
+    <span>
+      {numPages === 1 ? '1 page' : `${numPages} pages`}
+      {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
+    </span>
+  )
+  const leftFooter = numPages ? (
+    phone && !hasForm ? (
+      <div className="pdf-view-footer">
+        <Segmented
+          value={pdfView}
+          options={[
+            { value: 'read', label: 'Read', title: 'Reflowed text sized for the screen' },
+            { value: 'fit', label: 'Fit', title: 'Original page layout' },
+          ]}
+          onChange={(v) => setPhonePdfView(v as PhonePdfView)}
+        />
+        {pageCountLabel}
+      </div>
+    ) : (
+      pageCountLabel
+    )
+  ) : undefined
+
   return (
     // A file that didn't open has no pages to show or tools to use.
-    <Workbench tab={tab} left={error ? undefined : left} right={error ? undefined : right} leftFooter={numPages ? (
-      <span>
-        {numPages === 1 ? '1 page' : `${numPages} pages`}
-        {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
-      </span>
-    ) : undefined}>
-      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
+    <Workbench tab={tab} left={error ? undefined : left} right={error ? undefined : right} leftFooter={leftFooter}>
+      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} data-pdf-view={phone ? (showReader ? 'read' : 'fit') : undefined}>
         {store &&
           (showReader ? (
             <PdfReader
@@ -1586,6 +1608,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               pages={pages}
               awake={awake}
               currentPage={page}
+              positionKey={tab.id}
               findQuery={find?.query ?? ''}
               currentMatch={currentMatch}
               onPageChange={onPageChange}
@@ -1604,19 +1627,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               onZoomChange={onZoomChange}
               renderPage={renderPage}
               positionKey={tab.id}
-              initialMode={upright ? (pdfView === 'fit' ? 'page-width' : 'reading') : undefined}
+              initialPage={page}
+              initialMode={phone ? (pdfView === 'fit' ? 'page-width' : 'reading') : undefined}
             />
           ))}
-        {store && upright && tool === 'select' && !hasForm && (
-          <div className="pdf-view-switch" role="group" aria-label="PDF reading mode">
-            <button type="button" aria-pressed={pdfView === 'read'} onClick={() => setPhonePdfView('read')}>
-              Read
-            </button>
-            <button type="button" aria-pressed={pdfView === 'fit'} onClick={() => setPhonePdfView('fit')}>
-              Fit
-            </button>
-          </div>
-        )}
       </div>
       {!store && !error && !password && <CenterState spinner />}
       {error && (

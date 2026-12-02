@@ -164,8 +164,21 @@ class SearchStore {
         const end = e.toClient(page, x + width, y + height)
         const view = sc.getBoundingClientRect()
         const top = view.top + sc.clientTop + 24
-        const padBottom = isMobile ? Math.max(24, (parseFloat(getComputedStyle(sc).paddingBottom) || 0) + 16) : 24
-        const bottom = view.top + sc.clientTop + sc.clientHeight - padBottom
+        let bottom = view.top + sc.clientTop + sc.clientHeight - 24
+        if (isMobile) {
+          const vv = window.visualViewport
+          const screenBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+          const home = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-home-inset')) || 0
+          bottom = Math.min(bottom, screenBottom - home - 16)
+          const pill = document.querySelector<HTMLElement>('.m-pill')
+          if (pill && !pill.closest('.m-shell[data-pill-hidden]')) {
+            const pr = pill.getBoundingClientRect()
+            const wrap = pill.closest<HTMLElement>('.m-pill-wrap') ?? pill
+            if (pr.height > 0 && parseFloat(getComputedStyle(wrap).opacity) > 0.1 && pr.top > window.innerHeight / 2) {
+              bottom = Math.min(bottom, pr.top - 16)
+            }
+          }
+        }
         const left = view.left + sc.clientLeft + 24
         const right = view.left + sc.clientLeft + sc.clientWidth - 24
         if (start.y < top) sc.scrollTop += start.y - top

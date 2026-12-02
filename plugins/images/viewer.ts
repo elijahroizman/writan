@@ -961,11 +961,14 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     colorButton.type = 'button'
     colorButton.setAttribute('aria-label', 'Colour')
     colorButton.appendChild(el('span', 'img-color-dot'))
+    const chevron = icon('chevronDown', 13)
+    chevron.classList.add('img-color-chevron')
+    colorButton.appendChild(chevron)
     colorButton.addEventListener('click', () => {
       showColors = !showColors
       refreshToolbar()
     })
-    toolbar.append(colorButton)
+    toolbar.append(divider(), colorButton)
     pop.append(swatches, cropBar)
     root.appendChild(pop)
     toolbar.hidden = true

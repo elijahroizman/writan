@@ -49,6 +49,8 @@ interface Props {
   positionKey?: string
   /** Optional initial zoom mode override (e.g. 'page-width' when the user chose Fit on a phone). */
   initialMode?: ZoomMode
+  /** Optional starting page when switching from the reflowed reader to the fixed page viewer. */
+  initialPage?: number
 }
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
@@ -57,34 +59,39 @@ type Anchor = { index: number; u: number; v: number; px: number; py: number }
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, initialMode }, ref) {
+export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, initialMode, initialPage }, ref) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
+  /** On mobile, remembers the full viewport width before a side panel narrows it, so opening a panel doesn't shrink the reading scale. */
+  const fullWidthRef = useRef(0)
+  const lastHeightRef = useRef(0)
   /**
    * A fixed zoom, or a fit mode measured against one page (the current one when it was chosen).
-   * An upright phone opens at the reading zoom: the page's text, not its paper, across the screen.
+   * A phone opens at the reading zoom: the page's text, not its paper, across the screen.
    */
   const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({
     zoom: 1,
-    mode: initialMode ?? (isMobile && innerHeight > innerWidth ? 'reading' : 'auto'),
-    fitIndex: 0,
+    mode: initialMode ?? (isMobile ? 'reading' : 'auto'),
+    fitIndex: initialPage ?? 0,
   })
   const [range, setRange] = useState<[number, number]>([0, -1])
-  const [current, setCurrent] = useState(0)
+  const [current, setCurrent] = useState(initialPage ?? 0)
   const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
   /** Where the fitted page's text runs across it, for the reading zoom, once its text is read. */
   const [extent, setExtent] = useState<{ key: number; text: TextExtent | null } | null>(null)
   const fitText = extent && fitPage && extent.key === fitPage.key ? extent.text : null
-  const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport, fitText) : zoomState.zoom
+  const fitViewport = isMobile && fullWidthRef.current > viewport.width ? { width: fullWidthRef.current, height: viewport.height } : viewport
+  const zoom = zoomState.mode && fitViewport.width ? fitZoom(zoomState.mode, fitPage, fitViewport, fitText) : zoomState.zoom
   const layout = useMemo(() => computeLayout(pages, zoom, viewport.width), [pages, zoom, viewport.width])
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   /** Where to put the view after the next layout (zoom origin, or the spot at the top before an edit). */
   const pendingAnchor = useRef<Anchor | null>(null)
+  const initialPageRef = useRef<number | null>(initialPage && initialPage > 0 ? initialPage : null)
   const topAnchor = useRef<Anchor | null>(null)
   const listeners = useRef(new Set<() => void>())
-  const currentRef = useRef(0)
+  const currentRef = useRef(initialPage ?? 0)
   /** A page the user just edited or went to stays current until they scroll or click. */
   const held = useRef(false)
   /** A position from an earlier viewer to go back to, once there is a layout to put it in. */
@@ -172,6 +179,13 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.addEventListener(type, release, { passive: true })
     const resize = new ResizeObserver(() => {
       if (!el.clientWidth) return // hidden
+      if (isMobile) {
+        // An orientation change alters height too; a side panel opening only narrows width.
+        if (lastHeightRef.current !== el.clientHeight || el.clientWidth > fullWidthRef.current) {
+          lastHeightRef.current = el.clientHeight
+          fullWidthRef.current = el.clientWidth
+        }
+      }
       pendingAnchor.current ??= topAnchor.current
       setViewport((v) => (v.width === el.clientWidth && v.height === el.clientHeight ? v : { width: el.clientWidth, height: el.clientHeight }))
     })
@@ -204,6 +218,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         pendingAnchor.current = anchor
         setZoomState({ zoom: clampZoom(back.zoom), mode: null, fitIndex: i })
       }
+    }
+    if (!a && !back && initialPageRef.current !== null && layout.tops.length && viewport.width) {
+      const i = Math.min(initialPageRef.current, layout.tops.length - 1)
+      initialPageRef.current = null
+      a = { index: i, u: 0.5, v: 0, px: el.clientWidth / 2, py: 0 }
     }
     if (a && layout.tops.length) {
       const i = Math.min(a.index, layout.tops.length - 1)

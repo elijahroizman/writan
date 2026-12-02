@@ -105,8 +105,8 @@ export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { 
   const widthZoom = (viewport.width - SIDE * 2) / (page.width * CSS_UNITS)
   const heightZoom = (viewport.height - PAD_TOP - GAP) / (page.height * CSS_UNITS)
   let zoom: number
-  // On its side the phone's page is wide enough to read: reading is the ordinary fit there.
-  if (mode === 'reading' && viewport.width >= viewport.height) mode = 'auto'
+  // On a wide view where the page already fits at 100%+, reading is the ordinary fit.
+  if (mode === 'reading' && viewport.width >= viewport.height && widthZoom >= 1) mode = 'auto'
   if (mode === 'reading') zoom = readingZoom(widthZoom, viewport.width, text)
   else if (mode === 'page-width') zoom = widthZoom
   else if (mode === 'page-fit') zoom = Math.min(widthZoom, heightZoom)

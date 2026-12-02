@@ -113,7 +113,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
       y += h * zoom + GAP
       if (w > maxW) maxW = w
     }
-    return { tops: t, height: y + (isMobile ? 72 : 48), width: maxW * zoom + SIDE * 2 }
+    return { tops: t, height: y + (isMobile ? 120 : 48), width: maxW * zoom + SIDE * 2 }
   }, [sizes, zoom, TOP, GAP, SIDE])
   // Pages are centered in the mount's actual width, which can exceed its minimum width.
   // CSS keeps overlays aligned during window and panel resizing without a layout read.
@@ -287,26 +287,76 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     input.style.fontSize = `${Math.max(10, h * zoom * 0.75)}px`
   }
 
-  /** Scrolls the caret into view. */
+  /** Pixels at the bottom of `sc` covered by mobile chrome (keyboard, bottom sheet, visible bottom pill, or home indicator). */
+  const mobileBottomOcclusion = (sc: HTMLElement) => {
+    if (!isMobile) return 0
+    const r = sc.getBoundingClientRect()
+    const vv = window.visualViewport
+    const screenBottom = vv ? vv.offsetTop + vv.height : window.innerHeight
+    const kb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-keyboard')) || 0
+    const home = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-home-inset')) || 0
+    let foot = Math.min(r.bottom, screenBottom - (kb > 0 ? 0 : home), window.innerHeight - kb)
+    for (const sel of ['.workbench > .pane.left', '.workbench > .pane.right', '.m-share-sheet']) {
+      const sr = document.querySelector<HTMLElement>(sel)?.getBoundingClientRect()
+      if (sr && sr.height > 0 && sr.top > r.top + r.height * 0.2 && sr.width > window.innerWidth * 0.6) {
+        foot = Math.min(foot, sr.top)
+      }
+    }
+    const pill = document.querySelector<HTMLElement>('.m-pill')
+    if (pill && !pill.closest('.m-shell[data-pill-hidden]')) {
+      const wrap = pill.closest<HTMLElement>('.m-pill-wrap') ?? pill
+      const pr = pill.getBoundingClientRect()
+      if (pr.height > 0 && parseFloat(getComputedStyle(wrap).opacity) > 0.1 && pr.top > window.innerHeight / 2) {
+        foot = Math.min(foot, pr.top - 8)
+      }
+    }
+    return Math.max(0, r.bottom - foot)
+  }
+
+  /** Scrolls the caret, selection or active element fully above the pill, any open sheet, keyboard and home indicator. */
   const revealCaret = () => {
     const sc = scroller()
-    const c = engine.overlay.caret ?? (engine.overlay.image ? [engine.overlay.image[0], engine.overlay.image[1], engine.overlay.image[2], engine.overlay.image[4]] : null)
-    if (!sc || !c) return
-    const [page, , cy, h] = c
-    const top = (tops[page] ?? 0) + cy * zoom
-    const bottom = top + h * zoom
-    const { top: scrollTop, height } = view.current
+    const o = engine.overlay
+    let page = -1
+    let minY = Infinity
+    let maxY = -Infinity
+    if (o.caret) {
+      page = o.caret[0]
+      minY = (tops[page] ?? 0) + o.caret[2] * zoom
+      maxY = minY + o.caret[3] * zoom
+    } else if (o.rects.length) {
+      for (const [p, , ry, , rh] of o.rects) {
+        const y0 = (tops[p] ?? 0) + ry * zoom
+        const y1 = y0 + rh * zoom
+        if (y0 < minY) {
+          minY = y0
+          page = p
+        }
+        if (y1 > maxY) maxY = y1
+      }
+    } else if (o.image) {
+      page = o.image[0]
+      minY = (tops[page] ?? 0) + o.image[2] * zoom
+      maxY = minY + o.image[4] * zoom
+    }
+    if (!sc || page < 0 || !Number.isFinite(minY)) return
+    const scrollTop = sc.scrollTop
+    const height = sc.clientHeight || view.current.height
     const typewriter = useFocus.getState().typewriter
     // Only scroll when the caret is out of view: setting the scroll position lays the page out.
     if (typewriter) {
-      const want = top + h * zoom / 2 - height * 0.45
+      const want = (minY + maxY) / 2 - height * 0.45
       if (Math.abs(want - scrollTop) > 2) sc.scrollTop = want
       return
     }
-    const padBottom = isMobile ? Math.max(96, (parseFloat(getComputedStyle(sc).paddingBottom) || 0) + 20) : 72
-    if (top < scrollTop + 24) sc.scrollTop = top - 48
-    else if (bottom > scrollTop + height - padBottom) sc.scrollTop = bottom - height + padBottom + 24
+    const padBottom = isMobile ? Math.max(24, mobileBottomOcclusion(sc) + 20) : 72
+    const safeTop = scrollTop + 24
+    const safeBottom = scrollTop + height - padBottom
+    if (minY < safeTop) sc.scrollTop = Math.max(0, minY - 40)
+    else if (maxY > safeBottom) sc.scrollTop = Math.max(0, Math.min(maxY - height + padBottom + 16, minY - 32))
   }
+  const revealCaretRef = useRef(revealCaret)
+  revealCaretRef.current = revealCaret
 
   const run = (cmd: Record<string, unknown> & { cmd: string }, reveal = true) => {
     scrollAfter.current = reveal
@@ -465,7 +515,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     setEditMenu({ kind: engine.state.image ? 'picture' : engine.state.hasSelection ? 'selection' : 'caret' })
   }
 
-  /** The part of the screen the document shows in, clear of the breadcrumb, the pill and the
+  /** The part of the screen the document shows in, clear of the breadcrumb, the pill, open sheets and the
    * keyboard, in client coordinates. */
   const visibleArea = () => {
     const sc = scroller()
@@ -474,11 +524,12 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     if (!sc) return { left: 0, top: 0, right: window.innerWidth, bottom: screenBottom }
     const r = sc.getBoundingClientRect()
     const cs = getComputedStyle(sc)
+    const occluded = mobileBottomOcclusion(sc)
     return {
       left: Math.max(0, r.left + parseFloat(cs.paddingLeft)),
       top: Math.max(0, r.top + parseFloat(cs.paddingTop)),
       right: Math.min(window.innerWidth, r.right - parseFloat(cs.paddingRight)),
-      bottom: Math.min(screenBottom, r.bottom - parseFloat(cs.paddingBottom)),
+      bottom: Math.min(screenBottom, r.bottom - Math.max(parseFloat(cs.paddingBottom), occluded)),
     }
   }
 
@@ -544,13 +595,32 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     if (editMenu) placeMenu()
   })
   useEffect(() => {
-    // The keyboard coming up or going changes what's visible.
+    // The keyboard coming up or a bottom sheet opening changes what's visible: keep the caret/selection above it.
+    if (!isMobile) return
     const vv = window.visualViewport
-    if (!isMobile || !vv) return
-    const place = () => editMenuRef.current && placeMenuRef.current()
-    vv.addEventListener('resize', place)
-    return () => vv.removeEventListener('resize', place)
-  }, [])
+    const onResize = () => {
+      if (editMenuRef.current) placeMenuRef.current()
+      if (document.activeElement === inputRef.current) revealCaretRef.current()
+    }
+    vv?.addEventListener('resize', onResize)
+    const shell = mountRef.current?.closest('.m-shell')
+    let sheetTimer = 0
+    const mo = shell
+      ? new MutationObserver(() => {
+          if (!shell.hasAttribute('data-sheet')) return
+          window.clearTimeout(sheetTimer)
+          sheetTimer = window.setTimeout(() => {
+            if (document.activeElement === inputRef.current || engine.state.hasSelection) revealCaretRef.current()
+          }, 120)
+        })
+      : null
+    if (shell && mo) mo.observe(shell, { attributes: true, attributeFilter: ['data-sheet'] })
+    return () => {
+      vv?.removeEventListener('resize', onResize)
+      window.clearTimeout(sheetTimer)
+      mo?.disconnect()
+    }
+  }, [engine])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -680,6 +750,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
         return
       }
       keyboard(true)
+      requestAnimationFrame(() => revealCaretRef.current())
       // On the caret again: the menu (Select, Select All, Paste), on or off.
       if (wasEditing && !menu && caretBefore !== null && caretBefore === engine.doc.selection()) showMenuRef.current()
     }

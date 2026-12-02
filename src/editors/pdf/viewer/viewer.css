@@ -1,5 +1,4 @@
-/* Upright phone reflowed reading view for text-layer PDFs (Reader.tsx) and the persistent
-   Read / Fit view switch. */
+/* Phone reflowed reading view for text-layer PDFs (Reader.tsx). */
 
 .pdf-reader {
   background: #fff;
@@ -12,7 +11,7 @@
 .pdf-reader-body {
   max-width: 680px;
   margin: 0 auto;
-  padding: 16px 20px calc(var(--m-pill-space, 112px) + 56px);
+  padding: 16px 20px calc(var(--m-pill-space, 112px) + 24px);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   font-size: 15.5px;
   line-height: 1.48;
@@ -108,77 +107,14 @@
   height: 160px;
 }
 
-/* Persistent, reachable Read / Fit segmented glass pill on an upright phone. */
-.pdf-view-switch {
-  position: fixed;
-  right: var(--m-right, 16px);
-  bottom: calc(var(--m-pill-bottom, 42px) + 52px + 12px);
-  z-index: 48;
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  height: 38px;
-  box-sizing: border-box;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--panel, #1c1c1e) 86%, transparent);
-  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 4px 16px rgba(0, 0, 0, 0.34);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  transition: bottom 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s;
-}
+/* Landscape phone: keep the PDF viewport clear of the home indicator strip. */
+@media (orientation: landscape) {
+  :root[data-mobile] .pdf-container {
+    bottom: var(--m-home-inset, 0px);
+  }
 
-:root[data-theme='light'] .pdf-view-switch {
-  background: color-mix(in srgb, var(--raised, #fff) 92%, transparent);
-  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.14);
-}
-
-.m-shell[data-pill-hidden] .pdf-view-switch {
-  bottom: var(--m-pill-bottom, 42px);
-}
-
-.m-shell[data-sheet] .pdf-view-switch,
-:root[data-keyboard] .pdf-view-switch {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.pdf-view-switch button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 52px;
-  height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  transition: background 0.15s, color 0.15s;
-}
-
-.pdf-view-switch button[aria-pressed='true'] {
-  background: var(--m-on-bg, rgba(255, 255, 255, 0.22));
-  color: var(--m-on-fg, var(--fg));
-  font-weight: 600;
-  box-shadow: var(--m-on-shadow);
-}
-
-:root[data-theme='light'] .pdf-view-switch button {
-  color: #55555a;
-}
-
-:root[data-theme='light'] .pdf-view-switch button[aria-pressed='true'] {
-  background: var(--field, rgba(0, 0, 0, 0.08));
-  color: var(--fg, #1d1d1f);
-  box-shadow: none;
-}
-
-.pdf-view-switch button:active {
-  opacity: 0.8;
+  :root[data-mobile] .pdf-reader-body {
+    max-width: 720px;
+    padding: 16px 24px 32px;
+  }
 }

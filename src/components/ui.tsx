@@ -569,7 +569,7 @@ export function ColorPicker({
       ) : (
         <div className="color-row">
           <span className="color-row-name">{name}</span>
-          {well}
+          {!shown && none?.active ? <span className="color-row-value">None</span> : well}
         </div>
       )}
       <div className="swatch-row" role="group" aria-label={name}>

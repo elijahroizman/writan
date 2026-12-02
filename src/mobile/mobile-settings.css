@@ -154,11 +154,9 @@
 
 :root[data-mobile] .ms-bar-inner {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
   height: 44px;
-  max-width: var(--ms-col-max);
-  margin: 0 auto;
   padding: 0 calc(var(--m-side) - 8px);
 }
 
@@ -227,12 +225,12 @@
 :root[data-mobile] .ms .ms-back {
   min-width: 0;
   max-width: 100%;
-  padding: 0 8px 0 0;
+  padding: 0 4px 0 0;
 }
 
 :root[data-mobile] .ms-back svg {
   flex: none;
-  margin: 0 -1px 0 -4px;
+  margin: 0 -2px 0 -4px;
 }
 
 :root[data-mobile] .ms-back span {
@@ -414,7 +412,27 @@
   display: grid;
   place-items: center;
   width: 22px;
-  color: var(--accent);
+  color: var(--m-row-check, var(--ms-accent-text));
+}
+
+/* Selected radio/language rows share the phone's full-row neutral fill + checkmark. */
+:root[data-mobile] .ms-row[role='radio'][aria-checked='true'],
+:root[data-mobile] .ms-lang:has(> .ms-lang-pick[aria-checked='true']) {
+  background: var(--m-row-selected);
+}
+
+:root[data-mobile] .ms-row[role='radio'][aria-checked='true'] .ms-row-label,
+:root[data-mobile] .ms-lang:has(> .ms-lang-pick[aria-checked='true']) .ms-row-label {
+  font-weight: 600;
+}
+
+:root[data-mobile] .ms-list > :has([aria-checked='true'])::before,
+:root[data-mobile] .ms-list > :has([aria-checked='true']) + ::before,
+:root[data-mobile] .ms-list > [role='radio'][aria-checked='true']::before,
+:root[data-mobile] .ms-list > [role='radio'][aria-checked='true'] + ::before,
+:root[data-mobile] .ms-rows > .ms-lang:has(> .ms-lang-pick[aria-checked='true'])::before,
+:root[data-mobile] .ms-rows > .ms-lang:has(> .ms-lang-pick[aria-checked='true']) + .ms-lang::before {
+  opacity: 0;
 }
 
 :root[data-mobile] .ms .ms-action .ms-row-label {
@@ -1055,15 +1073,9 @@
   background: linear-gradient(90deg, #fdf6e3 50%, #002b36 50%);
 }
 
-/* ── Landscape Settings: centred 540pt column for single-column pages, two columns on dense ones ── */
+/* ── Landscape Settings: one consistent column width across every page ── */
 @media (orientation: landscape) {
   :root[data-mobile] .ms {
-    --ms-col-max: min(540px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
-  }
-
-  :root[data-mobile] .ms-page[data-page='appearance'],
-  :root[data-mobile] .ms-page[data-page='documents'],
-  :root[data-mobile] .ms-page[data-page='add-theme'] {
     --ms-col-max: min(740px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
   }
 
