@@ -228,7 +228,20 @@ export function FindBar({
   return (
     <div className="find-bar" role="search" ref={bar}>
       <div className="find-row">
-        {canReplace ? (
+        {isMobile ? (
+          // A phone's Find is the same in every editor: magnifier, field, count, up and down, Done.
+          // Where it can replace, the magnifier carries a caret and shows Replace, as Pages' does.
+          canReplace ? (
+            <button type="button" className="find-lead" aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace} onClick={() => setShowReplace((v) => !v)}>
+              <Search size={17} />
+              <ChevronDown size={11} strokeWidth={2.5} />
+            </button>
+          ) : (
+            <span className="find-lead">
+              <Search size={17} />
+            </span>
+          )
+        ) : canReplace ? (
           <IconButton label={showReplace ? 'Hide replace' : withKeys('Replace', 'replace')} size="sm" onClick={() => setShowReplace((v) => !v)}>
             {showReplace ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </IconButton>
@@ -238,7 +251,7 @@ export function FindBar({
         <input
           ref={input}
           value={query}
-          placeholder={placeholder}
+          placeholder={isMobile ? 'Find' : placeholder}
           aria-label="Find"
           spellCheck={false}
           onChange={(e) => {
@@ -256,15 +269,21 @@ export function FindBar({
           }}
         />
         <span className="count">{query && count != null ? (count === 0 ? 'No results' : `${(current ?? 0) + 1} of ${count}`) : ''}</span>
-        <IconButton label="Previous (⇧↩)" size="sm" onClick={onPrev} disabled={!count}>
-          <ChevronUp size={14} />
+        <IconButton label={isMobile ? 'Previous' : 'Previous (⇧↩)'} size="sm" onClick={onPrev} disabled={!count}>
+          <ChevronUp size={isMobile ? 20 : 14} />
         </IconButton>
-        <IconButton label="Next (↩)" size="sm" onClick={onNext} disabled={!count}>
-          <ChevronDown size={14} />
+        <IconButton label={isMobile ? 'Next' : 'Next (↩)'} size="sm" onClick={onNext} disabled={!count}>
+          <ChevronDown size={isMobile ? 20 : 14} />
         </IconButton>
-        <IconButton label="Close (Esc)" size="sm" onClick={onClose}>
-          <X size={14} />
-        </IconButton>
+        {isMobile ? (
+          <button type="button" className="find-done" onClick={onClose}>
+            Done
+          </button>
+        ) : (
+          <IconButton label="Close (Esc)" size="sm" onClick={onClose}>
+            <X size={14} />
+          </IconButton>
+        )}
       </div>
       {canReplace && showReplace && (
         <div className="find-row">
