@@ -31,7 +31,7 @@ OpenSSL is built from source for Android (native TLS has no system OpenSSL there
 
 Needs a Mac with Xcode. The `Mobile` workflow (`.github/workflows/mobile.yml`) builds the simulator app on every pull request that touches the app and uploads it as the `writan-ios-simulator` artifact. Until `src-tauri/gen/apple` is checked in, the workflow generates the Xcode project and links SystemConfiguration and libresolv, which sharing (iroh) needs.
 
-The simulator app also runs on Linux in [agent-sim](https://github.com/Developing-Gamer/agent-sim): `agent-sim install Writan.app`, then `agent-sim launch com.eliroizman.workspace`.
+The simulator app also runs on Linux in [agent-sim](https://github.com/Developing-Gamer/agent-sim): `agent-sim install Writan.app`, then `agent-sim launch com.eliroizman.writan`. The iPhone and iPad app is `com.eliroizman.writan` (src-tauri/tauri.ios.conf.json); the desktop keeps `com.eliroizman.workspace`, which existing installs depend on.
 
 ## Not done yet
 
