@@ -474,3 +474,26 @@
 :root[data-mobile] .wp-input {
   pointer-events: none;
 }
+
+/* An empty document on a phone shows its insertion caret and prompt at the first line so a new
+   page isn't a blank white void before tapping. */
+:root[data-mobile] .docx-content-mount[data-empty] .wp-caret {
+  display: block;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--ws-accent, var(--accent, #0a84ff));
+}
+
+.wp-empty-placeholder {
+  position: absolute;
+  color: #76767b;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.docx-stage:focus-within .wp-empty-placeholder {
+  opacity: 0.65;
+}

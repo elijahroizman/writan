@@ -708,3 +708,34 @@ textarea.form-field {
   color: var(--m-on-fg);
   box-shadow: var(--m-on-shadow);
 }
+
+:root[data-mobile] .pdf-sidebar-tabs {
+  padding: 10px var(--m-side, 16px) 6px;
+}
+
+:root[data-mobile] .pdf-tool-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn {
+  min-width: 0;
+  padding: 0 12px;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .tool-hint {
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}

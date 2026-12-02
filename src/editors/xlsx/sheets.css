@@ -171,8 +171,8 @@
 
 /* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
 :root[data-mobile] .formula-bar {
-  height: 38px;
-  gap: 6px;
+  height: var(--m-control, 44px);
+  gap: 8px;
   padding: 0 var(--m-side, 16px);
 }
 
@@ -183,7 +183,7 @@
   align-items: center;
   gap: 3px;
   max-width: 116px;
-  height: 28px;
+  height: 30px;
   padding: 0 7px 0 9px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -252,26 +252,47 @@
   background: var(--press);
 }
 
+:root[data-mobile] .sheet-list {
+  padding: 8px var(--m-side, 16px);
+  gap: 2px;
+}
+
 :root[data-mobile] .sheet-list-row {
   display: flex;
   align-items: center;
-  gap: 2px;
+  border-radius: var(--m-radius-sm, 10px);
+}
+
+:root[data-mobile] .sheet-list-row.active {
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
 }
 
 :root[data-mobile] .sheet-list-row > .list-item {
   flex: 1;
   min-width: 0;
+  padding: 4px 6px 4px 12px;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-mobile] .pane .sheet-list-row > .list-item.active {
+  background: transparent;
+  color: var(--m-on-fg);
+  font-weight: 500;
+  box-shadow: none;
 }
 
 :root[data-mobile] .sheet-row-more {
   flex: none;
   display: grid;
   place-items: center;
-  width: var(--m-control, 44px);
+  width: 40px;
   height: var(--m-control, 44px);
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius-sm, 8px);
+  border-radius: var(--m-radius-sm, 10px);
   background: transparent;
   color: var(--fg-muted);
 }
@@ -281,12 +302,14 @@
   color: var(--fg);
 }
 
-:root[data-mobile] .list .add-sheet {
+:root[data-mobile] .sheet-list > .add-sheet {
+  padding: 4px 12px;
   color: var(--accent-text, var(--accent));
   font-weight: 500;
 }
 
 :root[data-mobile] .formula-address {
+  flex: none;
   min-width: 36px;
   font-family: var(--font-ui);
   font-size: 13px;
@@ -294,17 +317,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-mobile] .formula-input {
-  min-width: 0;
-  height: 28px;
-  font-family: var(--font-ui);
-}
-
-/* A range selected: its address keeps its width, and fx makes way so Chart always fits. */
-:root[data-mobile] .formula-address {
+:root[data-mobile] .formula-fx {
   flex: none;
 }
 
+:root[data-mobile] .formula-bar .formula-input {
+  min-width: 0;
+  height: 30px;
+  font-family: var(--font-ui);
+}
+
+/* A range selected: fx makes way so Chart always fits inside the 16pt gutters. */
 :root[data-mobile] .formula-bar:has(.formula-chart-btn) .formula-fx {
   display: none;
 }
@@ -319,12 +342,12 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--accent-fill, var(--accent));
+  color: #fff;
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;

@@ -164,7 +164,8 @@ class SearchStore {
         const end = e.toClient(page, x + width, y + height)
         const view = sc.getBoundingClientRect()
         const top = view.top + sc.clientTop + 24
-        const bottom = view.top + sc.clientTop + sc.clientHeight - 24
+        const padBottom = isMobile ? Math.max(24, (parseFloat(getComputedStyle(sc).paddingBottom) || 0) + 16) : 24
+        const bottom = view.top + sc.clientTop + sc.clientHeight - padBottom
         const left = view.left + sc.clientLeft + 24
         const right = view.left + sc.clientLeft + sc.clientWidth - 24
         if (start.y < top) sc.scrollTop += start.y - top
