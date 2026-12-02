@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { BookOpen, Camera, ChevronRight, Folder, FolderOpen, Hash, ListTree, MessageSquare, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
+import { BookOpen, Camera, ChevronRight, Folder, Hash, ListTree, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
@@ -71,6 +71,18 @@ function openSheet(tab: DocTab, sheet: 'left' | 'right' | 'share', inspectorTab:
   if (sheet === 'left') ws.toggleLeft(tab.kind, tab.id)
   else if (sheet === 'right') ws.toggleRight(tab.kind, tab.id)
   else useSharePanel.setState({ tabId: tab.id })
+}
+
+/** Starts a comment on the selection and shows the inspector on Comments, where it's written. */
+function comment(tab: DocTab) {
+  // The inspector stays if it's open; the outline and Share make way for it.
+  const ws = useWorkspace.getState()
+  if (ws.leftOpen[tab.kind]) ws.toggleLeft(tab.kind, tab.id)
+  if (useSharePanel.getState().tabId) useSharePanel.setState({ tabId: null })
+  // Through null, so asking for Comments again still switches to it.
+  useMobile.setState({ inspectorTab: null })
+  useMobile.setState({ inspectorTab: 'Comments' })
+  run(tab.id, 'docx.comment')
 }
 
 /** How far from the screen's left edge a swipe has to start to bring the side tabs out. */
@@ -194,7 +206,7 @@ function Breadcrumb({ tab }: { tab: DocTab }) {
     <div className="m-crumbs">
       <button type="button" className="m-crumb m-glass" aria-label={side ? 'Hide tabs' : 'Show tabs'} onClick={() => setSide(!side)}>
         <span className="m-crumb-toggle" data-on={side || undefined}>
-          <FolderOpen size={18} />
+          <PanelLeft size={18} />
         </span>
         {folder && (
           <>
@@ -260,7 +272,7 @@ function toolsFor(tab: DocTab): Tool[] {
   const find = { label: 'Find', icon: <Search size={19} />, onClick: () => getEditor(tab.id)?.find?.() }
   switch (tab.kind) {
     case 'docx':
-      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => run(tab.id, 'docx.comment') }]
+      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, onClick: () => comment(tab) }]
     case 'pptx':
       return [format, insert, outline('Slides'), find]
     case 'xlsx':

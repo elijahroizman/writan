@@ -212,9 +212,11 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }
   usePinchZoom(stageRef, {
     getZoom: () => zoomRef.current.zoom,
-    setZoom: (z) => zoomRef.current.setZoom(z),
+    // On a phone the page never gets narrower than the screen: pinching back to there fits it
+    // again, so it keeps fitting when the phone turns.
+    setZoom: (z) => (isMobile && z <= zoomRef.current.fit() + 0.001 ? zoomRef.current.auto() : zoomRef.current.setZoom(z)),
     target: () => stageRef.current?.querySelector<HTMLElement>('.docx-content-mount') ?? null,
-    min: 0.25,
+    min: isMobile ? zoom.fit() : 0.25,
     max: 4,
   })
 
@@ -525,7 +527,7 @@ function useWordCount(editor: WordEngine | null) {
 
 function Outline() {
   const outline = useDocumentOutline()
-  if (outline.isEmpty) return <div className="empty-hint">Headings in the document appear here. Use the Heading styles in the inspector to add them.</div>
+  if (outline.isEmpty) return <div className="empty-hint">{isMobile ? 'Headings in the document appear here. Tap Aa and choose a Heading style to add one.' : 'Headings in the document appear here. Use the Heading styles in the inspector to add them.'}</div>
   return (
     <nav className="list" aria-label="Outline">
       {outline.items.map(({ heading, depth }) => (

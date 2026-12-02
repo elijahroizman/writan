@@ -7,6 +7,9 @@
    itself, so layers run to the bottom edge. */
 
 :root[data-mobile] {
+  /* The system's own font: San Francisco on iOS, Roboto on Android. An iPhone's web view
+     showed Inter through the desktop stack (it hides 'SF Pro Text' by name), so system-ui leads. */
+  --font-ui: system-ui, -apple-system, sans-serif;
   --m-top: env(safe-area-inset-top, 0px);
   /* No room is kept for the home indicator: it hides itself a few seconds after a touch, and the
      document gets the space. (env(safe-area-inset-bottom) would keep 34 points empty.) */
@@ -582,6 +585,12 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.m-camera video[data-playing] {
+  opacity: 1;
 }
 
 /* WebKit draws a <video> on a layer of its own; everything else goes above it. */
@@ -771,16 +780,23 @@
   overflow-y: auto;
 }
 
+/* The sheet's title, close button and tabs stay put while its content scrolls. */
 :root[data-mobile] .sidebar-scroll[data-tabbed] > .inspector-header {
   order: -2;
   flex: none;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--panel);
 }
 
 :root[data-mobile] .m-tabs {
   order: -1;
   position: sticky;
-  top: 0;
+  /* Under the sheet's title (52 points), with the sheet's colour filling the gaps around it. */
+  top: 52px;
   z-index: 2;
+  box-shadow: 0 0 0 8px var(--panel);
   flex: none;
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -818,6 +834,11 @@
 }
 
 /* The rest of the sections, when they don't all fit, in a list under More. */
+/* While More's list is open it stands in for the section, so nothing is pushed out of the sheet. */
+:root[data-mobile] .sidebar-scroll[data-more] section.section {
+  display: none;
+}
+
 :root[data-mobile] .m-tabs-more {
   order: -1;
   flex: none;
@@ -1103,7 +1124,7 @@
   justify-content: space-between;
   padding: 6px 34px 0 44px;
   color: var(--fg);
-  font: 600 17px/1 -apple-system, 'Inter Variable', Inter, sans-serif;
+  font: 600 17px/1 var(--font-ui);
   pointer-events: none;
 }
 
@@ -1160,7 +1181,7 @@
   padding: 40px 32px 80px;
   background: #0b0b0d;
   color: #ededed;
-  font: 15px/1.5 -apple-system, 'Inter Variable', Inter, sans-serif;
+  font: 15px/1.5 var(--font-ui);
 }
 
 .m-gallery header {
@@ -1229,3 +1250,80 @@
   cursor: pointer;
 }
 
+
+/* ── Pictures (the Images plugin) ── */
+
+/* The picture uses the whole screen, with no frame or shadow; its tools sit under the breadcrumb. */
+:root[data-mobile] .img-stage {
+  padding: calc(var(--m-crumb-space) + 52px) 0 var(--m-pill-space);
+}
+
+:root[data-mobile] .img-page {
+  box-shadow: none;
+}
+
+:root[data-mobile] .img-toolbar {
+  top: var(--m-crumb-space);
+  max-width: calc(100% - 2 * var(--m-side));
+  border-radius: var(--m-radius-sm);
+}
+
+:root[data-mobile] .img-toolbar button {
+  min-width: var(--m-control);
+  min-height: var(--m-control);
+}
+
+/* The size and zoom badge sat in the screen's corner; Photos shows none. */
+:root[data-mobile] .img-status {
+  display: none;
+}
+
+/* ── Questions (Dialogs.tsx), as an iOS alert ── */
+
+/* Centred title and message, no icon, and the answers stacked full width: the main one first,
+   a destructive one (Don't Save) in red, Cancel last. */
+:root[data-mobile] .modal-backdrop > .dialog {
+  max-width: 300px;
+  padding: 20px 16px 12px;
+  gap: 16px;
+  text-align: center;
+}
+
+:root[data-mobile] .dialog-icon {
+  display: none;
+}
+
+:root[data-mobile] .dialog-body {
+  justify-content: center;
+}
+
+:root[data-mobile] .dialog-text h2 {
+  font-size: 17px;
+}
+
+:root[data-mobile] .dialog-text p {
+  font-size: 15px;
+}
+
+:root[data-mobile] .dialog-actions {
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-mobile] .dialog-actions .btn {
+  width: 100%;
+  min-height: var(--m-control);
+  margin: 0 !important;
+  font-size: 17px;
+  order: 3;
+}
+
+:root[data-mobile] .dialog-actions .btn.primary {
+  order: 1;
+  font-weight: 600;
+}
+
+:root[data-mobile] .dialog-actions .btn.danger:not(.primary) {
+  order: 2;
+  color: var(--danger);
+}

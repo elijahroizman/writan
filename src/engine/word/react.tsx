@@ -487,6 +487,8 @@ export function useZoom() {
     zoomIn: () => zoom.set(ZOOM_STEPS.find((s) => s > z + 0.001) ?? z),
     zoomOut: () => zoom.set([...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? z),
     auto: () => zoom.setAuto(),
+    /** The zoom that fits the page across the view. */
+    fit: () => zoom.fit(),
     canZoomIn: z < 4 - 0.001,
     canZoomOut: z > 0.25 + 0.001,
   }

@@ -4,11 +4,14 @@
 // image, a table) becomes a tab of its own. The tabs never scroll: up to four show, and with more
 // the last place is More, which lists the rest.
 import { ChevronDown } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMobile } from './store'
 
 /** How many tabs fit side by side on a phone. */
 const SLOTS = 4
+
+/** Whether a section's title names tab `want`: titles can carry a count ("Comments · 2"). */
+const named = (title: string, want: string | null) => !!want && (title === want || title.startsWith(`${want} ·`))
 
 /** The top-level sections inside `root`, not the ones nested in another section. */
 function sectionsIn(root: HTMLElement): HTMLElement[] {
@@ -21,6 +24,11 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   // The pill's + opens this sheet on Insert.
   const [active, setActive] = useState(() => useMobile.getState().inspectorTab)
   const [more, setMore] = useState(false)
+  // Asked for while the sheet is already open (Comment in the pill): switch to it.
+  const requested = useMobile((s) => s.inspectorTab)
+  useEffect(() => {
+    if (requested) setActive(requested)
+  }, [requested])
   const activeRef = useRef(active)
   activeRef.current = active
 
@@ -31,11 +39,14 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       const sections = sectionsIn(el)
       const next = sections.map((s) => s.querySelector('.section-title')?.textContent?.trim() || 'More')
       setTitles((prev) => (prev.length === next.length && prev.every((t, i) => t === next[i]) ? prev : next))
-      const shown = Math.max(0, next.indexOf(activeRef.current ?? ''))
+      const shown = Math.max(0, next.findIndex((t) => named(t, activeRef.current)))
       sections.forEach((s, i) => {
         const hide = i !== shown
         if (s.hidden !== hide) s.hidden = hide
       })
+      // A tab shows its section open: one the desktop starts collapsed (File, Track changes) opens.
+      const current = sections[shown]
+      if (current?.classList.contains('collapsed')) current.querySelector<HTMLButtonElement>(':scope > .section-header button.section-title')?.click()
     }
     sync()
     // Sections come and go with the selection; attribute changes (hiding them) aren't watched.
@@ -44,7 +55,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     return () => observer.disconnect()
   }, [active])
 
-  const current = titles.includes(active ?? '') ? (active as string) : titles[0]
+  const current = titles.find((t) => named(t, active)) ?? titles[0]
   const overflow = titles.length > SLOTS
   const visible = overflow ? titles.slice(0, SLOTS - 1) : titles
   const rest = overflow ? titles.slice(SLOTS - 1) : []
@@ -53,7 +64,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     setMore(false)
   }
   return (
-    <div className="sidebar-scroll" data-tabbed="" ref={box}>
+    <div className="sidebar-scroll" data-tabbed="" data-more={more || undefined} ref={box}>
       {titles.length > 1 && (
         <div className="m-tabs" role="tablist">
           {visible.map((t) => (

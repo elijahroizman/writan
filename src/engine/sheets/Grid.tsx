@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
-import { isMac } from '../../lib/platform'
+import { isMac, isMobile } from '../../lib/platform'
 import { ChartSvg } from './Chart'
 import type { ChartView, SheetsEngine } from './engine'
 import { columnName } from './engine'
@@ -78,6 +78,11 @@ export function Grid({
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  // The hidden field that takes typing for the selected cell. On a phone or tablet, focusing it
+  // brings the keyboard up, so there a tap only selects: a double tap or the formula bar edits.
+  const focusInput = () => {
+    if (!isMobile) inputRef.current?.focus({ preventScroll: true })
+  }
   const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
   const cellsRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
@@ -99,7 +104,7 @@ export function Grid({
   // Where everyone else is, while the workbook is shared.
   const places = usePlaces(engine)
   useEffect(() => {
-    if (active && editing === null) inputRef.current?.focus({ preventScroll: true })
+    if (active && editing === null) focusInput()
   }, [active, editing, engine])
 
   const st = engine.state
@@ -208,9 +213,11 @@ export function Grid({
       return
     }
     onSelectChart?.(null)
-    inputRef.current?.focus({ preventScroll: true })
+    focusInput()
     const at = cellAt(e)
-    if (e.detail >= 2) {
+    // A second tap on the selected cell edits it, as in Numbers (a phone has no double click to rely on).
+    const again = isMobile && !e.shiftKey && st.anchor[0] === at[0] && st.anchor[1] === at[1] && st.focus[0] === at[0] && st.focus[1] === at[1]
+    if (e.detail >= 2 || again) {
       select(at, at)
       onEdit(engine.cell?.input ?? '')
       return
@@ -222,7 +229,7 @@ export function Grid({
   const onColHeadDown = (e: React.MouseEvent, c: number) => {
     if (e.button !== 0) return
     e.preventDefault()
-    inputRef.current?.focus({ preventScroll: true })
+    focusInput()
     const edge = (e.target as HTMLElement).dataset.edge
     if (edge) {
       const col = Number(edge)
@@ -236,7 +243,7 @@ export function Grid({
   const onRowHeadDown = (e: React.MouseEvent, r: number) => {
     if (e.button !== 0) return
     e.preventDefault()
-    inputRef.current?.focus({ preventScroll: true })
+    focusInput()
     const edge = (e.target as HTMLElement).dataset.edge
     if (edge) {
       const row = Number(edge)
@@ -519,10 +526,10 @@ export function Grid({
     if (e.key === 'Delete' || e.key === 'Backspace') {
       engine.run({ cmd: 'deleteChart', sheet, index })
       onSelectChart?.(null)
-      inputRef.current?.focus({ preventScroll: true })
+      focusInput()
     } else if (e.key === 'Escape') {
       onSelectChart?.(null)
-      inputRef.current?.focus({ preventScroll: true })
+      focusInput()
     } else if (e.key === 'ArrowLeft') move(-nudge, 0)
     else if (e.key === 'ArrowRight') move(nudge, 0)
     else if (e.key === 'ArrowUp') move(0, -nudge)
@@ -645,9 +652,9 @@ export function Grid({
               cellWidth={curW}
               onPick={(v) => {
                 onCommit(v, 'none')
-                inputRef.current?.focus({ preventScroll: true })
+                focusInput()
               }}
-              onClose={() => inputRef.current?.focus({ preventScroll: true })}
+              onClose={focusInput}
             />
           )}
           {charts.map((c, i) => {
