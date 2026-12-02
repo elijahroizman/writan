@@ -31,8 +31,9 @@
   --m-screen-radius: 55px;
   --m-edge: 8px;
   --m-edge-radius: calc(var(--m-screen-radius) - var(--m-edge));
-  /* Padding at the bottom of such a layer, enough to keep its content clear of those corners. */
-  --m-home-space: 20px;
+  /* Padding at the bottom of such a layer, enough to keep its content (a row of buttons 8 points
+     in from the side) clear of those corners. */
+  --m-home-space: 26px;
   /* The desktop's controls, inside sheets, take the same two radii. */
   --radius: var(--m-radius);
   --radius-sm: var(--m-radius-sm);
@@ -302,7 +303,8 @@
   display: flex;
   flex-direction: column;
   padding: 8px 8px var(--m-home-space);
-  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
+  /* Only its bottom-left corner meets the screen's; the right side is in the open. */
+  border-radius: var(--m-radius) var(--m-radius) var(--m-radius) var(--m-edge-radius);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
   transform: translateX(calc((var(--m-open) - 1) * (100% + 24px)));
