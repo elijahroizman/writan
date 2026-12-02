@@ -1639,3 +1639,103 @@ fn a_list_item_added_in_the_middle_renumbers_the_ones_after_it() {
     let labels: Vec<&str> = drawn.iter().map(String::as_str).filter(|t| t.ends_with('.') && t.len() <= 3).collect();
     assert_eq!(labels, ["1.", "2.", "3.", "4."], "{drawn:?}");
 }
+
+#[test]
+fn screen_view_wraps_to_the_screen_and_leaves_the_document_alone() {
+    let mut host = FixedMeasurer::default();
+    let long = "word ".repeat(60);
+    let mut paras: Vec<&str> = vec![long.as_str()];
+    let lines: Vec<String> = (0..300).map(|i| format!("Paragraph number {i}")).collect();
+    paras.extend(lines.iter().map(String::as_str));
+    let bytes = doc_bytes(&paras);
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    let pages = v.page_count();
+    let setup = serde_json::to_string(&v.page_setup_state()).unwrap();
+    let first_lines = |v: &mut WordView, host: &mut FixedMeasurer| {
+        let p = v.paint(host, 0);
+        let mut ys: Vec<i64> = p.items.iter().filter_map(|i| if let Item::Text { y, .. } = i { Some(*y as i64) } else { None }).collect();
+        ys.dedup();
+        ys.len()
+    };
+    let page_lines = first_lines(&mut v, &mut host);
+
+    v.set_screen_view(Some(ScreenView { width: 360.0, margin: 16.0 }));
+    v.layout(&mut host);
+    // The pages are as wide as the screen, with no top margin, and only as tall as their text.
+    let sizes = v.page_sizes();
+    assert!(sizes.iter().all(|&(w, _)| (w - 360.0).abs() < 0.5), "{sizes:?}");
+    assert!(sizes.iter().all(|&(_, h)| h <= 2400.5), "{sizes:?}");
+    // The long paragraph wraps to more lines at the narrower width.
+    assert!(first_lines(&mut v, &mut host) > page_lines);
+    let p = v.paint(&mut host, 0);
+    let xs: Vec<f64> = p.items.iter().filter_map(|i| if let Item::Text { x, .. } = i { Some(*x) } else { None }).collect();
+    assert!(xs.iter().all(|&x| x >= 15.5 && x < 360.0), "{xs:?}");
+    // Every paragraph is still drawn exactly once, and the stretches abut.
+    let mut seen = 0;
+    for i in 0..v.page_count() {
+        seen +=
+            v.paint(&mut host, i).items.iter().filter(|i| matches!(i, Item::Text { text, .. } if text.starts_with("Paragraph"))).count();
+    }
+    assert_eq!(seen, 300);
+    for w in v.pages.windows(2) {
+        assert!((w[0].bottom - w[1].top).abs() < 0.01);
+    }
+    // Page setup, what's inserted and what's saved still go by the real pages.
+    assert_eq!(serde_json::to_string(&v.page_setup_state()).unwrap(), setup);
+    assert!(!v.edit_header_footer(0, StoryKind::Header));
+    assert_eq!(v.in_header_footer(0, 0.0), None);
+    assert!(!v.is_dirty());
+
+    v.set_screen_view(None);
+    v.layout(&mut host);
+    assert_eq!(v.page_count(), pages);
+    assert_eq!(first_lines(&mut v, &mut host), page_lines);
+}
+
+#[test]
+fn screen_view_fits_wide_pictures() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Picture:"])).unwrap();
+    v.layout(&mut host);
+    v.set_selection(Selection::caret(Pos::start()));
+    v.insert_image(vec![0x89, b'P', b'N', b'G'], "image/png", 600.0, 300.0);
+    v.layout(&mut host);
+    let frame = |v: &mut WordView, host: &mut FixedMeasurer| {
+        v.paint(host, 0).items.iter().find_map(|i| if let Item::Image { w, h, .. } = i { Some((*w, *h)) } else { None }).expect("a picture")
+    };
+    let (w, h) = frame(&mut v, &mut host);
+    assert!((w - 600.0).abs() < 1.0 && (h - 300.0).abs() < 1.0, "{w} x {h}");
+    v.set_screen_view(Some(ScreenView { width: 340.0, margin: 20.0 }));
+    v.layout(&mut host);
+    let (w, h) = frame(&mut v, &mut host);
+    assert!((w - 300.0).abs() < 1.0 && (h - 150.0).abs() < 1.0, "{w} x {h}");
+}
+
+#[test]
+fn a_double_click_drags_a_word_at_a_time() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["alpha beta gamma delta"])).unwrap();
+    v.layout(&mut host);
+    let page = v.pages[0].clone();
+    let at = |chars: f64| page.body_x + 7.33 * chars + 1.0;
+    let y = page.body_y + 5.0;
+    let p = |o: u32| Pos::new(Path::top(0), o);
+    // Double-click "gamma", then drag into "delta": the selection grows by the whole word.
+    v.click(&mut host, 0, at(12.0), y, false, 2);
+    assert_eq!(v.selection().ordered(), (p(11), p(16)));
+    v.drag_units(&mut host, 0, at(18.0), y);
+    assert_eq!((v.selection().anchor.clone(), v.selection().focus.clone()), (p(11), p(22)));
+    // Back over the start: "gamma" stays selected and the selection runs back to "alpha".
+    v.drag_units(&mut host, 0, at(1.0), y);
+    assert_eq!((v.selection().anchor.clone(), v.selection().focus.clone()), (p(16), p(0)));
+    // Inside the first word: just that word.
+    v.drag_units(&mut host, 0, at(13.0), y);
+    assert_eq!(v.selection().ordered(), (p(11), p(16)));
+    // After a single click it extends as a drag does, a character at a time.
+    v.click(&mut host, 0, at(1.0), y, false, 1);
+    v.drag_units(&mut host, 0, at(8.0), y);
+    let (from, to) = v.selection().ordered();
+    assert_eq!(from, p(1));
+    assert!(to.offset > 6 && to.offset < 10, "mid-word, not to the end of \"beta\": {to:?}");
+}

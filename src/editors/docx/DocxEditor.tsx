@@ -213,11 +213,23 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   usePinchZoom(stageRef, {
     getZoom: () => zoomRef.current.zoom,
     // On a phone the page never gets narrower than the screen: pinching back to there fits it
-    // again, so it keeps fitting when the phone turns.
-    setZoom: (z) => (isMobile && z <= zoomRef.current.fit() + 0.001 ? zoomRef.current.auto() : zoomRef.current.setZoom(z)),
+    // again, so it keeps fitting when the phone turns. In Screen View a pinch sizes the text.
+    setZoom: (z) => (isMobile && !zoomRef.current.screen && z <= zoomRef.current.fit() + 0.001 ? zoomRef.current.auto() : zoomRef.current.setZoom(z)),
     target: () => stageRef.current?.querySelector<HTMLElement>('.docx-content-mount') ?? null,
-    min: isMobile ? zoom.fit() : 0.25,
-    max: 4,
+    min: zoom.screen ? zoom.min : isMobile ? zoom.fit() : 0.25,
+    max: zoom.max,
+    // Screen View's lines wrap again at the new size, so the place under the fingers is kept by
+    // how far down the document it is, not where it was on the screen.
+    commit: zoom.screen
+      ? (z, anchor) => {
+          const sc = stageRef.current?.querySelector<HTMLElement>('.docx-viewport')
+          if (!sc) return zoomRef.current.setZoom(z)
+          const y = anchor.y - sc.getBoundingClientRect().top
+          const along = (sc.scrollTop + y) / Math.max(1, sc.scrollHeight)
+          zoomRef.current.setZoom(z)
+          requestAnimationFrame(() => requestAnimationFrame(() => (sc.scrollTop = along * sc.scrollHeight - y)))
+        }
+      : undefined,
   })
 
   useEffect(
@@ -356,7 +368,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     <Workbench
       tab={tab}
       left={<Outline />}
-      leftFooter={footer ? <span>{footer}</span> : undefined}
+      leftFooter={isMobile ? <ViewFooter /> : footer ? <span>{footer}</span> : undefined}
       right={
         <Inspector
           tab={tab}
@@ -381,7 +393,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           setPeek(null)
         }}
         onDoubleClick={() => {
-          if (editorRef.current?.state.mathTag) openMathModal(true)
+          // A phone leaves LaTeX math out (see Inspector).
+          if (!isMobile && editorRef.current?.state.mathTag) openMathModal(true)
         }}
         onClick={(e) => {
           // Clicking commented text shows its thread.
@@ -395,7 +408,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           <DocxEditor.Content />
         </DocxEditor.Viewport>
       </div>
-      {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
+      {/* Resting a pointer on commented text: there's no such thing on a phone. */}
+      {peek && !isMobile && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
       {mathModal && (
@@ -454,6 +468,33 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         </IconButton>
       </div>
     </Workbench>
+  )
+}
+
+/**
+ * The foot of the outline on a phone or tablet: Screen View or the document's pages, and how
+ * many words. Screen View's "pages" are only stretches of text, so it counts words alone.
+ */
+function ViewFooter() {
+  const editor = useDocxEditor()
+  const zoom = useZoom()
+  const total = useEditorState((s) => s.page?.total ?? 0)
+  const words = useWordCount(editor)
+  const count = [!zoom.screen && total > 0 && (total === 1 ? '1 page' : `${total} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)]
+    .filter(Boolean)
+    .join(' · ')
+  return (
+    <div className="docx-view-footer">
+      <Segmented
+        value={zoom.screen ? 'screen' : 'pages'}
+        options={[
+          { value: 'screen', label: 'Screen', title: 'Text wrapped to the screen' },
+          { value: 'pages', label: 'Pages', title: 'The pages as they print' },
+        ]}
+        onChange={(v) => zoom.setScreen(v === 'screen')}
+      />
+      {count && <span>{count}</span>}
+    </div>
   )
 }
 
@@ -657,12 +698,17 @@ function Inspector({
           <CommandButton slot="text.strike" label="Strikethrough">
             <Strikethrough size={15} />
           </CommandButton>
-          <CommandButton slot="script.super" label="Superscript">
-            <Superscript size={15} />
-          </CommandButton>
-          <CommandButton slot="script.sub" label="Subscript">
-            <Subscript size={15} />
-          </CommandButton>
+          {/* A phone keeps the row to the everyday ones, on one line. */}
+          {!isMobile && (
+            <>
+              <CommandButton slot="script.super" label="Superscript">
+                <Superscript size={15} />
+              </CommandButton>
+              <CommandButton slot="script.sub" label="Subscript">
+                <Subscript size={15} />
+              </CommandButton>
+            </>
+          )}
           <CommandButton slot="format.clear" label="Clear formatting">
             <RemoveFormatting size={15} />
           </CommandButton>
@@ -712,12 +758,16 @@ function Inspector({
           <CommandButton slot="list.indent" label="Increase indent">
             <IndentIncrease size={15} />
           </CommandButton>
-          <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
-            <PilcrowRight size={15} />
-          </CommandButton>
-          <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
-            <PilcrowLeft size={15} />
-          </CommandButton>
+          {!isMobile && (
+            <>
+              <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
+                <PilcrowRight size={15} />
+              </CommandButton>
+              <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
+                <PilcrowLeft size={15} />
+              </CommandButton>
+            </>
+          )}
         </div>
         <SelectField
           label="Line spacing"
@@ -739,26 +789,26 @@ function Inspector({
           </ImageInsertTrigger>
           <LinkButton />
           <ToolButton icon={<FileStack size={15} />} label="Break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
-          <ToolButton
-            icon={<PanelTop size={15} />}
-            label="Header"
-            title={shortcut(withKeys('Header on this page', 'docx.header'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onHeaderFooter('header')}
-          />
-          <ToolButton
-            icon={<PanelBottom size={15} />}
-            label="Footer"
-            title={shortcut(withKeys('Footer on this page', 'docx.footer'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onHeaderFooter('footer')}
-          />
-          {/* A phone leaves out linked Excel, LaTeX math, track changes and page setup: documents keep
-              them, there's just no control for them there. */}
+          {/* A phone leaves out headers and footers, linked Excel, LaTeX math, track changes and
+              page setup: documents keep them, there's just no control for them there. */}
           {!isMobile && (
             <>
+              <ToolButton
+                icon={<PanelTop size={15} />}
+                label="Header"
+                title={shortcut(withKeys('Header on this page', 'docx.header'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onHeaderFooter('header')}
+              />
+              <ToolButton
+                icon={<PanelBottom size={15} />}
+                label="Footer"
+                title={shortcut(withKeys('Footer on this page', 'docx.footer'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onHeaderFooter('footer')}
+              />
               <ToolButton
                 icon={<FileSpreadsheet size={15} />}
                 label="Excel"
@@ -789,9 +839,9 @@ function Inspector({
         )}
       </Section>
 
-      {headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />}
+      {!isMobile && headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />}
 
-      <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />
+      {!isMobile && <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />}
 
       <ImageSection onCrop={onCrop} />
 
@@ -813,11 +863,13 @@ function Inspector({
       )}
 
       {!isMobile && <PageSection />}
-      <Section title="File" collapsible defaultOpen={false}>
-        <p className="faint" style={{ margin: 0, fontSize: 12 }}>
-          {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
-        </p>
-      </Section>
+      {!isMobile && (
+        <Section title="File" collapsible defaultOpen={false}>
+          <p className="faint" style={{ margin: 0, fontSize: 12 }}>
+            {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
+          </p>
+        </Section>
+      )}
     </>
   )
 }
@@ -989,28 +1041,33 @@ function ImageSection({ onCrop }: { onCrop: () => void }) {
   return (
     <Section title="Image">
       <div className="grid-2">
-        <NumberField
-          label="W"
-          suffix="in"
-          value={image.widthEmu / EMU_PER_INCH}
-          precision={2}
-          step={0.25}
-          min={0.1}
-          max={50}
-          disabled={!image.canResize}
-          onCommit={(w) => resize(w * EMU_PER_INCH, w * EMU_PER_INCH * ratio)}
-        />
-        <NumberField
-          label="H"
-          suffix="in"
-          value={image.heightEmu / EMU_PER_INCH}
-          precision={2}
-          step={0.25}
-          min={0.1}
-          max={50}
-          disabled={!image.canResize}
-          onCommit={(h) => resize((h * EMU_PER_INCH) / ratio, h * EMU_PER_INCH)}
-        />
+        {/* A phone resizes a picture by its corners; exact inches are for the desktop. */}
+        {!isMobile && (
+          <>
+            <NumberField
+              label="W"
+              suffix="in"
+              value={image.widthEmu / EMU_PER_INCH}
+              precision={2}
+              step={0.25}
+              min={0.1}
+              max={50}
+              disabled={!image.canResize}
+              onCommit={(w) => resize(w * EMU_PER_INCH, w * EMU_PER_INCH * ratio)}
+            />
+            <NumberField
+              label="H"
+              suffix="in"
+              value={image.heightEmu / EMU_PER_INCH}
+              precision={2}
+              step={0.25}
+              min={0.1}
+              max={50}
+              disabled={!image.canResize}
+              onCommit={(h) => resize((h * EMU_PER_INCH) / ratio, h * EMU_PER_INCH)}
+            />
+          </>
+        )}
         <Button
           disabled={!image.canCrop || !!image.rotationDegrees}
           title={image.rotationDegrees ? 'A rotated picture can’t be cropped here' : 'Crop'}
@@ -1019,9 +1076,11 @@ function ImageSection({ onCrop }: { onCrop: () => void }) {
         >
           <Crop size={14} /> Crop
         </Button>
-        <Button disabled={!image.canResize} onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'resetImageSize' })}>
-          Original size
-        </Button>
+        {!isMobile && (
+          <Button disabled={!image.canResize} onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'resetImageSize' })}>
+            Original size
+          </Button>
+        )}
       </div>
       <Button variant="danger" block onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'delete', word: false })}>
         <Trash2 size={14} /> Delete
@@ -1061,7 +1120,7 @@ function TableSection() {
         {button('insertColumnRight', 'Insert column right', <ArrowRightToLine size={15} />)}
         {button('deleteColumn', 'Delete column', <Minus size={15} />)}
       </div>
-      <span className="field-caption">Shading and borders (selected cells)</span>
+      <span className="field-caption">{isMobile ? 'Shading (selected cells)' : 'Shading and borders (selected cells)'}</span>
       <div className="swatches">
         {CELL_FILLS.map((c) => (
           <button
@@ -1075,17 +1134,20 @@ function TableSection() {
           />
         ))}
       </div>
-      <div className="grid-3">
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersAll')}>
-          All
-        </Button>
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersOutside')}>
-          Outside
-        </Button>
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersNone')}>
-          None
-        </Button>
-      </div>
+      {/* Borders go on selected cells, which a phone can't reliably drag across. */}
+      {!isMobile && (
+        <div className="grid-3">
+          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersAll')}>
+            All
+          </Button>
+          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersOutside')}>
+            Outside
+          </Button>
+          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersNone')}>
+            None
+          </Button>
+        </div>
+      )}
       <Button variant="danger" block onMouseDown={(e) => e.preventDefault()} onClick={() => run('delete')}>
         <Trash2 size={14} /> Delete table
       </Button>

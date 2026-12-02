@@ -6,7 +6,7 @@ import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CenterState } from '../../components/ui'
 import { isMobile, pickImages } from '../../lib/platform'
-import type { WordEngine, WordState } from './engine'
+import type { ScreenView, WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
 import './pages.css'
@@ -15,13 +15,33 @@ import './pages.css'
 
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
 
+/**
+ * Screen View (on a phone): the text laid out to the screen's width at a size to read, as Pages'
+ * Screen View and Word's Mobile View do, instead of a whole page shrunk to fit. Its zoom is the
+ * text's size: at 1.125, 11-point text is about 16.5 px, near a phone's own body text. Pinching
+ * makes it larger or smaller, and the lines wrap again.
+ */
+export const SCREEN_ZOOM = 1.125
+const SCREEN_ZOOM_MIN = 0.8
+const SCREEN_ZOOM_MAX = 2.25
+/** The margin beside the text in Screen View, in screen pixels. */
+const SCREEN_MARGIN = 18
+
+/** Phones open documents in Screen View; tablets and computers show pages. */
+const screenByDefault = () => isMobile && document.documentElement.dataset.mobile === 'phone'
+
 class ZoomStore {
   zoom = 1
   auto = true
   /** The width of the view, for fitting the page. */
   viewWidth = 0
   pageWidth = 794
+  /** Screen View is on: the text wraps to the view (see SCREEN_ZOOM). */
+  screen = screenByDefault()
   private listeners = new Set<() => void>()
+  constructor() {
+    if (this.screen) this.zoom = SCREEN_ZOOM
+  }
   subscribe = (f: () => void) => {
     this.listeners.add(f)
     return () => void this.listeners.delete(f)
@@ -30,16 +50,25 @@ class ZoomStore {
   private emit() {
     this.listeners.forEach((f) => f())
   }
-  /** The zoom that fits the page across the view, never above 100%. */
+  /** The zoom that fits the page across the view, never above 100%; in Screen View, the text's
+   * own size. */
   fit() {
+    if (this.screen) return SCREEN_ZOOM
     if (!this.viewWidth) return 1
     // A phone's page runs nearly to the screen's edges; pinch to read closer.
     const margin = isMobile ? 12 : 48
     return Math.max(0.25, Math.min(1, (this.viewWidth - margin) / this.pageWidth))
   }
+  /** The smallest and largest zoom. */
+  get min() {
+    return this.screen ? SCREEN_ZOOM_MIN : 0.25
+  }
+  get max() {
+    return this.screen ? SCREEN_ZOOM_MAX : 4
+  }
   set(z: number) {
     this.auto = false
-    this.zoom = Math.min(4, Math.max(0.25, z))
+    this.zoom = Math.min(this.max, Math.max(this.min, z))
     this.emit()
   }
   setAuto() {
@@ -47,8 +76,27 @@ class ZoomStore {
     this.zoom = this.fit()
     this.emit()
   }
+  /** Turns Screen View on or off, at its usual size or fitting the page. */
+  setScreen(on: boolean) {
+    if (on === this.screen) return
+    this.screen = on
+    this.setAuto()
+  }
+  /** What the engine lays the text out to in Screen View: the view's width at this zoom. */
+  screenView(): ScreenView | null {
+    if (!this.screen || !this.viewWidth) return null
+    // Rounded down, so the page drawn at this zoom is never a fraction wider than the view.
+    return { width: Math.floor((this.viewWidth / this.zoom) * 100) / 100, margin: Math.round((SCREEN_MARGIN / this.zoom) * 100) / 100 }
+  }
   resize(viewWidth: number, pageWidth: number) {
+    const widened = Math.abs(viewWidth - this.viewWidth) > 0.5
     this.viewWidth = viewWidth
+    if (this.screen) {
+      // The text wraps to the new width (a phone turned on its side). The real page's width is
+      // kept for when Screen View is turned off.
+      if (widened) this.emit()
+      return
+    }
     this.pageWidth = pageWidth || 794
     if (this.auto) {
       const z = this.fit()
@@ -266,7 +314,7 @@ function Root({
     let opened: WordEngine | null = null
     setEngine(null)
     setError(null)
-    Engine.open(document, { progressive: true })
+    Engine.open(document, { progressive: true, screen: stores.zoom.screenView() })
       .then((e) => {
         if (!live) return e.dispose()
         opened = e
@@ -285,7 +333,21 @@ function Root({
       engineRef.current = null
       opened?.dispose()
     }
-  }, [document])
+  }, [document, stores])
+
+  // Screen View follows the view's width and the zoom: the engine lays the text out again.
+  useLayoutEffect(() => {
+    if (!engine) return
+    const zoom = stores.zoom
+    const sync = () => {
+      const was = engine.screen
+      engine.setScreenView(zoom.screenView())
+      // Back on pages: fit the real page, now that the engine's pages are real again.
+      if (was && !engine.screen) zoom.resize(zoom.viewWidth, Math.max(...engine.sizes.map((s) => s[0]), 1))
+    }
+    sync()
+    return zoom.subscribe(sync)
+  }, [engine, stores])
 
   // Unsaved changes follow the engine's history.
   useEffect(() => {
@@ -310,15 +372,16 @@ function Viewport({ className, children }: { className?: string; children: React
     if (!el) return
     const update = () => {
       if (el.clientWidth === 0) return
-      zoom.resize(el.clientWidth, Math.max(...(engine?.sizes.map((s) => s[0]) ?? [794])))
+      zoom.resize(el.clientWidth, engine?.screen ? zoom.pageWidth : Math.max(...(engine?.sizes.map((s) => s[0]) ?? [794])))
     }
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
   }, [viewport, zoom, engine])
+  const screen = useSyncExternalStore(zoom.subscribe, () => zoom.screen)
   return (
-    <div className={className} ref={viewport} style={{ overflow: 'auto', position: 'relative' }}>
+    <div className={className} ref={viewport} data-screen-view={screen || undefined} style={{ overflow: 'auto', position: 'relative' }}>
       {children}
     </div>
   )
@@ -327,6 +390,7 @@ function Viewport({ className, children }: { className?: string; children: React
 function Content() {
   const { engine, error, zoom, viewport, popups } = useCtx()
   const z = useSyncExternalStore(zoom.subscribe, zoom.get)
+  const screen = useSyncExternalStore(zoom.subscribe, () => zoom.screen)
   if (error !== null) {
     return (
       <div role="alert" style={{ position: 'absolute', inset: 0 }}>
@@ -339,7 +403,9 @@ function Content() {
   if (!engine) return <CenterState spinner />
   return (
     <>
-      <Pages engine={engine} zoom={z} scroller={() => viewport.current} />
+      {/* While Screen View is turned on or off, the page view follows the engine's pages, which
+          Root's layout effect has just laid out again. */}
+      <Pages engine={engine} zoom={z} screen={screen && !!engine.screen} scroller={() => viewport.current} />
       {popups.hyperlink?.()}
     </>
   )
@@ -481,16 +547,22 @@ export function useEditorEvent(_: 'change', f: () => void) {
 export function useZoom() {
   const { zoom } = useCtx()
   const z = useSyncExternalStore(zoom.subscribe, zoom.get)
+  const screen = useSyncExternalStore(zoom.subscribe, () => zoom.screen)
   return {
     zoom: z,
+    /** Screen View is on (see SCREEN_ZOOM). */
+    screen,
+    setScreen: (on: boolean) => zoom.setScreen(on),
+    min: zoom.min,
+    max: zoom.max,
     setZoom: (v: number) => zoom.set(v),
     zoomIn: () => zoom.set(ZOOM_STEPS.find((s) => s > z + 0.001) ?? z),
     zoomOut: () => zoom.set([...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? z),
     auto: () => zoom.setAuto(),
     /** The zoom that fits the page across the view. */
     fit: () => zoom.fit(),
-    canZoomIn: z < 4 - 0.001,
-    canZoomOut: z > 0.25 + 0.001,
+    canZoomIn: z < zoom.max - 0.001,
+    canZoomOut: z > zoom.min + 0.001,
   }
 }
 

@@ -293,3 +293,140 @@
     display: none;
   }
 }
+
+/* ── Phones and tablets (Pages.tsx's touch, phone.ts) ── */
+
+/* Screen View (react.tsx): one strip of text the view's width, on paper from edge to edge. */
+:root[data-mobile] .docx-viewport[data-screen-view] {
+  background: #fff;
+}
+
+:root[data-mobile] .docx-content-mount.screen-view .docx-page {
+  box-shadow: none;
+}
+
+/* A long press moves the caret, not the browser's own selection of the drawn text. */
+:root[data-mobile] .docx-content-mount {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-mobile] .wp-input {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The selection's ends, with knobs to drag them by (larger than they look, for a finger). */
+.wp-sel-handle {
+  position: absolute;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ws-accent, #4f8cff);
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.wp-sel-handle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  border-radius: 50%;
+  background: var(--ws-accent, #4f8cff);
+}
+
+.wp-sel-handle.start::after {
+  top: -11px;
+}
+
+.wp-sel-handle.end::after {
+  bottom: -11px;
+}
+
+/* Room for a finger on the knob's side of the line, clear of the text beside it. */
+.wp-sel-handle::before {
+  content: '';
+  position: absolute;
+  left: -20px;
+  right: -20px;
+}
+
+.wp-sel-handle.start::before {
+  top: -30px;
+  bottom: 50%;
+}
+
+.wp-sel-handle.end::before {
+  top: 50%;
+  bottom: -30px;
+}
+
+/* A picture's corners, big enough to grab with a finger. */
+:root[data-mobile] .wp-handle {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+}
+
+:root[data-mobile] .wp-handle::before {
+  inset: -14px;
+}
+
+:root[data-mobile] .wp-handle.nw,
+:root[data-mobile] .wp-handle.ne {
+  top: -9px;
+}
+
+:root[data-mobile] .wp-handle.sw,
+:root[data-mobile] .wp-handle.se {
+  bottom: -9px;
+}
+
+:root[data-mobile] .wp-handle.nw,
+:root[data-mobile] .wp-handle.sw {
+  left: -9px;
+}
+
+:root[data-mobile] .wp-handle.ne,
+:root[data-mobile] .wp-handle.se {
+  right: -9px;
+}
+
+/* Cut, Copy and Paste over the selection, as the system's own edit menu shows. */
+.wp-edit-menu {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  /* Clear of the start handle's knob above the line. */
+  transform: translate(-50%, calc(-100% - 28px));
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgb(36 36 38 / 0.96);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.28);
+  cursor: default;
+}
+
+.wp-edit-menu.below {
+  transform: translate(-50%, 0);
+}
+
+.wp-edit-menu button {
+  padding: 11px 14px;
+  border: 0;
+  background: none;
+  color: #fff;
+  font: 500 15px/1 -apple-system, system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.wp-edit-menu button + button {
+  border-left: 1px solid rgb(255 255 255 / 0.16);
+}
+
+.wp-edit-menu button:active {
+  background: rgb(255 255 255 / 0.14);
+}
