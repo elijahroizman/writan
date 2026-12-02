@@ -231,6 +231,9 @@ impl SheetsView {
     /// goes under the cells and is at most that wide, so it can be seen whole.
     pub fn add_chart_within(&mut self, sheet: usize, range: Range, kind: ChartKind, width: Option<f64>) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
+        // On a phone the chart goes under the whole table the selection is in, not just under the
+        // selection, so it never covers rows of the table below it (a Total, say).
+        let table_end = current_region(s, range.start).end.row;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
         self.grid(sheet);
@@ -238,7 +241,8 @@ impl SheetsView {
         let (x, y, w, h) = match width.filter(|w| w.is_finite() && *w > 0.0) {
             Some(width) => {
                 let w = width.clamp(200.0, 480.0).round();
-                (grid.x(range.start.col) + 4.0, grid.y(range.end.row + 1) + grid.default_height.min(20.0) / 2.0, w, (w * 0.6).round())
+                let below = range.end.row.max(table_end);
+                (grid.x(range.start.col) + 4.0, grid.y(below + 1) + grid.default_height.min(20.0) / 2.0, w, (w * 0.6).round())
             }
             None => (
                 grid.x(range.end.col + 1) + grid.default_width.min(64.0) / 2.0,

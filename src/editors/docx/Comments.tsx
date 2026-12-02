@@ -1,5 +1,6 @@
 import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
-import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { Check, MessageSquare, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { isMobile } from '../../lib/platform'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Hint, IconButton, Section, TextField } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
@@ -610,7 +611,18 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
       {store.threads.map((t) => (
         <ThreadCard key={t.id} store={store} editor={editor} thread={t} />
       ))}
-      {!store.draft && !store.threads.length && <Hint tone="faint" as="p">Select text, then add a comment.</Hint>}
+      {!store.draft &&
+        !store.threads.length &&
+        (isMobile ? (
+          // A phone's Comments tab shares the sheet's height with the others: say so plainly in its middle.
+          <div className="m-empty-comments">
+            <MessageSquare size={28} aria-hidden="true" />
+            <strong>No comments</strong>
+            <span>Select some text, then tap the comment button to add one.</span>
+          </div>
+        ) : (
+          <Hint tone="faint" as="p">Select text, then add a comment.</Hint>
+        ))}
     </Section>
   )
 }
