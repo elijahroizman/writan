@@ -1,10 +1,11 @@
 // Spelling for the documents Writan draws itself, Word documents and presentations, whose text
 // the web view's own spell checker never sees. Words are checked by the system's checker
-// (src-tauri/src/spelling.rs: macOS's, Windows', or Hunspell on Linux), in the user's language,
+// (src-tauri/src/spelling.rs: macOS's, Windows', or Hunspell on Linux; iOS's through
+// src/mobile/native.ts), in the user's language,
 // and remembered so each is asked about once. Markdown and text files use the web view's.
 
 import type { MenuEntry } from '../components/ui'
-import { isTauri } from './platform'
+import { isIOS, isTauri } from './platform'
 
 interface Backend {
   /** The words given that are misspelled. */
@@ -20,6 +21,15 @@ function backend(): Backend | null {
     if (fake) return fake
   }
   if (!isTauri) return null
+  // iOS: its own checker, through the app's bridge (src/mobile/native.ts).
+  if (isIOS) {
+    const call = async <T,>(cmd: string, args: Record<string, unknown>) => (await import('../mobile/native')).native<T>(cmd, args)
+    return {
+      check: (words) => call<string[]>('spellCheck', { words }),
+      suggest: (word) => call<string[]>('spellSuggest', { word }),
+      learn: (word) => call<void>('spellLearn', { word }),
+    }
+  }
   const invoke = async <T,>(cmd: string, args: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
   return {
     check: (words) => invoke<string[]>('spell_check', { words }),

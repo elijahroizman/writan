@@ -6,7 +6,8 @@
 - Adds the privacy manifest (src-tauri/ios/PrivacyInfo.xcprivacy).
 - Adds the app's native code (src-tauri/ios/Native): no bar above the keyboard, no black behind it.
 - Adds the Controls widget extension (src-tauri/ios/Controls): Scan in Control Centre and on the
-  Action button. It needs iOS 18; the app itself still runs on older versions without it.
+  Action button. It needs iOS 18; the app itself still runs on older versions without it. Its
+  action (src-tauri/ios/Shared) is built into the app as well, where iOS runs it.
 - Makes the app icon the one 1024 px opaque square iOS wants (src-tauri/icons/ios/AppIcon-1024.png).
 """
 import json
@@ -57,6 +58,9 @@ base['OTHER_LDFLAGS'] = flags
 
 add_source(app, '../../ios/PrivacyInfo.xcprivacy', buildPhase='resources')
 add_source(app, '../../ios/Native')
+# Scan's action runs in the app when the control opens it, so the app builds it too.
+add_source(app, '../../ios/Shared')
+base.setdefault('SWIFT_VERSION', '5.0')
 
 # The extension's versions must match the app's, or App Store Connect refuses the upload.
 app_info = (app.get('info') or {}).get('properties') or {}
@@ -82,7 +86,7 @@ project['targets'][CONTROLS] = {
     'type': 'app-extension',
     'platform': 'iOS',
     'deploymentTarget': '18.0',
-    'sources': [{'path': '../../ios/Controls'}],
+    'sources': [{'path': '../../ios/Controls'}, {'path': '../../ios/Shared'}],
     'info': {
         'path': f'{CONTROLS}/Info.plist',
         'properties': {
