@@ -149,7 +149,8 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
   height: calc(var(--m-top) + 44px);
-  padding: var(--m-top) 8px 0;
+  /* Sideways, Back and Done stay clear of the notch. */
+  padding: var(--m-top) max(8px, var(--m-safe-right)) 0 max(8px, var(--m-safe-left));
   transition: background-color 0.2s, box-shadow 0.2s;
 }
 
@@ -242,7 +243,7 @@
 }
 
 :root[data-mobile] .ms-large {
-  max-width: 600px;
+  max-width: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
   margin: 0 auto;
   padding: 2px var(--m-side) 0;
   color: var(--fg);
@@ -254,7 +255,7 @@
 
 /* On a tablet the column stays phone-wide. */
 :root[data-mobile] .ms-content {
-  max-width: 600px;
+  max-width: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
   margin: 0 auto;
   padding: 0 var(--m-side);
 }

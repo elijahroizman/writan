@@ -1,11 +1,12 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { BookOpen, Camera, ChevronRight, Folder, Hash, ListTree, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
+import { BookOpen, Camera, ChevronRight, CloudAlert, CloudCheck, CloudUpload, Folder, Hash, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, Plus, Redo2, Search, Settings, Share, Undo2, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
-import { basename, dirname } from '../lib/platform'
+import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
+import { basename, dirname, showError, showMessage } from '../lib/platform'
 import { useNewFile, useSharePanel, showJoinDialog } from '../state/modals'
 import { useSettings } from '../state/settings'
 import { getEditor, HOME_TAB_ID, useWorkspace, type DocTab } from '../state/workspace'
@@ -85,6 +86,83 @@ function comment(tab: DocTab) {
   run(tab.id, 'docx.comment')
 }
 
+/** Where the selection or the caret is in the document in front: Word draws its own (Pages.tsx); other editors use the page's. */
+function selectionRect(): DOMRect | null {
+  const view = document.querySelector('.m-views .view[data-active="true"]') ?? document.querySelector('.m-views')
+  if (!view) return null
+  const seen = (r: DOMRect) => r.width > 0 || r.height > 0
+  const sel = [...view.querySelectorAll('.wp-sel')].map((e) => e.getBoundingClientRect()).filter(seen)
+  if (sel.length) {
+    // Its end, where the caret is: the part that should stay in view.
+    return sel.reduce((a, b) => (b.bottom > a.bottom ? b : a))
+  }
+  for (const el of view.querySelectorAll('.wp-caret, .wp-input')) {
+    const r = el.getBoundingClientRect()
+    if (seen(r)) return r
+  }
+  const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null
+  if (range && view.contains(range.endContainer)) {
+    const r = range.getBoundingClientRect()
+    if (seen(r)) return r
+  }
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body && view.contains(active)) return active.getBoundingClientRect()
+  return null
+}
+
+/** The nearest box around `el` that scrolls up and down. */
+function scroller(el: Element | null): HTMLElement | null {
+  for (let e = el?.parentElement; e; e = e.parentElement) {
+    const y = getComputedStyle(e).overflowY
+    if ((y === 'auto' || y === 'scroll') && e.scrollHeight > e.clientHeight) return e
+  }
+  return null
+}
+
+/** What scrolls the document at `rect`: what's drawn there, or the editor's own scroller. Before a sheet covers it. */
+function scrollerAt(rect: DOMRect): HTMLElement | null {
+  const view = document.querySelector('.m-views .view[data-active="true"]')
+  const hit = document.elementFromPoint(rect.left + 1, Math.max(0, Math.min(rect.top + 1, innerHeight - 1)))
+  return (hit && view?.contains(hit) ? scroller(hit) : null) ?? scroller(view?.querySelector('.docx-viewport > *, .sg-scroller > *, .pdf-container > *, .md-preview > *, .cm-scroller > *') ?? null)
+}
+
+/**
+ * When a sheet comes up over the document, the selection (or the caret) moves up above it, so
+ * what Format changes stays in sight. A panel at the side (an iPhone on its side) covers none.
+ */
+function useKeepSelectionInView(sheet: ReturnType<typeof useOpenSheet>) {
+  // Where the selection was when the pill was pressed: the press takes the focus from the
+  // document, and Word hides its caret once it has none.
+  const pressed = useRef<{ rect: DOMRect; scrolls: HTMLElement | null; time: number } | null>(null)
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.m-pill, .m-crumb-end')) return
+      const rect = selectionRect()
+      pressed.current = rect ? { rect, scrolls: scrollerAt(rect), time: Date.now() } : null
+    }
+    window.addEventListener('pointerdown', down, true)
+    return () => window.removeEventListener('pointerdown', down, true)
+  }, [])
+  useEffect(() => {
+    if (!sheet) return
+    let frame = requestAnimationFrame(() => {
+      // A frame later, once the sheet has its height.
+      frame = requestAnimationFrame(() => {
+        const panel = document.querySelector(sheet === 'share' ? '.share-panel' : sheet === 'left' ? '.workbench > .pane.left' : '.workbench > .pane.right')
+        const top = panel?.getBoundingClientRect().top ?? innerHeight
+        if (top < innerHeight / 3) return
+        const recent = pressed.current && Date.now() - pressed.current.time < 3000 ? pressed.current : null
+        pressed.current = null
+        const at = recent?.rect ?? selectionRect()
+        if (!at || at.bottom < top - 16 || at.top > innerHeight) return
+        const scrolls = recent?.scrolls ?? scrollerAt(at)
+        scrolls?.scrollBy({ top: at.bottom - top + 48, behavior: 'smooth' })
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [sheet])
+}
+
 /** How far from the screen's left edge a swipe has to start to bring the side tabs out. */
 const EDGE = 24
 
@@ -162,13 +240,49 @@ function useSideSwipe(shell: React.RefObject<HTMLDivElement | null>, enabled: bo
   }, [shell, enabled])
 }
 
+/**
+ * Whether the keyboard is up (data-keyboard on the root, which hides the pill), and how much of the
+ * page's bottom it covers (--m-keyboard), so a sheet with a field (Join) can sit on top of it. iOS
+ * doesn't shrink the page for the keyboard; it shrinks the visual viewport. A web view that does
+ * shrink the page (Android) covers nothing, but the page is then shorter than it was.
+ */
+function useKeyboardInset() {
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const root = document.documentElement
+    // The page's full height in each orientation, before any keyboard took some.
+    const tallest = { portrait: 0, landscape: 0 }
+    const update = () => {
+      const side = window.innerWidth > window.innerHeight ? 'landscape' : 'portrait'
+      tallest[side] = Math.max(tallest[side], window.innerHeight)
+      const covered = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))
+      // Less than a keyboard is the page settling or a toolbar, not a keyboard.
+      const up = tallest[side] - vv.height > 120
+      root.style.setProperty('--m-keyboard', `${up ? covered : 0}px`)
+      root.toggleAttribute('data-keyboard', up)
+    }
+    update()
+    vv.addEventListener('resize', update)
+    vv.addEventListener('scroll', update)
+    return () => {
+      vv.removeEventListener('resize', update)
+      vv.removeEventListener('scroll', update)
+      root.style.removeProperty('--m-keyboard')
+      root.removeAttribute('data-keyboard')
+    }
+  }, [])
+}
+
 export function MobileShell({ children }: { children: ReactNode }) {
+  useKeyboardInset()
   const activeId = useWorkspace((s) => s.activeId)
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId))
   const side = useMobile((s) => s.side)
   const camera = useMobile((s) => s.camera)
   const sheet = useOpenSheet(tab)
   const home = activeId === HOME_TAB_ID || !tab
+  useKeepSelectionInView(home ? null : sheet)
 
   // Opening a document from the side tabs puts it in front and the tabs away.
   useEffect(() => setSide(false), [activeId])
@@ -176,7 +290,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
   useSideSwipe(shell, !home)
 
   return (
-    <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined}>
+    <div ref={shell} className="m-shell" data-side={side && !home ? '' : undefined} data-home={home ? '' : undefined} data-sheet={sheet && !home ? '' : undefined}>
       <div className="m-views">{children}</div>
       {home ? (
         <MobileStart />
@@ -219,8 +333,85 @@ function Breadcrumb({ tab }: { tab: DocTab }) {
         )}
         <span className="m-crumb-title">{tab.title}</span>
       </button>
-      <People tab={tab} />
+      <CrumbEnd tab={tab} />
     </div>
+  )
+}
+
+/** The breadcrumb's right end: whether the document is saved, and Share, in one piece of glass. */
+function CrumbEnd({ tab }: { tab: DocTab }) {
+  const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
+  // Empty, it hides (mobile.css).
+  return (
+    <div className="m-crumb-end m-glass">
+      <SaveState tab={tab} />
+      {shareable && <People tab={tab} />}
+    </div>
+  )
+}
+
+/**
+ * Saving, at a glance. A document with changes autosave won't keep (a new one, a copy opened
+ * from Files, or autosave off) shows Save; one autosave keeps shows a cloud while its changes
+ * are on their way and a ticked cloud once they're saved.
+ */
+function SaveState({ tab }: { tab: DocTab }) {
+  const autosave = useSettings((s) => s.autosave)
+  const status = useAutosaveStatus((s) => s[tab.id])
+  const guest = useCollab((s) => s[tab.id]?.role === 'guest')
+  const [busy, setBusy] = useState(false)
+  // A guest's changes go to the person sharing, who keeps the file.
+  if (guest) return null
+  const block = autosaveBlock(tab, autosave)
+  const covered = !block
+  const onDisk = !!tab.path && !tab.path.startsWith('browser:')
+  const save = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await useWorkspace.getState().save(tab.id)
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (busy || (covered && status?.state === 'saving')) {
+    return (
+      <span className="m-save" role="status" aria-label="Saving">
+        <LoaderCircle size={18} className="m-spin" />
+      </span>
+    )
+  }
+  if (covered && status?.state === 'error') {
+    return (
+      <button type="button" className="m-save" data-tone="error" aria-label="Couldn’t autosave" onClick={() => void showError(status.message ?? '', 'Couldn’t autosave')}>
+        <CloudAlert size={19} />
+      </button>
+    )
+  }
+  if (tab.dirty && !covered) {
+    return (
+      <button type="button" className="m-save m-save-text" onClick={() => void save()}>
+        Save
+      </button>
+    )
+  }
+  if (tab.dirty) {
+    return (
+      <span className="m-save" role="status" aria-label="Changes autosave">
+        <CloudUpload size={19} />
+      </span>
+    )
+  }
+  if (!onDisk) return null
+  return (
+    <button
+      type="button"
+      className="m-save"
+      aria-label="Saved"
+      onClick={() => void showMessage(block ? `${block.message} Changes show Save until you save them.` : 'Changes save on their own a moment after you make them.', 'Saved')}
+    >
+      <CloudCheck size={19} />
+    </button>
   )
 }
 
@@ -229,12 +420,11 @@ function People({ tab }: { tab: DocTab }) {
   const state = useCollab((s) => s[tab.id])
   const openFor = useSharePanel((s) => s.tabId)
   const button = useRef<HTMLButtonElement>(null)
-  if (!SHAREABLE.has(tab.kind) && !state) return null
   const on = state?.status === 'live' || state?.status === 'connecting'
   const peers = on ? state.peers : []
   return (
     <>
-      <button ref={button} type="button" className="m-people m-glass" aria-label="Share" onClick={() => (openFor === tab.id ? closeSheets(tab) : openSheet(tab, 'share'))}>
+      <button ref={button} type="button" className="m-people" aria-label="Share" onClick={() => (openFor === tab.id ? closeSheets(tab) : openSheet(tab, 'share'))}>
         {peers.length ? (
           <span className="m-avatars">
             {peers.slice(0, 3).map((p) => (
@@ -288,7 +478,7 @@ function toolsFor(tab: DocTab): Tool[] {
   }
 }
 
-/** The desktop's floating bar, for a thumb: undo and redo, the document's own tools, and the camera. */
+/** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
 function Pill({ tab }: { tab: DocTab }) {
   return (
     <div className="m-pill-wrap">
@@ -305,10 +495,6 @@ function Pill({ tab }: { tab: DocTab }) {
             {t.icon}
           </button>
         ))}
-        <i className="m-sep" />
-        <button type="button" aria-label="Scan" className="m-accent" onClick={openCamera}>
-          <Camera size={19} />
-        </button>
       </div>
     </div>
   )
@@ -421,22 +607,10 @@ function prettyName(path: string) {
 /** Nothing open: New, Open, Join and Scan, then recent files. */
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
-  const [busy, setBusy] = useState(false)
   const actions = [
     { label: 'New', icon: <Plus size={22} />, run: () => useNewFile.getState().setOpen(true) },
-    {
-      label: 'Open',
-      icon: <Folder size={21} />,
-      run: async () => {
-        if (busy) return
-        setBusy(true)
-        try {
-          await useWorkspace.getState().openDialog()
-        } finally {
-          setBusy(false)
-        }
-      },
-    },
+    // Every tap opens the picker afresh: one iOS never said was closed doesn't hold it up.
+    { label: 'Open', icon: <Folder size={21} />, run: () => useWorkspace.getState().openDialog() },
     { label: 'Join', icon: <Hash size={21} />, run: () => showJoinDialog() },
     { label: 'Scan', icon: <Camera size={21} />, run: openCamera, accent: true },
   ]

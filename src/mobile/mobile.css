@@ -1,10 +1,11 @@
 /* The phone and tablet shell (MobileShell.tsx), and how the desktop's editors and dialogs sit
    in it. Everything is scoped to :root[data-mobile], which main.tsx sets on iOS and Android.
 
-   One grid: 16px from the screen's sides for anything floating, 12px for sheets, 8px inside
-   them. Two corner radii: --m-radius for surfaces, --m-radius-sm for the controls in them. Every
-   control is at least 44 points. Nothing sits under the status bar; the home indicator hides
-   itself, so layers run to the bottom edge. */
+   One grid: 16px from the screen's sides for anything floating, 8px for layers that reach an
+   edge (sheets, the side tabs), 8px inside them. Two corner radii: --m-radius for surfaces,
+   --m-radius-sm for the controls in them. Every control is at least 44 points. Nothing sits under
+   the status bar, or, sideways, beside the notch or the Dynamic Island; the home indicator hides
+   itself, so layers run to the bottom edge. Titles are 17 points, text 15. */
 
 :root[data-mobile] {
   /* The system's own font: San Francisco on iOS, Roboto on Android. An iPhone's web view
@@ -14,17 +15,25 @@
   /* No room is kept for the home indicator: it hides itself a few seconds after a touch, and the
      document gets the space. (env(safe-area-inset-bottom) would keep 34 points empty.) */
   --m-bottom: 0px;
+  /* Sideways, the notch or the Dynamic Island takes one side and iOS keeps the other clear too. */
+  --m-safe-left: env(safe-area-inset-left, 0px);
+  --m-safe-right: env(safe-area-inset-right, 0px);
   --m-side: 16px;
+  /* Where floating controls start and end: 16 points in, or clear of the notch. */
+  --m-left: max(var(--m-side), var(--m-safe-left));
+  --m-right: max(var(--m-side), var(--m-safe-right));
+  /* What the keyboard covers (MobileShell.tsx, useKeyboardInset). */
+  --m-keyboard: 0px;
   --m-control: 44px;
   /* The breadcrumb and the pill float over a document; documents leave room for them. */
   --m-crumb-top: calc(var(--m-top) + 8px);
   --m-crumb-space: calc(var(--m-crumb-top) + var(--m-control) + 12px);
   --m-pill-bottom: calc(var(--m-bottom) + 24px);
   --m-pill-space: calc(var(--m-pill-bottom) + 52px + 12px);
-  /* Every sheet (format, outline, share) has this shape: --m-edge from the sides and the bottom, at
-     most 420px wide, as tall as its content up to --m-sheet-height. */
-  --m-sheet-side: 12px;
-  --m-sheet-bottom: calc(var(--m-bottom) + 8px);
+  /* Every sheet (format, outline, Share, New, Join) has this shape: --m-edge from the sides and
+     the bottom, at most --m-sheet-width wide, as tall as its content up to --m-sheet-height.
+     Questions (Dialogs.tsx) take the same width in the middle of the screen. */
+  --m-sheet-width: 420px;
   --m-sheet-height: min(46vh, 400px);
   --m-radius: 16px;
   --m-radius-sm: 10px;
@@ -34,6 +43,8 @@
   --m-screen-radius: 55px;
   --m-edge: 8px;
   --m-edge-radius: calc(var(--m-screen-radius) - var(--m-edge));
+  --m-edge-left: max(var(--m-edge), var(--m-safe-left));
+  --m-edge-right: max(var(--m-edge), var(--m-safe-right));
   /* Padding at the bottom of such a layer, enough to keep its content (a row of buttons 8 points
      in from the side) clear of those corners. */
   --m-home-space: 26px;
@@ -131,8 +142,8 @@
 .m-crumbs {
   position: fixed;
   top: var(--m-crumb-top);
-  left: var(--m-side);
-  right: var(--m-side);
+  left: var(--m-left);
+  right: var(--m-right);
   display: flex;
   justify-content: space-between;
   gap: 8px;
@@ -205,14 +216,68 @@
   text-overflow: ellipsis;
 }
 
-.m-people {
+/* Saved or Save, and Share: one piece of glass, like the breadcrumb. */
+.m-crumb-end {
+  flex: none;
+  height: var(--m-control);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  white-space: nowrap;
+  border-radius: var(--m-radius);
+}
+
+.m-crumb-end:empty {
+  display: none;
+}
+
+.m-people,
+.m-save {
   flex: none;
   height: var(--m-control);
   min-width: var(--m-control);
   padding: 0 8px;
   display: grid;
   place-items: center;
+  border: 0;
   border-radius: var(--m-radius);
+  background: none;
+}
+
+/* Saved and saving are quiet; Save, which needs a tap, is in the accent colour. */
+.m-save {
+  color: var(--fg-muted);
+}
+
+.m-save[data-tone='error'] {
+  color: var(--danger);
+}
+
+.m-shell .m-save-text {
+  padding: 0 12px 0 14px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Two in the glass: a hairline between them. */
+.m-save + .m-people {
+  box-shadow: inset 1px 0 0 var(--line);
+  border-radius: 0 var(--m-radius) var(--m-radius) 0;
+}
+
+.m-crumb-end > :first-child:not(:last-child) {
+  border-radius: var(--m-radius) 0 0 var(--m-radius);
+}
+
+.m-spin {
+  animation: m-spin 0.9s linear infinite;
+}
+
+@keyframes m-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .m-avatars {
@@ -226,8 +291,8 @@
 /* ── Pill ── */
 .m-pill-wrap {
   position: fixed;
-  left: var(--m-side);
-  right: var(--m-side);
+  left: var(--m-left);
+  right: var(--m-right);
   bottom: var(--m-pill-bottom);
   display: flex;
   justify-content: center;
@@ -276,6 +341,12 @@
   letter-spacing: -0.01em;
 }
 
+/* While the keyboard is up the pill makes way, so it never sits over what's being typed or a bar
+   an editor docks on the keyboard (Excel's formula bar). */
+:root[data-mobile][data-keyboard] .m-pill-wrap {
+  display: none;
+}
+
 /* While a sheet is open, a tap outside it closes it. */
 .m-sheet-scrim {
   position: fixed;
@@ -303,7 +374,7 @@
   position: fixed;
   top: var(--m-crumb-top);
   bottom: var(--m-edge);
-  left: var(--m-edge);
+  left: var(--m-edge-left);
   width: min(340px, calc(100vw - 56px));
   z-index: 50;
   display: flex;
@@ -313,7 +384,7 @@
   border-radius: var(--m-radius) var(--m-radius) var(--m-radius) var(--m-edge-radius);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
-  transform: translateX(calc((var(--m-open) - 1) * (100% + 24px)));
+  transform: translateX(calc((var(--m-open) - 1) * (100% + var(--m-edge-left) + 24px)));
   transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -491,7 +562,7 @@
   z-index: 30;
   display: flex;
   flex-direction: column;
-  padding: calc(var(--m-top) + 12px) var(--m-side) calc(var(--m-bottom) + 12px);
+  padding: calc(var(--m-top) + 12px) var(--m-right) calc(var(--m-bottom) + 12px) var(--m-left);
   background: var(--canvas);
 }
 
@@ -617,8 +688,8 @@
 .m-camera-top,
 .m-camera-bottom {
   position: absolute;
-  left: var(--m-side);
-  right: var(--m-side);
+  left: var(--m-left);
+  right: var(--m-right);
   display: flex;
   justify-content: space-between;
 }
@@ -672,6 +743,27 @@
   padding-bottom: var(--m-pill-space);
 }
 
+/* With a sheet up, the end of the document can scroll above it, so a selection there can be
+   seen (MobileShell.tsx, useKeepSelectionInView). */
+.m-shell[data-sheet] .docx-stage .docx-viewport,
+.m-shell[data-sheet] .sg-scroller {
+  padding-bottom: calc(var(--m-sheet-height) + var(--m-edge) + 24px);
+}
+
+/* Sideways, documents keep clear of the notch or the Dynamic Island; the canvas shows around them.
+   (Excel's sheet does this itself, in sheets.css.) */
+:root[data-mobile] .docx-stage,
+:root[data-mobile] .deck-stage {
+  box-sizing: border-box;
+  padding-left: var(--m-safe-left);
+  padding-right: var(--m-safe-right);
+}
+
+:root[data-mobile] .pdf-container {
+  left: var(--m-safe-left);
+  right: var(--m-safe-right);
+}
+
 /* Excel's formula bar, at a phone's size. */
 :root[data-mobile] .formula-bar {
   height: var(--m-control);
@@ -697,7 +789,7 @@
 }
 
 :root[data-mobile] .md-body {
-  padding: calc(var(--m-crumb-space) + 8px) 20px var(--m-pill-space);
+  padding: calc(var(--m-crumb-space) + 8px) calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
 }
 
 /* The source starts below the breadcrumb and ends above the pill, like the page. */
@@ -706,23 +798,24 @@
 }
 
 :root[data-mobile] .md-source .cm-content {
-  padding: calc(var(--m-crumb-space) + 8px) 20px var(--m-pill-space);
+  padding: calc(var(--m-crumb-space) + 8px) calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
 }
 
 /* ── Sheets ── */
 
-/* The sidebar, the inspector and Share are one shape: a sheet 12px from the sides, above the home
-   indicator. Each is as tall as what it shows, up to the same height, so a short tab leaves no gap. */
+/* The sidebar, the inspector and Share are one shape: a sheet --m-edge from the sides and the
+   bottom, with corners that follow the screen's there. Each is as tall as what it shows, up to the
+   same height, so a short tab leaves no gap. */
 :root[data-mobile] .workbench > .pane.left,
 :root[data-mobile] .workbench > .pane.right,
 :root[data-mobile] .share-panel {
   position: fixed;
   top: auto !important;
-  left: var(--m-edge) !important;
-  right: var(--m-edge);
+  left: var(--m-edge-left) !important;
+  right: var(--m-edge-right);
   bottom: var(--m-edge);
   width: auto !important;
-  max-width: 420px;
+  max-width: var(--m-sheet-width);
   height: auto !important;
   max-height: var(--m-sheet-height) !important;
   margin: 0 auto;
@@ -881,41 +974,150 @@
   padding-bottom: 4px;
 }
 
-/* Dialogs (closing an unsaved document, Version history…) sit in the middle of the screen,
-   like an iOS alert, at the sheets' width; their height varies. One with a field to type in (Join)
-   sits high instead, so the keyboard doesn't cover it. */
+/* Dialogs: the desktop's, in the middle of the screen at the sheets' width. Their height varies,
+   and a tall one scrolls. */
 :root[data-mobile] .modal-backdrop,
 :root[data-mobile] .modal-backdrop.modal-top {
   align-items: center;
-  padding: var(--m-crumb-top) var(--m-sheet-side) var(--m-sheet-bottom);
-}
-
-:root[data-mobile] .modal-backdrop:has(input:not([type]), input[type='text'], input[type='search'], textarea) {
-  align-items: flex-start;
-}
-
-/* New is a sheet at the bottom, like Share and the inspector. */
-:root[data-mobile] .modal-backdrop:has(> .new-file) {
-  align-items: flex-end;
-  padding: var(--m-crumb-top) var(--m-edge) var(--m-edge);
-}
-
-:root[data-mobile] .modal-backdrop > .new-file {
-  padding-bottom: var(--m-home-space);
-  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
+  padding: var(--m-crumb-top) var(--m-edge-right) var(--m-edge) var(--m-edge-left);
 }
 
 :root[data-mobile] .modal-backdrop > * {
   width: 100% !important;
-  max-width: 420px;
+  max-width: var(--m-sheet-width);
   max-height: 100%;
   margin: 0 auto;
+  overflow-y: auto;
+  border-radius: var(--m-radius);
+  font-size: 15px;
+}
+
+/* New and Join are sheets at the bottom, like Share and the inspector. Join's has a field to type
+   in: with the keyboard up it sits on top of it, a floating card. */
+:root[data-mobile] .modal-backdrop:has(> .new-file, > .share-join) {
+  align-items: flex-end;
+  padding-bottom: calc(var(--m-edge) + var(--m-keyboard));
+}
+
+:root[data-mobile] .modal-backdrop > :is(.new-file, .share-join) {
+  padding-bottom: var(--m-home-space);
+  border-radius: var(--m-radius) var(--m-radius) var(--m-edge-radius) var(--m-edge-radius);
+}
+
+:root[data-mobile][data-keyboard] .modal-backdrop > .share-join {
+  padding-bottom: 16px;
   border-radius: var(--m-radius);
 }
 
-/* Find sits under the breadcrumb. */
+/* One family: every sheet and dialog titles itself at 17 points, with 15-point text. */
+:root[data-mobile] :is(.dialog-text, .share-head, .new-file) h2,
+:root[data-mobile] .pane .sidebar-header .title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+
+:root[data-mobile] :is(.dialog-text, .share-head) p,
+:root[data-mobile] .share-join .dialog-text p {
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+:root[data-mobile] :is(.modal-backdrop, .share-panel) .btn {
+  font-size: 15px;
+  padding: 0 16px;
+}
+
+:root[data-mobile] .dialog {
+  padding: 20px 16px 16px;
+}
+
+:root[data-mobile] .dialog-icon {
+  margin-top: 2px;
+}
+
+:root[data-mobile] .share-head {
+  padding: 16px 16px 6px;
+}
+
+:root[data-mobile] .new-file {
+  padding: 8px 8px 0;
+}
+
+:root[data-mobile] .new-file h2 {
+  margin: 10px 12px 8px;
+}
+
+:root[data-mobile] .new-file-item strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+:root[data-mobile] .new-file-text .muted {
+  font-size: 13px;
+}
+
+:root[data-mobile] .share-error,
+:root[data-mobile] .share-note {
+  font-size: 13px;
+}
+
+/* Find, in every editor: under the breadcrumb, inside the side margins, in the shell's glass. */
 :root[data-mobile] .find-bar {
-  top: calc(var(--m-crumb-space) + 4px);
+  position: fixed;
+  top: var(--m-crumb-space);
+  left: var(--m-left);
+  right: var(--m-right);
+  z-index: 41;
+  max-width: var(--m-sheet-width);
+  margin: 0 auto;
+  padding: 4px;
+  gap: 4px;
+  border-radius: var(--m-radius);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: var(--shadow-pop);
+}
+
+:root[data-mobile] .find-row {
+  gap: 0;
+}
+
+:root[data-mobile] .find-row > .lucide-search {
+  flex: none;
+  margin: 0 8px 0 12px;
+}
+
+:root[data-mobile] .find-bar input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: var(--m-control);
+  padding: 0 4px;
+}
+
+:root[data-mobile] .find-bar .count {
+  flex: none;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .find-bar .icon-btn {
+  flex: none;
+  border-radius: var(--m-radius-sm);
+}
+
+:root[data-mobile] .find-bar .find-btn {
+  height: 36px;
+  font-size: 14px;
+}
+
+:root[data-mobile] .find-bar .find-gap {
+  width: 4px;
 }
 
 /* ── The desktop's controls, at a finger's size ── */
@@ -958,6 +1160,94 @@
   appearance: none;
   width: 32px;
   height: 32px;
+}
+
+/* ── An iPhone on its side ──
+   Everything keeps its place, inside the safe area; the screen is short, so sheets may run up to
+   the breadcrumb, and the welcome sets its two halves side by side. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] {
+    --m-sheet-height: calc(100vh - var(--m-crumb-space) - var(--m-edge));
+  }
+
+  /* With the keyboard up only a strip of the document shows: the breadcrumb makes way too, and
+     Find moves up into its place. */
+  :root[data-mobile='phone'][data-keyboard] .m-crumbs {
+    display: none;
+  }
+
+  :root[data-mobile='phone'][data-keyboard] .find-bar {
+    top: var(--m-crumb-top);
+  }
+
+  /* The document's own sheets become panels at its side, so what they change stays in view: the
+     outline at the left, like the side tabs; Format at the right. Share, New and Join stay
+     sheets at the bottom. */
+  :root[data-mobile='phone'] .workbench > .pane.left,
+  :root[data-mobile='phone'] .workbench > .pane.right {
+    top: var(--m-crumb-top) !important;
+    bottom: var(--m-edge);
+    width: min(360px, calc(100vw - var(--m-edge-left) - var(--m-edge-right) - 120px)) !important;
+    max-width: none;
+    max-height: none !important;
+    margin: 0;
+    padding-bottom: 8px;
+    border-radius: var(--m-radius);
+  }
+
+  :root[data-mobile='phone'] .workbench > .pane.left {
+    right: auto;
+  }
+
+  :root[data-mobile='phone'] .workbench > .pane.right {
+    left: auto !important;
+  }
+
+  /* The side tabs start beside the notch, away from the screen's corner. */
+  :root[data-mobile='phone'] .m-side {
+    border-radius: var(--m-radius);
+  }
+
+  /* Over the keyboard there's room for little: Join keeps its title, its two fields side by
+     side, and its buttons. */
+  :root[data-mobile='phone'][data-keyboard] .modal-backdrop > .share-join {
+    max-width: 560px;
+    gap: 12px;
+  }
+
+  :root[data-mobile='phone'][data-keyboard] .share-join .dialog-text p {
+    display: none;
+  }
+
+  :root[data-mobile='phone'][data-keyboard] .share-join .share-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  :root[data-mobile='phone'][data-keyboard] .share-join .share-body > :not(label.field) {
+    grid-column: 1 / -1;
+  }
+
+  /* New's kinds in two columns, so the sheet stays short. */
+  :root[data-mobile='phone'] .modal-backdrop > .new-file {
+    max-width: 560px;
+  }
+
+  :root[data-mobile='phone'] .new-file-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  :root[data-mobile='phone'] .m-actions {
+    margin-top: 12px;
+  }
+
+  :root[data-mobile='phone'] .m-action {
+    height: 64px;
+    flex-direction: row;
+    gap: 10px;
+    font-size: 15px;
+  }
 }
 
 /* ── Welcome (first launch) ── */
@@ -1108,11 +1398,82 @@
   filter: brightness(0.88);
 }
 
+/* Sideways, the logo and name on the left, the fields and Start on the right. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] .m-welcome {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: 1fr auto;
+    column-gap: 32px;
+    align-items: center;
+    padding: calc(var(--m-top) + 12px) var(--m-right) 16px var(--m-left);
+  }
+
+  :root[data-mobile='phone'] .m-welcome > * {
+    max-width: 400px;
+  }
+
+  :root[data-mobile='phone'] .m-welcome-hero {
+    grid-row: 1 / span 2;
+    padding: 0;
+  }
+
+  :root[data-mobile='phone'] .m-welcome-hero svg {
+    width: 72px;
+    height: 72px;
+  }
+
+  :root[data-mobile='phone'] .m-welcome-hero h1 {
+    margin-top: 14px;
+  }
+
+  :root[data-mobile='phone'] .m-welcome-fields {
+    align-self: end;
+  }
+
+  :root[data-mobile='phone'] .m-welcome-start {
+    grid-column: 2;
+    margin-top: 16px;
+  }
+}
+
 /* ── Browser preview of the phone UI (mobile/preview.ts): an iPhone 17 Pro's safe areas, status
    bar and home indicator, so the page matches the device for design reviews and Figma. ── */
 :root[data-preview] {
   --m-top: 62px;
-  --m-bottom: 34px;
+}
+
+/* Sideways: no status bar, and the Dynamic Island at the left (iOS keeps both sides clear). */
+@media (orientation: landscape) {
+  :root[data-preview] {
+    --m-top: 0px;
+    --m-safe-left: 62px;
+    --m-safe-right: 62px;
+  }
+
+  :root[data-preview] .m-preview-status {
+    display: none;
+  }
+}
+
+.m-preview-island-side {
+  display: none;
+}
+
+@media (orientation: landscape) {
+  .m-preview-island-side {
+    display: block;
+    position: fixed;
+    left: 11px;
+    top: 50%;
+    width: 36px;
+    height: 124px;
+    margin-top: -62px;
+    border-radius: 18px;
+    background: #000;
+    z-index: 10000;
+    pointer-events: none;
+  }
 }
 
 .m-preview-status {
@@ -1267,7 +1628,7 @@
 
 :root[data-mobile] .img-toolbar {
   top: var(--m-crumb-space);
-  max-width: calc(100% - 2 * var(--m-side));
+  max-width: calc(100% - var(--m-left) - var(--m-right));
   border-radius: var(--m-radius-sm);
 }
 
@@ -1279,54 +1640,4 @@
 /* The size and zoom badge sat in the screen's corner; Photos shows none. */
 :root[data-mobile] .img-status {
   display: none;
-}
-
-/* ── Questions (Dialogs.tsx), as an iOS alert ── */
-
-/* Centred title and message, no icon, and the answers stacked full width: the main one first,
-   a destructive one (Don't Save) in red, Cancel last. */
-:root[data-mobile] .modal-backdrop > .dialog {
-  max-width: 300px;
-  padding: 20px 16px 12px;
-  gap: 16px;
-  text-align: center;
-}
-
-:root[data-mobile] .dialog-icon {
-  display: none;
-}
-
-:root[data-mobile] .dialog-body {
-  justify-content: center;
-}
-
-:root[data-mobile] .dialog-text h2 {
-  font-size: 17px;
-}
-
-:root[data-mobile] .dialog-text p {
-  font-size: 15px;
-}
-
-:root[data-mobile] .dialog-actions {
-  flex-direction: column;
-  gap: 8px;
-}
-
-:root[data-mobile] .dialog-actions .btn {
-  width: 100%;
-  min-height: var(--m-control);
-  margin: 0 !important;
-  font-size: 17px;
-  order: 3;
-}
-
-:root[data-mobile] .dialog-actions .btn.primary {
-  order: 1;
-  font-weight: 600;
-}
-
-:root[data-mobile] .dialog-actions .btn.danger:not(.primary) {
-  order: 2;
-  color: var(--danger);
 }
