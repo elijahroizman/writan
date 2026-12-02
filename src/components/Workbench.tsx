@@ -107,9 +107,10 @@ export function Workbench({
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
           <div className="sidebar-header">
-            <DocBadge kind={tab.kind} />
+            {/* A phone's sheet says what it shows, like its Format sheet; the desktop names the file. */}
+            {!isMobile && <DocBadge kind={tab.kind} />}
             <span className="title" title={tab.path ?? tab.title}>
-              {tab.title}
+              {isMobile ? (NAVIGATOR_TITLES[tab.kind] ?? 'Outline') : tab.title}
             </span>
             {/* On a phone the sidebar is a sheet, closed like one. */}
             <IconButton label={isMobile ? 'Close' : 'Hide sidebar (⌘\\)'} onClick={() => toggleLeft(tab.kind)}>
@@ -152,6 +153,9 @@ export function Workbench({
 }
 
 const NO_PANELS = { left: false, right: false }
+
+/** What a phone's left sheet is called, by what it lists. */
+const NAVIGATOR_TITLES: Partial<Record<DocKind, string>> = { xlsx: 'Sheets', pptx: 'Slides', pdf: 'Pages' }
 
 /** Inspector header row with the panel toggle, mirroring the left sidebar header. */
 export function InspectorHeader({ kind, children }: { kind: DocKind; children?: ReactNode }) {
