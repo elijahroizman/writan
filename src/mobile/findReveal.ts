@@ -36,6 +36,16 @@ function scrollerOf(el: Element): HTMLElement | null {
 /** How much of the screen's bottom the keyboard covers (MobileShell.tsx, useKeyboardInset). */
 const keyboard = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--m-keyboard')) || 0
 
+/** What iOS keeps clear for the home indicator (--m-home-inset, an env() that only a box can resolve). */
+function homeInset(): number {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;height:var(--m-home-inset)'
+  document.body.append(probe)
+  const height = probe.getBoundingClientRect().height
+  probe.remove()
+  return height
+}
+
 function reveal(bar: HTMLElement) {
   const view = bar.closest('.view') ?? document.querySelector('.m-views .view[data-active="true"]')
   const match = view && currentMatch(view)
@@ -45,8 +55,8 @@ function reveal(bar: HTMLElement) {
   const heads = view.querySelector('.sg-colheads')?.getBoundingClientRect()
   if (heads && heads.bottom > top && heads.top < innerHeight / 2) top = heads.bottom
   top += 12
-  // Above the keyboard, and above the pill when it's at the bottom.
-  let bottom = innerHeight - keyboard()
+  // Above the keyboard, the home indicator, and the pill when it's at the bottom.
+  let bottom = innerHeight - Math.max(keyboard(), homeInset())
   const pill = document.querySelector('.m-pill')?.getBoundingClientRect()
   if (pill && pill.height && pill.top > innerHeight / 2) bottom = Math.min(bottom, pill.top)
   bottom -= 12

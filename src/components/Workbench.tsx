@@ -229,12 +229,11 @@ export function FindBar({
     <div className="find-bar" role="search" ref={bar}>
       <div className="find-row">
         {isMobile ? (
-          // A phone's Find is the same in every editor: magnifier, field, count, up and down, Done.
-          // Where it can replace, the magnifier carries a caret and shows Replace, as Pages' does.
+          // A phone's Find looks the same in every editor: magnifier, field, count, up and down,
+          // Done. Where it can replace, the magnifier is a button that shows Replace under it.
           canReplace ? (
-            <button type="button" className="find-lead" aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace} onClick={() => setShowReplace((v) => !v)}>
+            <button type="button" className="find-lead" aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace} data-on={showReplace || undefined} onClick={() => setShowReplace((v) => !v)}>
               <Search size={17} />
-              <ChevronDown size={11} strokeWidth={2.5} />
             </button>
           ) : (
             <span className="find-lead">

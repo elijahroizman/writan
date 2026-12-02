@@ -31,9 +31,59 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   }, [requested])
   const activeRef = useRef(active)
   const titlesRef = useRef<string[]>([])
-  /** The tabs the sheet's height was last measured for. */
+  /** The tabs the sheet's height was last measured for, and the tallest tab's height so far. */
   const measured = useRef('')
+  const tallest = useRef(0)
   activeRef.current = active
+
+  /**
+   * The sheet is as tall as its tallest tab (up to a cap, mobile.css), and stays that tall while
+   * it's open, so the tabs never move under the thumb as you switch. It only grows: a tab whose
+   * content comes in late (fonts, comments) makes it taller once, never shorter.
+   */
+  const measure = () => {
+    const el = box.current
+    if (!el) return
+    const sections = sectionsIn(el)
+    const shown = sections.map((s) => s.hidden)
+    el.style.removeProperty('--m-tabs-height')
+    let most = tallest.current
+    for (const s of sections) {
+      sections.forEach((o) => (o.hidden = o !== s))
+      most = Math.max(most, el.scrollHeight)
+    }
+    if (!sections.length) most = Math.max(most, el.scrollHeight)
+    sections.forEach((s, i) => (s.hidden = shown[i]))
+    tallest.current = most
+    el.style.setProperty('--m-tabs-height', `${most}px`)
+  }
+  const measureRef = useRef(measure)
+  measureRef.current = measure
+
+  // Again once what loads late has come in, and whenever the tab that shows grows.
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const timers = [300, 1000].map((ms) => window.setTimeout(() => measureRef.current(), ms))
+    let frame = 0
+    const resized = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (el.scrollHeight > tallest.current) measureRef.current()
+      })
+    })
+    for (const child of el.children) resized.observe(child)
+    const added = new MutationObserver(() => {
+      for (const child of el.children) resized.observe(child)
+    })
+    added.observe(el, { childList: true })
+    return () => {
+      timers.forEach(clearTimeout)
+      cancelAnimationFrame(frame)
+      resized.disconnect()
+      added.disconnect()
+    }
+  }, [])
 
   useLayoutEffect(() => {
     const el = box.current
@@ -61,14 +111,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       const key = next.join('\n')
       if (key !== measured.current) {
         measured.current = key
-        el.style.removeProperty('--m-tabs-height')
-        let tallest = 0
-        for (const s of sections) {
-          sections.forEach((o) => (o.hidden = o !== s))
-          tallest = Math.max(tallest, el.scrollHeight)
-        }
-        sections.forEach((s, i) => (s.hidden = i !== shown))
-        el.style.setProperty('--m-tabs-height', `${tallest}px`)
+        measureRef.current()
       }
     }
     sync()

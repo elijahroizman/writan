@@ -90,7 +90,7 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
         <div className="m-camera-denied">
           <h2>Allow the camera</h2>
           <p>Writan needs the camera to scan. Turn it on for Writan in Settings.</p>
-          <button type="button" onClick={() => void openAppSettings()}>
+          <button type="button" className="m-primary" onClick={() => void openAppSettings()}>
             Open Settings
           </button>
         </div>
