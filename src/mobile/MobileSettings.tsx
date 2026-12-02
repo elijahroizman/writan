@@ -5,7 +5,7 @@
 // Both use the same stores.
 import { Check, ChevronLeft, ChevronDown, Download, ExternalLink, FileText, Hand, Info, Palette, ScanText, Trash2, User, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import './mobile-settings.css'
 import { displayName, setDisplayName } from '../collab/session'
@@ -172,15 +172,13 @@ export default function MobileSettings() {
         {shown.map((e, i) => {
           const state = e === leaving ? 'leaving' : i === stack.length - 1 ? 'top' : i === stack.length - 2 ? 'under' : 'hidden'
           const before = i > 0 ? shown[i - 1].page : null
-          return <PageView key={e.key} entry={e} state={state} back={before && backLabel(before, e.page)} onDone={close} onClose={() => setOpen(false)} />
+          return <PageView key={e.key} entry={e} state={state} back={before && PAGE_TITLES[before]} onDone={close} onClose={() => setOpen(false)} />
         })}
       </div>
     </NavContext.Provider>
   )
 }
 
-/** The back button says where it goes, as on iOS, or Back when that and the title don't both fit. */
-const backLabel = (page: PageId, title: PageId) => (PAGE_TITLES[page].length + PAGE_TITLES[title].length > 20 ? 'Back' : PAGE_TITLES[page])
 
 type PageState = 'top' | 'under' | 'hidden' | 'leaving'
 
@@ -253,6 +251,23 @@ function Screen({ state, enter, title, large, back, onBack, right, children }: {
   const [scrolled, setScrolled] = useState(false)
   const [collapsed, setCollapsed] = useState(!large)
   const top = state === 'top'
+  // The back button says where it goes, as on iOS, or Back when that doesn't fit beside the title.
+  const backText = useRef<HTMLSpanElement>(null)
+  const [short, setShort] = useState(false)
+  useLayoutEffect(() => {
+    const el = backText.current
+    if (!el || !top) return
+    const overflows = () => el.scrollWidth > el.clientWidth + 1
+    // Showing Back, it was measured as too long already.
+    setShort((was) => was || overflows())
+    // Turned on its side there may be room: measure the name again.
+    const fit = () => {
+      flushSync(() => setShort(false))
+      setShort(overflows())
+    }
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [back, top])
   return (
     <section className="ms-page" data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
       <header className="ms-bar" data-scrolled={scrolled || undefined} data-collapsed={collapsed || undefined}>
@@ -260,7 +275,7 @@ function Screen({ state, enter, title, large, back, onBack, right, children }: {
           {back && (
             <button type="button" className="ms-bar-btn ms-back" onClick={onBack}>
               <ChevronLeft size={30} strokeWidth={2.25} aria-hidden="true" />
-              <span>{back}</span>
+              <span ref={backText}>{short ? 'Back' : back}</span>
             </button>
           )}
         </div>

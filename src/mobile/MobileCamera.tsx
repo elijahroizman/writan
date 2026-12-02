@@ -25,6 +25,8 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
   /** Why there's no picture: no camera (a simulator), or not allowed. */
   const [failed, setFailed] = useState<'none' | 'denied' | null>(null)
   const [playing, setPlaying] = useState(false)
+  /** A picture has come through: switching cameras keeps its button while the other one starts. */
+  const [played, setPlayed] = useState(false)
 
   useEffect(() => {
     let stream: MediaStream | null = null
@@ -55,7 +57,17 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
   return (
     <div className="m-camera" role="dialog" aria-label="Camera">
       {/* Hidden until frames arrive, so it never shows letterboxed or as a black box first. */}
-      <video ref={video} autoPlay playsInline muted onPlaying={() => setPlaying(true)} data-playing={playing || undefined} />
+      <video
+        ref={video}
+        autoPlay
+        playsInline
+        muted
+        onPlaying={() => {
+          setPlaying(true)
+          setPlayed(true)
+        }}
+        data-playing={playing || undefined}
+      />
       {playing && <Reticle />}
       {failed && <p className="m-camera-note">{failed === 'none' ? 'This device has no camera.' : 'Writan can’t use the camera. Allow it in Settings.'}</p>}
       <div className="m-camera-top">
@@ -63,11 +75,14 @@ export default function MobileCamera({ onClose }: { onClose: () => void }) {
           <X size={20} />
         </button>
       </div>
-      <div className="m-camera-bottom">
-        <button type="button" className="m-round m-glass" aria-label="Switch camera" onClick={() => setFacing(facing === 'environment' ? 'user' : 'environment')}>
-          <SwitchCamera size={19} />
-        </button>
-      </div>
+      {/* Only with a picture to switch from: with no camera, or none allowed, there's nothing to switch. */}
+      {played && !failed && (
+        <div className="m-camera-bottom">
+          <button type="button" className="m-round m-glass" aria-label="Switch camera" onClick={() => setFacing(facing === 'environment' ? 'user' : 'environment')}>
+            <SwitchCamera size={19} />
+          </button>
+        </div>
+      )}
     </div>
   )
 }

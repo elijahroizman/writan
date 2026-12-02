@@ -369,6 +369,12 @@ export function JoinDialog() {
             {busy ? <Spinner size={14} /> : null} {busy && network !== 'waiting' && parseCode(code) ? 'Joining…' : 'Join'}
           </button>
         </div>
+        {/* On a phone Join is a sheet like the others, closed with the same X. */}
+        {isMobile && (
+          <button type="button" className="icon-btn share-close" aria-label="Close" onClick={close}>
+            <X size={18} />
+          </button>
+        )}
       </form>
     </Modal>
   )

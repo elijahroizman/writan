@@ -6,6 +6,7 @@ import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
 import { isMobile, shortcut } from '../lib/platform'
+import { revealFindMatch } from '../mobile/findReveal'
 import { SectionTabs } from '../mobile/SectionTabs'
 import { Button, DocBadge, IconButton } from './ui'
 
@@ -198,6 +199,7 @@ export function FindBar({
   focusRequest?: number
 }) {
   const input = useRef<HTMLInputElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const [showReplace, setShowReplace] = useState(false)
@@ -210,6 +212,12 @@ export function FindBar({
     input.current?.select()
   }, [open, replacing, canReplace, focusRequest])
 
+  // On a phone the editor's own scrolling can leave the match under Find or the pill.
+  useEffect(() => {
+    if (!open || !isMobile || !count) return
+    return revealFindMatch(bar.current)
+  }, [open, count, current])
+
   if (!open) return null
   const escape = (e: React.KeyboardEvent) => {
     if (e.key !== 'Escape') return false
@@ -218,7 +226,7 @@ export function FindBar({
     return true
   }
   return (
-    <div className="find-bar" role="search">
+    <div className="find-bar" role="search" ref={bar}>
       <div className="find-row">
         {canReplace ? (
           <IconButton label={showReplace ? 'Hide replace' : withKeys('Replace', 'replace')} size="sm" onClick={() => setShowReplace((v) => !v)}>

@@ -31,6 +31,8 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   }, [requested])
   const activeRef = useRef(active)
   const titlesRef = useRef<string[]>([])
+  /** The tabs the sheet's height was last measured for. */
+  const measured = useRef('')
   activeRef.current = active
 
   useLayoutEffect(() => {
@@ -55,6 +57,19 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       // A tab shows its section open: one the desktop starts collapsed (File, Track changes) opens.
       const current = sections[shown]
       if (current?.classList.contains('collapsed')) current.querySelector<HTMLButtonElement>(':scope > .section-header button.section-title')?.click()
+      // The sheet is as tall as its tallest tab, so its tabs stay put as you move between them.
+      const key = next.join('\n')
+      if (key !== measured.current) {
+        measured.current = key
+        el.style.removeProperty('--m-tabs-height')
+        let tallest = 0
+        for (const s of sections) {
+          sections.forEach((o) => (o.hidden = o !== s))
+          tallest = Math.max(tallest, el.scrollHeight)
+        }
+        sections.forEach((s, i) => (s.hidden = i !== shown))
+        el.style.setProperty('--m-tabs-height', `${tallest}px`)
+      }
     }
     sync()
     // Sections come and go with the selection; attribute changes (hiding them) aren't watched.
@@ -79,12 +94,12 @@ export function SectionTabs({ children }: { children: ReactNode }) {
         <div className="m-tabs" role="tablist">
           {visible.map((t) => (
             <button key={t} type="button" role="tab" aria-selected={t === current} onClick={() => pick(t)}>
-              {t}
+              <span>{t}</span>
             </button>
           ))}
           {overflow && (
             <button type="button" role="tab" aria-selected={rest.includes(current)} aria-expanded={more} onClick={() => setMore(!more)}>
-              {rest.includes(current) ? current : 'More'}
+              <span>{rest.includes(current) ? current : 'More'}</span>
               <ChevronDown size={14} />
             </button>
           )}
