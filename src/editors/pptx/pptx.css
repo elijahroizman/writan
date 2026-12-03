@@ -4,32 +4,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* Selection handles look like the ones in documents: round, white, ringed in the app's blue. */
-  --pptx-selection-outline-color: var(--accent);
-  --pptx-selection-handle-fill: #fff;
-  --pptx-selection-handle-border-color: var(--accent);
-  --pptx-selection-rotate-fill: var(--accent);
-  --pptx-selection-corner-size: 10px;
-  --pptx-selection-corner-radius: 50%;
-  --pptx-selection-edge-length: 10px;
-  --pptx-selection-edge-thickness: 10px;
-  --pptx-selection-edge-radius: 50%;
 }
 
-/* While cropping, the crop overlay draws the picture and its handles. */
-.deck-stage.cropping [data-pptx-selection-handle-host] {
-  visibility: hidden;
-}
-
-/* The engine's canvas area: match our canvas colour instead of its own grey. */
 .deck-stage > * {
   flex: 1;
   min-height: 0;
-}
-
-.deck-stage [class*='bg-muted'],
-.deck-stage [class*='bg-background'] {
-  background: var(--canvas) !important;
 }
 
 .slide-list {
@@ -274,28 +253,12 @@
   backface-visibility: hidden;
 }
 
-/* The show draws a still of the slide, and that still clips every shape.
-   The editor does not, so text that fits on the canvas was sliced once the
-   show scaled up. Let it paint. The slide frame still clips to the canvas. */
-.present [data-static-element-type='shape'],
-.present [data-static-element-type='text'] {
-  overflow: visible;
-}
-
-/* A line is drawn twice. One SVG is placed on the shape. The other is left
-   inline, so it sits on the text baseline. Full screen scales that gap and
-   the rule shows up twice. A block SVG stays in the shape. */
-.slide-preview [data-static-element-type] > svg,
-.deck-stage [data-pptx-element] > svg {
-  display: block;
-}
-
 /* Speaker notes under the slide. */
 .notes-pane {
   flex: none;
   height: var(--notes-h, 120px);
   border-top: 1px solid var(--line);
-  background: var(--panel, var(--bg));
+  background: var(--panel);
 }
 
 .notes-pane textarea {

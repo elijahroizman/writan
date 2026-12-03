@@ -303,55 +303,38 @@ mod tests {
         0xAE, 0x42, 0x60, 0x82,
     ];
 
+    impl collab::TestPeer for SlidesView {
+        fn collab_start(&mut self, client: &str) {
+            SlidesView::collab_start(self, client);
+        }
+        fn collab_take(&mut self) -> Option<Value> {
+            SlidesView::collab_take(self)
+        }
+        fn collab_receive(&mut self, op: &Value) -> bool {
+            SlidesView::collab_receive(self, op)
+        }
+    }
+
     /// Copies of one presentation, and a relay that orders what they send.
-    struct Room {
-        views: Vec<SlidesView>,
-        seq: u64,
-        /// Sent and not yet delivered, in order.
-        queue: Vec<Value>,
+    struct Room(collab::TestRoom<SlidesView>);
+
+    impl std::ops::Deref for Room {
+        type Target = collab::TestRoom<SlidesView>;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Room {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
     }
 
     impl Room {
         fn new(texts: &[&[&str]], n: usize) -> Room {
             let b = deck(texts);
-            let views = (0..n)
-                .map(|i| {
-                    let mut v = SlidesView::open(&b).unwrap();
-                    v.collab_start(&format!("c{i}"));
-                    v
-                })
-                .collect();
-            Room { views, seq: 0, queue: Vec::new() }
-        }
-
-        /// Sends what copy `i` has to send now: its next change, unless one is still out.
-        fn send(&mut self, i: usize) {
-            while let Some(op) = self.views[i].collab_take() {
-                self.seq += 1;
-                self.queue
-                    .push(json!({ "seq": self.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));
-            }
-        }
-
-        fn deliver(&mut self) {
-            for op in std::mem::take(&mut self.queue) {
-                for v in &mut self.views {
-                    v.collab_receive(&op);
-                }
-            }
-        }
-
-        /// Delivers what's queued, then sends and delivers until no copy has anything left.
-        fn sync(&mut self) {
-            loop {
-                self.deliver();
-                for i in 0..self.views.len() {
-                    self.send(i);
-                }
-                if self.queue.is_empty() {
-                    break;
-                }
-            }
+            Room(collab::TestRoom::from_views((0..n).map(|_| SlidesView::open(&b).unwrap()).collect()))
         }
 
         fn texts(&self, i: usize) -> Vec<String> {

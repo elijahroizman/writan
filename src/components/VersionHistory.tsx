@@ -1,3 +1,4 @@
+import './version-history.css'
 import { ArchiveRestore, ChevronLeft, ChevronRight, MoreHorizontal, Pencil, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KINDS } from '../lib/kinds'

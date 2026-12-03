@@ -1,3 +1,4 @@
+import './tex-install.css'
 // Offered when the LaTeX plugin needs TeX and the system has none.
 
 import { useEffect, useState } from 'react'

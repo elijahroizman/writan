@@ -225,7 +225,7 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
     let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(r) if Some(&r.link) == first_link.as_ref()));
     let before = i.checked_sub(1).and_then(|k| inserted(k, i));
     let after = if whole && j > i { inserted(j, j - 1) } else { None };
-    let mut s = Stretches { author: &author, current: before.or(after) };
+    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
     let mut link = None;
     for inline in &mut p.content[i..j] {
         match inline {
@@ -235,7 +235,7 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
                     s.breaks();
                 }
                 link = Some(r.link.clone());
-                r.tracked = Tracked { inserted: Some(s.change(ids)), deleted: None }
+                r.tracked = Tracked { inserted: Some(Box::new(s.change(ids))), deleted: None }
             }
             _ => s.breaks(),
         }
@@ -269,7 +269,7 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
     let whole = one_link && !p.content[i..end].iter().any(kept);
     let before = i.checked_sub(1).and_then(|k| deleted(k, i));
     let after = if whole && end > i { deleted(end, end - 1) } else { None };
-    let mut s = Stretches { author: &author, current: before.or(after) };
+    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
     let mut removed = 0;
     let mut k = i;
     let mut link = None;
@@ -286,9 +286,9 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 s.breaks();
                 false
             }
-            Inline::Text(r) if s.mine(r.tracked.inserted.as_ref()).is_some() => true,
+            Inline::Text(r) if s.mine(r.tracked.inserted.as_deref()).is_some() => true,
             Inline::Text(r) => {
-                r.tracked.deleted = Some(s.change(ids));
+                r.tracked.deleted = Some(Box::new(s.change(ids)));
                 false
             }
             Inline::Raw { xml } if is_marker(xml) => {

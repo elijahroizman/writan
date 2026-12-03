@@ -89,6 +89,9 @@ impl SheetsView {
 
     fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
         let recalculate = steps.iter().any(step_changes_values);
+        for s in &steps {
+            self.note_step_formulas(s);
+        }
         let after = self.sel;
         self.shared_made(&steps);
         self.history.record(steps, before, after, None);
@@ -265,6 +268,7 @@ impl SheetsView {
     }
 
     pub(crate) fn apply(&mut self, step: &CStep, undo: bool) {
+        self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
                 for (at, old, new) in cells {
@@ -335,7 +339,7 @@ impl SheetsView {
         } else if let Some((date, _)) = parse_date(trimmed) {
             Value::Number(crate::dates::to_serial(date, system))
         } else {
-            Value::Text(input.to_string())
+            Value::Text(input.into())
         };
         crate::validation::refusal(&self.doc, sheet, at, &value, self.now)
     }
@@ -365,12 +369,12 @@ impl SheetsView {
             format = Some(fmt);
             (Value::Number(crate::dates::to_serial(date, system)), None)
         } else {
-            (Value::Text(input.to_string()), None)
+            (Value::Text(input.into()), None)
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = s.cell_mut(at);
         cell.value = value;
-        cell.formula = formula;
+        cell.formula = formula.map(Box::new);
         // The cell's markup said what its value was; that no longer holds.
         cell.origin = Default::default();
         self.set_general_format(sheet, at, format);
@@ -787,7 +791,7 @@ impl SheetsView {
         self.change_cells(sheet, &cells, |v, at| {
             if let Some(formula) = formulas.get(&at) {
                 let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(formula.clone());
+                cell.formula = Some(Box::new(formula.clone()));
                 drop_formula_markup(&mut cell.origin);
             } else {
                 v.clear_cell(sheet, at);
@@ -895,12 +899,12 @@ impl SheetsView {
                 let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
                 let cell = s.cell_mut(dest);
                 cell.value = Value::Empty;
-                cell.formula = Some(if keep_cut_formula_text {
+                cell.formula = Some(Box::new(if keep_cut_formula_text {
                     formula.clone()
                 } else {
                     crate::formula::shift(formula, i64::from(dest.row) - i64::from(src.row), i64::from(dest.col) - i64::from(src.col))
                         .unwrap_or_else(|_| formula.clone())
-                });
+                }));
                 cell.origin = Default::default();
             }
             None => v.put_input(sheet, dest, ""),
@@ -917,7 +921,7 @@ impl SheetsView {
             cells.sort_unstable();
             steps.extend(self.cell_changes(sheet, &cells, |v, at| {
                 let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(edits[&at].clone());
+                cell.formula = Some(Box::new(edits[&at].clone()));
                 drop_formula_markup(&mut cell.origin);
             }));
         }
@@ -1135,7 +1139,7 @@ fn rename_sheet_references(sheet: &mut Sheet, rename: &SheetRename<'_>) {
             if let Some(next) = cell.formula.as_deref().and_then(|f| rename.formula(f)) {
                 // Shared followers still use their leader at the same offset.
                 set_formula_markup(&mut cell.origin, &next);
-                cell.formula = Some(next);
+                cell.formula = Some(Box::new(next));
             }
         }
     }
@@ -1608,7 +1612,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
             g.members.push((row.index, c.col));
             if is_master {
                 if let Some(text) = &c.formula {
-                    g.master = Some((row.index, c.col, text.clone()));
+                    g.master = Some((row.index, c.col, (**text).clone()));
                 }
             }
         }
@@ -1637,7 +1641,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
                 old.push((at, cell.clone()));
             }
             let base = crate::formula::shift(&text, r as i64 - mr as i64, c as i64 - mc as i64).unwrap_or_else(|_| text.clone());
-            sheet.cell_mut(at).formula = Some(base);
+            sheet.cell_mut(at).formula = Some(Box::new(base));
             strip.push(at);
         }
     }
@@ -1646,7 +1650,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
         for c in &mut row.cells {
             let Some(current) = c.formula.as_deref() else { continue };
             let next = adjust(current);
-            if next != current {
+            if next != *current {
                 let at = CellRef::new(row.index, c.col);
                 if seen.insert(at) {
                     old.push((at, c.clone()));
@@ -1655,7 +1659,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
                 if !stripped.contains(&at) && (!local || axis_index(axis, at.row, at.col) < shift_at) {
                     set_formula_markup(&mut c.origin, &next);
                 }
-                c.formula = Some(next);
+                c.formula = Some(Box::new(next));
             }
         }
     }
@@ -2089,23 +2093,7 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
 }
 
 fn replace_ci(text: &str, query: &str, by: &str) -> String {
-    if query.is_empty() {
-        return text.to_string();
-    }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
-    if lower.len() != text.len() {
-        return text.replace(query, by);
-    }
-    let mut out = String::new();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(&q) {
-        out.push_str(&text[from..from + at]);
-        out.push_str(by);
-        from += at + q.len();
-    }
-    out.push_str(&text[from..]);
-    out
+    office_engine::text::replace_ci(text, query, by).0
 }
 
 #[cfg(test)]

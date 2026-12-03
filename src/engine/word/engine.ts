@@ -2,10 +2,10 @@
 // inspector read, and what the page view needs to draw. Commands go in; after each one the
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
-import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, holdEngine, loadEngine, timer } from '../load'
+import { host, preloadFonts } from '../host'
+import { OfficeEngineBase, openHeldEngine } from '../base'
+import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
-import { MediaCache, StyleSheet } from '../paint'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { renderLazyLatexTag } from '../../math/lazyLatex'
 import type { WordDoc } from '../wasm/office_wasm'
@@ -105,22 +105,13 @@ const EMPTY_STATE: WordState = {
   page: { current: 1, total: 1 },
 }
 
-let sheets = 0
-
-export class WordEngine {
-  /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
-  collab: { changed(): void } | null = null
-  readonly doc: WordDoc
-  readonly styles: StyleSheet
-  readonly media: MediaCache
+export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
   state: WordState = EMPTY_STATE
   overlay: Overlay = { rects: [] }
   /** Goes up when pages must be drawn again. */
   revision = 0
-  /** Goes up on every change, selection included: what React subscribes to. */
-  tick = 0
   /** The page view's text field, which takes the keyboard. */
   input: HTMLTextAreaElement | null = null
   /** Maps between the screen and page coordinates, set by the page view. */
@@ -132,37 +123,23 @@ export class WordEngine {
   visiblePage = 1
   /** Goes up when a picture arrives after the pages were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
-  private listeners = new Set<() => void>()
   private visiblePageListeners = new Set<() => void>()
   private revisionList: { revision: number; list: Revision[] } | null = null
-  private stopFonts: () => void
-  private disposed = false
   private progressive = false
   private progressiveTimer: number | null = null
-  private release: () => void
 
   private constructor(doc: WordDoc, release: () => void) {
-    this.doc = doc
-    this.release = release
-    this.styles = new StyleSheet(`w${++sheets}s`)
-    const late = () => {
-      if (this.disposed) return
-      this.mediaVersion++
-      this.tick++
-      for (const f of this.listeners) f()
-    }
-    this.media = new MediaCache((id) => {
-      if (id.startsWith(LATEX_MATH_PREFIX)) return renderLazyLatexTag(id, late)
-      const bytes = this.doc.media(id)
-      return bytes ? { bytes, type: this.doc.mediaType(id) ?? 'image/png' } : null
-    }, late)
-    this.stopFonts = onFontsChanged(() => {
-      if (this.disposed) return
-      this.finishProgressive()
-      this.styles.remeasure()
-      this.doc.fontsChanged()
-      this.refresh(true)
+    super(doc, release, 'w', {
+      resolveMedia: (id, late) => (id.startsWith(LATEX_MATH_PREFIX) ? renderLazyLatexTag(id, late) : undefined),
+      onLateMedia: () => {
+        this.mediaVersion++
+      },
+      onFonts: () => this.refresh(true),
     })
+  }
+
+  protected override onBeforeFontRefresh() {
+    this.finishProgressive()
   }
 
   /**
@@ -170,43 +147,26 @@ export class WordEngine {
    * document lays out its first blocks, paints them, and completes shortly after (see
    * finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
    */
-  static async open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
-    const t = timer()
-    const release = holdEngine()
-    let e: WordEngine | undefined
-    try {
+  static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
+    return openHeldEngine<WordEngine>(async (release, track, trackDoc) => {
+      const t = timer()
       const engine = await loadEngine()
       expectKind(bytes, 'word')
       t('engine')
       await preloadFonts(BASE_FONTS)
       t('fonts')
-      const doc = new engine.WordDoc(bytes ?? new Uint8Array(), host)
+      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       if (fonts.length) await preloadFonts(fonts)
       t('doc fonts')
       const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
-      e = new WordEngine(doc, release)
+      const e = track(new WordEngine(doc, release))
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
       return e
-    } catch (err) {
-      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
-      try {
-        e?.dispose()
-      } finally {
-        release()
-      }
-      throw err
-    }
-  }
-
-  subscribe = (f: () => void) => {
-    this.listeners.add(f)
-    return () => {
-      this.listeners.delete(f)
-    }
+    })
   }
 
   subscribeVisiblePage = (f: () => void) => {
@@ -215,8 +175,6 @@ export class WordEngine {
       this.visiblePageListeners.delete(f)
     }
   }
-
-  getTick = () => this.tick
 
   getVisiblePage = () => this.visiblePage
 
@@ -254,8 +212,7 @@ export class WordEngine {
     const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
     state.page = { current: Math.min(page, state.pages - 1) + 1, total: state.pages }
     this.state = state
-    this.tick++
-    for (const f of this.listeners) f()
+    this.notify()
   }
 
   /** The body's tracked changes, in document order. */
@@ -316,9 +273,7 @@ export class WordEngine {
       this.visiblePage = maxPage
       for (const f of this.visiblePageListeners) f()
     }
-    this.tick++
-    for (const f of this.listeners) f()
-    this.collab?.changed()
+    this.notify(true)
   }
 
   /** Finishes laying out a large document whose first blocks opened progressively. */
@@ -376,10 +331,6 @@ export class WordEngine {
     return (JSON.parse(this.doc.remoteOverlay(JSON.stringify(at))) as Overlay | null) ?? { rects: [] }
   }
 
-  save(): Uint8Array {
-    return this.doc.save()
-  }
-
   insertLinkedTable(tag: string, rows: import('../sheets/engine').RangeCellSnapshot[][]) {
     this.doc.insertLinkedTable(tag, JSON.stringify(rows))
     this.refresh()
@@ -424,18 +375,8 @@ export class WordEngine {
     return ok
   }
 
-  dispose() {
-    this.disposed = true
+  protected override beforeDispose() {
     if (this.progressiveTimer !== null) window.clearTimeout(this.progressiveTimer)
-    this.stopFonts()
-    this.styles.dispose()
-    this.media.dispose()
-    this.listeners.clear()
     this.visiblePageListeners.clear()
-    try {
-      this.doc.free()
-    } finally {
-      this.release()
-    }
   }
 }

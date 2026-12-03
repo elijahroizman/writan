@@ -107,7 +107,7 @@ fn shout(doc: &mut Document) {
         Body::Workbook { sheets } => {
             for c in sheets.iter_mut().flat_map(|s| &mut s.rows).flat_map(|r| &mut r.cells) {
                 if let office_core::model::Value::Text(t) = &mut c.value {
-                    *t = t.to_uppercase();
+                    *t = t.to_uppercase().into();
                 }
             }
         }

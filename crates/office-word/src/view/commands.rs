@@ -2,7 +2,7 @@
 //! page setup, headers and footers, find and replace, undo.
 
 use office_core::drawing::{Color, ColorBase, Rgb};
-use office_core::model::{Align, Block, Body, Cell, Image, Inline, Link, Origin, ParaProps, Paragraph, Row, Run, RunProps, Strike, Table};
+use office_core::model::{Block, Body, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
 use office_engine::edit::{self, Edit, Splice};
@@ -57,7 +57,8 @@ fn same_block(a: &Block, b: &Block) -> bool {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Move {
     Left,
     Right,
@@ -73,7 +74,8 @@ pub enum Move {
     PageDown,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Toggle {
     Bold,
     Italic,
@@ -1931,27 +1933,7 @@ impl WordView {
                 r.push(Element::new(ns::PIC, "blipFill"));
             }
             if let Some(fill) = find_mut(&mut r, ns::PIC, "blipFill") {
-                let rect = fill.child_or_insert(ns::A, "srcRect");
-                for (k, v) in ["l", "t", "r", "b"].iter().zip(crop) {
-                    let v = (v.clamp(0.0, 100.0) * 1000.0).round() as i64;
-                    if v == 0 {
-                        rect.remove_attr("", k);
-                    } else {
-                        rect.set_attr("", k, v.to_string());
-                    }
-                }
-                // srcRect goes before the stretch fill.
-                if let Some(i) =
-                    fill.children.iter().position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::A, "srcRect")))
-                {
-                    let node = fill.children.remove(i);
-                    let at = fill
-                        .children
-                        .iter()
-                        .position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::A, "stretch") || e.is(ns::A, "tile")))
-                        .unwrap_or(fill.children.len());
-                    fill.children.insert(at, node);
-                }
+                office_core::formats::dml::write_src_rect(fill, crop.map(|v| v / 100.0));
                 img.origin = Origin::new(r);
             }
         });
@@ -2519,23 +2501,7 @@ pub const EXCEL_LINK_PREFIX: &str = "writan:excel-link:";
 /// Prefix stored in `docPr/@descr` (images) for editable inline LaTeX math equations.
 pub const LATEX_MATH_PREFIX: &str = "writan:latex:";
 
-/// One cell of a linked Excel range, deserialized from `SheetsDoc::rangeSnapshot`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkedCell {
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub bold: bool,
-    #[serde(default)]
-    pub italic: bool,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub fill: Option<String>,
-    #[serde(default)]
-    pub align: Option<String>,
-}
+pub use office_engine::text::LinkedCell;
 
 pub(crate) fn table_link_tag(table: &Table) -> Option<String> {
     table
@@ -2544,15 +2510,6 @@ pub(crate) fn table_link_tag(table: &Table) -> Option<String> {
         .and_then(|o| o.path(ns::W, &["tblPr", "tblDescription"]))
         .and_then(|e| e.attr_ns(ns::W, "val").or_else(|| e.attr("val")))
         .map(str::to_string)
-}
-
-fn parse_align(a: Option<&str>) -> Option<Align> {
-    match a {
-        Some("center") => Some(Align::Center),
-        Some("right") => Some(Align::Right),
-        Some("left") => Some(Align::Left),
-        _ => None,
-    }
 }
 
 fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table {
@@ -2581,29 +2538,7 @@ fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table 
         .enumerate()
         .map(|(ri, r)| Row {
             header: ri == 0 && row_count > 1,
-            cells: (0..col_count)
-                .map(|ci| {
-                    let c = r.get(ci);
-                    let text = c.map(|x| x.text.as_str()).unwrap_or("");
-                    let props = RunProps {
-                        bold: c.is_some_and(|x| x.bold).then_some(true),
-                        italic: c.is_some_and(|x| x.italic).then_some(true),
-                        color: c.and_then(|x| x.color.as_deref()).and_then(Rgb::parse).map(Color::rgb),
-                        ..Default::default()
-                    };
-                    let p = Paragraph {
-                        props: ParaProps { align: parse_align(c.and_then(|x| x.align.as_deref())), ..Default::default() },
-                        content: if text.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![Inline::Text(Run { text: text.into(), props, ..Default::default() })]
-                        },
-                        ..Default::default()
-                    };
-                    let fill = c.and_then(|x| x.fill.as_deref()).and_then(Rgb::parse).map(Color::rgb);
-                    Cell { blocks: vec![Block::Paragraph(p)], fill, ..Default::default() }
-                })
-                .collect(),
+            cells: (0..col_count).map(|ci| office_engine::text::linked_cell_to_cell(r.get(ci))).collect(),
             ..Default::default()
         })
         .collect();

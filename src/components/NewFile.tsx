@@ -1,3 +1,4 @@
+import './new-file.css'
 import { useEffect, useRef, useState } from 'react'
 import { useNewFile } from '../state/modals'
 import { enabledKinds, usePlugins } from '../state/plugins'

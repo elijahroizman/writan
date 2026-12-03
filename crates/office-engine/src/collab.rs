@@ -327,20 +327,7 @@ pub fn replay<V: Shared>(v: &mut V, steps: &[V::Step]) -> Option<Vec<V::Step>> {
 
 /// A short fingerprint of a value's JSON (FNV-1a), to check two copies hold the same content.
 pub fn fingerprint<T: Serialize + ?Sized>(v: &T) -> String {
-    struct Fnv(u64);
-    impl std::io::Write for Fnv {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            for b in buf {
-                self.0 ^= *b as u64;
-                self.0 = self.0.wrapping_mul(0x100000001b3);
-            }
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut h = Fnv(0xcbf29ce484222325);
+    let mut h = crate::Fnv::default();
     let _ = serde_json::to_writer(&mut h, v);
     format!("{:016x}", h.0)
 }
@@ -356,6 +343,67 @@ pub fn send_content<O: Serialize + ?Sized, N: Serialize + ?Sized>(old: &O, new: 
 pub fn take_content<O: Serialize + ?Sized, N: serde::de::DeserializeOwned>(old: &O, new: &Value) -> Option<N> {
     let (_, origins) = office_core::model::wire::collect(|| serde_json::to_writer(std::io::sink(), old));
     office_core::model::wire::decode(origins, || serde_json::from_value(new.clone()).ok())
+}
+
+/// View methods needed by [`TestRoom`] to simulate a relay across multiple copies in tests.
+pub trait TestPeer {
+    fn collab_start(&mut self, client: &str);
+    fn collab_take(&mut self) -> Option<Value>;
+    fn collab_receive(&mut self, op: &Value) -> bool;
+}
+
+/// Copies of one shared document and an in-memory relay that orders what they send (for tests).
+pub struct TestRoom<V> {
+    pub views: Vec<V>,
+    pub seq: u64,
+    pub queue: Vec<Value>,
+}
+
+impl<V: TestPeer> TestRoom<V> {
+    pub fn from_views(mut views: Vec<V>) -> Self {
+        for (i, v) in views.iter_mut().enumerate() {
+            v.collab_start(&format!("c{i}"));
+        }
+        Self { views, seq: 0, queue: Vec::new() }
+    }
+
+    pub fn send(&mut self, i: usize) {
+        while let Some(op) = self.views[i].collab_take() {
+            self.seq += 1;
+            self.queue
+                .push(json!({ "seq": self.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));
+        }
+    }
+
+    pub fn deliver(&mut self) {
+        for op in std::mem::take(&mut self.queue) {
+            for v in &mut self.views {
+                v.collab_receive(&op);
+            }
+        }
+    }
+
+    pub fn reorder(&mut self) {
+        if let Some(last) = self.queue.pop() {
+            self.queue.insert(0, last);
+        }
+        let first = self.seq + 1 - self.queue.len() as u64;
+        for (n, op) in self.queue.iter_mut().enumerate() {
+            op["seq"] = json!(first + n as u64);
+        }
+    }
+
+    pub fn sync(&mut self) {
+        loop {
+            self.deliver();
+            for i in 0..self.views.len() {
+                self.send(i);
+            }
+            if self.queue.is_empty() {
+                break;
+            }
+        }
+    }
 }
 
 fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {

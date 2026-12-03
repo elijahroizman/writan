@@ -1266,7 +1266,7 @@ fn parse_inline_markdown(input: &str) -> Paragraph {
                     let label = &input[i + 1..i + 1 + close_bracket];
                     let url = &input[after_mid..after_mid + close_paren];
                     let mut run = Run::new(label);
-                    run.link = Some(Link { url: Some(url.to_string()), ..Default::default() });
+                    run.link = Some(Box::new(Link { url: Some(url.to_string()), ..Default::default() }));
                     content.push(Inline::Text(run));
                     i = after_mid + close_paren + 1;
                     continue;

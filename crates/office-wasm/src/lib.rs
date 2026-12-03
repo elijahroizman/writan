@@ -7,6 +7,69 @@
 use office_engine::measure::{Font, Measurer, Metrics};
 use wasm_bindgen::prelude::*;
 
+/// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabReceive`/`collabPending`
+/// and `save` bindings (and optional presence/remoteOverlay bindings) for a WASM document wrapper.
+macro_rules! impl_wasm_doc_common {
+    ($ty:ty) => {
+        #[wasm_bindgen]
+        impl $ty {
+            /// Starts sharing the document as copy `client` (see `office_engine::collab`).
+            #[wasm_bindgen(js_name = collabStart)]
+            pub fn collab_start(&mut self, client: &str) {
+                self.view.collab_start(client);
+            }
+
+            #[wasm_bindgen(js_name = collabStop)]
+            pub fn collab_stop(&mut self) {
+                self.view.collab_stop();
+            }
+
+            /// The changes made here since the last call, as JSON for the relay, if there are any.
+            #[wasm_bindgen(js_name = collabTake)]
+            pub fn collab_take(&mut self) -> Option<String> {
+                self.view.collab_take().map(|v| v.to_string())
+            }
+
+            /// Applies a change from the relay (JSON); returns whether the document changed.
+            #[wasm_bindgen(js_name = collabReceive)]
+            pub fn collab_receive(&mut self, op: &str) -> bool {
+                serde_json::from_str(op).is_ok_and(|op| self.view.collab_receive(&op))
+            }
+
+            /// Whether changes made here haven't come back from the relay yet.
+            #[wasm_bindgen(js_name = collabPending)]
+            pub fn collab_pending(&self) -> bool {
+                self.view.collab_pending()
+            }
+
+            pub fn save(&mut self) -> Result<Vec<u8>, JsError> {
+                self.view.save().map_err(err)
+            }
+        }
+    };
+    ($ty:ty, presence) => {
+        impl_wasm_doc_common!($ty);
+
+        #[wasm_bindgen]
+        impl $ty {
+            /// Where this copy's caret is, for the others (see the view's `collab_presence`).
+            #[wasm_bindgen(js_name = collabPresence)]
+            pub fn collab_presence(&self) -> String {
+                self.view.collab_presence().to_string()
+            }
+
+            /// Where another copy's caret and selection show here, from what its `collabPresence` gave.
+            #[wasm_bindgen(js_name = remoteOverlay)]
+            pub fn remote_overlay(&mut self, presence: &str) -> String {
+                let Ok(presence) = serde_json::from_str(presence) else { return "null".into() };
+                let mut m = JsMeasurer(&self.host);
+                json(&self.view.remote_overlay(&mut m, &presence))
+            }
+        }
+    };
+}
+pub(crate) use impl_wasm_doc_common;
+
 mod convert;
 mod ocr_docx;
 mod pdf_docx;
@@ -52,6 +115,10 @@ pub(crate) struct JsMeasurer<'a>(pub &'a Host);
 impl Measurer for JsMeasurer<'_> {
     fn width(&mut self, font: &Font, text: &str) -> f64 {
         self.0.width(&font.css(), text)
+    }
+
+    fn width_100(&mut self, _font_100: &Font, css_100: &str, text: &str) -> f64 {
+        self.0.width(css_100, text)
     }
 
     fn metrics(&mut self, font: &Font) -> Metrics {

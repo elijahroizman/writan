@@ -364,6 +364,35 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     atomic_write_with(path, |file| file.write_all(bytes))
 }
 
+fn new_temp_in(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let builder = tempfile::Builder::new();
+    // Match ordinary new-file creation: the kernel applies the process umask.
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+        builder
+    };
+    builder.tempfile_in(dir)
+}
+
+fn sync_dir(dir: &Path) {
+    // So the rename itself survives a power cut.
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn atomic_write_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
@@ -384,22 +413,10 @@ fn atomic_write_with(
             "the file is read-only. Use Save As to save a copy",
         ));
     }
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = parent_dir(path);
     // A separate, exclusively created file for each save. A predictable name can be a symlink
     // to another document, or be shared by two saves in progress.
-    let builder = tempfile::Builder::new();
-    // Match ordinary new-file creation: the kernel applies the process umask.
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut builder = builder;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-        builder
-    };
-    let mut tmp = builder.tempfile_in(dir)?;
+    let mut tmp = new_temp_in(dir)?;
     write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     if let Ok(meta) = fs::metadata(path) {
@@ -407,37 +424,19 @@ fn atomic_write_with(
     }
     // NamedTempFile removes partial writes and failed replacements when it is dropped.
     tmp.persist(path).map_err(|e| e.error)?;
-    // So the rename itself survives a power cut.
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(dir) {
-        let _ = dir.sync_all();
-    }
+    sync_dir(dir);
     Ok(())
 }
 
 /// Writes `bytes` to a brand-new `path` using a directory-local temp file and `persist_noclobber`
 /// so concurrent exports cannot race past an existence check and overwrite an existing destination.
 pub(crate) fn atomic_write_noclobber(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut builder = builder;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-        builder
-    };
-    let mut tmp = builder.tempfile_in(dir)?;
+    let dir = parent_dir(path);
+    let mut tmp = new_temp_in(dir)?;
     tmp.as_file_mut().write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path).map_err(|e| e.error)?;
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(dir) {
-        let _ = dir.sync_all();
-    }
+    sync_dir(dir);
     Ok(())
 }
 

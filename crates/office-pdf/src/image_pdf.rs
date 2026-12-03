@@ -28,7 +28,7 @@ pub fn images_to_pdf_slices(
     images_to_pdf_with(pages, media, fonts)
 }
 
-fn images_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
+fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
     pages: &[ImagePdfPageInput],
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
@@ -36,10 +36,7 @@ fn images_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, V
     let mut engine = Engine::new(media, fonts);
     for page in pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
-        let bytes = media
-            .iter()
-            .find_map(|(k, v)| (k.borrow() == page.media_key).then(|| v.as_ref()))
-            .ok_or_else(|| format!("Missing image: {}", page.media_key))?;
+        let bytes = media.get(page.media_key.as_str()).map(AsRef::as_ref).ok_or_else(|| format!("Missing image: {}", page.media_key))?;
         let mime = page.mime.split(';').next().unwrap_or("").trim();
         let valid_mime = match mime {
             "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8]),

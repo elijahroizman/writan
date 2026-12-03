@@ -21,17 +21,14 @@
 .highlight-swatches {
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 5px;
   padding: 0 2px;
 }
 
 .highlight-swatches .swatch {
   width: 18px;
   height: 18px;
-}
-
-.highlight-swatches {
-  flex-wrap: nowrap;
-  gap: 5px;
 }
 
 @media print {

@@ -264,6 +264,9 @@ fn collect_sig_ids(doc: &Document) -> HashSet<ObjectId> {
             pending.push(id);
         }
     }
+    if ids.is_empty() {
+        return ids;
+    }
     loop {
         let before = ids.len();
         while let Some(id) = pending.pop() {

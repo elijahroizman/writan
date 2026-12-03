@@ -55,19 +55,26 @@ export class StyleSheet {
 
   add(styles: PaintStyle[]) {
     if (!styles.length) return
-    const sheet = this.sheet.sheet
-    let css = ''
+    // Compute all font metrics before inserting any CSS rules so DOM layout reads aren't
+    // interleaved with CSSOM style invalidations.
+    const rules: string[] = []
     for (const s of styles) {
       this.sent.push(s)
       const id = this.ascents.length
       const [ascent, descent] = host.metrics(s.font)
       this.ascents.push(ascent)
       this.shifts.push(s.shift ?? 0)
-      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${(ascent + descent).toFixed(2)}px;height:${(ascent + descent).toFixed(2)}px`
+      const h = (ascent + descent).toFixed(2)
+      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
       if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
       if (s.background) rule += `;background:${s.background}`
       if (s.smallCaps) rule += `;font-variant:small-caps`
       rule += '}'
+      rules.push(rule)
+    }
+    const sheet = this.sheet.sheet
+    let css = ''
+    for (const rule of rules) {
       if (sheet) {
         try {
           sheet.insertRule(rule, sheet.cssRules.length)
@@ -214,6 +221,8 @@ export class MediaCache {
     }
     u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
     this.urls.set(id, u)
+    // Release converted byte buffers once the browser holds them in the Blob URL.
+    if (done !== undefined) this.converted.delete(id)
     return u
   }
 

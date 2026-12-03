@@ -1111,7 +1111,7 @@ fn break_paragraph() -> Paragraph {
     paragraph.props.line_spacing = Some(LineSpacing::Exactly(Emu::from_points(1.0)));
     paragraph.props.space_before = Some(Emu(0));
     paragraph.props.space_after = Some(Emu(0));
-    paragraph.mark = Some(RunProps { size: Some(FontSize::from_points(1.0)), ..Default::default() });
+    paragraph.mark = Some(Box::new(RunProps { size: Some(FontSize::from_points(1.0)), ..Default::default() }));
     paragraph
 }
 
@@ -1199,7 +1199,7 @@ fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool) {
         let run = Run {
             text: span.text.clone(),
             props: run_props(span, line, heading),
-            link: span.link.clone().map(|url| Link { url: Some(url), ..Default::default() }),
+            link: span.link.clone().map(|url| Box::new(Link { url: Some(url), ..Default::default() })),
             ..Default::default()
         };
         if let Some(Inline::Text(prev)) = content.last_mut() {

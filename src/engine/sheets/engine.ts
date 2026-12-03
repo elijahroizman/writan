@@ -1,10 +1,11 @@
 // A workbook (or CSV file) open in the engine: its sheets, each sheet's grid geometry, the
 // selection, and drawing blocks of cells.
 
-import { host, onFontsChanged, preloadFonts } from '../host'
-import { expectKind, holdEngine, loadEngine, timer } from '../load'
+import { host, preloadFonts } from '../host'
+import { OfficeEngineBase, openHeldEngine } from '../base'
+import { expectKind, loadEngine, timer } from '../load'
 import type { PaintItem, PaintStyle } from '../paint'
-import { itemsHtml, MediaCache, StyleSheet } from '../paint'
+import { itemsHtml } from '../paint'
 import { BASE_FONTS } from '../preload'
 import type { SheetsDoc } from '../wasm/office_wasm'
 
@@ -160,20 +161,13 @@ export interface RangeSnapshot {
   rows: RangeCellSnapshot[][]
 }
 
-let sheets = 0
-
 /** Today, as a spreadsheet serial number (days since 30 December 1899, time as a fraction). */
 function serialNow() {
   const d = new Date()
   return (d.getTime() - d.getTimezoneOffset() * 60_000) / 86_400_000 + 25569
 }
 
-export class SheetsEngine {
-  /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
-  collab: { changed(): void } | null = null
-  readonly doc: SheetsDoc
-  readonly styles: StyleSheet
-  readonly media: MediaCache
+export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   sheets: { name: string; hidden: boolean }[] = []
   state: SheetState = { sheet: 0, anchor: [0, 0], focus: [0, 0], canUndo: false, canRedo: false, dirty: false, csv: false, circular: [] }
   cell: CellInfo | null = null
@@ -181,53 +175,28 @@ export class SheetsEngine {
   readOnly = false
   revision = 0
   gridRevision = 0
-  tick = 0
   private geometry = new Map<number, { revision: number; g: Geometry }>()
   private chartCache = new Map<number, { revision: number; charts: ChartView[] }>()
   private pictureCache = new Map<number, { revision: number; pictures: PictureView[] }>()
-  private listeners = new Set<() => void>()
-  private stopFonts: () => void
-  private disposed = false
-
-  private release: () => void
 
   private constructor(doc: SheetsDoc, release: () => void) {
-    this.doc = doc
-    this.release = release
-    this.styles = new StyleSheet(`x${++sheets}s`)
-    this.media = new MediaCache(
-      (id) => {
-        const bytes = this.doc.media(id)
-        return bytes ? { bytes, type: this.doc.mediaType(id) ?? '' } : null
-      },
-      // A converted picture arrived: draw the grid again.
-      () => {
-        if (this.disposed) return
-        this.tick++
-        for (const f of this.listeners) f()
-      },
-    )
-    this.stopFonts = onFontsChanged(() => {
-      if (this.disposed) return
-      this.styles.remeasure()
-      this.doc.fontsChanged()
-      this.refresh()
+    super(doc, release, 'x', {
+      defaultMediaType: '',
+      onFonts: () => this.refresh(),
     })
   }
 
-  static async open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
-    const release = holdEngine()
-    let e: SheetsEngine | undefined
-    try {
+  static open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
+    return openHeldEngine<SheetsEngine>(async (release, track, trackDoc) => {
       const t = timer()
       const engine = await loadEngine()
       t('engine')
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       await preloadFonts(BASE_FONTS)
       t('fonts')
-      const doc = new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow())
+      const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow()))
       t('read')
-      e = new SheetsEngine(doc, release)
+      const e = track(new SheetsEngine(doc, release))
       e.refresh()
       t('state')
       if (e.sheets[e.state.sheet]?.hidden) {
@@ -235,25 +204,8 @@ export class SheetsEngine {
         if (visible >= 0) e.run({ cmd: 'select', sheet: visible, anchor: [0, 0], focus: [0, 0] })
       }
       return e
-    } catch (err) {
-      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
-      try {
-        e?.dispose()
-      } finally {
-        release()
-      }
-      throw err
-    }
+    })
   }
-
-  subscribe = (f: () => void) => {
-    this.listeners.add(f)
-    return () => {
-      this.listeners.delete(f)
-    }
-  }
-
-  getTick = () => this.tick
 
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     // A version in the history can be looked around, not changed.
@@ -265,15 +217,16 @@ export class SheetsEngine {
 
   refresh() {
     if (this.disposed) return
-    this.sheets = JSON.parse(this.doc.sheets())
+    const nextRevision = this.doc.revision()
+    if (!this.sheets.length || nextRevision !== this.revision) {
+      this.sheets = JSON.parse(this.doc.sheets())
+    }
     this.state = JSON.parse(this.doc.state())
-    this.revision = this.doc.revision()
+    this.revision = nextRevision
     this.gridRevision = this.doc.gridRevision()
     const [r, c] = this.state.focus
     this.cell = JSON.parse(this.doc.cell(this.state.sheet, r, c))
-    this.tick++
-    for (const f of this.listeners) f()
-    this.collab?.changed()
+    this.notify(true)
   }
 
   geometryOf(sheet: number): Geometry {
@@ -330,23 +283,6 @@ export class SheetsEngine {
   presence(): string {
     const { sheet, anchor, focus } = this.state
     return JSON.stringify({ sheet: this.sheets[sheet]?.name ?? null, a: anchor, f: focus })
-  }
-
-  save(): Uint8Array {
-    return this.doc.save()
-  }
-
-  dispose() {
-    this.disposed = true
-    this.stopFonts()
-    this.styles.dispose()
-    this.media.dispose()
-    this.listeners.clear()
-    try {
-      this.doc.free()
-    } finally {
-      this.release()
-    }
   }
 }
 
