@@ -61,8 +61,8 @@ struct SentCell {
     style: Option<SentStyle>,
     #[serde(default, skip_serializing_if = "office_core::model::wire::off", with = "office_core::model::wire::origin")]
     origin: Origin,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    inline_str: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline_str: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,7 +207,7 @@ impl SheetsView {
                 }
             }),
             origin: c.origin.clone(),
-            inline_str: c.inline_str.0,
+            inline_str: Some(c.inline_str.0),
         }
     }
 
@@ -217,7 +217,7 @@ impl SheetsView {
     fn checked_cell(&self, c: &SheetCell) -> SentCell {
         let mut sent = self.sent_cell(c);
         // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
-        sent.inline_str = false;
+        sent.inline_str = None;
         if c.formula.is_some() || c.origin.get().is_some_and(|o| o.elements().any(|e| e.local == "f")) {
             sent.value = office_core::model::Value::Empty;
         }
@@ -253,7 +253,7 @@ impl SheetsView {
             formula: c.formula.map(Box::new),
             style,
             origin: c.origin,
-            inline_str: office_core::model::InlineFlag(c.inline_str),
+            inline_str: office_core::model::InlineFlag(c.inline_str.unwrap_or(false)),
         }
     }
 
@@ -333,7 +333,18 @@ impl SheetsView {
         for ((at, old), e) in olds.iter().zip(sent) {
             let before = self.sheets()[sheet].cell(*at).cloned();
             let new: Option<SentCell> = take_content(old, &e[2])?;
-            let after = new.map(|c| self.real_cell(c));
+            let after = new.map(|mut c| {
+                // If an older peer omitted `inline_str` while leaving the text unchanged, keep the
+                // local inline-string flag instead of downgrading the cell to a shared string.
+                if c.inline_str.is_none() {
+                    if let Some(prev) = &before {
+                        if prev.inline_str.0 && prev.value == c.value && c.formula.is_none() {
+                            c.inline_str = Some(true);
+                        }
+                    }
+                }
+                self.real_cell(c)
+            });
             put_cell(&mut self.sheets_mut()[sheet], *at, after.clone());
             cells.push((*at, before, after));
         }
@@ -411,7 +422,7 @@ impl Shared for SheetsView {
     }
 
     fn doc(&mut self) -> &mut Document {
-        &mut self.doc
+        self.doc_mut()
     }
 
     fn send_step(&self, step: &CStep) -> Value {
