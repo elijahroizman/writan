@@ -7,7 +7,6 @@
 //! is. Offsets are byte offsets into that text, and they're also how positions and selections
 //! address the paragraph.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
@@ -15,6 +14,7 @@ use unicode_linebreak::{linebreaks, BreakOpportunity};
 
 use crate::measure::{Fnv, FontId, Measure, Measurer, Metrics};
 use crate::style::TextStyle;
+use crate::FxHashMap;
 
 /// A style's number in a [`Styles`] table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -24,7 +24,7 @@ pub struct StyleId(pub u32);
 #[derive(Default)]
 pub struct Styles {
     list: Vec<(TextStyle, FontId)>,
-    index: HashMap<u64, Vec<u32>>,
+    index: FxHashMap<u64, Vec<u32>>,
 }
 
 impl Styles {
@@ -474,8 +474,112 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     ParaLayout { width, lines: b.lines, space_before: spec.space_before, space_after: spec.space_after, height }
 }
 
+/// True when `text` contains only ASCII letters, digits and spaces, where UAX #14 break
+/// opportunities fall strictly after runs of spaces (and at the end of the text).
+#[inline]
+fn is_simple_ascii_words(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+}
+
 fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
     let text = spec.text.as_str();
+    let mut space_cache: Option<(StyleId, f64)> = None;
+    let mut space_width = |ctx: &mut Ctx, style: StyleId| -> f64 {
+        if let Some((cached_style, w)) = space_cache {
+            if cached_style == style {
+                return w;
+            }
+        }
+        let w = ctx.width(style, " ");
+        space_cache = Some((style, w));
+        w
+    };
+
+    // Fast path for the common single-run paragraph (plain text covering the whole paragraph):
+    // streams word breaks directly without allocating an intermediate `Vec<u32>`.
+    if let [item] = spec.items.as_slice() {
+        if let ItemKind::Text(style) = item.kind {
+            if item.start == 0 && item.end as usize == text.len() {
+                let mut out = Vec::with_capacity((text.len() / 5).max(4) + 1);
+                let mut start = 0usize;
+                if is_simple_ascii_words(text) {
+                    let b = text.as_bytes();
+                    let len = b.len();
+                    while start < len {
+                        let mut p = start;
+                        while p < len && b[p] != b' ' {
+                            p += 1;
+                        }
+                        let body_end = p;
+                        while p < len && b[p] == b' ' {
+                            p += 1;
+                        }
+                        let spaces = p - body_end;
+                        let width = if body_end > start { ctx.width(style, &text[start..body_end]) } else { 0.0 };
+                        let trailing = if spaces > 0 { space_width(ctx, style) * spaces as f64 } else { 0.0 };
+                        out.push(Piece {
+                            start: start as u32,
+                            end: p as u32,
+                            width,
+                            trailing,
+                            kind: PieceKind::Text(style),
+                            break_after: true,
+                        });
+                        start = p;
+                    }
+                } else {
+                    for (cut, opp) in linebreaks(text) {
+                        if opp != BreakOpportunity::Allowed && opp != BreakOpportunity::Mandatory {
+                            continue;
+                        }
+                        if cut <= start {
+                            continue;
+                        }
+                        let seg = &text[start..cut];
+                        let body = seg.trim_end_matches(' ');
+                        let spaces = seg.len() - body.len();
+                        let width = ctx.width(style, body);
+                        let trailing = if spaces > 0 { space_width(ctx, style) * spaces as f64 } else { 0.0 };
+                        out.push(Piece {
+                            start: start as u32,
+                            end: cut as u32,
+                            width,
+                            trailing,
+                            kind: PieceKind::Text(style),
+                            break_after: true,
+                        });
+                        start = cut;
+                    }
+                    if text.len() > start {
+                        let seg = &text[start..];
+                        let body = seg.trim_end_matches(' ');
+                        let spaces = seg.len() - body.len();
+                        let width = ctx.width(style, body);
+                        let trailing = if spaces > 0 { space_width(ctx, style) * spaces as f64 } else { 0.0 };
+                        out.push(Piece {
+                            start: start as u32,
+                            end: text.len() as u32,
+                            width,
+                            trailing,
+                            kind: PieceKind::Text(style),
+                            break_after: false,
+                        });
+                    }
+                }
+                let end = text.len() as u32;
+                out.push(Piece {
+                    start: end,
+                    end,
+                    width: 0.0,
+                    trailing: 0.0,
+                    kind: PieceKind::End(LineEnd::Para, None),
+                    break_after: true,
+                });
+                return out;
+            }
+        }
+    }
+
     let breaks: Vec<u32> = linebreaks(text)
         .filter(|(_, o)| *o == BreakOpportunity::Allowed || *o == BreakOpportunity::Mandatory)
         .map(|(i, _)| i as u32)
@@ -498,7 +602,7 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                     let body = seg.trim_end_matches(' ');
                     let spaces = seg.len() - body.len();
                     let width = ctx.width(*style, body);
-                    let trailing = if spaces > 0 { ctx.width(*style, " ") * spaces as f64 } else { 0.0 };
+                    let trailing = if spaces > 0 { space_width(ctx, *style) * spaces as f64 } else { 0.0 };
                     out.push(Piece { start, end: cut, width, trailing, kind: PieceKind::Text(*style), break_after: true });
                     start = cut;
                 }
@@ -508,7 +612,7 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                     let body = seg.trim_end_matches(' ');
                     let spaces = seg.len() - body.len();
                     let width = ctx.width(*style, body);
-                    let trailing = if spaces > 0 { ctx.width(*style, " ") * spaces as f64 } else { 0.0 };
+                    let trailing = if spaces > 0 { space_width(ctx, *style) * spaces as f64 } else { 0.0 };
                     let break_after = breaks.get(idx) == Some(&cut);
                     out.push(Piece { start, end: cut, width, trailing, kind: PieceKind::Text(*style), break_after });
                 }
@@ -1811,5 +1915,29 @@ mod tests {
         assert_ne!(a.key(100.0), a.key(101.0));
         b.align = Align::Center;
         assert_ne!(a.key(100.0), b.key(100.0));
+    }
+
+    #[test]
+    fn simple_ascii_breaks_match_uax14() {
+        for s in ["", " ", "   ", "hello", "  hello", "hello  ", "a b c", "  a  b  123  ", "foo123 bar456"] {
+            assert!(is_simple_ascii_words(s), "{s:?}");
+            let expected: Vec<usize> = linebreaks(s)
+                .filter(|(_, o)| *o == BreakOpportunity::Allowed || *o == BreakOpportunity::Mandatory)
+                .map(|(i, _)| i)
+                .collect();
+            let b = s.as_bytes();
+            let mut got = Vec::new();
+            let mut p = 0;
+            while p < b.len() {
+                while p < b.len() && b[p] != b' ' {
+                    p += 1;
+                }
+                while p < b.len() && b[p] == b' ' {
+                    p += 1;
+                }
+                got.push(p);
+            }
+            assert_eq!(got, expected, "mismatch for {s:?}");
+        }
     }
 }

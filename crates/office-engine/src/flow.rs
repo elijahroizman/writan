@@ -6,13 +6,13 @@
 //! paragraphs are cached by their [`ParaSpec::key`], so after an edit only the paragraphs that
 //! changed are laid out again.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use office_core::model::{Block, Paragraph, Table};
 
 use crate::para::{self, Ctx, ParaLayout, ParaSpec};
 use crate::pos::Path;
+use crate::FxHashMap;
 
 /// What decides where a paragraph may be cut across pages or columns.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -84,8 +84,8 @@ type SpecLayout = (Arc<ParaSpec>, Arc<ParaLayout>, u32);
 
 #[derive(Default)]
 pub struct Cache {
-    by_spec: HashMap<(usize, u64), SpecLayout>,
-    paras: HashMap<u64, (Arc<ParaLayout>, u32)>,
+    by_spec: FxHashMap<(usize, u64), SpecLayout>,
+    paras: FxHashMap<u64, (Arc<ParaLayout>, u32)>,
     generation: u32,
 }
 
