@@ -1,6 +1,7 @@
 // Sharing a document, over the internet in the app and on the network in a browser: the title
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
+import './share.css'
 import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
