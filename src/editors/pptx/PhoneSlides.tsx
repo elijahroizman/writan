@@ -1,7 +1,6 @@
 // The slides on a phone or tablet: a filmstrip under the slide (beside it in landscape). A tap
 // goes to a slide; holding one picks it up, and dragging it along the strip moves it, while
-// lifting it without moving shows its menu. + at the end adds a slide after the current one
-// (Insert's Slide offers the layouts).
+// lifting it without moving shows its menu. The Add tile offers layouts for a new slide.
 import { Plus } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
@@ -41,7 +40,8 @@ export const PhoneSlides = memo(function PhoneSlides({
   slides,
   activeIndex,
   editing,
-  expanded = false,
+  compact = false,
+  addOpen,
   onSelect,
   onMenu,
   onMove,
@@ -52,42 +52,37 @@ export const PhoneSlides = memo(function PhoneSlides({
   activeIndex: number
   /** Text is being typed on the current slide. */
   editing: boolean
-  expanded?: boolean
+  compact?: boolean
+  addOpen: boolean
   onSelect: (index: number) => void
   onMenu: (index: number, x: number, y: number) => void
   onMove: (from: number, to: number) => void
-  onNew: () => void
+  onNew: (opener: HTMLButtonElement) => void
 }) {
+  const stripRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const landscape = useLandscape()
+  const vertical = landscape && !compact
   const [thumbWidth, setThumbWidth] = useState(96)
   useLayoutEffect(() => {
-    const list = listRef.current
-    if (!list) return
+    const strip = stripRef.current
+    if (!strip) return
     const measure = () => {
-      const width = list.clientWidth
+      const width = strip.clientWidth
       if (!width) return
-      const style = getComputedStyle(list)
-      const inner = width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-      const gap = parseFloat(style.columnGap)
-      if (landscape) {
-        // In the open panel, keep the first three thumbnails whole. Short decks also fit Add.
-        const rows = Math.min(3, slides.length)
-        const add = slides.length <= rows ? 44 + gap : 0
-        const height = list.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
-        const fullRows = ((height - add - (rows - 1) * gap) / Math.max(1, rows)) * (engine.width / engine.height)
-        const target = expanded ? Math.min(inner - 32, Math.max(80, fullRows)) : inner - 32
-        setThumbWidth(Math.max(44, Math.floor(target)))
+      if (vertical) {
+        // Leave room for the number and the current thumbnail's outline inside the scrollport.
+        setThumbWidth(width - 38)
         return
       }
-      const columns = width >= 320 ? 3 : 2
-      setThumbWidth(Math.max(44, Math.min(132, Math.floor((inner - (columns - 1) * gap) / columns))))
+      // Three thumbnails and the pinned Add tile fit on a phone. Longer decks scroll the list.
+      setThumbWidth(Math.max(44, Math.min(compact ? 62 : 120, Math.floor((width - 40) / 4))))
     }
     measure()
     const observer = new ResizeObserver(measure)
-    observer.observe(list)
+    observer.observe(strip)
     return () => observer.disconnect()
-  }, [landscape, expanded, slides.length, engine.height, engine.width])
+  }, [vertical, compact])
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
   const [lift, setLift] = useState<{ from: number; target: number } | null>(null)
@@ -120,7 +115,6 @@ export const PhoneSlides = memo(function PhoneSlides({
     let mids: number[] = []
     let target = index
     let moved = false
-    const vertical = getComputedStyle(list).flexDirection.startsWith('column')
     const timer = window.setTimeout(() => {
       lifted.current = true
       skipClick.current = true
@@ -185,15 +179,19 @@ export const PhoneSlides = memo(function PhoneSlides({
       type="button"
       className="phone-slide-new"
       aria-label="New slide"
-      style={landscape ? { width: thumbWidth } : undefined}
-      onClick={onNew}
+      aria-haspopup="menu"
+      aria-expanded={addOpen}
+      onClick={(event) => onNew(event.currentTarget)}
     >
-      <Plus size={20} />
+      <span className="phone-slide-new-tile" style={{ width: thumbWidth, height: thumbWidth * engine.height / engine.width }}>
+        <Plus size={20} aria-hidden="true" />
+      </span>
+      {!landscape && <span className="phone-slide-number">Add</span>}
     </button>
   )
 
   return (
-    <div className="phone-slides-wrap" data-expanded={expanded || undefined}>
+    <div className="phone-slides-wrap" ref={stripRef} data-compact={compact || undefined}>
       <div className="phone-slides" ref={listRef} role="group" aria-label="Slide thumbnails">
         {slides.map((slide, i) => (
           <button
@@ -224,9 +222,9 @@ export const PhoneSlides = memo(function PhoneSlides({
             {!landscape && <span className="phone-slide-number">{i + 1}</span>}
           </button>
         ))}
-        {landscape && addButton}
+        {vertical && addButton}
       </div>
-      {!landscape && <div className="phone-slides-foot">{addButton}</div>}
+      {!vertical && addButton}
     </div>
   )
 })

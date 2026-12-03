@@ -79,6 +79,7 @@ import {
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
 import { isMac, isMobile, openExternal, shortcut } from '../../lib/platform'
+import { setHistory } from '../../mobile/store'
 import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -154,13 +155,19 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     if (!editor) return
     let revision = editor.revision
     let last = editor.state.dirty || commentsChanged.current
-    return editor.subscribe(() => {
+    if (isMobile) setHistory(tab.id, editor.state)
+    const unsubscribe = editor.subscribe(() => {
+      if (isMobile) setHistory(tab.id, editor.state)
       const next = editor.state.dirty || commentsChanged.current
       if (editor.revision === revision && next === last) return
       revision = editor.revision
       last = next
       useWorkspace.getState().markDirty(tab.id, next)
     })
+    return () => {
+      unsubscribe()
+      if (isMobile) setHistory(tab.id, null)
+    }
   }, [editor, tab.id, commentsChanged])
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
@@ -725,7 +732,6 @@ function Inspector({
           <>
             <SelectField label="Style" value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
             <TextStyleBlock
-              collapsibleColors
               font={family.value}
               fonts={family.options}
               fontPlaceholder="Font"

@@ -182,23 +182,11 @@
   padding-bottom: calc(var(--m-keyboard, 0px) + 64px);
 }
 
-/* The grid still scrolls to the screen edge. Soften the cells behind the sideways home
-   indicator and leave that gesture area free of cell and chart targets. */
+/* The canvas continues behind the gesture area. Keep the interactive grid above it. */
 @media (orientation: landscape) {
-  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid {
-    --sheet-gesture-inset: var(--m-home-inset, 0px);
-  }
-
   :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid .sg-scroller {
-    mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sheet-gesture-inset)), #0002 calc(100% - var(--sheet-gesture-inset) / 2), transparent);
-  }
-
-  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid::after {
-    content: '';
-    position: absolute;
-    inset: auto 0 0;
-    z-index: 7;
-    height: var(--sheet-gesture-inset);
+    bottom: var(--m-home-inset, 0px);
+    padding-bottom: 8px;
   }
 }
 
@@ -245,97 +233,44 @@
   background: var(--press);
 }
 
-:root[data-mobile] .formula-chart-info {
-  flex: 1;
-  min-width: 0;
-  margin-right: auto;
-  display: flex;
+:root[data-mobile] .formula-bar.is-chart .chart-control {
+  flex: 0 1 auto;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  color: var(--fg);
-  font: 600 13px/1.15 var(--font-ui);
-}
-
-:root[data-mobile] .formula-chart-source {
-  flex: none;
-  display: flex;
-  flex-direction: column;
   justify-content: center;
-  align-items: center;
-  min-width: 91px;
-  max-width: 124px;
-  height: 36px;
-  padding: 0 8px;
+  gap: 5px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
   background: var(--field);
   color: var(--fg);
-  font: 600 13px/1.15 var(--font-ui);
+  font: 600 13px/1 var(--font-ui);
   white-space: nowrap;
 }
 
-:root[data-mobile] .formula-chart-source:active {
+:root[data-mobile] .chart-control > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-mobile] .chart-control > svg {
+  flex: none;
+}
+
+:root[data-mobile] .formula-bar.is-chart button.chart-control:active {
   background: var(--press);
 }
 
-:root[data-mobile] .formula-chart-info > svg {
+:root[data-mobile] .formula-bar.is-chart .chart-control.icon-only {
   flex: none;
-  color: var(--accent-text, var(--accent));
-}
-
-:root[data-mobile] .formula-chart-label {
-  display: grid;
-  min-width: 0;
-}
-
-:root[data-mobile] .formula-chart-name,
-:root[data-mobile] .formula-chart-range {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:root[data-mobile] .formula-chart-range {
-  max-width: 100%;
-  color: var(--fg-muted);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-:root[data-mobile] .formula-chart-name {
-  white-space: normal;
+  width: 44px;
+  padding: 0;
 }
 
 @container (max-width: 440px) {
-  :root[data-mobile] .is-chart .formula-sheet-chip {
-    display: none;
-  }
-}
-
-@container (max-width: 340px) {
-  :root[data-mobile] .formula-bar.is-chart {
-    gap: 4px;
-    padding-inline: 8px;
-  }
-
-  :root[data-mobile] .formula-chart-info,
-  :root[data-mobile] .formula-chart-source,
-  :root[data-mobile] .formula-chart-btn.formula-chart-view {
-    font-size: 12px;
-  }
-
-  :root[data-mobile] .formula-chart-source,
-  :root[data-mobile] .formula-chart-btn.formula-chart-view {
-    padding-inline: 6px;
-  }
-
-  :root[data-mobile] .formula-chart-source {
-    max-width: 104px;
-  }
-
-  :root[data-mobile] .formula-chart-info > svg {
+  :root[data-mobile] .formula-bar.is-chart .formula-sheet-chip {
     display: none;
   }
 }
@@ -348,27 +283,6 @@
   :root[data-mobile] .is-range .formula-fx {
     display: none;
   }
-}
-
-:root[data-mobile] .formula-chart-more {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--m-radius-sm, 10px);
-  background: transparent;
-  color: var(--fg);
-}
-
-:root[data-mobile] .formula-chart-more:active {
-  background: var(--press);
-}
-
-:root[data-mobile] .formula-chart-btn.formula-chart-view {
-  height: 36px;
 }
 
 :root[data-mobile] .sheet-list {

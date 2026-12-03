@@ -558,9 +558,8 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
     }
     const area = visibleArea()
     const M = 12
-    // Just clear of the handles' knobs (11 px above the start and below the end of a selection),
-    // with the pointer reaching down to the text.
-    const gap = engine.state.hasSelection && !o.image ? 15 : 10
+    // Leave room for the handle and the callout's arrow between the menu and selected text.
+    const gap = engine.state.hasSelection && !o.image ? 21 : 10
     const w = el.offsetWidth
     const h = el.offsetHeight
     let side: 'above' | 'below' | 'over' = 'above'

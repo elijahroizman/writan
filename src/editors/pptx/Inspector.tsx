@@ -174,16 +174,17 @@ export function Inspector({
           </>
         )}
         {!phone && <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />}
-        <ToolButton
-          icon={<Plus size={15} />}
-          label={phone ? 'New slide' : 'Slide'}
-          className={phone ? 'insert-span' : undefined}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onNewSlide({ x: r.left, y: r.bottom + 4 })
-          }}
-        />
+        {!phone && (
+          <ToolButton
+            icon={<Plus size={15} />}
+            label="Slide"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onNewSlide({ x: r.left, y: r.bottom + 4 })
+            }}
+          />
+        )}
       </div>
       {tableOpen && (
         <TableSizePicker

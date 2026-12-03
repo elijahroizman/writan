@@ -102,7 +102,7 @@ export function Grid({
   }
   const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
   const cellsRef = useRef<HTMLDivElement>(null)
-  const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
+  const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600, bottomInset: 0 })
   const [, setTick] = useState(0)
   const drawn = useRef<{ key: string } | null>(null)
   const drag = useRef<
@@ -134,7 +134,8 @@ export function Grid({
     const el = scroller.current!
     const measure = () => {
       if (el.clientWidth === 0 || el.clientHeight === 0) return
-      setView({ left: el.scrollLeft, top: el.scrollTop, w: el.clientWidth, h: el.clientHeight })
+      const bottomInset = isMobile ? Math.max(0, window.innerHeight - el.getBoundingClientRect().bottom) : 0
+      setView({ left: el.scrollLeft, top: el.scrollTop, w: el.clientWidth, h: el.clientHeight, bottomInset })
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -153,8 +154,10 @@ export function Grid({
   }, [])
 
   // A phone's room for a new chart (engine.ts): the cells in view, less the letters, the home
-  // indicator's strip and the reach of the handles above and below.
-  if (isMobile) engine.chartRoom = Math.max(120, (view.h - HEAD_H - CHART_FOOT - 2 * CHART_REACH) / z)
+  // indicator's strip and the reach of the handles above and below. Count clearance already
+  // outside the scrollport toward the chart's bottom margin.
+  const chartFoot = Math.max(0, CHART_FOOT - view.bottomInset)
+  if (isMobile) engine.chartRoom = Math.max(120, (view.h - HEAD_H - chartFoot - 2 * CHART_REACH) / z)
 
   // The visible cell bounds in view.
   const r0 = Math.max(0, g.rowAt(view.top / z))
@@ -742,7 +745,7 @@ export function Grid({
         const c = engine.chartsOf(engine.state.sheet)[selectedChart]
         if (!el || !c) return
         const box = el.getBoundingClientRect()
-        let foot = box.bottom - CHART_FOOT
+        let foot = box.bottom - chartFoot
         for (const sel of ['.m-pill-wrap', '.workbench > .pane.right']) {
           const r = document.querySelector(sel)?.getBoundingClientRect()
           // Only what lies across the grid's foot: a bottom sheet or the tools there, not a side panel or the top row.
@@ -776,7 +779,9 @@ export function Grid({
   const cols: number[] = []
   for (let c = c0; c < c1; c++) cols.push(c)
   const rows: number[] = []
-  for (let r = r0; r < r1; r++) rows.push(r)
+  // rowAt clamps to the last row's index. Include its header once the whole row is in view.
+  const rowEnd = isMobile && view.top + view.h >= HEAD_H + g.height * z ? g.info.rows : r1
+  for (let r = r0; r < rowEnd; r++) rows.push(r)
   // A phone shows one selection at a time: while a chart is selected, the cells' isn't drawn.
   const chartPicked = isMobile && selectedChart !== null
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi

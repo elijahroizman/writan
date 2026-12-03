@@ -18,6 +18,7 @@ import {
   ChartScatter,
   Donut,
   Italic,
+  Maximize2,
   Merge,
   Minus,
   MoreHorizontal,
@@ -46,6 +47,7 @@ import { Grid } from '../../engine/sheets/Grid'
 import { ChartSvg } from '../../engine/sheets/Chart'
 import { showDialog } from '../../lib/dialogs'
 import { usePinchZoom } from '../../lib/pinch'
+import { setHistory } from '../../mobile/store'
 import { FormulaHelp } from './FormulaHelp'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -161,13 +163,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(() => {
     let revision = engine.revision
     let dirty = engine.state.dirty
-    return engine.subscribe(() => {
+    if (phone) setHistory(tab.id, engine.state)
+    const unsubscribe = engine.subscribe(() => {
+      if (phone) setHistory(tab.id, engine.state)
       if (engine.revision !== revision || engine.state.dirty !== dirty) {
         revision = engine.revision
         dirty = engine.state.dirty
         markDirty(tab.id, dirty || !!(draft.current && draft.current.text !== draft.current.original))
       }
     })
+    return () => {
+      unsubscribe()
+      if (phone) setHistory(tab.id, null)
+    }
   }, [engine, markDirty, tab.id])
 
   useEffect(() => registerOpenWorkbook({ tabId: tab.id, name: tab.title, path: tab.path, engine }), [tab.id, engine])
@@ -494,9 +502,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const box = el.getBoundingClientRect()
     const panel = el.closest('.workbench')?.querySelector('.pane.right')?.getBoundingClientRect()
     const covered = panel && panel.left < box.right && panel.right > box.left
-    const gestureInset = parseFloat(getComputedStyle(el).getPropertyValue('--sheet-gesture-inset')) || 0
-    const viewportBottom = box.bottom - gestureInset
-    const seen = Math.min(viewportBottom, covered ? panel.top : viewportBottom) - box.top - GRID_HEAD_H
+    const seen = Math.min(box.bottom, covered ? panel.top : box.bottom) - box.top - GRID_HEAD_H
     const top = c.y * z - 8
     const bottom = (c.y + c.h) * z + 8
     let y = el.scrollTop
@@ -527,6 +533,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
   const chartTypeMenu = (x: number, y: number) =>
     setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+  const changeChartType = (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect()
+    setMenu({
+      x: rect.left,
+      y: rect.bottom + 4,
+      opener: button,
+      items: PHONE_CHART_KINDS.map((kind) => ({
+        label: kind.label,
+        icon: chart?.kind === kind.kind ? <Check size={15} /> : kind.icon,
+        onSelect: () => setChart({ kind: kind.kind }),
+      })),
+    })
+  }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
@@ -549,7 +568,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             if (!rightOpen) workspace.toggleRight(tab.kind, tab.id)
           },
         },
-        ...(chartSourceRange ? [{ label: sourceShown ? 'Back to chart' : 'Show source', onSelect: toggleChartSource }] : []),
         {
           label: 'Delete chart',
           icon: <Trash2 size={14} />,
@@ -1048,7 +1066,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             {!st.csv && (
               <button
                 type="button"
-                className="formula-sheet-chip"
+                className="formula-sheet-chip chart-control"
                 aria-label={`Sheet: ${engine.sheets[sheet]?.name ?? 'Sheet'}. Open sheets`}
                 onClick={() => useWorkspace.getState().toggleLeft(tab.kind, tab.id)}
               >
@@ -1056,29 +1074,29 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
               </button>
             )}
-            <div className="formula-chart-info">
-              {chartKind?.icon ?? <ChartColumn size={14} />}
-              <span className="formula-chart-label">
-                <span className="formula-chart-name">{chartType}</span>
-                {!chartSourceRange && chart.range && <span className="formula-chart-range">{chart.range}</span>}
-              </span>
-            </div>
-            {chartSourceRange && (
+            <button type="button" className="chart-control" aria-label={`Chart type: ${chartType}`} aria-haspopup="menu" onClick={(event) => changeChartType(event.currentTarget)}>
+              <span>{chartKind?.label ?? 'Chart type'}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            {chartSourceRange ? (
               <button
                 type="button"
-                className="formula-chart-source"
+                className="chart-control"
+                title={chart.range ?? undefined}
+                aria-label={sourceShown ? 'Back to chart' : `Show source ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                <span>{sourceShown ? 'Back to chart' : 'Show source'}</span>
-                {!sourceShown && <span className="formula-chart-range">{chart.range}</span>}
+                <span>{sourceShown ? 'Back to chart' : `Source ${chart.range}`}</span>
               </button>
+            ) : chart.range && (
+              <div className="chart-control" title={chart.range}><span>Source {chart.range}</span></div>
             )}
-            <button type="button" className="formula-chart-btn formula-chart-view" onClick={() => setInspectChart(true)}>
-              Expand chart
+            <button type="button" className="chart-control icon-only" aria-label="Expand chart" onClick={() => setInspectChart(true)}>
+              <Maximize2 size={17} aria-hidden="true" />
             </button>
             <button
               type="button"
-              className="formula-chart-more"
+              className="chart-control icon-only"
               aria-label="Chart actions"
               aria-haspopup="menu"
               onClick={(e) => chartActions(e.currentTarget, chartSel!)}
