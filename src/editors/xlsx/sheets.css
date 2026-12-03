@@ -173,8 +173,20 @@
 /* Turned sideways, the sheet keeps clear of the notch and the rounded corners. */
 :root[data-mobile] .sheet-stage {
   box-sizing: border-box;
+  container-type: inline-size;
   padding-left: var(--m-safe-left, env(safe-area-inset-left, 0px));
   padding-right: var(--m-safe-right, env(safe-area-inset-right, 0px));
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile]:not([data-keyboard]) .m-shell:not([data-sheet]) .sheet-stage .sg-scroller {
+    bottom: var(--m-bottom-exclusion);
+    padding-bottom: 0;
+  }
+}
+
+:root[data-mobile] .sheet-stage:has(.formula-bar.docked) .sg-scroller {
+  padding-bottom: calc(var(--m-keyboard, 0px) + 64px);
 }
 
 /* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
@@ -274,22 +286,50 @@
   margin-left: auto;
   flex: none;
   color: var(--accent-text, var(--accent));
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
 }
 
-/* Portrait chart bar: keep the source range address unobstructed beside Edit and Delete. */
-@media (orientation: portrait) {
-  :root[data-mobile='phone'] .formula-chart-source .formula-chart-name,
-  :root[data-mobile='phone'] .formula-chart-source .formula-chart-jump {
+@container (max-width: 520px) {
+  :root[data-mobile] .formula-chart-source .formula-chart-name,
+  :root[data-mobile] .formula-chart-source .formula-chart-range {
     display: none;
   }
 
-  :root[data-mobile='phone'] .formula-chart-source .formula-chart-range {
-    color: var(--accent-text, var(--accent));
-    font-size: 13px;
+  :root[data-mobile] .formula-chart-source {
+    flex: 0 0 auto;
+  }
+
+  :root[data-mobile] .formula-chart-view {
+    margin-left: auto;
+  }
+
+  :root[data-mobile] .formula-chart-view-noun {
+    display: none;
+  }
+
+  :root[data-mobile] .is-chart .formula-sheet-chip {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 96px;
+  }
+}
+
+@container (max-width: 394px) {
+  :root[data-mobile] .is-chart .formula-sheet-chip {
+    display: none;
+  }
+}
+
+@container (max-width: 350px) {
+  :root[data-mobile] .is-range .formula-sheet-chip {
+    max-width: 76px;
+  }
+
+  :root[data-mobile] .is-range .formula-fx {
+    display: none;
   }
 }
 
@@ -327,12 +367,6 @@
   border-radius: var(--m-radius-sm, 10px);
 }
 
-:root[data-mobile] .sheet-list-row.active {
-  background: var(--m-on-bg);
-  color: var(--m-on-fg);
-  box-shadow: var(--m-on-shadow);
-}
-
 :root[data-mobile] .sheet-list-row > .list-item {
   flex: 1;
   min-width: 0;
@@ -341,11 +375,9 @@
   box-shadow: none;
 }
 
-:root[data-mobile] .pane .sheet-list-row > .list-item.active {
-  background: transparent;
-  color: var(--m-on-fg);
-  font-weight: 500;
-  box-shadow: none;
+:root[data-mobile] .sheet-list-row .list-check {
+  flex: none;
+  color: var(--m-row-check, var(--accent));
 }
 
 :root[data-mobile] .sheet-row-more {
@@ -416,20 +448,6 @@
   font-family: var(--font-ui);
 }
 
-:root[data-mobile] .formula-active-cell {
-  flex: none;
-  padding: 2px 5px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-  color: var(--fg-muted);
-  font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
 :root[data-mobile] .formula-input.is-formula {
   font-family: var(--font-mono);
 }
@@ -445,8 +463,8 @@
   padding: 0 10px;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
-  background: var(--accent-fill, var(--accent));
-  color: #fff;
+  background: var(--m-tool-on-bg);
+  color: var(--m-tool-on-fg, var(--accent));
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 600;
@@ -454,8 +472,11 @@
   white-space: nowrap;
 }
 
-:root[data-mobile] .formula-chart-btn > span,
-:root[data-mobile] .formula-chart-del > span {
+:root[data-mobile] .formula-chart-btn:active {
+  background: var(--m-row-press);
+}
+
+:root[data-mobile] .formula-chart-btn > span {
   line-height: 1;
 }
 
@@ -466,6 +487,57 @@
 
 :root[data-mobile] .chart-kinds .tool-btn {
   height: 52px;
+}
+
+:root[data-mobile] .sheet-chart-preview {
+  box-sizing: border-box;
+  width: min(640px, calc(100% - max(16px, var(--m-safe-left)) - max(16px, var(--m-safe-right))));
+  max-width: none;
+  padding: 0 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--m-radius);
+  background: var(--panel);
+  color: var(--fg);
+}
+
+:root[data-mobile] .sheet-chart-preview::backdrop {
+  background: var(--m-dim);
+}
+
+:root[data-mobile] .sheet-chart-preview > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0 4px 8px;
+}
+
+:root[data-mobile] .sheet-chart-preview h2 {
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  font: 600 16px/1.3 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .sheet-chart-preview > header button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .sheet-chart-preview-plot {
+  height: min(360px, calc(100dvh - var(--m-top) - var(--m-home-inset) - 84px));
+  border-radius: var(--m-radius-sm);
+  overflow: hidden;
 }
 
 /* While a cell is edited, the formula bar sits on the keyboard (--kb is its height), as in

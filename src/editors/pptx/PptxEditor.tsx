@@ -12,6 +12,7 @@ import {
   Minus,
   MoveDown,
   MoveUp,
+  Minimize,
   Play,
   Plus,
   Redo2,
@@ -22,8 +23,9 @@ import {
   Trash2,
   Undo2,
   Ungroup,
+  ZoomIn,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -115,16 +117,27 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
-  const [scale, setScale] = useState(1)
+  const [wideScale, setWideScale] = useState(1)
+  const [portraitScale, setPortraitScale] = useState(1)
   const landscape = useLandscape()
+  const portrait = platform.isMobile && !landscape
+  const scale = portrait ? portraitScale : wideScale
+  const setScale = portrait ? setPortraitScale : setWideScale
   const scaleRef = useRef(scale)
   scaleRef.current = scale
   const stageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const pixelScale = useRef(1)
+  const previousZoom = useRef<{ x: number; y: number; scale: number; selection: string } | null>(null)
+  const activeSlideId = slides[activeIndex]?.id
   /** Frames copied here, for the menu's Paste. */
   const copied = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    previousZoom.current = null
+    setPortraitScale(1)
+  }, [activeSlideId])
 
   // ── An iPhone turns sideways for a presentation in front, and follows the phone again after.
   useEffect(() => {
@@ -324,7 +337,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setZoom: (z) => setScale(z),
     commit: (z, anchor) => zoomAround(() => setScale(z), anchor),
     target: () => wrapperRef.current,
-    min: 0.25,
+    min: portrait ? 1 : 0.25,
     max: 4,
   })
 
@@ -332,28 +345,70 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
    * Zoom while keeping one point of the slide where it is on screen: the pointer for a pinch,
    * the middle of the view for buttons and keys.
    */
-  const zoomAround = (apply: () => void, at?: { x: number; y: number }) => {
+  const zoomAround = (apply: () => void, at?: { x: number; y: number }, center?: { x: number; y: number }) => {
     const viewport = viewportRef.current
     const wrapper = wrapperRef.current
     if (!viewport || !wrapper) return apply()
     const view = viewport.getBoundingClientRect()
     const before = wrapper.getBoundingClientRect()
     const point = at ?? { x: view.left + view.width / 2, y: view.top + view.height / 2 }
-    const fx = (point.x - before.left) / before.width
-    const fy = (point.y - before.top) / before.height
+    const fx = center?.x ?? (point.x - before.left) / before.width
+    const fy = center?.y ?? (point.y - before.top) / before.height
+    const slide = engine.state.active
     apply()
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (center && slide !== engine.state.active) return
         const after = wrapper.getBoundingClientRect()
-        viewport.scrollLeft += after.left + fx * after.width - point.x
-        viewport.scrollTop += after.top + fy * after.height - point.y
+        const currentView = center ? viewport.getBoundingClientRect() : view
+        const x = center ? currentView.left + currentView.width / 2 : point.x
+        const y = center ? currentView.top + currentView.height / 2 : point.y
+        viewport.scrollLeft += after.left + fx * after.width - x
+        viewport.scrollTop += after.top + fy * after.height - y
       }),
     )
+  }
+
+  const togglePortraitZoom = () => {
+    const viewport = viewportRef.current?.getBoundingClientRect()
+    const slide = wrapperRef.current?.getBoundingClientRect()
+    const selection = st.frames.join(',')
+    if (scale > 1.001) {
+      if (viewport && slide?.width && slide.height) {
+        previousZoom.current = {
+          x: (viewport.left + viewport.width / 2 - slide.left) / slide.width,
+          y: (viewport.top + viewport.height / 2 - slide.top) / slide.height,
+          scale,
+          selection,
+        }
+      }
+      setScale(1)
+      return
+    }
+    const remembered = previousZoom.current
+    const next = remembered?.scale ?? 1.7
+    const box = st.boxes[0]
+    let center = remembered ?? { x: 0.5, y: 0.5 }
+    if (box && selection !== remembered?.selection) {
+      center = { x: (box.x + box.w / 2) / engine.width, y: (box.y + box.h / 2) / engine.height }
+      // A text box can span the slide even if its writing is short and left-aligned.
+      const runs = wrapperRef.current?.querySelectorAll(`.slide-surface > .gr[data-id="${CSS.escape(st.frames[0])}"] span`)
+      if (slide && viewport && runs?.length) {
+        const text = Array.from(runs).filter((run) => run.textContent?.trim()).map((run) => run.getBoundingClientRect())
+        if (text.length) {
+          const left = Math.min(...text.map((rect) => rect.left))
+          const right = Math.max(...text.map((rect) => rect.right))
+          const focus = left + Math.min(right - left, (viewport.width - 32) / next) / 2
+          center = { x: (focus - slide.left) / slide.width, y: center.y }
+        }
+      }
+    }
+    zoomAround(() => setScale(next), undefined, center)
   }
   const zoomStep = (dir: 'in' | 'out' | 'fit' | 'reset') => {
     if (dir === 'fit' || dir === 'reset') return setScale(1)
     const s = scaleRef.current
-    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001)
+    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001 && (!portrait || z >= 1))
     if (next) zoomAround(() => setScale(next))
   }
 
@@ -684,7 +739,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     />
   )
   const canvas = (
-    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} active={active}
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} active={active} portrait={portrait}
       onContextMenu={objectMenu} frameActions={platform.isMobile ? frameActions : undefined} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
       onOpenFrame={openFrame}
       frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
@@ -695,7 +750,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={slides.length ? <span>{slides.length === 1 ? '1 slide' : `${slides.length} slides`}</span> : undefined}
+      leftFooter={!platform.isMobile && slides.length ? <span>{slides.length === 1 ? '1 slide' : `${slides.length} slides`}</span> : undefined}
       right={
         <Inspector
           deck={deck}
@@ -724,7 +779,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
           ref={stageRef}
           data-zoomed={Math.abs(scale - 1) > 0.001 || undefined}
-          style={{ '--deck-aspect': engine.height / engine.width } as React.CSSProperties}
+          style={{ '--deck-aspect': engine.height / engine.width, '--deck-scale': Math.max(1, scale) } as React.CSSProperties}
         >
           <div className="deck-slide">{canvas}</div>
           {slides.length > 0 && (
@@ -752,9 +807,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
               </div>
             </>
           )}
-          {/* Upright, a compact speaker-notes preview card sits above the pill and expands to read or edit. */}
-          {!landscape && slides[activeIndex] && (
-            <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} compact placeholder="Tap to add notes" onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />
+          {portrait && slides[activeIndex] && (
+            <div className="deck-phone-tools">
+              <NotesPane key={activeSlideId} slide={slides[activeIndex]} compact placeholder="Speaker notes" onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />
+              <button type="button" className="deck-phone-zoom" onClick={togglePortraitZoom}>
+                {scale > 1.001 ? <><Minimize size={16} aria-hidden="true" /> Fit slide</> : <><ZoomIn size={16} aria-hidden="true" /> Zoom in</>}
+              </button>
+            </div>
           )}
         </div>
       ) : (

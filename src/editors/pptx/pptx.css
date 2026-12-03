@@ -344,9 +344,7 @@
 }
 
 /* ── A phone or tablet (PptxEditor's deck-phone, PhoneSlides) ──
-   Portrait, as in Keynote: the canvas gets the remaining height with the slide centred in it,
-   the numbered filmstrip sits beneath it, and speaker notes start as a compact preview card
-   above the pill that expands to read or edit.
+   Upright, the canvas takes the slide's height, followed by the filmstrip and notes.
    Landscape: the filmstrip down the left with a pinned Add slide action and the slide filling
    the rest; while the inspector is open, the filmstrip collapses to a compact slide pager. */
 :root[data-mobile] .deck-stage.deck-phone {
@@ -361,6 +359,12 @@
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-stage.deck-phone:not([data-sheet]) > .deck-slide {
+    flex: 0 1 calc((100cqw - 32px) * var(--deck-aspect) * var(--deck-scale) + 32px);
+  }
 }
 
 /* A sheet up (PptxEditor measures how much of the stage it covers): the slide centres itself
@@ -485,27 +489,20 @@
   transition: transform 0.15s, box-shadow 0.15s, outline-color 0.15s;
 }
 
-.phone-slide[data-active] {
-  color: var(--fg);
-  font-weight: 600;
-}
-
 .phone-slide[data-active] .phone-slide-thumb {
   outline-color: var(--accent);
 }
 
-/* The current slide's number in the accent, as a filled badge: where you are, at a glance. */
 .phone-slide-number {
   min-width: 22px;
-  padding: 3px 6px;
-  border-radius: 999px;
+  padding: 3px 0;
   font-size: 12px;
   text-align: center;
 }
 
-.phone-slide[data-active] .phone-slide-number {
-  background: var(--accent);
-  color: var(--on-accent, #fff);
+.phone-slide[data-active] .phone-slide-number,
+:root[data-mobile] .slide-item.active .slide-number {
+  color: var(--m-row-check, var(--accent));
 }
 
 .phone-slide[data-hidden] .phone-slide-thumb {
@@ -548,6 +545,8 @@
   background: var(--field);
   box-shadow: 0 0 0 1px var(--line);
   color: var(--fg-muted);
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .phone-slide-new:active,
@@ -631,7 +630,7 @@
   }
 
   :root[data-mobile] .phone-slides-foot .phone-slide-new {
-    height: 40px;
+    height: 44px;
     border-radius: var(--m-radius-sm, 10px);
   }
 
@@ -800,26 +799,32 @@
   display: none;
 }
 
-/* A phone, upright: speaker notes start as a compact preview card with a constant Notes label and
-   an explicit Expand action, giving the slide canvas the remaining height. Tapping expands it to
-   read or type; with a sheet open or in landscape, notes hide. */
-:root[data-mobile] .deck-stage.deck-phone > .notes-pane.notes-phone {
+/* Notes and zoom share a row beneath the filmstrip. */
+:root[data-mobile] .deck-stage.deck-phone > .deck-phone-tools {
   flex: none;
-  height: auto;
   min-height: 0;
+  display: flex;
+  gap: 8px;
   margin: 6px 16px 0;
+}
+
+:root[data-mobile] .deck-phone-tools > .notes-phone {
+  flex: 1;
+  height: auto;
+  min-width: 0;
+  min-height: 44px;
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius);
+  border-radius: var(--m-radius-sm);
   background: var(--m-group);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-:root[data-mobile] .deck-stage.deck-phone > .notes-pane.notes-phone[data-expanded] {
-  flex: 0 0 44%;
-  min-height: 180px;
+:root[data-mobile] .deck-phone-tools:has(.notes-phone[data-expanded]) {
+  flex: 0 0 min(35%, 220px);
+  min-height: 100px;
 }
 
 :root[data-mobile] .notes-phone .notes-head {
@@ -828,16 +833,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px 2px 14px;
+  padding: 0 12px 0 14px;
 }
 
 :root[data-mobile] .notes-phone .notes-label {
-  color: var(--fg-muted);
-  font-size: 12px;
+  color: var(--fg);
+  font-size: 14px;
   font-weight: 600;
-  line-height: 16px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
 }
 
 :root[data-mobile] .notes-phone .notes-toggle {
@@ -845,37 +847,60 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  min-height: 24px;
-  padding: 2px 4px;
-  margin: -2px -4px;
+  min-height: 44px;
+  padding: 0 4px;
   border: 0;
   border-radius: 6px;
   background: none;
   color: var(--accent-text, var(--accent));
-  font: 500 13px/1 var(--font-ui);
+  font: 600 14px/1.2 var(--font-ui);
 }
 
-:root[data-mobile] .notes-phone .notes-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  width: 100%;
-  padding: 2px 14px 10px;
+:root[data-mobile] .notes-phone .notes-preview,
+:root[data-mobile] .deck-phone-zoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
   border: 0;
   background: none;
-  color: var(--fg);
-  font: 400 15px/1.35 var(--font-ui);
-  text-align: left;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-:root[data-mobile] .notes-phone .notes-preview.is-empty {
   color: var(--fg-muted);
+  font: 500 14px/1.3 var(--font-ui);
+  text-align: left;
 }
 
-:root[data-mobile] .deck-stage.deck-phone > .notes-pane.notes-phone textarea {
+:root[data-mobile] .notes-phone .notes-preview > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .notes-phone .notes-preview > strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+:root[data-mobile] .notes-phone .notes-preview > svg,
+:root[data-mobile] .deck-phone-zoom > svg {
+  flex: none;
+}
+
+:root[data-mobile] .deck-phone-zoom {
+  flex: none;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-group);
+  color: var(--m-tool-on-fg, var(--accent));
+}
+
+:root[data-mobile] .deck-phone-zoom:active,
+:root[data-mobile] .notes-phone .notes-preview:active {
+  background: var(--m-row-press);
+}
+
+:root[data-mobile] .notes-phone textarea {
   flex: 1;
   min-height: 0;
   height: auto;
@@ -884,24 +909,19 @@
   line-height: 1.4;
 }
 
-:root[data-mobile] .deck-stage.deck-phone[data-sheet] > .notes-pane.notes-phone,
-:root[data-mobile][data-keyboard] .deck-stage.deck-phone > .notes-pane.notes-phone:not(:focus-within) {
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] > .deck-phone-tools,
+:root[data-mobile] .deck-phone-tools:has(.notes-phone[data-expanded]) .deck-phone-zoom,
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone > .deck-phone-tools:not(:focus-within) {
   display: none;
 }
 
-:root[data-mobile][data-keyboard] .deck-stage.deck-phone:has(> .notes-pane:focus-within) > .deck-slide {
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone:has(> .deck-phone-tools:focus-within) > .deck-slide {
   display: none;
 }
 
-:root[data-mobile][data-keyboard] .deck-stage.deck-phone:has(> .notes-pane:focus-within) > .notes-pane.notes-phone {
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone > .deck-phone-tools:focus-within {
   flex: 1 1 0;
   margin-top: 8px;
-}
-
-@media (orientation: landscape) {
-  :root[data-mobile] .deck-stage.deck-phone > .notes-pane.notes-phone {
-    display: none;
-  }
 }
 
 /* PowerPoint inspector on a phone: flat swatches (no scroll-fade wash), 16pt gutters, and full

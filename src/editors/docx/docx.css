@@ -426,10 +426,47 @@
   border-radius: 3px;
 }
 
+:root[data-mobile] .outline-item[aria-current='location'] {
+  color: var(--m-row-check, var(--accent));
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile]:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage .docx-viewport {
+    margin-bottom: var(--m-bottom-exclusion);
+    padding-bottom: 0;
+  }
+}
+
+:root[data-mobile][data-keyboard] .docx-stage .docx-viewport {
+  padding-bottom: calc(var(--m-keyboard) + 24px);
+}
+
 /* Landscape phone: keep the document viewport clear of the home indicator strip. */
 @media (orientation: landscape) {
   :root[data-mobile] .docx-stage {
     padding-bottom: var(--m-home-inset, 0px);
+  }
+
+  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right .sidebar-header {
+    height: 40px;
+  }
+
+  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right .m-tabs {
+    top: 40px;
+    margin-block: 2px 4px;
+  }
+
+  :root[data-mobile='phone'] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .text-style-block {
+    gap: 4px;
+  }
+
+  :root[data-mobile='phone'] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .color-picker {
+    gap: 4px;
+    padding-block: 4px 5px;
+  }
+
+  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right:has(> .sidebar-scroll[data-more-below])::after {
+    height: 12px;
   }
 }
 
