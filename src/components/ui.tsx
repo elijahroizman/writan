@@ -542,6 +542,7 @@ export function ColorPicker({
   onCustom,
   none,
   disabled,
+  collapsible,
 }: {
   name: string
   /** The current choice's value (a hex colour without #, or a name), or null for none or mixed. */
@@ -551,12 +552,59 @@ export function ColorPicker({
   onCustom?: (hex: string) => void
   none?: { label: string; active: boolean; onPick: () => void }
   disabled?: boolean
+  /**
+   * A compact row until it's opened (Word on a phone): the header alone, naming the colour with the
+   * current one at its end; a tap shows the swatches, with the system's colour picker (`onCustom`)
+   * as a last, rainbow swatch.
+   */
+  collapsible?: { open: boolean; onToggle: () => void }
 }) {
   const same = (a: string | null, b: string) => a != null && a.toLowerCase() === b.toLowerCase()
   const current = choices.find((c) => same(value, c.value))
   const hex = current ? null : normalizeHex(value)
   const shown = current?.color ?? (hex ? `#${hex}` : null)
   const well = <span className={`color-row-well ${shown ? '' : none?.active ? 'none' : 'empty'}`} style={shown ? { background: shown } : undefined} />
+  const customValue = `#${hex ?? normalizeHex(current?.color) ?? '000000'}`
+  const swatches = (
+    <div className="swatch-row" role="group" aria-label={name}>
+      {none && (
+        <button type="button" aria-label={none.label} aria-pressed={none.active} title={none.label} className={`swatch none ${none.active ? 'on' : ''}`} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={none.onPick} />
+      )}
+      {choices.map((c) => {
+        const on = same(value, c.value)
+        return (
+          <button
+            key={c.value}
+            type="button"
+            aria-label={c.name}
+            aria-pressed={on}
+            className={`swatch ${on ? 'on' : ''}`}
+            style={{ background: c.color }}
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onPick(c.value)}
+          />
+        )
+      })}
+      {collapsible && onCustom && (
+        <label className={`swatch custom ${hex && !current ? 'on' : ''}`} title="Other colour">
+          <input type="color" aria-label={`Other ${name.toLowerCase()}`} disabled={disabled} value={customValue} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
+        </label>
+      )}
+    </div>
+  )
+  if (collapsible) {
+    return (
+      <div className={`color-picker is-collapsible ${collapsible.open ? 'is-open' : ''} ${disabled ? 'is-disabled' : ''}`}>
+        <button type="button" className="color-row color-row-toggle" aria-expanded={collapsible.open} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={collapsible.onToggle}>
+          <span className="color-row-name">{name}</span>
+          {!shown && none?.active ? <span className="color-row-value">None</span> : well}
+          <ChevronDown size={15} className="chevron" aria-hidden />
+        </button>
+        {collapsible.open && swatches}
+      </div>
+    )
+  }
   return (
     <div className={`color-picker ${disabled ? 'is-disabled' : ''}`}>
       {onCustom ? (
@@ -564,7 +612,7 @@ export function ColorPicker({
           <span className="color-row-name">{name}</span>
           {well}
           <ChevronRight size={15} className="chevron" aria-hidden />
-          <input type="color" aria-label={name} disabled={disabled} value={`#${hex ?? normalizeHex(current?.color) ?? '000000'}`} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
+          <input type="color" aria-label={name} disabled={disabled} value={customValue} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
         </label>
       ) : (
         <div className="color-row">
@@ -572,27 +620,7 @@ export function ColorPicker({
           {!shown && none?.active ? <span className="color-row-value">None</span> : well}
         </div>
       )}
-      <div className="swatch-row" role="group" aria-label={name}>
-        {none && (
-          <button type="button" aria-label={none.label} aria-pressed={none.active} title={none.label} className={`swatch none ${none.active ? 'on' : ''}`} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={none.onPick} />
-        )}
-        {choices.map((c) => {
-          const on = same(value, c.value)
-          return (
-            <button
-              key={c.value}
-              type="button"
-              aria-label={c.name}
-              aria-pressed={on}
-              className={`swatch ${on ? 'on' : ''}`}
-              style={{ background: c.color }}
-              disabled={disabled}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onPick(c.value)}
-            />
-          )
-        })}
-      </div>
+      {swatches}
     </div>
   )
 }
@@ -641,6 +669,7 @@ export function TextStyleBlock({
   highlight,
   onClearFormatting,
   clearFormattingDisabled,
+  collapsibleColors,
 }: {
   font: string | null
   fonts: readonly string[]
@@ -684,7 +713,15 @@ export function TextStyleBlock({
   }
   onClearFormatting?: () => void
   clearFormattingDisabled?: boolean
+  /**
+   * On a phone, Text color and Highlight as compact rows with the current colour, one palette
+   * open at a time (Word), so the sheet leaves the page its room. The desktop always shows both.
+   */
+  collapsibleColors?: boolean
 }) {
+  const [openColor, setOpenColor] = useState<'text' | 'highlight' | null>(null)
+  const collapse = collapsibleColors && isMobile
+  const toggle = (which: 'text' | 'highlight') => (collapse ? { open: openColor === which, onToggle: () => setOpenColor((o) => (o === which ? null : which)) } : undefined)
   const textChoices = hexChoices(SWATCH_PALETTE)
   const textHex = normalizeHex(color)
   const alignOptions: { value: TextAlign; icon: ReactNode; title: string }[] = [
@@ -727,7 +764,7 @@ export function TextStyleBlock({
         )}
       </div>
       <Segmented value={align} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />
-      <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
+      <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} collapsible={toggle('text')} />
       {highlight && (
         <ColorPicker
           name="Highlight"
@@ -736,6 +773,7 @@ export function TextStyleBlock({
           disabled={highlight.disabled}
           none={{ label: 'No highlight', active: !highlight.value, onPick: highlight.onClear }}
           onPick={highlight.onPick}
+          collapsible={toggle('highlight')}
         />
       )}
     </div>

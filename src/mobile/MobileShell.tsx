@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Check, ChevronUp, CircleX, Ellipsis, FileText, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, BookOpenText, Search, Settings, Share, Shrink, Smartphone, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { Check, ChevronUp, CircleX, Ellipsis, FileText, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, Replace, ScanLine, BookOpenText, Search, Settings, Share, Shrink, Smartphone, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -351,7 +351,8 @@ const SHEETS = '.workbench > .pane.left, .workbench > .pane.right, .share-panel,
 
 /**
  * Dragging a sheet down by its grabber or title puts it away, as on iOS; let go early and it
- * springs back. Only sheets attached to the bottom edge: sideways the document's are panels.
+ * springs back. Only sheets at the bottom edge (sideways, floating just above it): sideways the
+ * document's own are panels.
  */
 function useSheetDrag(tab: DocTab | undefined) {
   const tabRef = useRef(tab)
@@ -364,8 +365,9 @@ function useSheetDrag(tab: DocTab | undefined) {
       if (!el || e.target.closest('input, textarea, select, [contenteditable]')) return
       const rect = el.getBoundingClientRect()
       const t = e.touches[0]
-      // Its top: the grabber and the title row.
-      if (rect.bottom < innerHeight - 1 || t.clientY - rect.top > 56) return
+      // Its top: the grabber and the title row. On the bottom edge, or floating just above it (sideways).
+      if (rect.bottom < innerHeight - 16 || t.clientY - rect.top > 56) return
+      if (innerWidth > innerHeight && el.matches('.workbench > .pane')) return
       drag = { el, y: t.clientY, x: t.clientX, t: e.timeStamp, dy: 0, moving: false }
     }
     const move = (e: TouchEvent) => {
@@ -711,7 +713,7 @@ function SaveState({ tab }: { tab: DocTab }) {
   )
 }
 
-/** Live collaboration: Edit together, in the pill, and who's in the document while it's shared. */
+/** Live collaboration: Edit together, in the pill's More, and who's in the document while it's shared. */
 function People({ tab }: { tab: DocTab }) {
   const state = useCollab((s) => s[tab.id])
   const on = state?.status === 'live' || state?.status === 'connecting'
@@ -861,7 +863,19 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
     case 'md': {
       // Read or edit the source, nothing in between on a phone: the button is on while editing.
       const editing = mdView === 'write'
-      return [{ label: 'Edit or read', icon: <SquarePen size={19} />, on: editing, onClick: () => getEditor(tab.id)?.viewMode?.(editing ? 'read' : 'write') }, outline('Outline'), find]
+      const view = (write: boolean) => () => getEditor(tab.id)?.viewMode?.(write ? 'write' : 'read')
+      return [
+        { label: 'Edit or read', icon: <SquarePen size={19} />, on: editing, onClick: view(!editing) },
+        outline('Outline'),
+        find,
+        // The same two in More's View, named, as Word's and a PDF's are.
+        ...(mdView
+          ? [
+              { label: 'Reading view', icon: <BookOpenText size={18} />, menu: true, section: 'View', checked: !editing, onClick: view(false) },
+              { label: 'Source view', icon: <SquarePen size={18} />, menu: true, section: 'View', checked: editing, onClick: view(true) },
+            ]
+          : []),
+      ]
     }
     case 'image': {
       // A picture is for looking at, as in Photos: Markup brings out its tools (and takes the
@@ -881,24 +895,32 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
   }
 }
 
-/** The desktop's floating bar, for a thumb: undo and redo, and the document's own tools. Scan is in the side tabs and on Home. */
+/** Kinds whose editor replaces in the shared Find bar: Find and Replace is in their More menu. */
+const REPLACES = new Set(['docx', 'pptx', 'xlsx', 'csv'])
+
+/**
+ * The desktop's floating bar, for a thumb, the same skeleton in every editor: undo and redo, the
+ * document's own tools, and More (…) at the end, which holds how the document shows (View), Find
+ * and Replace, and Edit together. Scan is in the side tabs and on Home. A picture's More is its own.
+ */
 function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof useOpenSheet>; onUntuck: () => void }) {
   const viewer = useViewerState((s) => s[tab.id])
   const inspectorTab = useMobile((s) => s.inspectorTab)
   const landscape = useLandscapePhone()
   const compact = landscape && (sheet === 'left' || sheet === 'right')
   const tools = toolsFor(tab, useMarkdownView(tab), useDocView(tab), viewer, sheet, inspectorTab)
-  // Editing together, for the kinds that can: last, on while the document is shared or its sheet is open.
+  // Editing together, for the kinds that can: on while the document is shared or its sheet is open.
   const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
   const [moreAt, setMoreAt] = useState<DOMRect | null>(null)
   const moreBtn = useRef<HTMLButtonElement>(null)
-  // A pill with a More menu for its views keeps Edit together there too, so it doesn't grow.
-  const hasMenu = tools.some((t) => t.menu)
-  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: sheet === 'share' || live, secondary: true, menu: hasMenu, onClick: (e) => toggleShare(tab, e.currentTarget) })
+  if (REPLACES.has(tab.kind)) tools.push({ label: 'Find and Replace', icon: <Replace size={18} />, menu: true, onClick: () => getEditor(tab.id)?.replace?.() })
+  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={18} />, on: sheet === 'share' || live, menu: true, onClick: (e) => toggleShare(tab, e.currentTarget) })
+  // Sideways beside a panel the top row is short: secondary tools go into More too, which shows
+  // as on while the one that's on is in it.
   const secondary = tools.filter((t) => t.menu || (compact && t.secondary))
-  const collapse = hasMenu || secondary.length >= 2
-  const shown = collapse ? tools.filter((t) => !secondary.includes(t)) : tools
+  const collapse = secondary.length > 0
+  const shown = tools.filter((t) => !secondary.includes(t))
   useEffect(() => {
     if (!collapse) setMoreAt(null)
   }, [collapse])
@@ -961,7 +983,7 @@ const fromSide = (f: () => void) => () => {
   f()
 }
 
-/** New, Open, Join and Scan, in this order wherever they show: Home and the side tabs. */
+/** New, Open, Join and Scan, in this order wherever they show: Home's tiles and the side tabs' + menu. */
 function createActions() {
   return [
     { label: 'New', icon: <Plus size={22} />, run: () => useNewFile.getState().setOpen(true) },
@@ -1266,18 +1288,23 @@ interface MenuItem {
   section?: string
 }
 
-/** A row's menu from a long press: under the row, or over it near the bottom, as iOS places one. */
-function RowMenu({ at, items, onClose }: { at: DOMRect; items: MenuItem[]; onClose: () => void }) {
+/**
+ * A menu from a button or a long press: under it, or over it near the bottom, as iOS places one.
+ * It lines up with the end of what opened it (a row, the pill's More), or with its start (`align`:
+ * the side tabs' +, near the screen's left edge), and stays 8 points inside the screen.
+ */
+function RowMenu({ at, items, onClose, align = 'end' }: { at: DOMRect; items: MenuItem[]; onClose: () => void; align?: 'start' | 'end' }) {
   const heads = new Set(items.map((i) => i.section ?? ''))
   const tall = items.length * 48 + (heads.size - 1) * 8 + [...heads].filter(Boolean).length * 30
   const below = at.bottom + 8 + tall < innerHeight - 40
   const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
-  // At the row's end, under its More, as iOS opens a button's menu.
-  style.right = Math.max(8, Math.min(innerWidth - 238, innerWidth - at.right))
+  const WIDTH = 250
+  if (align === 'start') style.left = Math.max(8, Math.min(innerWidth - WIDTH - 8, at.left))
+  else style.right = Math.max(8, Math.min(innerWidth - WIDTH - 8, innerWidth - at.right))
   const ticks = items.some((i) => i.checked !== undefined)
   return createPortal(
     <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="m-menu" role="menu" style={style} data-below={below || undefined} data-ticks={ticks || undefined} onClick={(e) => e.stopPropagation()}>
+      <div className="m-menu" role="menu" style={style} data-below={below || undefined} data-align={align} data-ticks={ticks || undefined} onClick={(e) => e.stopPropagation()}>
         {items.map((item, i) => {
           const starts = i === 0 || item.section !== items[i - 1].section
           return (
@@ -1370,18 +1397,25 @@ function SearchField({ value, onChange }: { value: string; onChange: (value: str
 
 const matches = (query: string, name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
 
-/** The document switcher: Writan's mark and Settings, search, the ways to add a document, then what's open and what was. */
+/**
+ * The document switcher, one design upright and sideways: a title row (Writan's mark and Documents,
+ * then Add, Settings and Hide), search, and the files: what's open, then what was. Adding a
+ * document (New, Open from Files, Join, Scan) is one + with a menu, as Files keeps its actions in
+ * the bar, so the lists start right under the search field.
+ */
 function SideTabs({ open }: { open: boolean }) {
   const tabs = useWorkspace((s) => s.tabs)
   const activeId = useWorkspace((s) => s.activeId)
   const recents = useWorkspace((s) => s.recents)
   const [query, setQuery] = useState('')
+  const [addAt, setAddAt] = useState<DOMRect | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
   // Each time it comes out it starts at the top, unsearched.
   useEffect(() => {
     if (open) return
     swiped?.()
     setQuery('')
+    setAddAt(null)
     scroll.current?.scrollTo({ top: 0 })
   }, [open])
   const openPaths = new Set(tabs.map((t) => t.path))
@@ -1391,33 +1425,46 @@ function SideTabs({ open }: { open: boolean }) {
   // Where a file is helps only to tell files apart: when they're all in one folder it says nothing.
   const folders = new Set([...shown.map((t) => folderOf(t.path)), ...recent.map((r) => folderOf(r.path))].filter(Boolean))
   const showFolder = folders.size > 1
+  const adds: MenuItem[] = createActions().map((a) => ({
+    label: MENU_LABELS[a.label] ?? a.label,
+    icon: a.icon,
+    // Scan puts the side tabs away itself, as the camera comes up.
+    run: a.label === 'Scan' ? a.run : fromSide(a.run),
+  }))
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
-      {/* Upright, one column: the title row (Writan's mark, Documents, Settings), search, the four
-          ways to add a document as Home's tiles, then the lists, with the screen's bottom for
-          them. Sideways, two columns: the title, search, the four as a list and Settings on the
-          left; Open and Recent, scrolling, on the right, so several recent documents show. */}
       <div className="m-side-head">
         <div className="m-side-nav">
           <h2 className="m-side-title">
-            <Logo size={28} />
+            <Logo size={26} />
             <span>Documents</span>
           </h2>
-          <button type="button" className="m-nav-btn m-side-gear" aria-label="Settings" onClick={settings}>
+          <button
+            type="button"
+            className="m-nav-btn"
+            aria-label="Add a document"
+            aria-haspopup="menu"
+            aria-expanded={!!addAt}
+            onClick={(e) => {
+              const at = e.currentTarget.getBoundingClientRect()
+              setAddAt((prev) => (prev ? null : at))
+            }}
+          >
+            <Plus size={25} strokeWidth={2.1} />
+          </button>
+          <button type="button" className="m-nav-btn" aria-label="Settings" onClick={settings}>
             <Settings size={22} />
+          </button>
+          <button type="button" className="m-nav-btn" aria-label="Hide documents" onClick={() => setSide(false)}>
+            <PanelLeft size={22} />
           </button>
         </div>
         <SearchField value={query} onChange={setQuery} />
-        <CreateButtons className="m-side-actions" onRun={(a) => (a.label === 'Scan' ? a.run() : fromSide(a.run)())} />
-        <button type="button" className="m-side-settings" onClick={settings}>
-          <Settings size={20} aria-hidden="true" />
-          <span>Settings</span>
-        </button>
       </div>
       <div ref={scroll} className="m-side-scroll">
         {shown.length > 0 && (
-          <section className="m-section" aria-label="Open">
-            <h3 className="m-section-head">Open</h3>
+          <section className="m-section" aria-label="Open now">
+            <h3 className="m-section-head">Open now</h3>
             <div className="m-group">
               {shown.map((t) => (
                 <TabRow key={t.id} tab={t} active={t.id === activeId} showFolder={showFolder} />
@@ -1439,13 +1486,22 @@ function SideTabs({ open }: { open: boolean }) {
           )}
         </section>
       </div>
+      {addAt && <RowMenu at={addAt} items={adds} align="start" onClose={() => setAddAt(null)} />}
     </aside>
   )
 }
 
+/** In the side tabs' + menu the four say what they do in full, as a menu's items do. */
+const MENU_LABELS: Record<string, string> = {
+  New: 'New Document',
+  Open: 'Open from Files',
+  Join: 'Join Shared Document',
+  Scan: 'Scan Document',
+}
+
 /**
- * New, Open, Join and Scan, as filled buttons with their names: on Home and under the side tabs'
- * search, the same four in the same order. Filled, so they read as things to do, not as a tab bar.
+ * New, Open, Join and Scan, as filled buttons with their names, on Home (the side tabs have the
+ * same four, in the same order, under their +). Filled, so they read as things to do, not as a tab bar.
  */
 function CreateButtons({ className, onRun }: { className: string; onRun: (a: ReturnType<typeof createActions>[number]) => void }) {
   return (
