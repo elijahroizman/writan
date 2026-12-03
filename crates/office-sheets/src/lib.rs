@@ -122,6 +122,26 @@ impl Layer for Sheets {
         Ok(())
     }
 
+    fn needs_before_write(&self, doc: &Document, to: Kind) -> bool {
+        if to != Kind::Sheets {
+            return false;
+        }
+        let Body::Workbook { sheets } = &doc.body else { return false };
+        for sheet in sheets {
+            for row in &sheet.rows {
+                for cell in &row.cells {
+                    if let Some(f) = &cell.formula {
+                        let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
+                        if original.is_none_or(|old| old.text() != **f) && formula::file_text(f) != **f {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn before_write(&self, doc: &mut Document, to: Kind) -> Result<()> {
         if to == Kind::Sheets {
             if let Body::Workbook { sheets } = &mut doc.body {
@@ -131,8 +151,8 @@ impl Layer for Sheets {
                             if let Some(f) = &mut cell.formula {
                                 // Keep imported shared leaders and their markup intact.
                                 let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
-                                if original.is_none_or(|old| old.text() != *f) {
-                                    *f = formula::file_text(f);
+                                if original.is_none_or(|old| old.text() != **f) {
+                                    **f = formula::file_text(f);
                                 }
                             }
                         }
@@ -307,7 +327,7 @@ pub fn formula(doc: &Document, sheet_index: usize, at: CellRef) -> Option<String
     let s = sheet(doc, sheet_index)?;
     let cell = s.cell(at)?;
     if let Some(f) = &cell.formula {
-        return Some(f.clone());
+        return Some((**f).clone());
     }
     let (group, _) = shared(&cell.origin)?;
     // The group's first cell has the text; this one is that text copied here.
@@ -335,7 +355,7 @@ impl<'a> SheetFormulas<'a> {
 
     pub(crate) fn read(&mut self, at: CellRef, cell: &SheetCell) -> Option<String> {
         if let Some(text) = &cell.formula {
-            return Some(text.clone());
+            return Some((**text).clone());
         }
         let (group, _) = shared(&cell.origin)?;
         let leaders = self.leaders.get_or_insert_with(|| {
@@ -344,7 +364,7 @@ impl<'a> SheetFormulas<'a> {
                 .iter()
                 .flat_map(|row| {
                     row.cells.iter().filter_map(|c| {
-                        let text = c.formula.as_deref()?;
+                        let text = c.formula.as_deref().map(String::as_str)?;
                         let (group, _) = shared(&c.origin).filter(|(_, range)| range.is_some())?;
                         Some((group, (CellRef::new(row.index, c.col), text)))
                     })
@@ -442,6 +462,39 @@ struct LookupIndex {
     deps: Vec<CellKey>,
 }
 
+/// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
+pub(crate) fn cell_has_formula(c: &SheetCell) -> bool {
+    c.formula.is_some() || c.origin.get().is_some_and(|o| o.child(ns::X, "f").is_some())
+}
+
+/// Whether any cell in the workbook holds a formula.
+pub fn has_any_formula(doc: &Document) -> bool {
+    let Body::Workbook { sheets } = &doc.body else { return false };
+    sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(cell_has_formula)))
+}
+
+/// Open-time evaluation: short-circuits formula-free workbooks without scanning again, detects
+/// circular references across all formulas, and (when `now` is known) fills only uncached formula
+/// values while reading stored results from already-cached dependencies.
+pub(crate) fn open_evaluate(doc: &mut Document, now: Option<f64>) -> (bool, Vec<(usize, CellRef)>) {
+    if !has_any_formula(doc) {
+        return (false, Vec::new());
+    }
+    let (_, circular) = evaluate(doc, now, |_| true);
+    if now.is_some() {
+        if let Body::Workbook { sheets } = &mut doc.body {
+            for &(s, c) in &circular {
+                let cell = sheets[s].cell_mut(c);
+                if cell.value != Value::Number(0.0) {
+                    cell.value = Value::Number(0.0);
+                }
+            }
+        }
+        calculate_uncached(doc, now);
+    }
+    (true, circular)
+}
+
 /// Works out the formulas of the cells `include` picks; the rest keep their stored results.
 fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bool) -> Evaluated {
     let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
@@ -456,6 +509,9 @@ fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bo
                 }
             }
         }
+    }
+    if formulas.is_empty() {
+        return (Vec::new(), Vec::new());
     }
     let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
     let x = excel(doc);

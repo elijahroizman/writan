@@ -1,3 +1,4 @@
+import './settings.css'
 import { ArrowLeft, Copy, Download, FolderOpen, Keyboard, MoreHorizontal, Monitor, Moon, Palette, Pencil, Plus, RotateCcw, Save, Search, Settings2, Share, Sparkles, Sun, Trash2, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'

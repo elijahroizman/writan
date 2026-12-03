@@ -70,7 +70,7 @@ impl ArtSet {
 }
 
 fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
-    let xml = pkg.xml(part).ok()?;
+    let xml = pkg.xml_shared(part).ok()?;
     let root = &xml.root;
     let c_sld = root.child(ns::P, "cSld");
     let frames = office_core::formats::pptx::read_part_frames(pkg, part, media).unwrap_or_default();

@@ -390,6 +390,8 @@ interface WorkspaceState {
    * `recovered`).
    */
   reloadBytes(id: string, bytes: Uint8Array, unsaved?: boolean): void
+  /** Drop `tab.bytes` once the editor has loaded the file into its own engine, freeing the duplicate buffer. */
+  releaseTabBytes(id: string, loadId: number): void
   newDocument(kind: DocKind): void
   markDirty(id: string, dirty: boolean): void
   /**
@@ -782,6 +784,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const title = n === 1 ? KINDS[kind].untitled : `${KINDS[kind].untitled} ${n}`
       addTab({ id: newId(), kind, title, path: null, bytes: null, loadId: 0, dirty: false })
       track('feature_used', { feature: 'new_document', kind: usageKind(kind) })
+    },
+
+    releaseTabBytes: (id, loadId) => {
+      const tab = get().tabs.find((t) => t.id === id)
+      // Keep the JS buffer for unsaved in-memory tabs (no path on disk) so callers that inspect
+      // or save them before editing still have the bytes.
+      if (!tab || tab.loadId !== loadId || tab.bytes === null || !tab.path) return
+      set({ tabs: get().tabs.map((t) => (t.id === id && t.loadId === loadId ? { ...t, bytes: null } : t)) })
     },
 
     markDirty: (id, dirty) => {

@@ -1,3 +1,4 @@
+import './command-palette.css'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowDown,

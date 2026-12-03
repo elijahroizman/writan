@@ -62,7 +62,7 @@ pub struct Template {
 
 impl Template {
     pub fn read(pkg: &Package, part: &str) -> Result<Template> {
-        let xml = pkg.xml(part)?;
+        let xml = pkg.xml_shared(part)?;
         let root = &xml.root;
         let c_sld = root.child(ns::P, "cSld");
         let tree = c_sld.and_then(|c| c.child(ns::P, "spTree"));

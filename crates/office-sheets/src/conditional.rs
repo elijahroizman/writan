@@ -72,6 +72,8 @@ struct Rule {
     scale: Option<Scale>,
     /// The numbers in the rule's ranges, sorted, for rules that look at the whole range.
     numbers: OnceCell<Vec<f64>>,
+    /// Cached `(mean, sd)` of `numbers`, for `aboveAverage` rules.
+    stats: OnceCell<(f64, f64)>,
     /// How often each value appears in the rule's ranges, for duplicate and unique rules.
     counts: OnceCell<HashMap<String, usize>>,
 }
@@ -168,6 +170,7 @@ fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
         ranges,
         dxf,
         numbers: OnceCell::new(),
+        stats: OnceCell::new(),
         counts: OnceCell::new(),
     })
 }
@@ -347,8 +350,11 @@ impl Rules {
                 if nums.is_empty() {
                     return false;
                 }
-                let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-                let sd = (nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / nums.len() as f64).sqrt();
+                let &(mean, sd) = rule.stats.get_or_init(|| {
+                    let mean = nums.iter().sum::<f64>() / nums.len() as f64;
+                    let sd = (nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / nums.len() as f64).sqrt();
+                    (mean, sd)
+                });
                 let devs = rule.attr("stdDev").and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
                 let equal = rule.flag("equalAverage", false);
                 if rule.flag("aboveAverage", true) {

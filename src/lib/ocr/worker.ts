@@ -1,6 +1,6 @@
-import simdGlueUrl from 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url'
+import simdGlueUrl from 'tesseract.js-core/tesseract-core-simd-lstm.js?url'
 import simdWasmUrl from 'tesseract.js-core/tesseract-core-simd-lstm.wasm?url'
-import scalarGlueUrl from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url'
+import scalarGlueUrl from 'tesseract.js-core/tesseract-core-lstm.js?url'
 import scalarWasmUrl from 'tesseract.js-core/tesseract-core-lstm.wasm?url'
 import { getPackMeta } from './catalog'
 import { enhanceContrast, grayscale, prepareOrientation } from './preprocess'

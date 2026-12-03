@@ -1607,6 +1607,12 @@ async function printPdf(store: DocStore) {
   for (const img of root.querySelectorAll('img')) URL.revokeObjectURL(img.src)
   root.innerHTML = ''
   const canvas = document.createElement('canvas')
+  const urls: string[] = []
+  let scheduled = false
+  const revokeAll = () => {
+    for (const u of urls) URL.revokeObjectURL(u)
+    urls.length = 0
+  }
   try {
     for (const p of store.pages) {
       // 150 dpi is plenty for paper and keeps a long document's print job a sensible size.
@@ -1618,15 +1624,23 @@ async function printPdf(store: DocStore) {
       const div = document.createElement('div')
       div.className = 'print-page'
       const img = new Image()
-      img.src = blob ? URL.createObjectURL(blob) : canvas.toDataURL()
+      if (blob) {
+        const url = URL.createObjectURL(blob)
+        urls.push(url)
+        img.src = url
+      } else {
+        img.src = canvas.toDataURL()
+      }
       div.appendChild(img)
       root.appendChild(div)
     }
     await Promise.all(Array.from(root.querySelectorAll('img')).map((img) => img.decode().catch(() => {})))
     const { schedulePrintCleanup } = await import('../../lib/print')
-    schedulePrintCleanup()
+    schedulePrintCleanup(revokeAll)
+    scheduled = true
     window.print()
   } finally {
     canvas.width = canvas.height = 0
+    if (!scheduled) revokeAll()
   }
 }

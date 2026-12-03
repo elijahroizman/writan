@@ -83,7 +83,7 @@ impl Builder {
                 for r in p.runs_mut() {
                     r.props = props.clone();
                 }
-                p.mark = Some(props);
+                p.mark = Some(Box::new(props));
                 p
             })
             .collect();

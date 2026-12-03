@@ -91,8 +91,10 @@ impl Compiler {
         }
         // Layers edit a copy, made only when one does: copying a big document is a good share
         // of saving it.
-        for layer in self.layers_for(kind).filter(|l| l.edits_before_write(kind)) {
-            layer.before_write(doc.to_mut(), kind).map_err(|e| layer_error(layer, e))?;
+        for layer in self.layers_for(kind) {
+            if layer.needs_before_write(&doc, kind) {
+                layer.before_write(doc.to_mut(), kind).map_err(|e| layer_error(layer, e))?;
+            }
         }
         let doc = &*doc;
         match formats::write(doc, kind)? {

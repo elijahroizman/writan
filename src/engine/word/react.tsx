@@ -231,6 +231,7 @@ export interface ChangeEvent {
 
 function Root({
   document,
+  loadId,
   popups,
   onReady,
   onChange,
@@ -238,6 +239,7 @@ function Root({
   children,
 }: {
   document: Uint8Array | null
+  loadId?: number
   popups?: { hyperlink?: () => ReactNode }
   onReady?: (engine: WordEngine) => void
   onChange?: (change: ChangeEvent) => void
@@ -259,6 +261,7 @@ function Root({
   const failed = useRef(onError)
   failed.current = onError
 
+  const loadKey = loadId ?? document
   useEffect(() => {
     let live = true
     let opened: WordEngine | null = null
@@ -283,7 +286,8 @@ function Root({
       engineRef.current = null
       opened?.dispose()
     }
-  }, [document])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadKey])
 
   // Unsaved changes follow the engine's history.
   useEffect(() => {
@@ -661,8 +665,9 @@ export interface PageSetup {
 export function usePageSetup() {
   const engine = useDocxEditor()
   // Page setup only changes with the document (or the caret moving to another section).
-  const pageSetup = useWordSelector((e) => e.doc.pageSetup(), null)
-  const s = useWordSelector((e) => ({ headerFooter: e.state.headerFooter }), null)
+  const pageSetupRaw = useWordSelector((e) => e.doc.pageSetup(), null)
+  const pageSetup = useMemo(() => (pageSetupRaw ? (JSON.parse(pageSetupRaw) as PageSetup) : null), [pageSetupRaw])
+  const headerFooter = useWordSelector((e) => e.state.headerFooter, null)
   const apply = (p: { pageWidthTwips?: number; pageHeightTwips?: number; orientation?: 'portrait' | 'landscape'; marginTopTwips?: number; marginBottomTwips?: number; marginLeftTwips?: number; marginRightTwips?: number; scope?: string }) =>
     engine?.run({
       cmd: 'pageSetup',
@@ -674,16 +679,16 @@ export function usePageSetup() {
       left: p.marginLeftTwips ?? null,
       right: p.marginRightTwips ?? null,
     })
-  return { pageSetup: pageSetup ? (JSON.parse(pageSetup) as PageSetup) : null, apply, isEnabled: !!s && !s.headerFooter }
+  return { pageSetup, apply, isEnabled: headerFooter !== null && !headerFooter }
 }
 
 export function useDocumentOutline() {
   const engine = useDocxEditor()
-  const [items, setItems] = useState<{ heading: { blockId: string; text: string }; depth: number }[]>([])
+  const [items, setItems] = useState<{ heading: { blockId: string; text: string }; depth: number; top: number }[]>([])
   const read = () => {
     if (!engine) return
     const out = JSON.parse(engine.doc.outline()) as { text: string; depth: number; path: number[] }[]
-    setItems(out.map((o) => ({ heading: { blockId: o.path.join('.'), text: o.text }, depth: o.depth })))
+    setItems(out.map((o) => ({ heading: { blockId: o.path.join('.'), text: o.text }, depth: o.depth, top: o.path[0] ?? 0 })))
   }
   useEffect(read, [engine])
   const timer = useRef(0)
@@ -699,7 +704,10 @@ export function useDocumentOutline() {
     if (!sel.body) return null
     const top = sel.focus[0][0]
     let best: string | null = null
-    for (const it of items) if (Number(it.heading.blockId.split('.')[0]) <= top) best = it.heading.blockId
+    for (const it of items) {
+      if (it.top <= top) best = it.heading.blockId
+      else break
+    }
     return best
   }, null)
   return {

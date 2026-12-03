@@ -20,7 +20,7 @@ pub fn parse(bytes: &[u8]) -> Result<XmlDoc, String> {
     config.expand_empty_elements = false;
     config.check_end_names = true;
 
-    let mut parser = Parser::default();
+    let mut parser = Parser::new();
     let mut declaration = None;
     // The element being built at each depth; the document's top level is collected separately.
     let mut stack: Vec<Element> = Vec::new();
@@ -118,7 +118,6 @@ fn predefined(name: &str) -> Option<&'static str> {
 }
 
 /// Resolves prefixes to namespaces as elements open and close.
-#[derive(Default)]
 struct Parser {
     /// (prefix, uri) bindings, innermost last; `None` is the default namespace.
     scope: Vec<(Option<String>, Option<Arc<str>>)>,
@@ -126,9 +125,15 @@ struct Parser {
     pushed: Vec<usize>,
     /// One shared copy of each namespace URI.
     interned: HashMap<String, Arc<str>>,
+    xml_ns: Arc<str>,
+    xmlns_ns: Arc<str>,
 }
 
 impl Parser {
+    fn new() -> Self {
+        Self { scope: Vec::new(), pushed: Vec::new(), interned: HashMap::new(), xml_ns: Arc::from(ns::XML), xmlns_ns: Arc::from(ns::XMLNS) }
+    }
+
     fn intern(&mut self, uri: &str) -> Arc<str> {
         if let Some(a) = self.interned.get(uri) {
             return a.clone();
@@ -140,7 +145,7 @@ impl Parser {
 
     fn lookup(&self, prefix: Option<&str>) -> Option<Arc<str>> {
         if prefix == Some("xml") {
-            return Some(Arc::from(ns::XML));
+            return Some(self.xml_ns.clone());
         }
         self.scope.iter().rev().find(|(p, _)| p.as_deref() == prefix).and_then(|(_, uri)| uri.clone())
     }
@@ -163,10 +168,9 @@ impl Parser {
         }
         self.pushed.push(pushed);
 
-        let xmlns = self.intern(ns::XMLNS);
         for a in &mut attrs {
             a.ns = if a.is_ns_decl() {
-                Some(xmlns.clone())
+                Some(self.xmlns_ns.clone())
             } else {
                 // Unprefixed attributes are in no namespace, whatever the default is.
                 a.prefix.as_deref().and_then(|p| self.lookup(Some(p)))
@@ -196,7 +200,12 @@ impl Parser {
                     continue;
                 }
                 if let Some(uri) = self.lookup(Some(p)) {
-                    needed.push(Attr { prefix: Some("xmlns".into()), local: p.into(), ns: Some(xmlns.clone()), value: uri.to_string() });
+                    needed.push(Attr {
+                        prefix: Some("xmlns".into()),
+                        local: p.into(),
+                        ns: Some(self.xmlns_ns.clone()),
+                        value: uri.to_string(),
+                    });
                 }
             }
         }

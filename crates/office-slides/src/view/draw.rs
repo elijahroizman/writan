@@ -241,17 +241,14 @@ impl Drawer<'_, '_, '_> {
                     }
                 } else {
                     let look = self.look(slide, f);
-                    self.outline(f, &b, &look, *connector, &mut items);
+                    let tr = self.outline(f, &b, &look, *connector, &mut items);
                     if let Some(body) = text {
-                        self.text(slide, f, body, &b, &look, &mut items);
+                        self.text_with_rect(slide, f, body, &b, &look, tr, &mut items);
                     }
                 }
             }
             FrameContent::Picture { image } => {
-                let crop = f.origin.get().and_then(|o| o.descendant(ns::A, "srcRect")).map(|rect| {
-                    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                    [v("l"), v("t"), v("r"), v("b")]
-                });
+                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect);
                 items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
                 let look = self.look(slide, f);
                 if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {
@@ -291,8 +288,9 @@ impl Drawer<'_, '_, '_> {
         });
     }
 
-    /// A shape's outline: its geometry, filled and stroked.
-    fn outline(&self, f: &Frame, b: &Boxed, look: &Look, connector: bool, out: &mut Vec<Item>) {
+    /// A shape's outline: its geometry, filled and stroked. Returns the geometry's text rectangle
+    /// so drawing text in the same shape doesn't compute the geometry a second time.
+    fn outline(&self, f: &Frame, b: &Boxed, look: &Look, connector: bool, out: &mut Vec<Item>) -> Option<(f64, f64, f64, f64)> {
         let o = f.origin.get();
         let sp_pr = o.and_then(|o| o.child(ns::P, "spPr"));
         let geom = if let Some(cust) = sp_pr.and_then(|s| s.child(ns::A, "custGeom")) {
@@ -309,7 +307,8 @@ impl Drawer<'_, '_, '_> {
                 .unwrap_or_default();
             geometry::preset(name, b.w, b.h, &adjust).or_else(|| geometry::preset("rect", b.w, b.h, &[]))
         };
-        let Some(g) = geom else { return };
+        let g = geom?;
+        let has_adjust = sp_pr.and_then(|s| s.path(ns::A, &["prstGeom", "avLst"])).is_some();
         let fill = if connector { None } else { look.fill.clone() };
         for p in &g.paths {
             let path_fill = match (p.fill, &fill) {
@@ -331,6 +330,7 @@ impl Drawer<'_, '_, '_> {
                 dash: stroke.map(|s| s.2).unwrap_or("solid"),
             });
         }
+        (!connector && !has_adjust).then_some(g.text_rect)
     }
 
     /// The text rectangle inside a shape, in its own coordinates: its geometry's, or the box.
@@ -354,11 +354,23 @@ impl Drawer<'_, '_, '_> {
         b: &Boxed,
         look: &Look,
     ) -> (f64, f64, Body, FlowLayout) {
+        self.text_flow_with_rect(slide, f, body, b, look, None)
+    }
+
+    fn text_flow_with_rect(
+        &mut self,
+        slide: &Slide,
+        f: &Frame,
+        body: &office_core::model::TextBody,
+        b: &Boxed,
+        look: &Look,
+        rect: Option<(f64, f64, f64, f64)>,
+    ) -> (f64, f64, Body, FlowLayout) {
         let paint = Paint::new(self.doc, slide);
         let c = text::cascade(self.doc, self.art, slide, f);
         let settings = c.body();
         let resolved = crate::resolve(self.doc, slide, f).paragraphs;
-        let (l, t, rr, bb) = self.text_rect(f, b);
+        let (l, t, rr, bb) = rect.unwrap_or_else(|| self.text_rect(f, b));
         let vertical = settings.vertical != 0;
         let (bw, bh) = if vertical { (bb - t, rr - l) } else { (rr - l, bb - t) };
         let width = (bw - settings.insets[0] - settings.insets[2]).max(1.0);
@@ -384,8 +396,18 @@ impl Drawer<'_, '_, '_> {
         (l + settings.insets[0], t + settings.insets[1] + dy, settings, flow)
     }
 
-    fn text(&mut self, slide: &Slide, f: &Frame, body: &office_core::model::TextBody, b: &Boxed, look: &Look, out: &mut Vec<Item>) {
-        let (x, y, settings, flow) = self.text_flow(slide, f, body, b, look);
+    #[allow(clippy::too_many_arguments)]
+    fn text_with_rect(
+        &mut self,
+        slide: &Slide,
+        f: &Frame,
+        body: &office_core::model::TextBody,
+        b: &Boxed,
+        look: &Look,
+        rect: Option<(f64, f64, f64, f64)>,
+        out: &mut Vec<Item>,
+    ) {
+        let (x, y, settings, flow) = self.text_flow_with_rect(slide, f, body, b, look, rect);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
         if crate::animates_paragraphs(slide, f.id) {

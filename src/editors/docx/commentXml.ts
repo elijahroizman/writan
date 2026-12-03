@@ -118,13 +118,6 @@ async function readPart(zip: Zip, path: string) {
   return text ? parse(text) : null
 }
 
-/** Whether a .docx has a comments part, without parsing it. */
-export async function hasComments(bytes: Uint8Array) {
-  const { default: JSZip } = await import('jszip')
-  const zip = await JSZip.loadAsync(bytes)
-  return !!zip.file('word/comments.xml') || Object.keys(zip.files).some((f) => /^word\/comments\d*\.xml$/.test(f))
-}
-
 /** The comment threads in a .docx, anchored to their text. Use bytes the engine saved, so paragraph ids match its own. */
 export async function readComments(bytes: Uint8Array): Promise<Thread[]> {
   const { default: JSZip } = await import('jszip')

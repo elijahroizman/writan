@@ -1,10 +1,10 @@
 //! Sheets: sparse grids of values, as Excel and CSV have them.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-
-use std::hash::{Hash, Hasher};
 
 use super::{Fingerprint, Origin, Run};
 
@@ -56,6 +56,17 @@ pub struct SheetRow {
     pub origin: Origin,
 }
 
+/// Whether a text cell was read from a plain `<c t="inlineStr"><is><t>…</t></is></c>` so saving
+/// writes it back inline without keeping a full XML `Origin` tree. Ignored by equality and JSON.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct InlineFlag(pub bool);
+
+impl PartialEq for InlineFlag {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetCell {
@@ -64,12 +75,14 @@ pub struct SheetCell {
     pub value: Value,
     /// The formula without its `=`, as Excel stores it; `value` is its last result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub formula: Option<String>,
+    pub formula: Option<Box<String>>,
     /// Excel's cell format (an index into the style sheet's `cellXfs`), for the Excel layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<u32>,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
+    #[serde(skip)]
+    pub inline_str: InlineFlag,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -79,12 +92,12 @@ pub enum Value {
     Empty,
     /// Dates are numbers too (days since 1900 or 1904); the cell's format says it's a date.
     Number(f64),
-    Text(String),
+    Text(Arc<str>),
     /// Text with formatting, from Excel's rich-text strings.
-    Rich(Vec<Run>),
+    Rich(Arc<[Run]>),
     Bool(bool),
     /// `#DIV/0!`, `#N/A`…
-    Error(String),
+    Error(Box<str>),
 }
 
 impl Value {
@@ -93,7 +106,8 @@ impl Value {
         match self {
             Value::Empty => String::new(),
             Value::Number(n) => format_number(*n),
-            Value::Text(t) | Value::Error(t) => t.clone(),
+            Value::Text(t) => t.to_string(),
+            Value::Error(t) => t.to_string(),
             Value::Rich(runs) => runs.iter().map(|r| r.text.as_str()).collect(),
             Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         }
@@ -152,24 +166,45 @@ impl CellRef {
         Some(CellRef { row: row - 1, col: col - 1 })
     }
 
-    /// `A`, `Z`, `AA`… for a column from 0.
-    pub fn column_name(mut col: u32) -> String {
-        let mut out = Vec::new();
+    /// Writes `A`, `Z`, `AA`… for a column from 0 into `out` without allocating.
+    pub fn write_column_name(mut col: u32, out: &mut String) {
+        let mut buf = [0u8; 8];
+        let mut len = 0;
         loop {
-            out.push(b'A' + (col % 26) as u8);
+            buf[len] = b'A' + (col % 26) as u8;
+            len += 1;
             if col < 26 {
                 break;
             }
             col = col / 26 - 1;
         }
-        out.reverse();
-        String::from_utf8(out).unwrap()
+        buf[..len].reverse();
+        out.push_str(std::str::from_utf8(&buf[..len]).unwrap());
+    }
+
+    /// `A`, `Z`, `AA`… for a column from 0.
+    pub fn column_name(col: u32) -> String {
+        let mut out = String::with_capacity(4);
+        Self::write_column_name(col, &mut out);
+        out
     }
 }
 
 impl fmt::Display for CellRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", CellRef::column_name(self.col), self.row + 1)
+        let mut buf = [0u8; 8];
+        let mut len = 0;
+        let mut col = self.col;
+        loop {
+            buf[len] = b'A' + (col % 26) as u8;
+            len += 1;
+            if col < 26 {
+                break;
+            }
+            col = col / 26 - 1;
+        }
+        buf[..len].reverse();
+        write!(f, "{}{}", std::str::from_utf8(&buf[..len]).unwrap(), self.row + 1)
     }
 }
 
@@ -244,27 +279,53 @@ impl Sheet {
     /// A hash of everything the sheet's part holds: its cells, merges and the origins around
     /// them (by identity). The name and visibility live in the workbook, so they're not in it.
     pub fn fingerprint(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h = FxHash(0);
         self.origin.id().hash(&mut h);
         for m in &self.merges {
             m.hash(&mut h);
         }
         for row in &self.rows {
-            (row.index, row.origin.id(), row.cells.len()).hash(&mut h);
+            h.mix(row.index as u64);
+            h.mix(row.origin.id() as u64);
+            h.mix(row.cells.len() as u64);
             for c in &row.cells {
-                (c.col, &c.formula, c.style, c.origin.id()).hash(&mut h);
+                h.mix((c.col as u64) << 1 | u64::from(c.inline_str.0));
+                h.mix(c.origin.id() as u64);
+                h.mix(match c.style {
+                    Some(s) => (s as u64) + 1,
+                    None => 0,
+                });
+                if let Some(f) = &c.formula {
+                    h.mix(1);
+                    h.write(f.as_bytes());
+                } else {
+                    h.mix(0);
+                }
                 match &c.value {
-                    Value::Empty => 0u8.hash(&mut h),
-                    Value::Number(n) => (1u8, n.to_bits()).hash(&mut h),
-                    Value::Text(t) => (2u8, t).hash(&mut h),
+                    Value::Empty => h.mix(0),
+                    Value::Number(n) => {
+                        h.mix(1);
+                        h.mix(n.to_bits());
+                    }
+                    Value::Text(t) => {
+                        h.mix(2);
+                        h.mix(t.len() as u64);
+                        h.write(t.as_bytes());
+                    }
                     Value::Rich(runs) => {
-                        3u8.hash(&mut h);
-                        for r in runs {
-                            (&r.text, format!("{:?}", r.props)).hash(&mut h);
+                        h.mix(3);
+                        h.mix(runs.len() as u64);
+                        for r in runs.iter() {
+                            r.text.hash(&mut h);
+                            r.props.hash(&mut h);
                         }
                     }
-                    Value::Bool(b) => (4u8, b).hash(&mut h),
-                    Value::Error(e) => (5u8, e).hash(&mut h),
+                    Value::Bool(b) => h.mix(if *b { 5 } else { 4 }),
+                    Value::Error(e) => {
+                        h.mix(6);
+                        h.mix(e.len() as u64);
+                        h.write(e.as_bytes());
+                    }
                 }
             }
         }
@@ -343,6 +404,60 @@ impl Sheet {
             }
         }
         Ok(out)
+    }
+}
+
+/// Fast non-cryptographic 64-bit hasher for [`Sheet::fingerprint`].
+struct FxHash(u64);
+
+impl FxHash {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHash {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            self.mix(u64::from_ne_bytes(bytes[..8].try_into().unwrap()));
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            self.mix(u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            self.mix(b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.mix(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
     }
 }
 

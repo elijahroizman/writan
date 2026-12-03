@@ -10,6 +10,7 @@
 // from the internet through an iroh connection between the apps (transport.ts). Nothing here
 // depends on which: a cloud relay speaking the same messages only changes the invite's address.
 
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import { stripExtension } from '../lib/kinds'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
@@ -152,7 +153,7 @@ export function usePlaces(engine: object | null): Place[] {
     const tabId = engine ? engineTabs.get(engine) : undefined
     return tabId ? s[tabId] : undefined
   })
-  return places ? Object.values(places) : NO_PLACES
+  return useMemo(() => (places ? Object.values(places) : NO_PLACES), [places])
 }
 const NO_PLACES: Place[] = []
 

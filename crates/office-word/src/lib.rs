@@ -163,14 +163,17 @@ impl Layer for Words {
         let mut word = Word::default();
         if let Some(pkg) = &doc.package {
             let main = pkg.main_part()?;
-            let part = |rel: &str| -> Result<Option<XmlDoc>> {
+            let part = |rel: &str| -> Result<Option<std::sync::Arc<XmlDoc>>> {
                 match pkg.related(&main, rel)?.into_iter().next() {
-                    Some((_, p)) if pkg.has(&p) => Ok(Some(pkg.xml(&p)?)),
+                    Some((_, p)) if pkg.has(&p) => Ok(Some(pkg.xml_shared(&p)?)),
                     _ => Ok(None),
                 }
             };
-            word.styles = Styles::parse(&part(kind::STYLES)?.unwrap_or_else(default_styles));
-            word.numbering_xml = part(kind::NUMBERING)?;
+            word.styles = match part(kind::STYLES)? {
+                Some(s) => Styles::parse(&s),
+                None => Styles::parse(&default_styles()),
+            };
+            word.numbering_xml = part(kind::NUMBERING)?.map(|n| (*n).clone());
             word.numbering = word.numbering_xml.as_ref().map(Numbering::parse).unwrap_or_default();
             word.track_revisions = part(kind::SETTINGS)?.and_then(|s| s.root.child(ns::W, "trackRevisions").map(on_off)).unwrap_or(false);
         } else {

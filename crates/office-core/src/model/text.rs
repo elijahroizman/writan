@@ -22,7 +22,7 @@ pub struct Paragraph {
     /// Formatting of the paragraph mark (Word's `w:pPr/w:rPr`, PowerPoint's `a:endParaRPr`): what
     /// an empty paragraph's text looks like, and what typing at its end starts with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<RunProps>,
+    pub mark: Option<Box<RunProps>>,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
 }
@@ -62,7 +62,7 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "RunProps::is_empty")]
     pub props: RunProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link: Option<Link>,
+    pub link: Option<Box<Link>>,
     /// Word's tracked changes on the text: inserted (`w:ins`), deleted (`w:del`), or both.
     #[serde(default, skip_serializing_if = "Tracked::is_empty")]
     pub tracked: Tracked,
@@ -77,9 +77,9 @@ pub struct Run {
 #[serde(rename_all = "camelCase")]
 pub struct Tracked {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inserted: Option<Change>,
+    pub inserted: Option<Box<Change>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deleted: Option<Change>,
+    pub deleted: Option<Box<Change>>,
 }
 
 impl Tracked {
@@ -116,7 +116,7 @@ pub struct Link {
 
 /// Direct formatting on a run: only what the run itself says. What a style or placeholder
 /// would add is the layers' business.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProps {
     /// Latin font. Theme fonts are written DrawingML's way: `+mj-lt`, `+mn-lt`.
@@ -202,7 +202,7 @@ impl RunProps {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Strike {
     None,
@@ -210,7 +210,7 @@ pub enum Strike {
     Double,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Baseline {
     Superscript,

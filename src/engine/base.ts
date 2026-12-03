@@ -1,0 +1,138 @@
+// Shared lifecycle for the WebAssembly document engines (Word, Slides, Sheets): stylesheet,
+// media cache, font-change subscription, listener notifications, save and teardown.
+
+import { onFontsChanged } from './host'
+import { holdEngine } from './load'
+import { MediaCache, StyleSheet } from './paint'
+
+export interface WasmDocBase {
+  media(id: string): Uint8Array | undefined
+  mediaType(id: string): string | undefined
+  fontsChanged(): void
+  save(): Uint8Array
+  free(): void
+}
+
+let styleSheetCount = 0
+
+export interface EngineBaseOptions {
+  /** Fallback MIME type when `doc.mediaType(id)` is missing. */
+  defaultMediaType?: string
+  /** Optional custom resolver before reading from the WASM package (e.g. lazy LaTeX math). */
+  resolveMedia?: (id: string, late: () => void) => { bytes: Uint8Array; type: string } | null | undefined
+  /** Runs when a lazily converted/rendered picture arrives, before notifying listeners. */
+  onLateMedia?: () => void
+  /** Runs when loaded fonts change, after remeasuring the stylesheet and notifying the WASM doc. */
+  onFonts: () => void
+}
+
+export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
+  /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
+  collab: { changed(): void } | null = null
+  readonly doc: TDoc
+  readonly styles: StyleSheet
+  readonly media: MediaCache
+  /** Goes up on every change, selection included: what React subscribes to. */
+  tick = 0
+  protected listeners = new Set<() => void>()
+  protected disposed = false
+  private stopFonts: () => void
+  private release: () => void
+
+  protected constructor(doc: TDoc, release: () => void, stylePrefix: string, opts: EngineBaseOptions) {
+    this.doc = doc
+    this.release = release
+    this.styles = new StyleSheet(`${stylePrefix}${++styleSheetCount}s`)
+    const late = () => {
+      if (this.disposed) return
+      opts.onLateMedia?.()
+      this.notify()
+    }
+    const defaultType = opts.defaultMediaType ?? 'image/png'
+    this.media = new MediaCache((id) => {
+      if (opts.resolveMedia) {
+        const hit = opts.resolveMedia(id, late)
+        if (hit !== undefined) return hit
+      }
+      const bytes = this.doc.media(id)
+      return bytes ? { bytes, type: this.doc.mediaType(id) ?? defaultType } : null
+    }, late)
+    this.stopFonts = onFontsChanged(() => {
+      if (this.disposed) return
+      this.onBeforeFontRefresh()
+      this.styles.remeasure()
+      this.doc.fontsChanged()
+      opts.onFonts()
+    })
+  }
+
+  subscribe = (f: () => void) => {
+    this.listeners.add(f)
+    return () => {
+      this.listeners.delete(f)
+    }
+  }
+
+  getTick = () => this.tick
+
+  protected notify(emitCollab = false) {
+    this.tick++
+    for (const f of this.listeners) f()
+    if (emitCollab) this.collab?.changed()
+  }
+
+  protected onBeforeFontRefresh() {}
+
+  protected beforeDispose() {}
+
+  save(): Uint8Array {
+    return this.doc.save()
+  }
+
+  dispose() {
+    this.disposed = true
+    this.beforeDispose()
+    this.stopFonts()
+    this.styles.dispose()
+    this.media.dispose()
+    this.listeners.clear()
+    try {
+      this.doc.free()
+    } finally {
+      this.release()
+    }
+  }
+}
+
+/** Holds the shared WASM engine while opening a document, cleaning up on any failure. */
+export async function openHeldEngine<T extends { dispose(): void }>(
+  build: (release: () => void, track: (engine: T) => T, trackDoc: <D extends { free(): void }>(doc: D) => D) => Promise<T>,
+): Promise<T> {
+  const release = holdEngine()
+  let engine: T | undefined
+  let rawDoc: { free(): void } | undefined
+  try {
+    return await build(
+      release,
+      (e) => {
+        engine = e
+        rawDoc = undefined
+        return e
+      },
+      (doc) => {
+        rawDoc = doc
+        return doc
+      },
+    )
+  } catch (err) {
+    // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+    // A raw WASM doc created before the wrapper also needs freeing.
+    try {
+      if (engine) engine.dispose()
+      else rawDoc?.free()
+    } finally {
+      release()
+    }
+    throw err
+  }
+}

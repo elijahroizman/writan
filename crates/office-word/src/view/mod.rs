@@ -467,9 +467,33 @@ impl WordView {
             false
         };
         let t_labels = timing::now();
-        let sections = crate::sections(&self.doc);
-        let places = section_ends(&self.doc);
         let body = body_now;
+        let single_section_fast = !self.unrecorded
+            && self.sections.len() == 1
+            && matches!(self.dirty, Dirty::Blocks { first, end, .. } if {
+                let lo = (first as usize).min(body.len());
+                let hi = (end as usize).saturating_add(1).min(body.len());
+                body[lo..hi].iter().all(|b| !matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some()))
+            });
+        let (sections, places) = if single_section_fast {
+            (vec![self.sections[0].section.clone()], vec![None])
+        } else {
+            let places = section_ends(&self.doc);
+            let sections: Vec<crate::Section> = places
+                .iter()
+                .map(|&place| {
+                    let sect = match place {
+                        Some(i) => match &body[i] {
+                            Block::Paragraph(p) => p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])),
+                            _ => None,
+                        },
+                        None => self.doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])),
+                    };
+                    sect.map(crate::Section::parse).unwrap_or_default()
+                })
+                .collect();
+            (sections, places)
+        };
         let mut ranges = Vec::with_capacity(sections.len());
         let mut first = 0u32;
         for i in 0..sections.len() {
@@ -1131,18 +1155,20 @@ fn relayout_in_place(
         let hi = end.min(sec_end.saturating_sub(1)) - first;
         for (k, block) in slice.iter().enumerate().take(hi as usize + 1).skip(lo as usize) {
             let i = first + k as u32;
-            let new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
             let prev = &mut old.flow.blocks[k];
             if same_breaks && !para_matches_geometry(prev, &new_box, block) {
                 same_breaks = false;
             }
+            if let (BlockBox::Para(op), BlockBox::Para(np)) = (&*prev, &mut new_box) {
+                np.y = op.y;
+            }
             *prev = new_box;
         }
     }
-    // The replaced blocks were laid out at the top; stacking puts every block back in place. It
-    // is arithmetic over the section's blocks, and the same stacking a full layout does (spacing
-    // carries across a block that isn't a paragraph).
-    let height = flow::restack(&mut old.flow.blocks);
+    // When every replaced paragraph kept its exact height and spacing, every block's `y` and the
+    // total section height are unchanged, so restacking the whole section is unnecessary.
+    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
@@ -1375,10 +1401,7 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
 
 /// A picture's crop (`a:srcRect`), as shares of its size cut from each side.
 pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
-    let rect = img.origin.get()?.descendant(ns::A, "srcRect")?;
-    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-    let c = [v("l"), v("t"), v("r"), v("b")];
-    c.iter().any(|x| *x != 0.0).then_some(c)
+    office_core::formats::dml::read_src_rect(img.origin.get()?).filter(|c| c.iter().any(|x| *x != 0.0))
 }
 
 /// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
@@ -1444,10 +1467,7 @@ fn paint_floating(ctx: &mut Ctx, doc: &Document, page: &Page, blocks: &[Block], 
                 continue;
             }
             let Some(media) = media else { continue };
-            let crop = anchor.descendant(ns::A, "srcRect").map(|rect| {
-                let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [v("l"), v("t"), v("r"), v("b")]
-            });
+            let crop = office_core::formats::dml::read_src_rect(anchor);
             out.push(Item::Image { x, y, w: display::r(w), h: display::r(h), media, crop, id: None });
         }
     }
@@ -1568,15 +1588,19 @@ fn read_parts_extras(doc: &Document) -> Extras {
     let edited_numbering = crate::word(doc).filter(|w| w.numbering_changed).and_then(|w| w.numbering_xml.clone());
     let Some(pkg) = &doc.package else { return Extras::read(edited_styles.as_ref(), edited_numbering.as_ref(), None) };
     let Ok(main) = pkg.main_part() else { return Extras::read(None, None, None) };
-    let part = |kind: &str| -> Option<office_core::xml::XmlDoc> {
+    let part = |kind: &str| -> Option<std::sync::Arc<office_core::xml::XmlDoc>> {
         let (_, p) = pkg.related(&main, kind).ok()?.into_iter().next()?;
-        pkg.xml(&p).ok()
+        pkg.xml_shared(&p).ok()
     };
     use office_core::opc::rels::kind;
-    let styles = edited_styles.or_else(|| part(kind::STYLES));
-    let numbering = edited_numbering.or_else(|| part(kind::NUMBERING));
+    let styles_shared = if edited_styles.is_none() { part(kind::STYLES) } else { None };
+    let numbering_shared = if edited_numbering.is_none() { part(kind::NUMBERING) } else { None };
     let settings = part(kind::SETTINGS);
-    Extras::read(styles.as_ref(), numbering.as_ref(), settings.as_ref())
+    Extras::read(
+        edited_styles.as_ref().or(styles_shared.as_deref()),
+        edited_numbering.as_ref().or(numbering_shared.as_deref()),
+        settings.as_deref(),
+    )
 }
 
 /// Phase timings of a layout pass, printed when `OFFICE_TIMING` is set (native builds only).

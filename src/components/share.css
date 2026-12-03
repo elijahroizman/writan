@@ -1,0 +1,295 @@
+/* Sharing popover, Join dialog and Agents' chat (components/Share.tsx, components/AgentChatPanel.tsx) */
+
+.share-panel {
+  position: fixed;
+  z-index: 101;
+  display: flex;
+  flex-direction: column;
+  width: min(360px, calc(100vw - 16px));
+  border-radius: 12px;
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.share-head {
+  padding: 14px 16px 6px;
+}
+
+.share-head h2,
+.share-join h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.share-head p,
+.share-join .dialog-text p {
+  margin: 4px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px 14px;
+}
+
+/* In a short window, people waiting to join scroll here, and the footer stays in view. */
+.share-panel .share-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.share-join .share-body {
+  padding: 0;
+}
+
+.share-note {
+  margin: 0;
+  color: var(--fg-faint);
+  font-size: 11.5px;
+}
+
+/* The host's six-digit join code (collab/codes.rs). */
+.share-code {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.share-code-digits {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg);
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  /* Digits have no descenders: trimmed to their own height, they sit in the middle. */
+  text-box: trim-both cap alphabetic;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.share-code-gap {
+  display: inline-block;
+  width: 0.45em;
+}
+
+.share-code-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+.share-web {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.share-web > button {
+  flex-shrink: 0;
+}
+
+.share-code-meta .share-link {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.share-code-field input {
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.share-invite {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.share-invite-icon {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.share-invite input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.share-people {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.share-people li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12.5px;
+}
+
+.share-people .share-avatar {
+  box-shadow: none;
+}
+
+/* The agents' chat (AgentChatPanel.tsx): newest at the bottom, scrolling within the panel. */
+.chat-list {
+  min-height: 0;
+  max-height: 420px;
+  margin: 0;
+  padding: 4px 16px 14px;
+  overflow-y: auto;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.chat-list li > div {
+  min-width: 0;
+}
+
+.chat-list .share-avatar {
+  flex: none;
+  margin-top: 1px;
+  box-shadow: none;
+}
+
+.chat-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.chat-name {
+  font-weight: 600;
+}
+
+.chat-meta time {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.chat-text {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* A paragraph an agent named by its id: goes to it in the document. */
+.chat-para {
+  padding: 0 2px;
+  border: none;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+  cursor: pointer;
+}
+
+.chat-para:hover {
+  text-decoration: underline;
+}
+
+.share-role {
+  margin-left: auto;
+  color: var(--fg-faint);
+  font-size: 11.5px;
+}
+
+.share-empty {
+  color: var(--fg-faint);
+}
+
+.share-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.share-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.share-link:hover {
+  color: var(--fg);
+}
+
+/* macOS hasn't let Writan reach the local network yet (collab/network.ts). */
+.share-network {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle, color-mix(in srgb, var(--fg) 6%, transparent));
+}
+
+.share-network p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-muted, var(--fg));
+}

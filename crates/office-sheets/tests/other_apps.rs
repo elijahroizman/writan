@@ -16,7 +16,7 @@ fn libreoffice_shows_our_formats() {
     s.set(CellRef::new(0, 0), Value::Number(1234.5));
     s.set(CellRef::new(0, 1), Value::Number(45000.75));
     s.set(CellRef::new(0, 2), Value::Number(0.256));
-    s.cell_mut(CellRef::new(0, 3)).formula = Some("A1*2".into());
+    s.cell_mut(CellRef::new(0, 3)).formula = Some(Box::new("A1*2".into()));
     for (col, code) in [(0, "\"$\"#,##0.00"), (1, "yyyy-mm-dd hh:mm"), (2, "0.0%"), (3, "#,##0")] {
         let mut f = format_of(&doc, 0, CellRef::new(0, col));
         f.number_format = code.into();

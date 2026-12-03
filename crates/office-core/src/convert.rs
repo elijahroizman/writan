@@ -78,7 +78,7 @@ pub fn table_to_sheet(table: &Table, name: &str) -> Sheet {
 fn text_value(text: String) -> Value {
     match text.trim().parse::<f64>() {
         Ok(n) if n.is_finite() && format_number(n) == text.trim() => Value::Number(n),
-        _ => Value::Text(text),
+        _ => Value::Text(text.into()),
     }
 }
 
@@ -129,7 +129,7 @@ fn blocks_to_sheets(blocks: &[Block]) -> Vec<Sheet> {
         let mut sheet = Sheet::new("Sheet1");
         let lines = blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None });
         for (r, line) in lines.enumerate().filter(|(_, l)| !l.is_empty()) {
-            sheet.set(CellRef::new(r as u32, 0), Value::Text(line));
+            sheet.set(CellRef::new(r as u32, 0), Value::Text(line.into()));
         }
         return vec![sheet];
     }

@@ -1,3 +1,5 @@
+import './settings.css'
+import './setup.css'
 import { ArrowLeft, ArrowRight, Check, Users } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'

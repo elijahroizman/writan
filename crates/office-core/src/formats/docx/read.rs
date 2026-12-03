@@ -166,7 +166,7 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
     Paragraph {
         props: ppr.map(read_para_props).unwrap_or_default(),
         content,
-        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(read_run_props),
+        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(|e| Box::new(read_run_props(e))),
         origin: shell(p, |c| !c.is(ns::W, "pPr")),
     }
 }
@@ -193,20 +193,74 @@ fn inline_picture(r: &Element) -> Option<&Element> {
     inline.descendant(ns::PIC, "pic").and(Some(inline))
 }
 
-/// A plain run's text and formatting, if it reads as one model run (no page or column break
-/// splits it): what the writer compares a run with to see if it can reuse the run's origin.
-pub(super) fn single_run(r: &Element) -> Option<(String, crate::model::RunProps)> {
-    if !r.is(ns::W, "r")
-        || !is_plain_run(r)
-        || r.children_named(ns::W, "br").any(|b| matches!(b.attr_ns(ns::W, "type"), Some("page" | "column")))
-    {
-        return None;
+/// Strips `el`'s concatenated text (matching [`Element::text`], including CDATA and descendant
+/// elements) from the front of `rest` without allocating.
+fn strip_element_text(el: &Element, rest: &mut &str) -> bool {
+    for n in &el.children {
+        match n {
+            Node::Text(t) | Node::CData(t) => {
+                let Some(after) = rest.strip_prefix(t.as_str()) else { return false };
+                *rest = after;
+            }
+            Node::Element(c) if !strip_element_text(c, rest) => return false,
+            _ => {}
+        }
     }
-    let mut out = Vec::new();
-    read_text_run(r, None, &mut out);
-    match out.pop() {
-        Some(Inline::Text(run)) if out.is_empty() => Some((run.text, run.props)),
-        _ => None,
+    true
+}
+
+/// Whether a run's origin reads back as the exact same single model run (text and formatting,
+/// with no page or column break splitting it), checked directly without cloning the origin tree.
+pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
+    if !r.is(ns::W, "r") || !is_plain_run(r) {
+        return false;
+    }
+    let mut rest = run.text.as_str();
+    let mut rpr: Option<&Element> = None;
+    for c in r.elements() {
+        match c.local.as_str() {
+            "rPr" => {
+                if rpr.is_none() {
+                    rpr = Some(c);
+                }
+            }
+            "t" => {
+                if !strip_element_text(c, &mut rest) {
+                    return false;
+                }
+            }
+            "tab" => {
+                let Some(after) = rest.strip_prefix('\t') else { return false };
+                rest = after;
+            }
+            "cr" => {
+                let Some(after) = rest.strip_prefix('\n') else { return false };
+                rest = after;
+            }
+            "noBreakHyphen" => {
+                let Some(after) = rest.strip_prefix('\u{2011}') else { return false };
+                rest = after;
+            }
+            "softHyphen" => {
+                let Some(after) = rest.strip_prefix('\u{AD}') else { return false };
+                rest = after;
+            }
+            "br" => match c.attr_ns(ns::W, "type") {
+                Some("page" | "column") => return false,
+                _ => {
+                    let Some(after) = rest.strip_prefix('\n') else { return false };
+                    rest = after;
+                }
+            },
+            _ => {}
+        }
+    }
+    if !rest.is_empty() {
+        return false;
+    }
+    match rpr {
+        None => run.props.is_empty(),
+        Some(el) => read_run_props(el) == run.props,
     }
 }
 
@@ -234,7 +288,7 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
             out.push(Inline::Text(Run {
                 text: std::mem::take(text),
                 props: props.clone(),
-                link: link.cloned(),
+                link: link.cloned().map(Box::new),
                 tracked: Default::default(),
                 origin: origin.clone(),
             }));
@@ -268,7 +322,7 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
     }
     if !text.is_empty() || !any {
         // An empty run still carries formatting someone put there; keep it.
-        out.push(Inline::Text(Run { text, props, link: link.cloned(), tracked: Default::default(), origin }));
+        out.push(Inline::Text(Run { text, props, link: link.cloned().map(Box::new), tracked: Default::default(), origin }));
     }
 }
 
@@ -289,8 +343,8 @@ fn collect_tracked(el: &Element, mut tracked: Tracked, out: &mut Vec<(Element, T
         date: el.attr_ns(ns::W, "date").map(str::to_string),
     };
     match el.local.as_str() {
-        "ins" if tracked.is_empty() => tracked.inserted = Some(change),
-        "del" if tracked.deleted.is_none() => tracked.deleted = Some(change),
+        "ins" if tracked.is_empty() => tracked.inserted = Some(Box::new(change)),
+        "del" if tracked.deleted.is_none() => tracked.deleted = Some(Box::new(change)),
         _ => return None,
     }
     for child in el.elements() {

@@ -163,6 +163,7 @@ export class PdfEngine {
   destroy() {
     if (this.destroyed) return
     this.destroyed = true
+    this.suspended = null
     testEngines.delete(this)
     if (this.worker) {
       this.worker.terminate()

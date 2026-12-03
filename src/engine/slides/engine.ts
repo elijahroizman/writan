@@ -1,13 +1,13 @@
 // A presentation open in the engine: the WebAssembly document, its slides and their drawings
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
-import { host, onFontsChanged } from '../host'
-import { expectKind, holdEngine, loadEngine } from '../load'
+import { host, preloadFonts } from '../host'
+import { OfficeEngineBase, openHeldEngine } from '../base'
+import { expectKind, loadEngine } from '../load'
 import type { PaintItem } from '../paint'
-import { itemsHtml, MediaCache, StyleSheet } from '../paint'
+import { itemsHtml } from '../paint'
 import { BASE_FONTS } from '../preload'
 import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
-import { preloadFonts } from '../host'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { renderLazyLatexTag } from '../../math/lazyLatex'
 import type { SlidesDoc } from '../wasm/office_wasm'
@@ -136,7 +136,6 @@ export interface DeckState {
   restack: string[]
 }
 
-let sheets = 0
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
 const MAX_DRAWN_SLIDES = 64
@@ -170,12 +169,7 @@ function fetchThemeBytes(name: string): Promise<Uint8Array> {
   return pending
 }
 
-export class SlidesEngine {
-  /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
-  collab: { changed(): void } | null = null
-  readonly doc: SlidesDoc
-  readonly styles: StyleSheet
-  readonly media: MediaCache
+export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   width = 1280
   height = 720
   slides: SlideInfo[] = []
@@ -185,7 +179,6 @@ export class SlidesEngine {
   state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
   /** The active slide's frames. */
   elements: Element[] = []
-  tick = 0
   /** Bumped when the slide list's JSON changes (content, notes, transitions, order). */
   slidesVersion = 0
   /** The JSON the slides and elements were last parsed from: unchanged ones keep their objects. */
@@ -195,71 +188,51 @@ export class SlidesEngine {
   private themeJson = ''
   private lastVersions = [-1, -1, -1, -1]
   private drawn = new Map<string, { revision: number; html: string }>()
-  private listeners = new Set<() => void>()
-  private stopFonts: () => void
-  private disposed = false
-
   private themeChoice = 0
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
 
-  private release: () => void
-
-  private constructor(doc: SlidesDoc, release: () => void) {
-    this.doc = doc
-    this.release = release
-    this.styles = new StyleSheet(`p${++sheets}s`)
-    const late = () => {
-      if (this.disposed) return
-      this.drawn.clear()
-      this.mediaVersion++
-      this.tick++
-      for (const f of this.listeners) f()
-    }
-    this.media = new MediaCache((id) => {
-      if (id.startsWith(LATEX_MATH_PREFIX)) return renderLazyLatexTag(id, late)
-      const bytes = this.doc.media(id)
-      return bytes ? { bytes, type: this.doc.mediaType(id) ?? 'image/png' } : null
-    }, late)
-    const size = JSON.parse(doc.size()) as { width: number; height: number }
-    this.width = size.width
-    this.height = size.height
-    this.themeJson = doc.theme()
-    this.theme = JSON.parse(this.themeJson)
-    this.themes = JSON.parse(doc.themes())
-    this.stopFonts = onFontsChanged(() => {
-      if (this.disposed) return
-      this.styles.remeasure()
-      this.doc.fontsChanged()
-      this.drawn.clear()
-      this.refresh()
+  private constructor(
+    doc: SlidesDoc,
+    release: () => void,
+    meta: { size: { width: number; height: number }; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
+  ) {
+    super(doc, release, 'p', {
+      resolveMedia: (id, late) => (id.startsWith(LATEX_MATH_PREFIX) ? renderLazyLatexTag(id, late) : undefined),
+      onLateMedia: () => {
+        this.drawn.clear()
+        this.mediaVersion++
+      },
+      onFonts: () => {
+        this.drawn.clear()
+        this.refresh()
+      },
     })
+    this.width = meta.size.width
+    this.height = meta.size.height
+    this.themeJson = meta.themeJson
+    this.theme = meta.theme
+    this.themes = meta.themes
   }
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
-  static async open(bytes: Uint8Array | null): Promise<SlidesEngine> {
-    const release = holdEngine()
-    let e: SlidesEngine | undefined
-    try {
+  static open(bytes: Uint8Array | null): Promise<SlidesEngine> {
+    return openHeldEngine<SlidesEngine>(async (release, track, trackDoc) => {
       const engineReady = loadEngine()
       expectKind(bytes, 'slides')
       if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
       const engine = await engineReady
       await preloadFonts(BASE_FONTS)
-      const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
-      e = new SlidesEngine(doc, release)
+      const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
+      // Read initial metadata before super() registers font listeners and a stylesheet.
+      const size = JSON.parse(doc.size()) as { width: number; height: number }
+      const themeJson = doc.theme()
+      const theme = JSON.parse(themeJson) as SlidesEngine['theme']
+      const themes = JSON.parse(doc.themes()) as string[]
+      const e = track(new SlidesEngine(doc, release, { size, themeJson, theme, themes }))
       e.refresh()
-      e.preloadThemes()
       return e
-    } catch (err) {
-      // A wrapper that failed its first layout still listens for fonts; dispose releases it.
-      try {
-        e?.dispose()
-      } finally {
-        release()
-      }
-      throw err
-    }
+    })
   }
 
   preloadThemes(): void {
@@ -267,15 +240,6 @@ export class SlidesEngine {
       if (name !== 'Default') void fetchThemeBytes(name).catch(() => {})
     }
   }
-
-  subscribe = (f: () => void) => {
-    this.listeners.add(f)
-    return () => {
-      this.listeners.delete(f)
-    }
-  }
-
-  getTick = () => this.tick
 
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
@@ -345,9 +309,7 @@ export class SlidesEngine {
       }
     }
     this.lastVersions = [tVer, lVer, sVer, eVer]
-    this.tick++
-    for (const f of this.listeners) f()
-    this.collab?.changed()
+    this.notify(true)
   }
 
   /** A slide drawn, as HTML in slide pixels; kept until the slide changes. */
@@ -432,22 +394,5 @@ export class SlidesEngine {
   /** Where someone else is on the slide shown, from their `presence`. */
   remoteOverlay(at: unknown): { boxes: Box[]; text?: TextOverlay } {
     return (JSON.parse(this.doc.remoteOverlay(JSON.stringify(at))) as { boxes: Box[]; text?: TextOverlay } | null) ?? { boxes: [] }
-  }
-
-  save(): Uint8Array {
-    return this.doc.save()
-  }
-
-  dispose() {
-    this.disposed = true
-    this.stopFonts()
-    this.styles.dispose()
-    this.media.dispose()
-    this.listeners.clear()
-    try {
-      this.doc.free()
-    } finally {
-      this.release()
-    }
   }
 }

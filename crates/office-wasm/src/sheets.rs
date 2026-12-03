@@ -90,7 +90,13 @@ impl SheetsDoc {
 
     /// The sheets: `[{ name, hidden }]`.
     pub fn sheets(&self) -> String {
-        json(&self.view.sheets().iter().map(|s| serde_json::json!({ "name": s.name, "hidden": s.hidden })).collect::<Vec<_>>())
+        #[derive(serde::Serialize)]
+        struct SheetMeta<'a> {
+            name: &'a str,
+            hidden: bool,
+        }
+        let out: Vec<_> = self.view.sheets().iter().map(|s| SheetMeta { name: &s.name, hidden: s.hidden }).collect();
+        json(&out)
     }
 
     /// A sheet's columns and rows: counts, default sizes and the ones with their own.
@@ -100,10 +106,15 @@ impl SheetsDoc {
 
     /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels.
     pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> String {
+        #[derive(serde::Serialize)]
+        struct PaintOut<'a> {
+            items: &'a [office_engine::display::Item],
+            styles: &'a [office_engine::style::PaintStyle],
+        }
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, sheet, r0, r1, c0, c1);
         let styles = self.view.new_styles();
-        json(&serde_json::json!({ "items": p.items, "styles": styles }))
+        json(&PaintOut { items: &p.items, styles: &styles })
     }
 
     /// A sheet's charts as the app draws them (see `ChartView`).
@@ -191,148 +202,58 @@ impl SheetsDoc {
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         let v = &mut self.view;
-        let null = serde_json::Value::Null;
-        let out = match cmd {
-            Cmd::Select { sheet, anchor, focus } => {
-                v.select(sheet, anchor, focus);
-                null
-            }
-            Cmd::Input { sheet, row, col, text } => {
-                v.set_input(sheet, CellRef::new(row, col), &text);
-                null
-            }
-            Cmd::Clear { sheet, range } => {
-                v.clear(sheet, range.range());
-                null
-            }
-            Cmd::Cut { sheet, range, move_id } => {
-                v.cut(sheet, range.range(), move_id);
-                null
-            }
-            Cmd::Format { sheet, range, patch } => {
-                v.format(sheet, range.range(), &patch);
-                null
-            }
-            Cmd::ColumnWidth { sheet, col, px } => {
-                v.set_column_width(sheet, col, px);
-                null
-            }
-            Cmd::RowHeight { sheet, row, px } => {
-                v.set_row_height(sheet, row, px);
-                null
-            }
-            Cmd::ShiftRows { sheet, at, n } => {
-                v.shift_rows(sheet, at, n);
-                null
-            }
-            Cmd::ShiftCols { sheet, at, n } => {
-                v.shift_cols(sheet, at, n);
-                null
-            }
-            Cmd::SheetSize { sheet, rows, cols } => {
-                v.set_sheet_size(sheet, rows, cols);
-                null
-            }
-            Cmd::Merge { sheet, range } => {
-                v.toggle_merge(sheet, range.range());
-                null
-            }
-            Cmd::AddSheet => {
-                v.add_sheet();
-                null
-            }
-            Cmd::RenameSheet { sheet, name } => {
-                v.rename_sheet(sheet, &name);
-                null
-            }
-            Cmd::DeleteSheet { sheet } => {
-                v.delete_sheet(sheet);
-                null
-            }
-            Cmd::MoveSheet { from, to } => {
-                v.move_sheet(from, to);
-                null
-            }
+        let mut out = serde_json::Value::Null;
+        match cmd {
+            Cmd::Select { sheet, anchor, focus } => v.select(sheet, anchor, focus),
+            Cmd::Input { sheet, row, col, text } => v.set_input(sheet, CellRef::new(row, col), &text),
+            Cmd::Clear { sheet, range } => v.clear(sheet, range.range()),
+            Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),
+            Cmd::Format { sheet, range, patch } => v.format(sheet, range.range(), &patch),
+            Cmd::ColumnWidth { sheet, col, px } => v.set_column_width(sheet, col, px),
+            Cmd::RowHeight { sheet, row, px } => v.set_row_height(sheet, row, px),
+            Cmd::ShiftRows { sheet, at, n } => v.shift_rows(sheet, at, n),
+            Cmd::ShiftCols { sheet, at, n } => v.shift_cols(sheet, at, n),
+            Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
+            Cmd::Merge { sheet, range } => v.toggle_merge(sheet, range.range()),
+            Cmd::AddSheet => v.add_sheet(),
+            Cmd::RenameSheet { sheet, name } => v.rename_sheet(sheet, &name),
+            Cmd::DeleteSheet { sheet } => v.delete_sheet(sheet),
+            Cmd::MoveSheet { from, to } => v.move_sheet(from, to),
             Cmd::Paste { sheet, range, text, clipboard } => {
                 let clipboard = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
                 if clipboard.is_some() || !text.is_empty() {
                     v.paste(sheet, range.range(), &text, clipboard);
                 }
-                null
             }
-            Cmd::Undo => serde_json::json!(v.undo()),
-            Cmd::Redo => serde_json::json!(v.redo()),
-            Cmd::MarkSaved => {
-                v.mark_saved();
-                null
-            }
+            Cmd::Undo => out = serde_json::json!(v.undo()),
+            Cmd::Redo => out = serde_json::json!(v.redo()),
+            Cmd::MarkSaved => v.mark_saved(),
             Cmd::Find { query } => {
                 self.matches = v.find(&query);
                 self.query = query;
-                serde_json::json!(self
+                out = serde_json::json!(self
                     .matches
                     .iter()
                     .map(|(s, c)| serde_json::json!({ "sheet": s, "row": c.row, "col": c.col }))
-                    .collect::<Vec<_>>())
+                    .collect::<Vec<_>>());
             }
             Cmd::ReplaceMatch { index, text } => {
                 if let Some(m) = self.matches.get(index).copied() {
                     v.replace(&[m], &self.query, &text);
                 }
-                null
             }
-            Cmd::AddChart { sheet, range, kind } => serde_json::json!(v.add_chart(sheet, range.range(), kind)),
-            Cmd::SetChart { sheet, index, patch } => {
-                v.set_chart(sheet, index, &patch);
-                null
-            }
-            Cmd::MoveChart { sheet, index, x, y, w, h } => {
-                v.move_chart(sheet, index, x, y, w, h);
-                null
-            }
-            Cmd::DeleteChart { sheet, index } => {
-                v.delete_chart(sheet, index);
-                null
-            }
+            Cmd::AddChart { sheet, range, kind } => out = serde_json::json!(v.add_chart(sheet, range.range(), kind)),
+            Cmd::SetChart { sheet, index, patch } => v.set_chart(sheet, index, &patch),
+            Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
+            Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),
             Cmd::ReplaceAll { text } => {
                 let all = self.matches.clone();
                 v.replace(&all, &self.query, &text);
-                serde_json::json!(all.len())
+                out = serde_json::json!(all.len());
             }
-        };
+        }
         Ok(json(&out))
     }
-
-    /// Starts sharing the document as copy `client` (see `office_engine::collab`).
-    #[wasm_bindgen(js_name = collabStart)]
-    pub fn collab_start(&mut self, client: &str) {
-        self.view.collab_start(client);
-    }
-
-    #[wasm_bindgen(js_name = collabStop)]
-    pub fn collab_stop(&mut self) {
-        self.view.collab_stop();
-    }
-
-    /// The changes made here since the last call, as JSON for the relay, if there are any.
-    #[wasm_bindgen(js_name = collabTake)]
-    pub fn collab_take(&mut self) -> Option<String> {
-        self.view.collab_take().map(|v| v.to_string())
-    }
-
-    /// Applies a change from the relay (JSON); returns whether the document changed.
-    #[wasm_bindgen(js_name = collabReceive)]
-    pub fn collab_receive(&mut self, op: &str) -> bool {
-        serde_json::from_str(op).is_ok_and(|op| self.view.collab_receive(&op))
-    }
-
-    /// Whether changes made here haven't come back from the relay yet.
-    #[wasm_bindgen(js_name = collabPending)]
-    pub fn collab_pending(&self) -> bool {
-        self.view.collab_pending()
-    }
-
-    pub fn save(&mut self) -> Result<Vec<u8>, JsError> {
-        self.view.save().map_err(err)
-    }
 }
+
+crate::impl_wasm_doc_common!(SheetsDoc);

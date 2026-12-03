@@ -29,7 +29,7 @@ impl Layer for Counting {
         self.writes.fetch_add(1, Ordering::Relaxed);
         let n = doc.extensions.get::<RowCount>().map(|r| r.0).unwrap_or(0);
         let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].set(CellRef::new(n as u32, 0), Value::Text(format!("{n} rows")));
+        sheets[0].set(CellRef::new(n as u32, 0), Value::Text(format!("{n} rows").into()));
         Ok(())
     }
 }
