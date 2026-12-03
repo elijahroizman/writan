@@ -34,7 +34,6 @@ interface Props {
   /** Space around the slide when it fits. */
   padding?: number
   /** Place the slide next to its navigator when there is spare width. */
-  alignLeft?: boolean
   /** Whether keyboard and pointer go to the slide (the tab is active). */
   active: boolean
   onContextMenu?: (x: number, y: number) => void
@@ -94,7 +93,7 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, alignLeft = false, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -142,7 +141,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, align
   const sh = engine.height * px
   const stageW = Math.max(view.w, sw + padding * 2)
   const stageH = Math.max(view.h, sh + padding * 2)
-  const left = alignLeft ? padding : (stageW - sw) / 2
+  const left = (stageW - sw) / 2
   const top = (stageH - sh) / 2
   useEffect(() => {
     onPixelScale?.(px)

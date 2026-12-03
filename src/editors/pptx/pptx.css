@@ -343,10 +343,10 @@
   margin-top: 5px;
 }
 
-/* A fitted portrait slide and its filmstrip stay together at the top of the workspace. */
+/* The slide fits in the stage above Notes and the filmstrip. The same filmstrip moves to the
+   leading edge sideways and stays available next to Format. */
 :root[data-mobile] .deck-stage.deck-phone {
   padding-bottom: var(--m-bottom-exclusion);
-  container-type: inline-size;
 }
 
 :root[data-mobile] .deck-stage.deck-phone[data-sheet] {
@@ -370,13 +370,14 @@
   background: var(--pptx-selection-outline-color);
 }
 
-:root[data-mobile] .deck-stage.deck-phone[data-sheet] .phone-slides-wrap,
+:root[data-mobile] .m-shell[data-sheet='share'] .deck-notes-preview,
+:root[data-mobile][data-keyboard] .deck-notes-preview,
 :root[data-mobile][data-keyboard] .deck-phone .phone-slides-wrap {
   display: none;
 }
 
-/* Keep the toolbar reachable above the tap-to-dismiss layer under an inspector. */
-:root[data-mobile] .m-shell:not([data-side]):is([data-sheet='left'], [data-sheet='right']) .deck-phone-controls,
+/* Format's scrim still closes on a tap elsewhere in the workspace. */
+:root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .phone-slides-wrap,
 :root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-phone[data-zoomed] .deck-slide {
   position: relative;
   z-index: 56;
@@ -386,105 +387,77 @@
   padding-bottom: max(var(--deck-cover, 0px), calc(var(--m-keyboard, 0px) + 8px));
 }
 
-@media (orientation: portrait) {
-  :root[data-mobile] .deck-phone .deck-slide {
-    flex-basis: calc((100cqw - 32px) / var(--deck-aspect) * var(--deck-zoom) + 32px);
-    flex-grow: 0;
-  }
-
-  :root[data-mobile] .deck-phone[data-zoomed] .phone-slides-wrap {
-    display: none;
-  }
-}
-
 .phone-slides-wrap {
   flex: none;
-  width: 100%;
   display: flex;
-  flex-direction: row;
-  align-items: stretch;
+  align-items: flex-start;
+  margin-inline: 16px;
 }
 
 .phone-slides {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 4px 10px 6px 16px;
-  overflow-x: auto;
-  overflow-y: hidden;
+  gap: 10px;
+  padding: 5px 6px 5px 5px;
+  overflow: auto hidden;
   overscroll-behavior: contain;
   scrollbar-width: none;
   touch-action: pan-x;
 }
 
-.phone-slides-foot {
+.phone-slides-wrap > .phone-slide-new {
+  margin: 5px 0 5px 8px;
+}
+
+.deck-notes-preview {
   flex: none;
   display: flex;
   align-items: flex-start;
-  justify-content: center;
-  padding: 4px 16px 0 0;
-}
-
-.deck-phone-controls {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 16px;
-}
-
-:root[data-mobile][data-keyboard] .deck-phone-controls {
-  justify-content: flex-end;
-}
-
-:root[data-mobile][data-keyboard] .deck-phone-controls > :not(.deck-phone-zoom) {
-  display: none;
-}
-
-.deck-phone-action {
-  min-width: 44px;
+  gap: 10px;
+  width: auto;
   min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 10px;
+  max-height: 90px;
+  margin: 0 16px 12px;
+  padding: 12px;
   border: 0;
-  border-radius: var(--m-radius-sm, 10px);
-  background: none;
-  color: var(--fg);
-  font: 600 13px/1 var(--font-ui);
-  white-space: nowrap;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-group);
+  color: var(--fg-muted);
+  font: 550 13px/20px var(--font-ui);
+  text-align: start;
 }
 
-.deck-phone-action:active {
+.deck-notes-preview > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.deck-notes-preview > span {
+  min-width: 0;
+}
+
+.deck-notes-preview:active {
   background: var(--m-row-press);
 }
 
-.phone-slide-count {
-  margin-inline-end: auto;
-  color: var(--fg-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.deck-phone-action[aria-expanded='true'],
-.deck-phone-action[data-on] {
-  background: var(--m-tool-on-bg);
-  color: var(--accent-text, var(--accent));
-}
-
-.deck-phone-zoom {
-  min-width: 76px;
-  color: var(--accent-text, var(--accent));
+.deck-notes-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg);
+  font-weight: 400;
 }
 
 .phone-slides::-webkit-scrollbar {
   display: none;
 }
 
-.phone-slide {
+.phone-slide,
+.phone-slide-new {
   position: relative;
   flex: none;
   display: flex;
@@ -557,52 +530,39 @@
   right: -7px;
 }
 
-/* Add stays in reach when the thumbnails scroll. */
-.phone-slide-new {
-  flex: none;
+.phone-slide-new-tile {
   display: grid;
   place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--m-radius-sm, 10px);
+  border-radius: 2px;
+  outline: 1px solid var(--line);
   background: var(--field);
-  box-shadow: 0 0 0 1px var(--line);
   color: var(--fg-muted);
-  min-width: 44px;
-  min-height: 44px;
 }
 
-.phone-slide-new:active,
+.phone-slide-new:active .phone-slide-new-tile,
 .phone-slide:active .phone-slide-thumb {
   filter: brightness(0.85);
 }
 
-@media (orientation: landscape) {
-  :root[data-mobile] .deck-stage.deck-phone {
-    padding-inline: var(--m-safe-left, 0px) var(--m-safe-right, 0px);
-  }
+.phone-slide-new[aria-expanded='true'] .phone-slide-new-tile {
+  background: var(--press);
+}
 
+@media (orientation: landscape) {
   :root[data-mobile] .deck-phone-workspace {
     flex-direction: row;
   }
 
-  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap {
+  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap:not([data-compact]) {
     order: -1;
   }
 
-  :root[data-mobile] .workbench:has(> .pane) .deck-phone-workspace > .phone-slides-wrap {
-    display: none;
-  }
-
-  :root[data-mobile] .deck-phone-controls {
-    align-self: center;
+  :root[data-mobile] .deck-phone-workspace:has(> .phone-slides-wrap[data-compact]) {
     flex-direction: column;
-    align-items: stretch;
-    margin: 0 0 0 4px;
   }
 
-  :root[data-mobile] .deck-phone-controls .phone-slide-count {
-    margin: 0;
+  :root[data-mobile]:not([data-keyboard]) .deck-phone:has(.phone-slides-wrap[data-compact]) {
+    padding-bottom: var(--m-home-inset, 0px);
   }
 
   /* With the keyboard up, the breadcrumb makes way for the slide editor. */
@@ -610,53 +570,58 @@
     margin-top: calc(8px - var(--m-crumb-space));
   }
 
-  :root[data-mobile] .phone-slides-wrap {
-    width: 156px;
-    height: 100%;
-    min-height: 0;
-    flex-direction: column;
-    padding-block-start: 4px;
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) {
+    align-self: stretch;
+    width: 134px;
+    margin-inline: 0;
   }
 
-  :root[data-mobile] .phone-slides-wrap[data-expanded] {
-    width: min(100%, 234px);
-    margin-inline: auto;
+  :root[data-mobile] .phone-slides-wrap[data-compact] {
+    justify-content: center;
+    align-items: center;
+    margin-inline: 0;
   }
 
-  :root[data-mobile] .phone-slides {
-    flex: 1 1 0;
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slides {
+    flex: 1;
     min-height: 0;
     flex-direction: column;
     align-items: center;
     gap: 9px;
-    padding: 5px 6px 8px;
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: hidden auto;
     touch-action: pan-y;
   }
 
   :root[data-mobile] .phone-slide {
     flex-direction: row;
-    align-items: flex-start;
-    gap: 10px;
+    align-items: center;
+    gap: 4px;
   }
 
-  :root[data-mobile] .phone-slide-new {
-    margin-inline-start: 32px;
-    height: 44px;
+  :root[data-mobile] .phone-slides-wrap .phone-slide-new {
+    min-height: 44px;
+    justify-content: center;
   }
 
-  :root[data-mobile] .phone-slide[data-drop]::before {
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide-new {
+    margin-inline-start: 26px;
+  }
+
+  :root[data-mobile] .phone-slides-wrap[data-compact] .phone-slide[data-drop]::before {
+    height: 100%;
+  }
+
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop]::before {
     left: 0;
     width: 100%;
     height: 3px;
   }
 
-  :root[data-mobile] .phone-slide[data-drop='before']::before {
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop='before']::before {
     top: -7px;
   }
 
-  :root[data-mobile] .phone-slide[data-drop='after']::before {
+  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop='after']::before {
     top: auto;
     bottom: -7px;
   }

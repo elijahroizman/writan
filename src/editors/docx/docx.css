@@ -426,10 +426,6 @@
   padding-bottom: calc(var(--m-keyboard) + 24px);
 }
 
-:root[data-mobile] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .color-row-toggle {
-  min-height: 32px;
-}
-
 /* The paper continues under the floating tools. Text scrolls in the area above them. */
 @media (orientation: portrait) {
   :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage {
