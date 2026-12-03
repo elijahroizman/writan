@@ -33,8 +33,6 @@ interface Props {
   scale: number
   /** Space around the slide when it fits. */
   padding?: number
-  /** The upright layout has a filmstrip for navigation and aligns a short slide canvas at the top. */
-  portrait?: boolean
   /** Whether keyboard and pointer go to the slide (the tab is active). */
   active: boolean
   onContextMenu?: (x: number, y: number) => void
@@ -94,7 +92,7 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portrait = false, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -143,7 +141,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
   const stageW = Math.max(view.w, sw + padding * 2)
   const stageH = Math.max(view.h, sh + padding * 2)
   const left = (stageW - sw) / 2
-  const top = portrait ? padding : (stageH - sh) / 2
+  const top = (stageH - sh) / 2
   useEffect(() => {
     onPixelScale?.(px)
   }, [px, onPixelScale])
@@ -404,7 +402,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
           return
         }
         const zoomed = !!vp && (vp.scrollWidth > vp.clientWidth + 1 || vp.scrollHeight > vp.clientHeight + 1)
-        f.mode = zoomed ? 'pan' : !portrait && Math.abs(dx) > Math.abs(dy) && !engine.state.editing ? 'swipe' : 'done'
+        f.mode = zoomed ? 'pan' : Math.abs(dx) > Math.abs(dy) && !engine.state.editing ? 'swipe' : 'done'
       }
       if (f.mode === 'swipe') swipeTo(dx)
       else if (f.mode === 'pan' && vp) {
@@ -729,6 +727,21 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
   const moveOffset = drag?.kind === 'move' && drag.moved ? { dx: drag.dx, dy: drag.dy } : { dx: 0, dy: 0 }
   const text = st.text
   const caret = text?.caret
+  const caretX = caret && text.x + caret[0]
+  const caretY = caret && text.y + caret[1]
+  useLayoutEffect(() => {
+    if (!isMobile || caretX == null || caretY == null) return
+    const vp = viewport.current
+    const mark = vp?.querySelector('.sc-caret')?.getBoundingClientRect()
+    if (!vp || !mark) return
+    const box = vp.getBoundingClientRect()
+    const inset = 12
+    if (mark.left < box.left + inset) vp.scrollLeft += mark.left - box.left - inset
+    else if (mark.right > box.right - inset) vp.scrollLeft += mark.right - box.right + inset
+    if (mark.top < box.top + inset) vp.scrollTop += mark.top - box.top - inset
+    else if (mark.bottom > box.bottom - inset) vp.scrollTop += mark.bottom - box.bottom + inset
+  }, [caretX, caretY, px, view.w, view.h])
+
   const overFrame = frameOverlay && engine.elements.find((x) => x.id === frameOverlay.id)
   // Everyone else on this slide. People who picked the same frame share its outline.
   const slideRev = engine.slides[st.active]?.revision ?? 0
@@ -793,7 +806,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
     const x1 = left + Math.max(...st.boxes.map((b) => b.x + b.w)) * px
     const y0 = top + Math.min(...st.boxes.map((b) => b.y)) * px
     const y1 = top + Math.max(...st.boxes.map((b) => b.y + b.h)) * px
-    if (portrait && (x1 < sx || x0 > sx + view.w || y1 < sy || y0 > sy + view.h)) {
+    if (isMobile && (x1 < sx || x0 > sx + view.w || y1 < sy || y0 > sy + view.h)) {
       m.style.visibility = 'hidden'
       return
     }
@@ -850,7 +863,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
       return area
     }
 
-    const mid = portrait ? (Math.max(sx, x0) + Math.min(sx + view.w, x1)) / 2 : (x0 + x1) / 2
+    const mid = isMobile ? (Math.max(sx, x0) + Math.min(sx + view.w, x1)) / 2 : (x0 + x1) / 2
     const centeredX = clampX(mid - w / 2)
     // Candidate positions for a given side: centered first, then shifted horizontally past any
     // blocking text box while still pointing at the selected box.
@@ -875,7 +888,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
 
     const clearSide = (cy: number, above: boolean) => {
       const first = pickOnSide(cy)
-      if (!portrait || first.area === 0) return { ...first, y: cy }
+      if (!isMobile || first.area === 0) return { ...first, y: cy }
       // Keep the menu close to the frame, but make room for writing beside it.
       let best = { ...first, y: cy }
       for (const o of obstacles) {
@@ -935,7 +948,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portr
   return (
     <div
       className="sc-viewport"
-      onScroll={portrait ? (e) => {
+      onScroll={isMobile ? (e) => {
         const { scrollLeft: left, scrollTop: top } = e.currentTarget
         if (left !== scroll.left || top !== scroll.top) setScroll({ left, top })
       } : undefined}

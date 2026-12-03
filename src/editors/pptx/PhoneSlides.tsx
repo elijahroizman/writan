@@ -3,7 +3,7 @@
 // lifting it without moving shows its menu. + at the end adds a slide after the current one
 // (Insert's Slide offers the layouts).
 import { Plus } from 'lucide-react'
-import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
@@ -58,10 +58,25 @@ export const PhoneSlides = memo(function PhoneSlides({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const landscape = useLandscape()
-  // Across the foot of an upright phone, three thumbnails plus + fit inside the 16pt gutters.
-  // Down the side in landscape, narrow thumbnails leave room for the pinned Add slide button.
-  const thumbWidth = landscape ? 84 : 95
-  const thumbHeight = (thumbWidth * engine.height) / engine.width
+  const [portraitThumbWidth, setPortraitThumbWidth] = useState(96)
+  const thumbWidth = landscape ? 84 : portraitThumbWidth
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (landscape || !list) return
+    const measure = () => {
+      const width = list.clientWidth
+      if (!width) return
+      const style = getComputedStyle(list)
+      const columns = width >= 320 ? 3 : 2
+      const inner = width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const gap = parseFloat(style.columnGap)
+      setPortraitThumbWidth(Math.max(44, Math.min(132, Math.floor((inner - (columns - 1) * gap) / columns))))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [landscape])
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
   const [lift, setLift] = useState<{ from: number; target: number } | null>(null)
@@ -71,7 +86,7 @@ export const PhoneSlides = memo(function PhoneSlides({
   // The current slide stays in view as it changes.
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
-  }, [activeIndex])
+  }, [activeIndex, landscape, thumbWidth])
 
   // Once a slide is held up, the finger moves it rather than scrolling the strip. It's still
   // before the first move, so WebKit lets this stop the scroll.
@@ -158,7 +173,7 @@ export const PhoneSlides = memo(function PhoneSlides({
       type="button"
       className="phone-slide-new"
       aria-label="New slide"
-      style={landscape ? { width: thumbWidth } : { width: thumbHeight, height: thumbHeight }}
+      style={landscape ? { width: thumbWidth } : undefined}
       onClick={onNew}
     >
       <Plus size={20} />
@@ -197,9 +212,8 @@ export const PhoneSlides = memo(function PhoneSlides({
             <span className="phone-slide-number">{i + 1}</span>
           </button>
         ))}
-        {!landscape && addButton}
       </div>
-      {landscape && <div className="phone-slides-foot">{addButton}</div>}
+      <div className="phone-slides-foot">{addButton}</div>
     </div>
   )
 })

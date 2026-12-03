@@ -250,6 +250,11 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         },
         find: () => setFindOpen('find'),
         replace: () => setFindOpen('replace'),
+        viewMode: (mode) => {
+          if (!isMobile) return
+          const current = zoomRef.current
+          current.setScreen(mode === 'cycle' ? !current.screen : mode === 'read')
+        },
         zoom: (dir) => {
           const z = zoomRef.current
           if (dir === 'in') z.zoomIn()
@@ -366,13 +371,16 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   useEffect(() => {
     setFindMatch(isMobile && !!findOpen && !!search.query && search.matches.length > 0)
   }, [findOpen, search.query, search.activeIndex, search.matches.length])
-  const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter(Boolean).join(' · ')
+  const footer = [
+    (!isMobile || !zoom.screen) && totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`),
+    words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`),
+  ].filter(Boolean).join(' · ')
 
   return (
     <Workbench
       tab={tab}
       left={<Outline />}
-      leftFooter={isMobile ? <ViewFooter /> : footer ? <span>{footer}</span> : undefined}
+      leftFooter={footer ? <span>{footer}</span> : undefined}
       right={
         <Inspector
           tab={tab}
@@ -390,6 +398,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     >
       <div
         className={`docx-stage ${crop ? 'cropping' : ''}`}
+        data-docx-view={isMobile ? (zoom.screen ? 'screen' : 'pages') : undefined}
         data-find-match={findMatch ? '' : undefined}
         ref={stageRef}
         onTouchStart={() => findMatch && setFindMatch(false)}
@@ -475,33 +484,6 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         </IconButton>
       </div>
     </Workbench>
-  )
-}
-
-/**
- * The foot of the outline on a phone or tablet: Screen View or the document's pages, and how
- * many words. Screen View's "pages" are only stretches of text, so it counts words alone.
- */
-function ViewFooter() {
-  const editor = useDocxEditor()
-  const zoom = useZoom()
-  const total = useEditorState((s) => s.page?.total ?? 0)
-  const words = useWordCount(editor)
-  const count = [!zoom.screen && total > 0 && (total === 1 ? '1 page' : `${total} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)]
-    .filter(Boolean)
-    .join(' · ')
-  return (
-    <div className="docx-view-footer">
-      <Segmented
-        value={zoom.screen ? 'screen' : 'pages'}
-        options={[
-          { value: 'screen', label: 'Screen', title: 'Text wrapped to the screen' },
-          { value: 'pages', label: 'Pages', title: 'The pages as they print' },
-        ]}
-        onChange={(v) => zoom.setScreen(v === 'screen')}
-      />
-      {count && <span>{count}</span>}
-    </div>
   )
 }
 
