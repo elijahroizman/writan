@@ -2,15 +2,23 @@
 // Insert and the rest. This shows its sections as tabs instead, one at a time. The sections are
 // the desktop's (components/ui.tsx `Section`); a section that appears for the selection (an
 // image, a table) becomes a tab of its own. The tabs never scroll and are all one width, as iOS's
-// segmented controls are: as many show as fit at that width with their names whole (four, or five
-// short ones), and with more the last place is More, which lists the rest. A section with its own
-// button in the pill (Word's Comments, PowerPoint's Insert) is no tab: asked for, it's the sheet.
+// segmented controls are. Up to five always show by name, in both orientations: where they don't
+// fit, the type gets a little smaller and long names their short form ("Rows" for "Rows & cols")
+// before anything is hidden. Only a sixth and later go under More, and then at least three show.
+// A section with its own button in the pill (Word's Comments, PowerPoint's Insert) is no tab:
+// asked for, it's the sheet.
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { isSoloSection, useMobile } from './store'
 
-/** How many tabs fit side by side on a phone. */
-const SLOTS = 4
+/** How many tabs always show side by side on a phone, however tight. */
+const SLOTS = 5
+
+/** What a tab with a long name says when the strip is tight. Its section keeps its name. */
+const SHORT: Record<string, string> = { 'Rows & cols': 'Rows' }
+
+/** How the strip fits: names whole at 14 points, then at 13, then at 12 with short names. */
+type Fit = 'normal' | 'tight' | 'short'
 
 /** Whether a section's title names tab `want`: titles can carry a count ("Comments · 2"). */
 const named = (title: string, want: string | null) => !!want && (title === want || title.startsWith(`${want} ·`))
@@ -20,20 +28,11 @@ function sectionsIn(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('section.section')].filter((s) => !s.parentElement?.closest('section.section'))
 }
 
-/** How wide `text` is in the font `el` draws its own text in. */
-let ruler: CanvasRenderingContext2D | null = null
-function textWidth(el: Element, text: string): number {
-  ruler ??= document.createElement('canvas').getContext('2d')
-  if (!ruler) return 0
-  const cs = getComputedStyle(el)
-  ruler.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-  return ruler.measureText(text).width
-}
-
 export function SectionTabs({ kind, children }: { kind?: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLDivElement>(null)
   const [slots, setSlots] = useState(SLOTS)
+  const [fit, setFit] = useState<Fit>('normal')
   const [titles, setTitles] = useState<string[]>([])
   // The pill's + opens this sheet on Insert.
   const [active, setActive] = useState(() => useMobile.getState().inspectorTab)
@@ -206,43 +205,52 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
     setMore(false)
   }
 
-  // As many tabs as fit at one width with their names whole: four (five if short), or fewer with More.
+  const label = (t: string) => (fit === 'short' ? (SHORT[t] ?? t) : t)
+
+  // Every tab (up to five) at one width with its name whole: at 14 points, then 13 with less
+  // padding, then 12 with short names, measured as drawn. More only for a sixth and later.
+  const key = `${tabs.join('\n')}|${current}|${solo ?? ''}`
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const el = strip.current
+    if (!el) return
+    const seen = new ResizeObserver(() => setWidth(el.clientWidth))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [tabs.length > 1 && !solo])
+  // What the strip has to hold changed: start again from whole names at the usual size.
+  const fitFor = useRef('')
   useLayoutEffect(() => {
-    const fit = () => {
-      const el = strip.current
-      const button = el?.querySelector('button')
-      if (!el || !button) return
-      const cs = getComputedStyle(el)
-      const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-      const gap = parseFloat(cs.columnGap) || 0
-      const pad = 12
-      const fits = (n: number) => {
-        const over = tabs.length > n
-        const names = over ? [...tabs.slice(0, n - 1), tabs.slice(n - 1).includes(current) ? current : 'More'] : tabs
-        const each = (inner - gap * (names.length - 1)) / names.length
-        return names.every((t, i) => textWidth(button, t) + pad + (over && i === names.length - 1 ? 16 : 0) <= each)
+    const el = strip.current
+    if (!el) return
+    const now = `${key}|${width}`
+    if (fitFor.current !== now) {
+      fitFor.current = now
+      if (fit !== 'normal' || slots !== SLOTS) {
+        setFit('normal')
+        setSlots(SLOTS)
+        return
       }
-      let n = Math.min(tabs.length, SLOTS + 1)
-      while (n > 2 && !fits(n)) n--
-      setSlots(n)
     }
-    fit()
-    window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
-  }, [tabs.join('\n'), current, solo])
+    const clipped = [...el.querySelectorAll('button > span')].some((s) => s.scrollWidth > s.clientWidth + 0.5)
+    if (!clipped) return
+    if (fit === 'normal') setFit('tight')
+    else if (fit === 'tight') setFit('short')
+    else if (slots > 4 && tabs.length > 4) setSlots(4)
+  })
 
   return (
     <div className="sidebar-scroll" data-tabbed="" data-more={more || undefined} data-solo={solo ? '' : undefined} ref={box}>
       {!solo && tabs.length > 1 && (
-        <div className="m-tabs" role="tablist" ref={strip}>
+        <div className="m-tabs" role="tablist" ref={strip} data-fit={fit === 'normal' ? undefined : fit}>
           {visible.map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={t === current} onClick={() => pick(t)}>
-              <span>{t}</span>
+            <button key={t} type="button" role="tab" aria-label={label(t) === t ? undefined : t} aria-selected={t === current} onClick={() => pick(t)}>
+              <span>{label(t)}</span>
             </button>
           ))}
           {overflow && (
             <button type="button" role="tab" aria-selected={rest.includes(current)} aria-expanded={more} onClick={() => setMore(!more)}>
-              <span>{rest.includes(current) ? current : 'More'}</span>
+              <span>{rest.includes(current) ? label(current) : 'More'}</span>
               <ChevronDown size={14} />
             </button>
           )}

@@ -1354,7 +1354,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           value={sideTab}
           onChange={setSideTab}
           options={[
-            { value: 'pages', label: 'Pages' },
+            // On a phone the sheet is titled Pages, so its first tab names what it shows.
+            { value: 'pages', label: phone ? 'Thumbnails' : 'Pages' },
             { value: 'outline', label: 'Outline' },
           ]}
         />

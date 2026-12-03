@@ -173,14 +173,16 @@ export async function startPreview() {
   }
   // `&save=dirty`: the document has changes that aren't saved yet.
   const now = useWorkspace.getState().tabs.find((t) => t.id === useWorkspace.getState().activeId)
-  if (q.get('save') === 'dirty' || screen === 'unsaved') {
+  // Asked whether to save changes: there are changes, and the header says so too.
+  if (q.get('save') === 'dirty' || screen === 'unsaved' || screen === 'confirm') {
     if (now) ws.markDirty(now.id, true)
   }
   // A tab of the inspector sheet, by its name.
   const tabName = q.get('tab')
   if (tabName && !isSoloSection(now?.kind, tabName)) {
     await element('.m-tabs button')
-    const button = [...document.querySelectorAll<HTMLButtonElement>('.m-tabs button')].find((b) => b.textContent?.trim() === tabName)
+    // A tab showing a short name (Rows) keeps its section's name as its label.
+    const button = [...document.querySelectorAll<HTMLButtonElement>('.m-tabs button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === tabName)
     button?.click()
   }
   // The shell loads on its own (App.tsx, lazily): ready means it's on screen.
