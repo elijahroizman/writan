@@ -384,15 +384,6 @@
   text-decoration: line-through;
 }
 
-/* The foot of the outline on a phone: Screen View or pages, and the word count. */
-.docx-view-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-}
-
 /* A phone's empty Comments tab: centred in the sheet, like an iOS empty list. */
 .m-empty-comments {
   display: flex;
@@ -426,25 +417,12 @@
   border-radius: 3px;
 }
 
-:root[data-mobile] .outline-item[aria-current='location'] {
-  color: var(--m-row-check, var(--accent));
-}
-
-@media (orientation: portrait) {
-  :root[data-mobile]:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage .docx-viewport {
-    margin-bottom: var(--m-bottom-exclusion);
-    padding-bottom: 0;
-  }
+:root[data-mobile] .workbench .pane .outline-item[aria-current='location'] {
+  background: var(--m-tool-on-bg);
+  color: var(--fg);
 }
 
 :root[data-mobile][data-keyboard] .docx-stage .docx-viewport {
   padding-bottom: calc(var(--m-keyboard) + 24px);
-}
-
-/* Landscape phone: keep the document viewport clear of the home indicator strip. */
-@media (orientation: landscape) {
-  :root[data-mobile] .docx-stage {
-    padding-bottom: var(--m-home-inset, 0px);
-  }
 }
 

@@ -178,15 +178,28 @@
   padding-right: var(--m-safe-right, env(safe-area-inset-right, 0px));
 }
 
-@media (orientation: portrait) {
-  :root[data-mobile]:not([data-keyboard]) .m-shell:not([data-sheet]) .sheet-stage .sg-scroller {
-    bottom: var(--m-bottom-exclusion);
-    padding-bottom: 0;
-  }
-}
-
 :root[data-mobile] .sheet-stage:has(.formula-bar.docked) .sg-scroller {
   padding-bottom: calc(var(--m-keyboard, 0px) + 64px);
+}
+
+/* The grid still scrolls to the screen edge. Soften the cells behind the sideways home
+   indicator and leave that gesture area free of cell and chart targets. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid {
+    --sheet-gesture-inset: var(--m-home-inset, 0px);
+  }
+
+  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid .sg-scroller {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sheet-gesture-inset)), #0002 calc(100% - var(--sheet-gesture-inset) / 2), transparent);
+  }
+
+  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 7;
+    height: var(--sheet-gesture-inset);
+  }
 }
 
 /* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
@@ -236,15 +249,14 @@
 :root[data-mobile] .formula-chart-source {
   flex: 1;
   min-width: 0;
-  display: inline-flex;
+  max-width: 320px;
+  margin-right: auto;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
+  gap: 6px;
+  height: 36px;
   color: var(--fg);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
+  font: 600 13px/1.15 var(--font-ui);
 }
 
 :root[data-mobile] .formula-chart-source {
@@ -262,63 +274,41 @@
 :root[data-mobile] .formula-chart-info > svg,
 :root[data-mobile] .formula-chart-source > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
 }
 
-:root[data-mobile] .formula-chart-name {
+:root[data-mobile] .formula-chart-source > svg:last-child {
+  margin-left: auto;
+}
+
+:root[data-mobile] .formula-chart-label {
+  display: grid;
   min-width: 0;
+}
+
+:root[data-mobile] .formula-chart-name,
+:root[data-mobile] .formula-chart-range {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1;
 }
 
 :root[data-mobile] .formula-chart-range {
-  flex: none;
   color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
+  font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-mobile] .formula-chart-jump {
-  margin-left: auto;
-  flex: none;
-  color: var(--accent-text, var(--accent));
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-@container (max-width: 520px) {
-  :root[data-mobile] .formula-chart-source .formula-chart-name,
-  :root[data-mobile] .formula-chart-source .formula-chart-range {
-    display: none;
-  }
-
-  :root[data-mobile] .formula-chart-source {
-    flex: 0 0 auto;
-  }
-
-  :root[data-mobile] .formula-chart-view {
-    margin-left: auto;
-  }
-
-  :root[data-mobile] .formula-chart-view-noun {
-    display: none;
-  }
-
+@container (max-width: 440px) {
   :root[data-mobile] .is-chart .formula-sheet-chip {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 96px;
+    display: none;
   }
 }
 
-@container (max-width: 394px) {
-  :root[data-mobile] .is-chart .formula-sheet-chip {
+@container (max-width: 340px) {
+  :root[data-mobile] .formula-chart-source > svg,
+  :root[data-mobile] .formula-chart-info > svg {
     display: none;
   }
 }
@@ -333,27 +323,25 @@
   }
 }
 
-:root[data-mobile] .formula-chart-del {
+:root[data-mobile] .formula-chart-more {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 10px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
-  background: var(--field);
-  color: var(--m-red, var(--menu-danger, var(--danger)));
-  font-family: var(--font-ui);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+  background: transparent;
+  color: var(--fg);
 }
 
-:root[data-mobile] .formula-chart-del:active {
+:root[data-mobile] .formula-chart-more:active {
   background: var(--press);
+}
+
+:root[data-mobile] .formula-chart-btn.formula-chart-view {
+  height: 36px;
 }
 
 :root[data-mobile] .sheet-list {
@@ -375,9 +363,8 @@
   box-shadow: none;
 }
 
-:root[data-mobile] .sheet-list-row .list-check {
-  flex: none;
-  color: var(--m-row-check, var(--accent));
+:root[data-mobile] .sheet-list-row:has(> .list-item[aria-current='true']) {
+  background: var(--m-tool-on-bg);
 }
 
 :root[data-mobile] .sheet-row-more {

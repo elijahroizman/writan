@@ -5,6 +5,7 @@ import {
   ArrowDownToLine,
   ArrowLeftToLine,
   ArrowRightToLine,
+  ArrowUpRight,
   ArrowUpToLine,
   Bold,
   Check,
@@ -147,7 +148,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
   const [zoom, setZoom] = useState(1)
-  const [menu, setMenu] = useState<{ x: number; y: number; align?: 'start' | 'end'; items: MenuEntry[] } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; align?: 'start' | 'end'; items: MenuEntry[]; opener?: HTMLElement } | null>(null)
   const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen[tab.kind]))
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
@@ -470,7 +471,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }, [chartSel, charts.length])
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
   const chartKind = CHART_KINDS.find((k) => k.kind === chart?.kind)
-  const chartTitle = chart?.title?.trim() || (chartKind ? `${chartKind.label} chart` : 'Chart')
+  const chartType = chartKind ? `${chartKind.label} chart` : 'Chart'
+  const chartTitle = chart?.title?.trim() || chartType
   const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
   const insertChart = (kind: ChartKind) => {
     // A phone's screen is narrower than the cells and a chart beside them: the chart goes under
@@ -525,6 +527,36 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       y,
       items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => run({ cmd: 'deleteChart', sheet, index }) }],
     })
+  const chartActions = (button: HTMLButtonElement, index: number) => {
+    const rect = button.getBoundingClientRect()
+    setMenu({
+      x: rect.right,
+      y: rect.bottom + 4,
+      align: 'end',
+      opener: button,
+      items: [
+        {
+          label: 'Edit chart',
+          onSelect: () => {
+            const workspace = useWorkspace.getState()
+            if (workspace.leftOpen[tab.kind]) workspace.toggleLeft(tab.kind, tab.id)
+            if (!rightOpen) workspace.toggleRight(tab.kind, tab.id)
+          },
+        },
+        ...(chartSourceRange ? [{ label: sourceShown ? 'Back to chart on sheet' : 'Show source cells', onSelect: toggleChartSource }] : []),
+        {
+          label: 'Delete chart',
+          icon: <Trash2 size={14} />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => {
+            run({ cmd: 'deleteChart', sheet, index })
+            setChartSel(null)
+          },
+        },
+      ],
+    })
+  }
 
   // A trackpad pinch (or ctrl-wheel) scales the grid while the fingers move, then zooms to it.
   const gridRef = useRef<HTMLDivElement>(null)
@@ -661,7 +693,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           >
             <span className="label">{s.name}</span>
             <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
-            {i === sheet && <Check size={18} strokeWidth={2.5} className="list-check" aria-hidden="true" />}
           </button>
           {!st.csv && (
             <button
@@ -1023,43 +1054,37 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               <button
                 type="button"
                 className="formula-chart-source"
-                aria-label={sourceShown ? 'Back to chart on sheet' : `Show source cells ${chart.range}`}
+                aria-label={sourceShown ? `Back to ${chartType} on sheet` : `${chartType}. Show source cells ${chart.range}`}
                 title={sourceShown ? 'Back to chart on sheet' : `Show source cells ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                <span className="formula-chart-name">{chartTitle}</span>
-                <span className="formula-chart-range">{chart.range}</span>
-                <span className="formula-chart-jump">{sourceShown ? 'Back to chart' : 'Show source'}</span>
+                {chartKind?.icon ?? <ChartColumn size={14} />}
+                <span className="formula-chart-label">
+                  <span className="formula-chart-name">{chartType}</span>
+                  <span className="formula-chart-range">{chart.range}</span>
+                </span>
+                <ArrowUpRight size={14} aria-hidden="true" />
               </button>
             ) : (
               <div className="formula-chart-info">
                 {chartKind?.icon ?? <ChartColumn size={14} />}
-                <span className="formula-chart-name">{chartTitle}</span>
+                <span className="formula-chart-label">
+                  <span className="formula-chart-name">{chartType}</span>
+                  {chart.range && <span className="formula-chart-range">{chart.range}</span>}
+                </span>
               </div>
             )}
-            <button type="button" className="formula-chart-btn formula-chart-view" aria-label="View chart" onClick={() => setInspectChart(true)}>
-              <span>View<span className="formula-chart-view-noun"> chart</span></span>
+            <button type="button" className="formula-chart-btn formula-chart-view" onClick={() => setInspectChart(true)}>
+              View chart
             </button>
             <button
               type="button"
-              className="formula-chart-btn"
-              aria-label="Edit chart"
-              onClick={() => {
-                if (!rightOpen) useWorkspace.getState().toggleRight(tab.kind, tab.id)
-              }}
+              className="formula-chart-more"
+              aria-label="Chart actions"
+              aria-haspopup="menu"
+              onClick={(e) => chartActions(e.currentTarget, chartSel!)}
             >
-              Edit
-            </button>
-            <button
-              type="button"
-              className="formula-chart-del"
-              aria-label="Delete chart"
-              onClick={() => {
-                run({ cmd: 'deleteChart', sheet, index: chartSel! })
-                setChartSel(null)
-              }}
-            >
-              <Trash2 size={16} aria-hidden="true" />
+              <MoreHorizontal size={20} aria-hidden="true" />
             </button>
           </div>
         ) : (
@@ -1240,7 +1265,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           <Plus size={14} />
         </IconButton>
       </div>
-      {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} items={menu.items} opener={menu.opener} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
           anchor={editorEl.current}

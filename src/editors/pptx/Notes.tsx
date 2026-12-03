@@ -1,5 +1,4 @@
-import { ChevronDown, StickyNote } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { SlideInfo } from './types'
 
 /**
@@ -10,17 +9,16 @@ export function NotesPane({
   slide,
   onChange,
   placeholder = 'Click to add speaker notes',
-  compact = false,
+  mobile = false,
+  heading = mobile,
 }: {
   slide: SlideInfo
   onChange: (notes: string) => void
   placeholder?: string
-  /** On a phone, start with a single-line preview. */
-  compact?: boolean
+  mobile?: boolean
+  heading?: boolean
 }) {
   const [text, setText] = useState(slide.notes ?? '')
-  const [expanded, setExpanded] = useState(false)
-  const previewRef = useRef<HTMLButtonElement>(null)
   const pending = useRef<string | null>(null)
   const timer = useRef(0)
   const save = useRef(onChange)
@@ -49,51 +47,54 @@ export function NotesPane({
   useEffect(() => () => flush(), [slide.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className={`notes-pane${compact ? ' notes-phone' : ''}`} data-expanded={compact && expanded ? '' : undefined}>
-      {compact && expanded && (
-        <div className="notes-head">
-          <span className="notes-label">Speaker notes</span>
-          <button
-            type="button"
-            className="notes-toggle"
-            aria-label="Close speaker notes"
-            onClick={() => {
-              flush()
-              setExpanded(false)
-              requestAnimationFrame(() => previewRef.current?.focus({ preventScroll: true }))
-            }}
-          >
-            Done
-          </button>
-        </div>
-      )}
-      {compact && !expanded ? (
-        <button ref={previewRef} type="button" className="notes-preview" aria-label="Show speaker notes" onClick={() => setExpanded(true)}>
-          <StickyNote size={16} aria-hidden="true" />
-          <strong>Notes</strong>
-          <span>{text.trim()}</span>
-          <ChevronDown size={14} aria-hidden="true" />
-        </button>
-      ) : (
-        <textarea
-          aria-label="Speaker notes"
-          placeholder={placeholder}
-          value={text}
-          spellCheck
-          onChange={(e) => {
-            setText(e.currentTarget.value)
-            pending.current = e.currentTarget.value
-            window.clearTimeout(timer.current)
-            timer.current = window.setTimeout(flush, 600)
-          }}
-          onBlur={flush}
-          // The slide editor listens on the window for Delete, ⌘Z and the like.
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') e.currentTarget.blur()
-            e.stopPropagation()
-          }}
-        />
-      )}
+    <div className={`notes-pane${mobile ? ' notes-phone' : ''}`}>
+      {heading && <strong className="notes-label">Speaker notes</strong>}
+      <textarea
+        aria-label="Speaker notes"
+        placeholder={mobile ? 'Add speaker notes' : placeholder}
+        value={text}
+        spellCheck
+        onChange={(e) => {
+          setText(e.currentTarget.value)
+          pending.current = e.currentTarget.value
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(flush, 600)
+        }}
+        onBlur={flush}
+        // The slide editor listens on the window for Delete, ⌘Z and the like.
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') e.currentTarget.blur()
+          e.stopPropagation()
+        }}
+      />
     </div>
+  )
+}
+
+export function NotesDialog({ slide, onChange, onClose }: { slide: SlideInfo; onChange: (notes: string) => void; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+
+  return (
+    <dialog
+      ref={ref}
+      className="deck-notes-dialog"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+    >
+      <header>
+        <h2 id={titleId}>Speaker notes</h2>
+        <button type="button" onClick={onClose}>Done</button>
+      </header>
+      <NotesPane slide={slide} onChange={onChange} mobile heading={false} />
+    </dialog>
   )
 }
