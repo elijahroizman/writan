@@ -56,6 +56,17 @@ pub struct SheetRow {
     pub origin: Origin,
 }
 
+/// Whether a text cell was read from a plain `<c t="inlineStr"><is><t>…</t></is></c>` so saving
+/// writes it back inline without keeping a full XML `Origin` tree. Ignored by equality and JSON.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct InlineFlag(pub bool);
+
+impl PartialEq for InlineFlag {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetCell {
@@ -70,6 +81,8 @@ pub struct SheetCell {
     pub style: Option<u32>,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
+    #[serde(skip)]
+    pub inline_str: InlineFlag,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -152,24 +165,45 @@ impl CellRef {
         Some(CellRef { row: row - 1, col: col - 1 })
     }
 
-    /// `A`, `Z`, `AA`… for a column from 0.
-    pub fn column_name(mut col: u32) -> String {
-        let mut out = Vec::new();
+    /// Writes `A`, `Z`, `AA`… for a column from 0 into `out` without allocating.
+    pub fn write_column_name(mut col: u32, out: &mut String) {
+        let mut buf = [0u8; 8];
+        let mut len = 0;
         loop {
-            out.push(b'A' + (col % 26) as u8);
+            buf[len] = b'A' + (col % 26) as u8;
+            len += 1;
             if col < 26 {
                 break;
             }
             col = col / 26 - 1;
         }
-        out.reverse();
-        String::from_utf8(out).unwrap()
+        buf[..len].reverse();
+        out.push_str(std::str::from_utf8(&buf[..len]).unwrap());
+    }
+
+    /// `A`, `Z`, `AA`… for a column from 0.
+    pub fn column_name(col: u32) -> String {
+        let mut out = String::with_capacity(4);
+        Self::write_column_name(col, &mut out);
+        out
     }
 }
 
 impl fmt::Display for CellRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", CellRef::column_name(self.col), self.row + 1)
+        let mut buf = [0u8; 8];
+        let mut len = 0;
+        let mut col = self.col;
+        loop {
+            buf[len] = b'A' + (col % 26) as u8;
+            len += 1;
+            if col < 26 {
+                break;
+            }
+            col = col / 26 - 1;
+        }
+        buf[..len].reverse();
+        write!(f, "{}{}", std::str::from_utf8(&buf[..len]).unwrap(), self.row + 1)
     }
 }
 
@@ -252,7 +286,7 @@ impl Sheet {
         for row in &self.rows {
             (row.index, row.origin.id(), row.cells.len()).hash(&mut h);
             for c in &row.cells {
-                (c.col, &c.formula, c.style, c.origin.id()).hash(&mut h);
+                (c.col, &c.formula, c.style, c.origin.id(), c.inline_str.0).hash(&mut h);
                 match &c.value {
                     Value::Empty => 0u8.hash(&mut h),
                     Value::Number(n) => (1u8, n.to_bits()).hash(&mut h),

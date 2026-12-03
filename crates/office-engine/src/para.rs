@@ -365,7 +365,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
+    pub fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
         let s = self.styles.get(style);
         let shift = s.baseline_shift();
         let font = self.styles.font(style);

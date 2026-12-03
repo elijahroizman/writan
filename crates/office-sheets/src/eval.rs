@@ -359,7 +359,13 @@ pub(crate) fn compare(a: &V, b: &V) -> Result<std::cmp::Ordering, &'static str> 
         _ => (a, b),
     };
     Ok(match (a, b) {
-        (V::Text(x), V::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
+        (V::Text(x), V::Text(y)) => {
+            if x.is_ascii() && y.is_ascii() {
+                x.bytes().map(|b| b.to_ascii_lowercase()).cmp(y.bytes().map(|b| b.to_ascii_lowercase()))
+            } else {
+                x.to_lowercase().cmp(&y.to_lowercase())
+            }
+        }
         (V::Bool(x), V::Bool(y)) => x.cmp(y),
         _ if rank(a) != rank(b) => rank(a).cmp(&rank(b)),
         _ => num(a)?.partial_cmp(&num(b)?).unwrap_or(Ordering::Equal),

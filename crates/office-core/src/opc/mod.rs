@@ -201,6 +201,21 @@ impl Package {
         self.part_with_limit(name, MAX_XML_SIZE)
     }
 
+    /// XML source bytes without caching the decompressed copy in the package when the part is
+    /// still compressed in the source zip. For large parts streamed once into the model (sheets,
+    /// shared strings), so their inflated XML doesn't stay pinned in memory.
+    pub fn xml_bytes_uncached(&self, name: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
+        let part = &self.parts[self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?];
+        if let Some(data) = part.data.get() {
+            if data.len() as u64 > MAX_XML_SIZE {
+                return Err(Error::Zip(format!("{name} is too large to open (over {} MB decompressed)", MAX_XML_SIZE >> 20)));
+            }
+            return Ok(std::borrow::Cow::Borrowed(data));
+        }
+        let entry = part.entry.expect("a part without bytes comes from the source zip");
+        Ok(std::borrow::Cow::Owned(self.decompress(entry, MAX_XML_SIZE)?))
+    }
+
     fn part_with_limit(&self, name: &str, limit: u64) -> Result<&[u8]> {
         let part = &self.parts[self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?];
         if let Some(data) = part.data.get() {

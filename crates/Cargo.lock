@@ -505,6 +505,7 @@ dependencies = [
 name = "office-core"
 version = "0.1.0"
 dependencies = [
+ "fast-float2",
  "quick-xml",
  "serde",
  "serde_json",
