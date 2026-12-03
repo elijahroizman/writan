@@ -1,9 +1,6 @@
 import { mathjax } from 'mathjax-full/js/mathjax.js'
-import { TeX } from 'mathjax-full/js/input/tex.js'
-import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js'
-import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js'
-import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js'
 import { STATE } from 'mathjax-full/js/core/MathItem.js'
+import { createTeXInput, getMathJaxAdaptor } from './texConfig'
 import { normalizeHexColor, type LatexMathSpec } from './latexTag'
 
 export const NS_M = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
@@ -90,15 +87,8 @@ let mmlDoc: { convert: (math: string, opts: { display: boolean; end: number }) =
 
 function ensureMmlDoc() {
   if (mmlDoc) return mmlDoc
-  const adaptor = liteAdaptor()
-  RegisterHTMLHandler(adaptor)
-  const packages = AllPackages.filter((pkg: string) => pkg !== 'bussproofs')
-  const tex = new TeX({
-    packages,
-    formatError: (_jax: unknown, err: Error) => {
-      throw err
-    },
-  })
+  getMathJaxAdaptor()
+  const tex = createTeXInput()
   mmlDoc = mathjax.document('', { InputJax: tex }) as unknown as {
     convert: (math: string, opts: { display: boolean; end: number }) => MmlNodeLike
   }

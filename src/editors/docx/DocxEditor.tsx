@@ -106,12 +106,14 @@ export default function DocxTab({ tab, active }: EditorProps) {
   return (
     <DocxEditor.Root
       document={tab.bytes}
+      loadId={tab.loadId}
       popups={POPUPS}
       onReady={(editor) => {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __docxEditor: editor })
         commentsChanged.current = false
         docChanged.current = false
         comments.load(commentEditor(editor), tab.bytes)
+        useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         const author = trackAuthor()
         if (author) editor.setAuthor(author)
         documentReady(tab.id)
@@ -187,7 +189,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         : null,
     [editor],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true))
+  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks
   useEffect(() => {
@@ -332,17 +334,39 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   // Resting the pointer on commented text shows the comment.
   const [peek, setPeek] = useState<{ id: string; at: { left: number; top: number; bottom: number } } | null>(null)
   const peekTimer = useRef(0)
+  const hoverFrame = useRef(0)
+  const hoverPos = useRef<{ x: number; y: number } | null>(null)
   const hover = (e: React.MouseEvent) => {
     const h = hostRef.current
-    window.clearTimeout(peekTimer.current)
-    if (!h || !comments.threads.length || e.buttons) return setPeek(null)
-    const hit = comments.hitAt(h, e.clientX, e.clientY)
-    if (!hit) return setPeek(null)
-    if (peek?.id === hit.id) return
-    const at = { left: hit.rect.left, top: hit.rect.top, bottom: hit.rect.top + hit.rect.height }
-    peekTimer.current = window.setTimeout(() => setPeek({ id: hit.id, at }), peek ? 0 : 350)
+    if (!h || !comments.threads.length || e.buttons) {
+      window.clearTimeout(peekTimer.current)
+      cancelAnimationFrame(hoverFrame.current)
+      hoverFrame.current = 0
+      if (peek) setPeek(null)
+      return
+    }
+    hoverPos.current = { x: e.clientX, y: e.clientY }
+    if (hoverFrame.current) return
+    hoverFrame.current = requestAnimationFrame(() => {
+      hoverFrame.current = 0
+      const pos = hoverPos.current
+      const curHost = hostRef.current
+      window.clearTimeout(peekTimer.current)
+      if (!pos || !curHost || !comments.threads.length) return setPeek(null)
+      const hit = comments.hitAt(curHost, pos.x, pos.y)
+      if (!hit) return setPeek(null)
+      if (peek?.id === hit.id) return
+      const at = { left: hit.rect.left, top: hit.rect.top, bottom: hit.rect.top + hit.rect.height }
+      peekTimer.current = window.setTimeout(() => setPeek({ id: hit.id, at }), peek ? 0 : 350)
+    })
   }
-  useEffect(() => () => window.clearTimeout(peekTimer.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(peekTimer.current)
+      cancelAnimationFrame(hoverFrame.current)
+    },
+    [],
+  )
 
   const words = useWordCount(editor)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter(Boolean).join(' · ')

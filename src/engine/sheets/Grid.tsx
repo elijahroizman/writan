@@ -118,8 +118,11 @@ export function Grid({
     ro.observe(el)
     let frame = 0
     const onScroll = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(measure)
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        measure()
+      })
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => {

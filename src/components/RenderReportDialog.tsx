@@ -1,3 +1,4 @@
+import './render-report.css'
 import { FileWarning, Send } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { prepareRenderReport, renderReportZip, REPORT_RETENTION_DAYS, sendRenderReport, type PreparedRenderReport } from '../lib/renderReport'

@@ -1,3 +1,4 @@
+import './settings.css'
 // The theme editor: a panel that floats over the app while you change a theme, so the whole
 // window shows the draft as you go. Settings can stay open beside it or be closed to see the rest
 // of the app. Pick (the pointer) finds the color of anything you click in the app. T3 Code's

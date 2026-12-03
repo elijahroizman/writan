@@ -644,10 +644,11 @@ export async function viewSheet(e: SheetsEngine, args: Args): Promise<Answer> {
   }
   if (labels) for (const [i, c] of charts.entries()) if (overlap(view, c)) mark(ctx, { label: `chart ${i + 1}`, x: c.x, y: c.y, w: c.w, h: c.h }, 1 / scale)
 
+  const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas)
   const shown = cells ? `${refName(cells.r0, cells.c0)}:${refName(cells.r1, cells.c1)}` : 'the cells under it'
   const text = [
-    `Sheet “${e.sheets[s].name}”${at !== undefined ? `, chart ${at}` : `, ${shown}`}, ${canvas.width} × ${canvas.height}.${labels && charts.length ? ' Each chart is outlined in pink with its number.' : ''}`,
+    `Sheet “${e.sheets[s].name}”${at !== undefined ? `, chart ${at}` : `, ${shown}`}, ${w} × ${h}.${labels && charts.length ? ' Each chart is outlined in pink with its number.' : ''}`,
     ...charts.map((c, i) => describeChart(c, i + 1)),
   ].join('\n')
   return { text, pictures: [picture] }

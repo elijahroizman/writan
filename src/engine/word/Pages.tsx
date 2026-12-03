@@ -577,8 +577,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
     : []
   const focusByPage = focusDim && focusBoxes.length ? new Map(focusBoxes.map((b) => [b[0], b])) : null
   // Everyone else's carets and selections; people whose carets are at one place share a marker.
-  const remote = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
-  const peerCarets = together(remote.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+  const { remote, peerCarets } = useMemo(() => {
+    if (!places.length) return { remote: [] as { place: (typeof places)[number]; o: ReturnType<WordEngine['remoteOverlay']> }[], peerCarets: [] as ReturnType<typeof together<readonly [number, number, number, number]>> }
+    const rem = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
+    const carets = together(rem.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+    return { remote: rem, peerCarets: carets }
+  }, [places, engine, engine.revision, sizes])
 
   return (
     <div className="docx-content-mount" ref={mountRef} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>

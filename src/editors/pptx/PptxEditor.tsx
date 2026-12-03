@@ -23,7 +23,7 @@ import {
   Undo2,
   Ungroup,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -89,7 +89,8 @@ export default function PptxEditor({ tab, active }: EditorProps) {
         opened.dispose()
       }
     }
-  }, [tab.bytes])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.loadId])
   if (error) {
     return (
       <CenterState title="Couldn’t open this presentation">
@@ -193,7 +194,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [engine],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true))
+  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
+  useEffect(() => {
+    useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+  }, [tab.id, tab.loadId])
+  const onPixelScale = useCallback((s: number) => {
+    pixelScale.current = s
+  }, [])
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks
   useEffect(() => {
@@ -623,7 +630,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       }
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
-        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={onPixelScale}
           onOpenFrame={openFrame}
           frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
         />
