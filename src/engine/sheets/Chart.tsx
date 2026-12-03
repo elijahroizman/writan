@@ -382,14 +382,14 @@ function AxisPlot({ chart, box, show, hide, labelSize }: PlotProps & { labelSize
           </text>,
         )
       else
-        els.push(
-          <text key={`c${i}`} x={catPos(i)} y={bottom + labelSize + 6} textAnchor="middle" fill={MUTED}>
-            {cats.lines[i].map((l, k) => (
-              <tspan key={k} x={catPos(i)} dy={k ? labelSize + 2 : 0}>
-                {l}
-              </tspan>
-            ))}
-          </text>,
+        // A text element a line, not tspans, so a PDF export (which draws each text element) keeps
+        // every line, searchable.
+        cats.lines[i].forEach((l, k) =>
+          els.push(
+            <text key={`c${i}-${k}`} x={catPos(i)} y={bottom + labelSize + 6 + k * (labelSize + 2)} textAnchor="middle" fill={MUTED}>
+              {l}
+            </text>,
+          ),
         )
     })
   } else {
