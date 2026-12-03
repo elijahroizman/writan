@@ -446,27 +446,5 @@
   :root[data-mobile] .docx-stage {
     padding-bottom: var(--m-home-inset, 0px);
   }
-
-  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right .sidebar-header {
-    height: 40px;
-  }
-
-  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right .m-tabs {
-    top: 40px;
-    margin-block: 2px 4px;
-  }
-
-  :root[data-mobile='phone'] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .text-style-block {
-    gap: 4px;
-  }
-
-  :root[data-mobile='phone'] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .color-picker {
-    gap: 4px;
-    padding-block: 4px 5px;
-  }
-
-  :root[data-mobile='phone'] .workbench:has(.docx-stage) > .pane.right:has(> .sidebar-scroll[data-more-below])::after {
-    height: 12px;
-  }
 }
 
