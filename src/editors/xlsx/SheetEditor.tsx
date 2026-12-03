@@ -23,14 +23,14 @@ import {
   MoreHorizontal,
   Plus,
   Redo2,
-  SlidersHorizontal,
   Strikethrough,
   Trash2,
   Underline,
   Undo2,
   WrapText,
+  X,
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
@@ -43,6 +43,7 @@ import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { EditorHooks } from '../../engine/sheets/Grid'
 import { Grid } from '../../engine/sheets/Grid'
+import { ChartSvg } from '../../engine/sheets/Chart'
 import { showDialog } from '../../lib/dialogs'
 import { usePinchZoom } from '../../lib/pinch'
 import { FormulaHelp } from './FormulaHelp'
@@ -457,11 +458,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const charts = engine.chartsOf(sheet)
   const [chartSel, setChartSel] = useState<number | null>(null)
   const [chartNote, setChartNote] = useState<string | null>(null)
+  const [inspectChart, setInspectChart] = useState(false)
+  const [sourceShown, setSourceShown] = useState(false)
   useEffect(() => setChartSel(null), [sheet])
+  useEffect(() => {
+    setInspectChart(false)
+    setSourceShown(false)
+  }, [sheet, chartSel, active])
   useEffect(() => {
     if (chartSel !== null && chartSel >= charts.length) setChartSel(null)
   }, [chartSel, charts.length])
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
+  const chartKind = CHART_KINDS.find((k) => k.kind === chart?.kind)
+  const chartTitle = chart?.title?.trim() || (chartKind ? `${chartKind.label} chart` : 'Chart')
   const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
   const insertChart = (kind: ChartKind) => {
     // A phone's screen is narrower than the cells and a chart beside them: the chart goes under
@@ -499,17 +508,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const geo = engine.geometryOf(engine.state.sheet)
     const z = zoomRef.current
     const srcTop = geo.y(chartSourceRange.r0) * z
-    const srcBottom = geo.y(chartSourceRange.r1 + 1) * z
-    const visibleTop = el.scrollTop
-    const visibleBottom = el.scrollTop + el.clientHeight - GRID_HEAD_H
-    const sourceVisible = srcTop >= visibleTop - 4 && srcBottom <= visibleBottom + 4
-    if (sourceVisible) {
+    if (sourceShown) {
       revealChart(el, chartSel)
     } else {
       const left = Math.max(0, geo.x(chartSourceRange.c0) * z - 8)
       const top = Math.max(0, srcTop - 8)
       el.scrollTo({ left, top, behavior: 'smooth' })
     }
+    setSourceShown(!sourceShown)
   }
   const chartTypeMenu = (x: number, y: number) =>
     setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
@@ -640,10 +646,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
         />
       ) : phone ? (
-        <div key={`${i}-${s.name}`} className={`sheet-list-row ${i === sheet ? 'active' : ''}`}>
+        <div key={`${i}-${s.name}`} className="sheet-list-row">
           <button
             type="button"
-            className={`list-item ${i === sheet ? 'active' : ''}`}
+            className="list-item"
+            aria-current={i === sheet ? 'true' : undefined}
             ref={(el) => {
               if (el && restoreSheetFocus.current === i) {
                 restoreSheetFocus.current = null
@@ -879,7 +886,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={<span>{engine.sheets.length === 1 ? '1 sheet' : `${engine.sheets.length} sheets`}</span>}
+      leftFooter={phone ? undefined : <span>{engine.sheets.length === 1 ? '1 sheet' : `${engine.sheets.length} sheets`}</span>}
       right={
         chart ? (
           <ChartPanel
@@ -1016,30 +1023,32 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               <button
                 type="button"
                 className="formula-chart-source"
-                aria-label={`Show source cells ${chart.range}`}
-                title="Show source cells"
+                aria-label={sourceShown ? 'Back to chart on sheet' : `Show source cells ${chart.range}`}
+                title={sourceShown ? 'Back to chart on sheet' : `Show source cells ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={14} />}
-                <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
+                <span className="formula-chart-name">{chartTitle}</span>
                 <span className="formula-chart-range">{chart.range}</span>
-                <span className="formula-chart-jump" aria-hidden="true">Show source</span>
+                <span className="formula-chart-jump">{sourceShown ? 'Back to chart' : 'Show source'}</span>
               </button>
             ) : (
               <div className="formula-chart-info">
-                {CHART_KINDS.find((k) => k.kind === chart.kind)?.icon ?? <ChartColumn size={14} />}
-                <span className="formula-chart-name">{chart.title?.trim() || `${CHART_KINDS.find((k) => k.kind === chart.kind)?.label ?? 'Chart'} chart`}</span>
+                {chartKind?.icon ?? <ChartColumn size={14} />}
+                <span className="formula-chart-name">{chartTitle}</span>
               </div>
             )}
+            <button type="button" className="formula-chart-btn formula-chart-view" aria-label="View chart" onClick={() => setInspectChart(true)}>
+              <span>View<span className="formula-chart-view-noun"> chart</span></span>
+            </button>
             <button
               type="button"
               className="formula-chart-btn"
+              aria-label="Edit chart"
               onClick={() => {
                 if (!rightOpen) useWorkspace.getState().toggleRight(tab.kind, tab.id)
               }}
             >
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              <span>Edit</span>
+              Edit
             </button>
             <button
               type="button"
@@ -1050,7 +1059,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 setChartSel(null)
               }}
             >
-              <span>Delete</span>
+              <Trash2 size={16} aria-hidden="true" />
             </button>
           </div>
         ) : (
@@ -1118,11 +1127,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 e.stopPropagation()
               }}
             />
-            {phone && !docked && multiCell && cell?.address && (
-              <span className="formula-active-cell" aria-hidden="true">
-                {cell.address}
-              </span>
-            )}
           </div>
           {phone && !st.csv && !docked && multiCell && (
             <button
@@ -1247,6 +1251,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           onHover={(index) => setPick({ index, moved: true })}
         />
       )}
+      {phone && active && chart && inspectChart && <ChartPreview chart={chart} title={chartTitle} onClose={() => setInspectChart(false)} />}
     </Workbench>
   )
 }
@@ -1272,6 +1277,49 @@ function parseA1Range(text: string): { r0: number; c0: number; r1: number; c1: n
 }
 
 /** The inspector for a selected chart: its kind, title, cells, colors and legend. */
+function ChartPreview({ chart, title, onClose }: { chart: ChartView; title: string; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const plotRef = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const titleId = useId()
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!
+    const plot = plotRef.current!
+    dialog.showModal()
+    const measure = () => setSize({ width: plot.clientWidth, height: plot.clientHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(plot)
+    return () => {
+      observer.disconnect()
+      dialog.close()
+    }
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="sheet-chart-preview"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+    >
+      <header>
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" aria-label="Close chart view" onClick={onClose}>
+          <X size={19} aria-hidden="true" />
+        </button>
+      </header>
+      <div className="sheet-chart-preview-plot" ref={plotRef}>
+        {size.width > 0 && <ChartSvg chart={chart} {...size} labelSize={14} showTitle={false} />}
+      </div>
+    </dialog>
+  )
+}
+
 function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kind: string; onChange: (patch: Record<string, unknown>) => void; onDelete: () => void }) {
   const stackable = ['column', 'bar', 'line', 'area'].includes(chart.kind)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'

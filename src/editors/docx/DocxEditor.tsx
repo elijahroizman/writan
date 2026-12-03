@@ -8,7 +8,6 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
-  Check,
   Crop,
   FileSpreadsheet,
   Hash,
@@ -602,7 +601,8 @@ function Outline() {
           <button
             key={heading.blockId}
             type="button"
-            className={`list-item outline-item ${active ? 'active' : ''}`}
+            className={`list-item outline-item ${active && !isMobile ? 'active' : ''}`}
+            aria-current={active ? 'location' : undefined}
             data-depth={depth}
             style={{ paddingLeft: (isMobile ? 12 : 8) + depth * (isMobile ? 18 : 14) }}
             onClick={() => outline.goTo(heading.blockId)}
@@ -610,7 +610,6 @@ function Outline() {
             <span className="label" style={{ fontWeight: depth === 0 ? (isMobile ? 600 : 550) : depth === 1 ? 500 : 400 }}>
               {heading.text || 'Untitled heading'}
             </span>
-            {isMobile && active && <Check size={18} strokeWidth={2.5} className="list-check" aria-hidden="true" />}
           </button>
         )
       })}

@@ -5,8 +5,7 @@
 //
 // A finger on a phone or tablet: a tap picks a frame, a tap on the picked text frame (or a
 // double tap) edits its text, and a picked frame follows the finger. Holding a frame for a moment
-// picks it up to move, and lifting without moving shows its menu. Swiping across the slide turns
-// to the next or previous one, or pans it while zoomed in.
+// picks it up to move, and lifting without moving shows its menu. A swipe pans a zoomed slide.
 
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -34,6 +33,8 @@ interface Props {
   scale: number
   /** Space around the slide when it fits. */
   padding?: number
+  /** The upright layout has a filmstrip for navigation and aligns a short slide canvas at the top. */
+  portrait?: boolean
   /** Whether keyboard and pointer go to the slide (the tab is active). */
   active: boolean
   onContextMenu?: (x: number, y: number) => void
@@ -93,11 +94,12 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, portrait = false, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [view, setView] = useState({ w: 800, h: 600 })
+  const [scroll, setScroll] = useState({ left: 0, top: 0 })
   const [, setTick] = useState(0)
   const [drag, setDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)
@@ -141,7 +143,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   const stageW = Math.max(view.w, sw + padding * 2)
   const stageH = Math.max(view.h, sh + padding * 2)
   const left = (stageW - sw) / 2
-  const top = (stageH - sh) / 2
+  const top = portrait ? padding : (stageH - sh) / 2
   useEffect(() => {
     onPixelScale?.(px)
   }, [px, onPixelScale])
@@ -402,7 +404,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
           return
         }
         const zoomed = !!vp && (vp.scrollWidth > vp.clientWidth + 1 || vp.scrollHeight > vp.clientHeight + 1)
-        f.mode = zoomed ? 'pan' : Math.abs(dx) > Math.abs(dy) && !engine.state.editing ? 'swipe' : 'done'
+        f.mode = zoomed ? 'pan' : !portrait && Math.abs(dx) > Math.abs(dy) && !engine.state.editing ? 'swipe' : 'done'
       }
       if (f.mode === 'swipe') swipeTo(dx)
       else if (f.mode === 'pan' && vp) {
@@ -791,6 +793,10 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     const x1 = left + Math.max(...st.boxes.map((b) => b.x + b.w)) * px
     const y0 = top + Math.min(...st.boxes.map((b) => b.y)) * px
     const y1 = top + Math.max(...st.boxes.map((b) => b.y + b.h)) * px
+    if (portrait && (x1 < sx || x0 > sx + view.w || y1 < sy || y0 > sy + view.h)) {
+      m.style.visibility = 'hidden'
+      return
+    }
     const knob = st.boxes.length === 1 ? knobPlace(roomAround(st.boxes[0])) : null
     const w = m.offsetWidth
     const h = m.offsetHeight
@@ -844,7 +850,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
       return area
     }
 
-    const mid = (x0 + x1) / 2
+    const mid = portrait ? (Math.max(sx, x0) + Math.min(sx + view.w, x1)) / 2 : (x0 + x1) / 2
     const centeredX = clampX(mid - w / 2)
     // Candidate positions for a given side: centered first, then shifted horizontally past any
     // blocking text box while still pointing at the selected box.
@@ -867,22 +873,37 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
       return { x: best.x, area: best.area }
     }
 
+    const clearSide = (cy: number, above: boolean) => {
+      const first = pickOnSide(cy)
+      if (!portrait || first.area === 0) return { ...first, y: cy }
+      // Keep the menu close to the frame, but make room for writing beside it.
+      let best = { ...first, y: cy }
+      for (const o of obstacles) {
+        const y = above ? o.y0 - h - 4 : o.y1 + 4
+        const distance = above ? cy - y : y - cy
+        if (distance <= 0 || distance > 44 || y < sy + 6 || y + h > sy + view.h - 6) continue
+        const next = pickOnSide(y)
+        if (next.area < best.area || (next.area === best.area && distance < Math.abs(best.y - cy))) best = { ...next, y }
+      }
+      return best
+    }
+
     let x = centeredX
     let y: number
     let side: string
     if (canAbove) {
-      const above = pickOnSide(upAbove)
+      const above = clearSide(upAbove, true)
       if (above.area === 0 || !canBelow) {
-        ;[x, y, side] = [above.x, upAbove, 'above']
+        ;[x, y, side] = [above.x, above.y, 'above']
       } else {
-        const below = pickOnSide(downBelow)
-        ;[x, y, side] = below.area < above.area ? [below.x, downBelow, 'below'] : [above.x, upAbove, 'above']
+        const below = clearSide(downBelow, false)
+        ;[x, y, side] = below.area < above.area ? [below.x, below.y, 'below'] : [above.x, above.y, 'above']
       }
     } else if (canBelow) {
-      const below = pickOnSide(downBelow)
-      ;[x, y, side] = [below.x, downBelow, 'below']
+      const below = clearSide(downBelow, false)
+      ;[x, y, side] = [below.x, below.y, 'below']
     } else {
-      ;[x, y, side] = [centeredX, Math.max(sy + 6, y0 + 12), 'over']
+      ;[x, y, side] = [centeredX, Math.max(sy + 6, Math.min(y0 + 12, sy + view.h - h - 6)), 'over']
     }
 
     // Aim the caret at the selected shape: centered on `mid` when the menu is centered, or
@@ -914,6 +935,10 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   return (
     <div
       className="sc-viewport"
+      onScroll={portrait ? (e) => {
+        const { scrollLeft: left, scrollTop: top } = e.currentTarget
+        if (left !== scroll.left || top !== scroll.top) setScroll({ left, top })
+      } : undefined}
       ref={(el) => {
         viewport.current = el
         if (viewportRef) viewportRef.current = el
