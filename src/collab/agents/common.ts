@@ -128,11 +128,15 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 
 /** A canvas as a picture for an answer. */
 export async function canvasPicture(canvas: HTMLCanvasElement, type: 'image/png' | 'image/jpeg' = 'image/jpeg'): Promise<Picture> {
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new ToolError('Couldn’t draw the picture.'))), type, 0.88))
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return { data: btoa(bin), mimeType: type }
+  try {
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new ToolError('Couldn’t draw the picture.'))), type, 0.88))
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    return { data: btoa(bin), mimeType: type }
+  } finally {
+    canvas.width = canvas.height = 0
+  }
 }
 
 /** Where `find` is in `text`: how many times, and the first with some text either side. */

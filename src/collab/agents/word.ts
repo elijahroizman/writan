@@ -1021,7 +1021,8 @@ export async function viewPage(e: WordEngine, args: Args): Promise<Answer> {
   if (!p) throw new ToolError('That page couldn’t be drawn.')
   const want = Math.min(2000, Math.max(200, num(args, 'width') ?? 1000))
   const canvas = await draw({ width: p.width, height: p.height, items: p.items, styles: e.styles, media: e.media }, want / p.width)
-  return { text: `Page ${n} of ${total}, ${canvas.width} × ${canvas.height}.`, pictures: [await canvasPicture(canvas)] }
+  const { width: w, height: h } = canvas
+  return { text: `Page ${n} of ${total}, ${w} × ${h}.`, pictures: [await canvasPicture(canvas)] }
 }
 
 // ── What changed, for wait_for_changes

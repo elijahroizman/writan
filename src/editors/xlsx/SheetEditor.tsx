@@ -97,6 +97,7 @@ export default function SheetEditor({ tab, active }: EditorProps) {
         if (!live) return e.dispose()
         opened = e
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __sheets: e })
+        useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         setEngine(e)
         documentReady(tab.id)
       })
@@ -113,7 +114,8 @@ export default function SheetEditor({ tab, active }: EditorProps) {
         opened.dispose()
       }
     }
-  }, [tab.bytes, tab.kind])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.loadId, tab.kind])
   if (error) {
     return (
       <CenterState title="Couldn’t open this spreadsheet">

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { SheetsEngine, type ChartView, type RangeCellSnapshot, type RangeSnapshot } from '../engine/sheets/engine'
+import type { ChartView, RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
 import { readFile } from '../lib/platform'
-import { renderChartToPng } from './chartImage'
 
 export const EXCEL_LINK_PREFIX = 'writan:excel-link:'
 export const EXCEL_LINKS_PART = 'writan/excel-links.json'
@@ -161,7 +160,7 @@ async function withWorkbookEngine<T>(
   if (open) return fn(open.engine)
   if (!link.workbookPath) return null
   try {
-    const bytes = await readFile(link.workbookPath)
+    const [bytes, { SheetsEngine }] = await Promise.all([readFile(link.workbookPath), import('../engine/sheets/engine')])
     const engine = await SheetsEngine.open(bytes, link.workbookName)
     try {
       return await fn(engine)
@@ -196,6 +195,7 @@ export async function resolveExcelLink(link: ExcelLink): Promise<ResolvedLinkDat
     }
     const chart = findChartOnSheet(engine, sheetIdx, link.chartIndex, link.chartTitle)
     if (!chart) return null
+    const { renderChartToPng } = await import('./chartImage')
     const rendered = await renderChartToPng(chart)
     return {
       kind: 'chart',
@@ -329,6 +329,7 @@ export function useExcelLinks(
   target: LinkedDocumentTarget | null,
   initialBytes: Uint8Array | null,
   onMutated?: () => void,
+  loadKey?: number,
 ): ExcelLinksController {
   const [links, setLinks] = useState<ExcelLink[]>([])
   const [openWorkbooks, setOpenWorkbooks] = useState<OpenWorkbook[]>(() => listOpenWorkbooks())
@@ -342,6 +343,7 @@ export function useExcelLinks(
   onMutatedRef.current = onMutated
 
   // Load persisted links from the opened file bytes.
+  const dep = loadKey ?? initialBytes
   useEffect(() => {
     let dead = false
     readExcelLinks(initialBytes).then((loaded) => {
@@ -351,7 +353,8 @@ export function useExcelLinks(
     return () => {
       dead = true
     }
-  }, [initialBytes])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dep])
 
   const applyResolved = useCallback((link: ExcelLink, data: ResolvedLinkData): boolean => {
     const t = targetRef.current
@@ -557,7 +560,8 @@ export function useExcelLinks(
       )
       const chart = workbook.engine.chartsOf(sheetIdx)[chartIndex]
       if (!chart) return null
-      const rendered = await renderChartToPng(chart)
+      const { renderChartToPng } = await import('./chartImage')
+    const rendered = await renderChartToPng(chart)
       const id = makeLinkId()
       const displayTitle = chart.title || `Chart ${chartIndex + 1}`
       const link: ExcelLink = {

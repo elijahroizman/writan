@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { languages } from '@codemirror/language-data'
+import { codeLanguages } from './languages'
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view'
@@ -58,16 +58,19 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const sourceHost = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const findQuery = useRef('')
+  const leftOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.left : s.leftOpen.md))
   const markDirty = useWorkspace((s) => s.markDirty)
+  const needsPreview = mode !== 'write' || leftOpen
 
-  // Re-render the preview shortly after typing stops, skipping eager full-string extraction per keystroke.
+  // Re-render the preview shortly after typing stops; skip work while hidden in write mode.
   useEffect(() => {
+    if (!needsPreview) return
     if (previewRev === 0) return
     const src = viewRef.current?.state.doc.toString() ?? initial
     const delay = mode === 'write' ? 600 : src.length > 200_000 ? 300 : 60
     const t = setTimeout(() => setRendered(renderMarkdown(src)), delay)
     return () => clearTimeout(t)
-  }, [previewRev, mode, initial])
+  }, [previewRev, mode, needsPreview, initial])
 
   const onDocChange = useCallback(
     (doc: EditorView['state']['doc']) => {
@@ -91,7 +94,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           highlightActiveLine(),
           search({ top: true }),
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-          markdown({ base: markdownLanguage, codeLanguages: languages }),
+          markdown({ base: markdownLanguage, codeLanguages }),
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
           placeholder('Start writing…'),
@@ -118,27 +121,35 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     if (active && mode !== 'read') viewRef.current?.focus()
   }, [active, mode])
 
-  /** Keep the preview roughly aligned with the editor in split view. */
+  /** Keep the preview roughly aligned with the editor in split view (RAF-throttled). */
+  const syncFrame = useRef(0)
   const syncPreviewToSource = () => {
-    const view = viewRef.current
-    const preview = previewRef.current
-    if (!view || !preview || preview.offsetParent === null) return
-    const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop)
-    const line = view.state.doc.lineAt(top.from).number - 1
-    const blocks = Array.from(preview.querySelectorAll<HTMLElement>('[data-line]'))
-    let target: HTMLElement | undefined
-    for (const block of blocks) {
-      if (Number(block.dataset.line) <= line) target = block
-      else break
-    }
-    preview.scrollTop = target ? target.offsetTop - 24 : 0
+    if (syncFrame.current) return
+    syncFrame.current = requestAnimationFrame(() => {
+      syncFrame.current = 0
+      const view = viewRef.current
+      const preview = previewRef.current
+      if (!view || !preview || preview.offsetParent === null) return
+      const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop)
+      const line = view.state.doc.lineAt(top.from).number - 1
+      const blocks = preview.querySelectorAll<HTMLElement>('[data-line]')
+      let target: HTMLElement | undefined
+      for (const block of blocks) {
+        if (Number(block.dataset.line) <= line) target = block
+        else break
+      }
+      preview.scrollTop = target ? target.offsetTop - 24 : 0
+    })
   }
+  useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
 
   // Track which heading is on screen to highlight it in the outline.
   useEffect(() => {
     const preview = previewRef.current
     if (!preview || mode === 'write') return
-    const onScroll = () => {
+    let frame = 0
+    const update = () => {
+      frame = 0
       let current: string | null = null
       for (const h of preview.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
         if (h.offsetTop - preview.scrollTop < 80) current = h.id
@@ -146,17 +157,33 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       }
       setActiveSlug(current)
     }
-    onScroll()
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    update()
     preview.addEventListener('scroll', onScroll, { passive: true })
-    return () => preview.removeEventListener('scroll', onScroll)
+    return () => {
+      preview.removeEventListener('scroll', onScroll)
+      cancelAnimationFrame(frame)
+    }
   }, [mode, rendered])
 
-  // Relative images resolve against the file's folder.
+  // Relative images resolve against the file's folder, cached across preview re-renders.
+  const imageUrls = useRef(new Map<string, string>())
+  useEffect(() => {
+    const cache = imageUrls.current
+    return () => {
+      for (const u of cache.values()) URL.revokeObjectURL(u)
+      cache.clear()
+    }
+  }, [tab.path])
+
   useEffect(() => {
     const preview = previewRef.current
     if (!preview || !tab.path || tab.path.startsWith('browser:')) return
     const dir = platform.dirname(tab.path)
-    const urls: string[] = []
+    const cache = imageUrls.current
+    const used = new Set<string>()
     let live = true
     for (const img of preview.querySelectorAll('img')) {
       const src = img.getAttribute('src') ?? ''
@@ -167,19 +194,33 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         img.classList.add('missing')
         continue
       }
+      used.add(path)
+      const cached = cache.get(path)
+      if (cached) {
+        img.src = cached
+        continue
+      }
       void platform
         .readFile(path)
         .then((bytes) => {
           if (!live) return
-          const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
-          urls.push(url)
+          let url = cache.get(path)
+          if (!url) {
+            url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
+            cache.set(path, url)
+          }
           img.src = url
         })
         .catch(() => img.classList.add('missing'))
     }
+    for (const [path, url] of cache) {
+      if (!used.has(path)) {
+        URL.revokeObjectURL(url)
+        cache.delete(path)
+      }
+    }
     return () => {
       live = false
-      urls.forEach(URL.revokeObjectURL)
     }
   }, [rendered, tab.path])
 

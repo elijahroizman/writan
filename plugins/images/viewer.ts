@@ -67,6 +67,7 @@ const VECTOR_SIZE = 2048
 
 function encode(c: HTMLCanvasElement, format: 'png' | 'jpeg'): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
+    let owned: HTMLCanvasElement | null = null
     if (format === 'jpeg') {
       // JPEG has no transparency: put a transparent PNG on white rather than black.
       const flat = canvas(c.width, c.height)
@@ -75,9 +76,14 @@ function encode(c: HTMLCanvasElement, format: 'png' | 'jpeg'): Promise<Uint8Arra
       ctx.fillRect(0, 0, flat.width, flat.height)
       ctx.drawImage(c, 0, 0)
       c = flat
+      owned = flat
     }
     c.toBlob(
-      (blob) => (blob ? blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject) : reject(new Error('Couldn’t encode the picture.'))),
+      (blob) => {
+        if (owned) owned.width = owned.height = 0
+        if (blob) blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject)
+        else reject(new Error('Couldn’t encode the picture.'))
+      },
       PICTURE_MIME[format],
       JPEG_QUALITY,
     )

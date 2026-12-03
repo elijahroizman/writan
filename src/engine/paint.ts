@@ -221,6 +221,8 @@ export class MediaCache {
     }
     u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
     this.urls.set(id, u)
+    // Release converted byte buffers once the browser holds them in the Blob URL.
+    if (done !== undefined) this.converted.delete(id)
     return u
   }
 

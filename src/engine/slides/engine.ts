@@ -249,7 +249,6 @@ export class SlidesEngine {
       const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
       e = new SlidesEngine(doc, release)
       e.refresh()
-      e.preloadThemes()
       return e
     } catch (err) {
       // A wrapper that failed its first layout still listens for fonts; dispose releases it.

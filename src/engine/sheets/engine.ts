@@ -265,9 +265,12 @@ export class SheetsEngine {
 
   refresh() {
     if (this.disposed) return
-    this.sheets = JSON.parse(this.doc.sheets())
+    const nextRevision = this.doc.revision()
+    if (!this.sheets.length || nextRevision !== this.revision) {
+      this.sheets = JSON.parse(this.doc.sheets())
+    }
     this.state = JSON.parse(this.doc.state())
-    this.revision = this.doc.revision()
+    this.revision = nextRevision
     this.gridRevision = this.doc.gridRevision()
     const [r, c] = this.state.focus
     this.cell = JSON.parse(this.doc.cell(this.state.sheet, r, c))

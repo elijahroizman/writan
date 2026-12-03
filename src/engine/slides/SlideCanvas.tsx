@@ -508,7 +508,7 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
               {text.rects.map((r, i) => (
                 <div key={i} className="sc-text-sel" style={{ left: r[0], top: r[1], width: r[2], height: r[3] }} />
               ))}
-              {caret && <div key={engine.tick} className="sc-caret" style={{ left: caret[0], top: caret[1], height: caret[2], width: 1.5 / px }} />}
+              {caret && <div className="sc-caret" style={{ left: caret[0], top: caret[1], height: caret[2], width: 1.5 / px }} />}
             </div>
           )}
           {peerBoxes.map(({ peers, moves, item: b }) => (

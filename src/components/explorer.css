@@ -1,0 +1,120 @@
+.explorer {
+  width: var(--explorer-w, 248px);
+  border-right: 1px solid var(--line);
+}
+
+.explorer .sidebar-resizer {
+  right: -3px;
+}
+
+/* Same tile as a document's badge in its sidebar header. */
+.folder-badge {
+  background: #8a8f98;
+}
+
+.explorer-filter {
+  flex: none;
+  padding: 10px 12px 6px;
+}
+
+.explorer-filter input {
+  font-size: 12.5px;
+}
+
+.explorer-clear {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg-muted);
+}
+
+.explorer-tree {
+  padding: 2px 8px 12px;
+}
+
+.explorer-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 28px;
+  padding-right: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.explorer-row:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.explorer-row.active,
+.explorer-row.open {
+  color: var(--fg);
+}
+
+.explorer-row.active {
+  background: var(--accent-soft);
+}
+
+.explorer-row.dir svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.explorer-row.other {
+  color: var(--fg-faint);
+  cursor: default;
+}
+
+.explorer-chevron {
+  transition: transform 0.12s;
+}
+
+.explorer-chevron.open {
+  transform: rotate(90deg);
+}
+
+.explorer-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.explorer-row.other .explorer-icon {
+  color: var(--fg-faint);
+}
+
+.explorer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.explorer-row.open .explorer-name {
+  font-weight: 500;
+}
+
+.explorer-detail {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+.explorer-empty {
+  margin: 0;
+  padding: 10px 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
