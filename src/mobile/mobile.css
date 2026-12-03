@@ -43,6 +43,9 @@
   --m-sheet-height: min(46vh, 400px);
   --m-radius: 16px;
   --m-radius-sm: 10px;
+  /* A button in a pill or bar of --m-radius: 4 points in from its edge, so its corners follow the
+     bar's (the chip of a tool that's on, at either end of the pill). */
+  --m-pill-inner: calc(var(--m-radius) - 4px);
   /* Layers that float near a corner of the screen (sideways, the document's panels) sit --m-edge
      from it, with corners that follow the display's own: its radius less that gap. iPhones with a
      Dynamic Island have about 55-point corners. */
@@ -316,11 +319,12 @@
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius-sm);
+  border-radius: var(--m-pill-inner);
   background: none;
 }
 
-.m-crumb-group button:disabled {
+.m-crumb-group button:disabled,
+.m-pill button:disabled {
   color: var(--fg-faint);
   opacity: 0.6;
 }
@@ -398,7 +402,7 @@
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: var(--m-radius-sm);
+  border-radius: var(--m-pill-inner);
   background: none;
 }
 
@@ -521,9 +525,10 @@
    and the status bar's icons; sideways 320 past the island's inset, so most of the document stays
    in sight beside it. Only its left side meets the screen's curve; its right corners are square,
    so no sliver of the document shows past them, and a hairline and a shadow draw that edge in both
-   themes. Inside, as Files' and Notes' lists: a title row (Writan's mark, Documents, then +,
-   Settings and Hide), a search field, then Open now and Recent as inset grouped lists that run to
-   the bottom of the screen. Every row ends in what it does (Close, or More for its menu). */
+   themes. Inside, as Files' and Notes' lists: a title row (Writan's mark, Documents, then +), a
+   search field, Open now and Recent as inset grouped lists that scroll, and a toolbar with Settings
+   pinned above the home indicator, where the lists end. Every row ends in what it does (Close, or
+   More for its menu). */
 .m-side {
   --m-side-width: min(300px, calc(100vw - 56px));
   /* Light: white lists on the grey that Home and Settings put behind theirs. */
@@ -598,28 +603,32 @@
 }
 
 /* Its title row, in the breadcrumb's: Writan's mark and the title on the lists' 16-point edge, and
-   +, Settings and Hide at the end. */
+   the + at the end, its glyph's edge on the lists' other 16-point edge. */
 .m-side-nav {
   flex: none;
   display: flex;
   align-items: center;
   gap: 0;
   height: var(--m-control);
-  padding: 0 4px 0 16px;
+  padding: 0 6px 0 16px;
 }
 
-/* +, Settings and Hide: 38 points apart, each still a 44-point target (their boxes reach 3 past
-   either side), so the title keeps its room. */
-.m-shell .m-side-nav .m-nav-btn {
+/* The + while its menu is out: a tinted circle, so what the menu came from stays plain to see. */
+.m-shell .m-side-add[aria-expanded='true'] {
   position: relative;
-  width: 38px;
-  margin: 0;
+  z-index: 301;
 }
 
-.m-shell .m-side-nav .m-nav-btn::after {
+.m-shell .m-side-add[aria-expanded='true']::before {
   content: '';
   position: absolute;
-  inset: 0 -3px;
+  inset: 3px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.m-shell .m-side-add > svg {
+  position: relative;
 }
 
 .m-side-title {
@@ -683,6 +692,42 @@
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   padding: 4px 0 16px;
+}
+
+/* The toolbar under the lists: Settings on the lists' edge, its last point 8 above the home
+   indicator's strip. It's the side tabs' own surface; a hairline draws its top only while rows
+   scroll on under it, as iOS's bars do. */
+.m-side-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 16px var(--m-home-space) 10px;
+  background: var(--m-side-bg);
+  box-shadow: inset 0 0.5px 0 transparent;
+  transition: box-shadow 0.2s;
+}
+
+.m-side-bar[data-under] {
+  box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--fg) 22%, var(--m-side-bg));
+}
+
+.m-shell .m-side-settings {
+  height: var(--m-control);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 17px;
+}
+
+.m-shell .m-side-settings:active {
+  background: none;
+  opacity: 0.35;
 }
 
 .m-large-title {
@@ -843,6 +888,33 @@
 
 .m-doc .doc-icon {
   border-radius: 7px;
+}
+
+/* In the side tabs, rows are as tight as a two-line row in Files: 48 points, a 28-point badge, a
+   16-point name, so six documents leave most of the screen to the list's room. */
+.m-shell .m-side .m-doc-main {
+  min-height: 48px;
+  gap: 11px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.m-side .m-doc + .m-doc::before {
+  left: 53px;
+}
+
+.m-side .m-doc-name {
+  font-size: 16px;
+  line-height: 21px;
+}
+
+.m-side .m-doc-sub {
+  line-height: 17px;
+}
+
+.m-side .m-doc .doc-icon {
+  width: 28px !important;
+  height: 28px !important;
 }
 
 /* The document in front: its row tinted with the accent, the full height of the row and inside the
@@ -1552,9 +1624,11 @@
   padding: 10px 16px;
 }
 
-/* The inspector's sections as tabs (SectionTabs.tsx). Every tab has the sheet's width, and each its
-   own height (--m-tabs-height): as tall as what it shows, up to 55% of the screen, so a short tab
-   leaves the document its room. Height springs smoothly between tabs. */
+/* The inspector's sections as tabs (SectionTabs.tsx). One steady size per sheet: every tab has the
+   sheet's width and its height (--m-tabs-height), the tallest tab's, up to 55% of the screen, so the
+   title, Close and the tabs stay put as you switch, and a shorter tab sits at the top. A section
+   that's a sheet of its own (Comments, Insert) is as tall as it needs. The height springs only when
+   the tabs change (a selection adds one). */
 :root[data-mobile] {
   --m-inspector-height: min(55vh, 480px);
 }
@@ -1575,6 +1649,17 @@
 
 :root[data-mobile] .sidebar-scroll[data-tabbed] section.section:not([hidden]) {
   animation: m-tab-in 0.18s ease-out;
+}
+
+/* A tab measured for the sheet's height (SectionTabs.tsx): laid out unseen, out of the flow. */
+:root[data-mobile] .sidebar-scroll[data-tabbed] section.section.m-tab-measure {
+  display: block !important;
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  animation: none;
 }
 
 @keyframes m-tab-in {
@@ -2303,7 +2388,7 @@
     content: '';
     position: absolute;
     inset: 4px 2px;
-    border-radius: var(--m-radius-sm);
+    border-radius: var(--m-pill-inner);
     background: var(--m-tool-on-bg);
     box-shadow: none;
   }
@@ -2555,8 +2640,8 @@
 
   /* The side tabs, sideways: the same drawer, the same single column, 320 points past the
      island's inset (about 44% of the screen), so the document stays in sight beside it. The rows
-     are a little tighter, so Recent shows several documents under what's open in the first view.
-     The lists scroll clear of the home indicator. */
+     are 44 points, so Recent shows under what's open in the first view, and the lists end at the
+     toolbar, which sits on the home indicator's line rather than over it. */
   :root[data-mobile='phone'] .m-side {
     --m-side-width: calc(var(--m-safe-left) + 320px);
     padding-left: var(--m-safe-left);
@@ -2567,17 +2652,13 @@
     padding-bottom: 2px;
   }
 
-  :root[data-mobile='phone'] .m-side-title {
-    font-size: 20px;
-  }
-
   :root[data-mobile='phone'] .m-side-head .m-search {
     height: 34px;
     margin-top: 0;
   }
 
   :root[data-mobile='phone'] .m-side-scroll {
-    padding: 0 0 var(--m-home-space);
+    padding: 0 0 10px;
   }
 
   :root[data-mobile='phone'] .m-side .m-section {
@@ -2589,7 +2670,7 @@
     margin-bottom: 2px;
   }
 
-  :root[data-mobile='phone'] .m-side .m-doc-main {
+  :root[data-mobile='phone'] .m-shell .m-side .m-doc-main {
     min-height: 44px;
     gap: 10px;
     padding-top: 2px;
@@ -2600,18 +2681,12 @@
     left: 52px;
   }
 
-  :root[data-mobile='phone'] .m-side .m-doc-name {
-    font-size: 16px;
-    line-height: 20px;
+  :root[data-mobile='phone'] .m-side-bar {
+    padding-bottom: max(0px, calc(var(--m-home-inset) - 4px));
   }
 
-  :root[data-mobile='phone'] .m-side .m-doc-sub {
-    line-height: 17px;
-  }
-
-  :root[data-mobile='phone'] .m-side .m-doc .doc-icon {
-    width: 28px !important;
-    height: 28px !important;
+  :root[data-mobile='phone'] .m-shell .m-side-settings {
+    height: 36px;
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by

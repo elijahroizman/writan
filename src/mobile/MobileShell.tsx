@@ -1,8 +1,8 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Check, ChevronUp, CircleX, Ellipsis, FileText, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, Replace, ScanLine, BookOpenText, Search, Settings, Share, Shrink, Smartphone, SquarePen, Undo2, Users, X } from 'lucide-react'
-import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronUp, CircleX, Ellipsis, FileText, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, Replace, ScanLine, BookOpenText, Search, Settings, Share, Shrink, Smartphone, SquarePen, StickyNote, Undo2, Users, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
@@ -17,7 +17,7 @@ import { DocBadge, Logo } from '../components/ui'
 import { useViewerState } from '../plugins/viewerState'
 import type { ViewerState } from '../plugins/api'
 import { hasNative, shareFile } from './native'
-import { isSoloSection, useMobile } from './store'
+import { isSoloSection, useHistory, useMobile } from './store'
 import './mobile.css'
 
 const MobileCamera = lazy(() => import('./MobileCamera'))
@@ -45,7 +45,9 @@ function folderOf(path: string | null): string | null {
 
 /** Which of the document's sheets is open: its sidebar, its inspector or Share. One at a time. */
 function useOpenSheet(tab: DocTab | undefined): 'left' | 'right' | 'share' | null {
-  const left = useWorkspace((s) => !!tab && s.leftOpen[tab.kind])
+  // PowerPoint has no side panel on a phone (the filmstrip navigates), so a stored leftOpen from an
+  // older version or a preview URL opens nothing.
+  const left = useWorkspace((s) => !!tab && tab.kind !== 'pptx' && s.leftOpen[tab.kind])
   const right = useWorkspace((s) => !!tab && s.rightOpen[tab.kind])
   const share = useSharePanel((s) => !!tab && s.tabId === tab.id)
   return share ? 'share' : right ? 'right' : left ? 'left' : null
@@ -565,7 +567,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
               sideways, the pill stays in the top row beside the panel. */}
           {sheet && <div className="m-sheet-scrim" onClick={() => closeSheets(tab)} />}
           {/* Always there, so the editor fades as the tabs come out; it only takes taps while they're out. */}
-          <div className="m-scrim" onClick={() => setSide(false)} />
+          <div className="m-scrim" role="button" aria-label="Hide documents" aria-hidden={!side || undefined} tabIndex={side ? 0 : -1} onClick={() => setSide(false)} />
           <SideTabs open={side} />
         </>
       )}
@@ -841,7 +843,7 @@ function viewChoices(tab: DocTab, view: string | null): Tool[] {
 }
 
 /** The document's own tools in the pill, by kind. */
-function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, viewer: ViewerState | undefined, sheet: ReturnType<typeof useOpenSheet>, inspectorTab: string | null): Tool[] {
+function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, viewer: ViewerState | undefined, sheet: ReturnType<typeof useOpenSheet>, inspectorTab: string | null, landscape: boolean): Tool[] {
   // Word's Comments and PowerPoint's Insert are sheets of their own, with their own buttons.
   const formatOn = sheet === 'right' && !isSoloSection(tab.kind, inspectorTab)
   const format: Tool = { label: 'Format', icon: <span className="m-aa">Aa</span>, on: formatOn, onClick: () => toggleSheet(tab, 'right') }
@@ -852,9 +854,19 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
     case 'docx':
       // No room for + as well: Insert is a tab under Aa.
       return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, ...viewChoices(tab, docView)]
-    case 'pptx':
+    case 'pptx': {
       // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
-      return [format, insert, outline('Slides', <LayoutGrid size={19} />), { label: 'Play', icon: <Play size={19} />, secondary: true, onClick: () => run(tab.id, 'present') }]
+      // The filmstrip is how to move between slides (and add one), so there's no Slides tool;
+      // Zoom, and sideways the speaker notes, are in More, so the slide keeps the room.
+      const zoomed = !!document.querySelector('.view[data-active="true"] .deck-stage[data-zoomed]')
+      return [
+        format,
+        insert,
+        { label: 'Play', icon: <Play size={19} />, secondary: true, onClick: () => run(tab.id, 'present') },
+        { label: zoomed ? 'Fit Slide' : 'Zoom In', icon: zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />, menu: true, onClick: () => run(tab.id, 'pptx.edit-zoom') },
+        ...(landscape ? [{ label: 'Speaker Notes', icon: <StickyNote size={18} />, menu: true, onClick: () => run(tab.id, 'pptx.notes') }] : []),
+      ]
+    }
     case 'xlsx':
     case 'csv':
       return [format, outline('Sheets'), find]
@@ -908,7 +920,9 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
   const inspectorTab = useMobile((s) => s.inspectorTab)
   const landscape = useLandscapePhone()
   const compact = landscape && (sheet === 'left' || sheet === 'right')
-  const tools = toolsFor(tab, useMarkdownView(tab), useDocView(tab), viewer, sheet, inspectorTab)
+  const tools = toolsFor(tab, useMarkdownView(tab), useDocView(tab), viewer, sheet, inspectorTab, landscape)
+  // Undo and Redo are muted while there's nothing to undo or redo (an editor's own, or a picture's).
+  const history = useHistory((s) => s[tab.id]) ?? (viewer ? { canUndo: viewer.canUndo, canRedo: viewer.canRedo } : undefined)
   // Editing together, for the kinds that can: on while the document is shared or its sheet is open.
   const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
@@ -927,10 +941,10 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
   return (
     <div className="m-pill-wrap">
       <div className="m-pill m-glass" role="toolbar" aria-label="Document">
-        <button type="button" aria-label="Undo" onClick={() => run(tab.id, 'undo')}>
+        <button type="button" aria-label="Undo" disabled={history ? !history.canUndo : undefined} onClick={() => run(tab.id, 'undo')}>
           <Undo2 size={19} />
         </button>
-        <button type="button" aria-label="Redo" onClick={() => run(tab.id, 'redo')}>
+        <button type="button" aria-label="Redo" disabled={history ? !history.canRedo : undefined} onClick={() => run(tab.id, 'redo')}>
           <Redo2 size={19} />
         </button>
         {(shown.length > 0 || collapse) && <i className="m-sep" />}
@@ -947,8 +961,11 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
             aria-expanded={!!moreAt}
             data-on={!!moreAt || secondary.some((t) => t.on) || undefined}
             onClick={(e) => {
-              // Read now: React clears the event's currentTarget before an updater runs.
-              const at = e.currentTarget.getBoundingClientRect()
+              // Read now: React clears the event's currentTarget before an updater runs. The menu
+              // keeps 8 points from the pill itself, not from the button inside it.
+              const btn = e.currentTarget.getBoundingClientRect()
+              const pill = e.currentTarget.closest('.m-pill')?.getBoundingClientRect() ?? btn
+              const at = new DOMRect(btn.left, pill.top, btn.width, pill.height)
               setMoreAt((prev) => (prev ? null : at))
             }}
           >
@@ -1288,24 +1305,60 @@ interface MenuItem {
   section?: string
 }
 
+/** The safe area's insets (status bar, notch or island, home indicator), read off the shell's own variables. */
+function safeInsets() {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;top:var(--m-top,0px);bottom:var(--m-home-inset,0px);left:var(--m-safe-left,0px);right:var(--m-safe-right,0px)'
+  document.documentElement.append(probe)
+  const cs = getComputedStyle(probe)
+  const px = (v: string) => parseFloat(v) || 0
+  const insets = { top: px(cs.top), bottom: px(cs.bottom), left: px(cs.left), right: px(cs.right) }
+  probe.remove()
+  return insets
+}
+
 /**
- * A menu from a button or a long press: under it, or over it near the bottom, as iOS places one.
- * It lines up with the end of what opened it (a row, the pill's More), or with its start (`align`:
- * the side tabs' +, near the screen's left edge), and stays 8 points inside the screen.
+ * A menu from a button or a long press: under it, or over it when there's more room there, as iOS
+ * places one. It lines up with the end of what opened it (a row, the pill's More), or with its
+ * start (`align`: the side tabs' +). It's measured once it's drawn and always stays inside the safe
+ * screen, 8 points from its edges and 8 from what opened it (and inside `within`, the side tabs'
+ * list, when given): when neither side has room for all of it, it takes the larger one and scrolls.
  */
-function RowMenu({ at, items, onClose, align = 'end' }: { at: DOMRect; items: MenuItem[]; onClose: () => void; align?: 'start' | 'end' }) {
-  const heads = new Set(items.map((i) => i.section ?? ''))
-  const tall = items.length * 48 + (heads.size - 1) * 8 + [...heads].filter(Boolean).length * 30
-  const below = at.bottom + 8 + tall < innerHeight - 40
+function RowMenu({ at, items, onClose, align = 'end', within }: { at: DOMRect; items: MenuItem[]; onClose: () => void; align?: 'start' | 'end'; within?: DOMRect | null }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState<{ top: number; maxHeight?: number; below: boolean } | null>(null)
+  const GAP = 8
   const WIDTH = 250
-  // As wide as the placement assumes, so it can't run past the screen's edge.
-  const style: React.CSSProperties = { maxWidth: WIDTH, ...(below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }) }
-  if (align === 'start') style.left = Math.max(8, Math.min(innerWidth - WIDTH - 8, at.left))
-  else style.right = Math.max(8, Math.min(innerWidth - WIDTH - 8, innerWidth - at.right))
+  const safe = useState(safeInsets)[0]
+  const minX = Math.max(GAP + safe.left, within ? within.left + GAP : 0)
+  const maxX = Math.min(innerWidth - GAP - safe.right, within ? within.right - GAP : innerWidth)
+  const width = Math.min(WIDTH, maxX - minX)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const tall = el.scrollHeight
+    const top0 = Math.max(GAP, safe.top + 4)
+    const bottom0 = innerHeight - Math.max(GAP, safe.bottom + 4)
+    const roomBelow = bottom0 - (at.bottom + GAP)
+    const roomAbove = at.top - GAP - top0
+    // Under its trigger when it fits there; over it when it fits there; else the roomier side, scrolling.
+    const below = roomBelow >= tall || (roomAbove < tall && roomBelow >= roomAbove)
+    const room = below ? roomBelow : roomAbove
+    const h = Math.min(tall, room)
+    // When even the roomier side is short, it ends at the screen's safe edge and scrolls, and what
+    // opened it stays in sight.
+    const top = below ? at.bottom + GAP : Math.max(top0, at.top - GAP - h)
+    setPlace({ top, below, maxHeight: tall > room ? bottom0 - top : undefined })
+  }, [at, safe, items.length])
+  const style: React.CSSProperties = { maxWidth: width, top: place?.top ?? 0, visibility: place ? undefined : 'hidden' }
+  if (place?.maxHeight) Object.assign(style, { maxHeight: place.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain' })
+  if (align === 'start') style.left = Math.max(minX, Math.min(maxX - width, at.left))
+  else style.right = innerWidth - Math.max(minX + width, Math.min(maxX, at.right))
+  const below = place?.below ?? true
   const ticks = items.some((i) => i.checked !== undefined)
   return createPortal(
     <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="m-menu" role="menu" style={style} data-below={below || undefined} data-align={align} data-ticks={ticks || undefined} onClick={(e) => e.stopPropagation()}>
+      <div ref={box} className="m-menu" role="menu" style={style} data-below={below || undefined} data-align={align} data-ticks={ticks || undefined} onClick={(e) => e.stopPropagation()}>
         {items.map((item, i) => {
           const starts = i === 0 || item.section !== items[i - 1].section
           return (
@@ -1400,9 +1453,10 @@ const matches = (query: string, name: string) => !query.trim() || name.toLocaleL
 
 /**
  * The document switcher, one design upright and sideways: a title row (Writan's mark and Documents,
- * then Add, Settings and Hide), search, and the files: what's open, then what was. Adding a
- * document (New, Open from Files, Join, Scan) is one + with a menu, as Files keeps its actions in
- * the bar, so the lists start right under the search field.
+ * then one +), search, the files (what's open, then what was), and a toolbar pinned above the home
+ * indicator with Settings, as Notes keeps its folder list's tools at the bottom. Adding a document
+ * (New, Open from Files, Join, Scan) is the + and its menu, as Files keeps its actions in the bar.
+ * It hides by a tap on the dimmed document, a swipe back, or the breadcrumb's toggle.
  */
 function SideTabs({ open }: { open: boolean }) {
   const tabs = useWorkspace((s) => s.tabs)
@@ -1410,7 +1464,23 @@ function SideTabs({ open }: { open: boolean }) {
   const recents = useWorkspace((s) => s.recents)
   const [query, setQuery] = useState('')
   const [addAt, setAddAt] = useState<DOMRect | null>(null)
+  const [under, setUnder] = useState(false)
   const scroll = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLElement>(null)
+  // The toolbar draws its edge only while rows run on under it, as iOS's bars do.
+  const measure = () => {
+    const el = scroll.current
+    if (el) setUnder(el.scrollTop + el.clientHeight < el.scrollHeight - 1)
+  }
+  useEffect(() => {
+    const el = scroll.current
+    if (!el) return
+    measure()
+    const resize = new ResizeObserver(measure)
+    resize.observe(el)
+    if (el.firstElementChild) resize.observe(el.firstElementChild)
+    return () => resize.disconnect()
+  }, [])
   // Each time it comes out it starts at the top, unsearched.
   useEffect(() => {
     if (open) return
@@ -1433,16 +1503,16 @@ function SideTabs({ open }: { open: boolean }) {
     run: a.label === 'Scan' ? a.run : fromSide(a.run),
   }))
   return (
-    <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
+    <aside ref={panel} className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
       <div className="m-side-head">
         <div className="m-side-nav">
           <h2 className="m-side-title">
-            <Logo size={26} />
+            <Logo size={28} />
             <span>Documents</span>
           </h2>
           <button
             type="button"
-            className="m-nav-btn"
+            className="m-nav-btn m-side-add"
             aria-label="Add a document"
             aria-haspopup="menu"
             aria-expanded={!!addAt}
@@ -1453,16 +1523,11 @@ function SideTabs({ open }: { open: boolean }) {
           >
             <Plus size={25} strokeWidth={2.1} />
           </button>
-          <button type="button" className="m-nav-btn" aria-label="Settings" onClick={settings}>
-            <Settings size={22} />
-          </button>
-          <button type="button" className="m-nav-btn" aria-label="Hide documents" onClick={() => setSide(false)}>
-            <PanelLeft size={22} />
-          </button>
         </div>
         <SearchField value={query} onChange={setQuery} />
       </div>
-      <div ref={scroll} className="m-side-scroll">
+      <div ref={scroll} className="m-side-scroll" onScroll={measure}>
+        <div className="m-side-lists">
         {shown.length > 0 && (
           <section className="m-section" aria-label="Open now">
             <h3 className="m-section-head">Open now</h3>
@@ -1486,10 +1551,25 @@ function SideTabs({ open }: { open: boolean }) {
             <p className="m-quiet">{query.trim() ? `Nothing called “${query.trim()}”.` : 'Documents you close stay here, so you can open them again.'}</p>
           )}
         </section>
+        </div>
       </div>
-      {addAt && <RowMenu at={addAt} items={adds} align="start" onClose={() => setAddAt(null)} />}
+      <div className="m-side-bar" data-under={under || undefined}>
+        <button type="button" className="m-side-settings" onClick={settings}>
+          <Settings size={21} />
+          <span>Settings</span>
+        </button>
+      </div>
+      {addAt && <RowMenu at={addAt} items={adds} within={sideList(panel.current)} onClose={() => setAddAt(null)} />}
     </aside>
   )
+}
+
+/** The side tabs' list, between its 16-point insets: where its + menu keeps to. */
+function sideList(panel: HTMLElement | null) {
+  const list = panel?.querySelector('.m-group, .m-search')?.getBoundingClientRect()
+  const box = panel?.getBoundingClientRect()
+  if (!list || !box) return null
+  return new DOMRect(list.left - 8, box.top, list.width + 16, box.height)
 }
 
 /** In the side tabs' + menu the four say what they do in full, as a menu's items do. */

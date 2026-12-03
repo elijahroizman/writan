@@ -51,6 +51,7 @@ import type { ReaderHandle } from './viewer/Reader'
 import { PdfReader } from './viewer/Reader'
 import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
+import { setHistory } from '../../mobile/store'
 import './pdf.css'
 import { track } from '../../state/analytics'
 
@@ -1335,6 +1336,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const currentTool = TOOLS.find((t) => t.id === tool)!
   const currentPage = pages[page]
   const hist = history.current
+  // For the phone's pill: Undo and Redo show whether there's anything to undo or redo.
+  useEffect(() => {
+    if (platform.isMobile) setHistory(tab.id, { canUndo: hist.canUndo && !busy, canRedo: hist.canRedo && !busy })
+  })
+  useEffect(() => () => setHistory(tab.id, null), [tab.id])
   const showReader = phone && pdfView === 'read' && tool === 'select' && !hasForm && hasTextLayer !== false
   const setPhonePdfView = (next: PhonePdfView) => {
     if (next === 'read' && tool !== 'select') selectTool('select')
