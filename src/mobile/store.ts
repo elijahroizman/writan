@@ -23,3 +23,27 @@ export function isSoloSection(kind: string | undefined, title: string | null | u
   if (!kind || !title) return false
   return (SOLO[kind] ?? []).some((name) => title === name || title.startsWith(`${name} ·`))
 }
+
+/**
+ * Whether each open document has an edit to undo and an undone one to redo, by tab id, for the
+ * phone's pill: Undo and Redo show muted while there's nothing to do. An editor publishes its own
+ * with `setHistory(tabId, { canUndo, canRedo })` whenever they change, and `setHistory(tabId, null)`
+ * when it closes. A document that publishes nothing keeps both buttons on.
+ */
+export interface HistoryState {
+  canUndo: boolean
+  canRedo: boolean
+}
+
+export const useHistory = create<Record<string, HistoryState>>(() => ({}))
+
+export function setHistory(tabId: string, state: HistoryState | null) {
+  const now = useHistory.getState()[tabId]
+  if (state ? now?.canUndo === state.canUndo && now?.canRedo === state.canRedo : !now) return
+  useHistory.setState((all) => {
+    const next = { ...all }
+    if (state) next[tabId] = { canUndo: state.canUndo, canRedo: state.canRedo }
+    else delete next[tabId]
+    return next
+  })
+}

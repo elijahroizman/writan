@@ -2,9 +2,8 @@
 // Insert and the rest. This shows its sections as tabs instead, one at a time. The sections are
 // the desktop's (components/ui.tsx `Section`); a section that appears for the selection (an
 // image, a table) becomes a tab of its own. The tabs never scroll and are all one width, as iOS's
-// segmented controls are. Up to five always show by name, in both orientations: where they don't
-// fit, the type gets a little smaller and long names their short form ("Rows" for "Rows & cols")
-// before anything is hidden. Only a sixth and later go under More, and then at least three show.
+// segmented controls are. Up to five always show by name, the same name in both orientations: where
+// they don't fit, the type gets a little smaller and the padding less before anything is hidden. Only a sixth and later go under More, and then at least three show.
 // A section with its own button in the pill (Word's Comments, PowerPoint's Insert) is no tab:
 // asked for, it's the sheet.
 import { ChevronDown } from 'lucide-react'
@@ -14,10 +13,7 @@ import { isSoloSection, useMobile } from './store'
 /** How many tabs always show side by side on a phone, however tight. */
 const SLOTS = 5
 
-/** What a tab with a long name says when the strip is tight. Its section keeps its name. */
-const SHORT: Record<string, string> = { 'Rows & cols': 'Rows' }
-
-/** How the strip fits: names whole at 14 points, then at 13, then at 12 with short names. */
+/** How the strip fits: names whole at 14 points, then at 13, then at 12 with the least padding. */
 type Fit = 'normal' | 'tight' | 'short'
 
 /** Whether a section's title names tab `want`: titles can carry a count ("Comments · 2"). */
@@ -58,10 +54,13 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
   }
 
   /**
-   * The sheet is the same width for every tab, but each tab sets its height: as tall as what it
-   * shows, up to a cap (mobile.css), so a short tab (Insert, Comments) leaves the document its room.
-   * It springs between heights as you switch. A tab taller than the cap scrolls, and the sheet
-   * ends in the gap under the last card that fits whole, never through one.
+   * One steady height per sheet, as iOS keeps a sheet's detent when you switch segments: the
+   * tallest of its tabs, up to a cap (mobile.css), so the title, Close and the tabs never move
+   * under the finger and a shorter tab sits at the top with room under it. A section that's a
+   * sheet of its own (Comments, PowerPoint's Insert) is measured alone. When the tallest tab is
+   * taller than the cap, the sheet ends in the gap under the last of its cards that fits whole,
+   * never through one, and the taller tabs scroll. It springs to a new height only when the tabs
+   * themselves change (a selection adds Image or Table) or what they hold grows.
    */
   const measure = () => {
     const el = box.current
@@ -82,17 +81,44 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
     // The cap, as mobile.css works it out: the height it gives the box for a very tall tab.
     el.style.setProperty('--m-tabs-height', '100000px')
     const cap = el.getBoundingClientRect().height
-    // Its natural height: with no height set, the box is as tall as the tab it shows.
+    // Natural heights: with no height set, the box is as tall as the tab it shows. The other tabs
+    // are measured laid out off to the side, unseen (so the one shown isn't touched and doesn't
+    // fade in again), and the tallest sets the height.
     el.style.removeProperty('--m-tabs-height')
-    const natural = el.scrollHeight
+    const sections = sectionsIn(el)
+    const shown = sections.find((s) => !s.hidden)
+    const title = (s: HTMLElement) => s.querySelector('.section-title')?.textContent?.trim() ?? ''
+    const group = shown && isSoloSection(kind, title(shown)) ? [] : sections.filter((s) => s !== shown && !isSoloSection(kind, title(s)))
+    const boxTop = el.getBoundingClientRect().top - el.scrollTop
+    const shownRect = shown?.getBoundingClientRect()
+    // Where a tab's section starts in the box, and what's under it (the box's padding).
+    const start = shownRect ? shownRect.top - boxTop : 0
+    const shownNatural = el.scrollHeight
+    const after = shownNatural - start - (shownRect?.height ?? 0)
+    // The bottoms of a tab's cards, from the box's top, as if it were the one shown.
+    const cardEnds = (section: HTMLElement | undefined) => {
+      if (!section) return []
+      const top = section.getBoundingClientRect().top
+      return [...section.querySelectorAll<HTMLElement>(':scope > .section-body > *')].map((c) => c.getBoundingClientRect().bottom - top + start)
+    }
+    let natural = shownNatural
+    let ends = cardEnds(shown)
+    for (const section of group) {
+      section.classList.add('m-tab-measure')
+      section.style.width = `${shownRect?.width ?? el.clientWidth}px`
+      const h = section.getBoundingClientRect().height
+      if (start + h + after > natural) {
+        natural = start + h + after
+        ends = cardEnds(section)
+      }
+      section.classList.remove('m-tab-measure')
+      section.style.removeProperty('width')
+    }
     let height = natural
     if (natural > cap) {
-      // The bottoms of the shown tab's cards, from the box's top: the lowest one that fits whole.
-      const top = el.getBoundingClientRect().top - el.scrollTop
-      const section = sectionsIn(el).find((s) => !s.hidden)
-      const cards = [...(section?.querySelectorAll<HTMLElement>(':scope > .section-body > *') ?? [])]
-      const ends = cards.map((c) => c.getBoundingClientRect().bottom - top).filter((b) => b > 0 && b + 12 <= cap)
-      const fits = ends.length ? Math.max(...ends) + 12 : cap
+      // The lowest of the tallest tab's cards that fits whole.
+      const whole = ends.filter((b) => b > 0 && b + 12 <= cap)
+      const fits = whole.length ? Math.max(...whole) + 12 : cap
       // Too little left (a long list): the cap, and the list scrolls under its fade.
       height = fits >= cap * 0.6 ? fits : cap
     }
@@ -205,10 +231,8 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
     setMore(false)
   }
 
-  const label = (t: string) => (fit === 'short' ? (SHORT[t] ?? t) : t)
-
   // Every tab (up to five) at one width with its name whole: at 14 points, then 13 with less
-  // padding, then 12 with short names, measured as drawn. More only for a sixth and later.
+  // padding, then 12, measured as drawn. More only for a sixth and later.
   const key = `${tabs.join('\n')}|${current}|${solo ?? ''}`
   const [width, setWidth] = useState(0)
   useEffect(() => {
@@ -244,13 +268,13 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
       {!solo && tabs.length > 1 && (
         <div className="m-tabs" role="tablist" ref={strip} data-fit={fit === 'normal' ? undefined : fit}>
           {visible.map((t) => (
-            <button key={t} type="button" role="tab" aria-label={label(t) === t ? undefined : t} aria-selected={t === current} onClick={() => pick(t)}>
-              <span>{label(t)}</span>
+            <button key={t} type="button" role="tab" aria-selected={t === current} onClick={() => pick(t)}>
+              <span>{t}</span>
             </button>
           ))}
           {overflow && (
             <button type="button" role="tab" aria-selected={rest.includes(current)} aria-expanded={more} onClick={() => setMore(!more)}>
-              <span>{rest.includes(current) ? label(current) : 'More'}</span>
+              <span>{rest.includes(current) ? current : 'More'}</span>
               <ChevronDown size={14} />
             </button>
           )}

@@ -107,17 +107,12 @@
   height: 160px;
 }
 
-/* Landscape phone: the PDF runs to the bottom edge, and its end scrolls clear of the home
-   indicator (--m-bottom-exclusion). Text fades out over the last 22 points, so a line never sits
-   under the indicator's strip, sharp and crossed by it. */
+/* Landscape phone: the PDF runs to the bottom edge and under the home indicator, cut clean there
+   as every editor's is (no fade: a white page fading to black reads as a smudge in dark mode), and
+   its end scrolls clear of the indicator (--m-bottom-exclusion). */
 @media (orientation: landscape) {
   :root[data-mobile] .pdf-reader-body {
     max-width: 720px;
     padding: 16px 24px calc(var(--m-bottom-exclusion, 32px) + 8px);
-  }
-
-  :root[data-mobile='phone'] .pdf-reader {
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent calc(100% - 4px));
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent calc(100% - 4px));
   }
 }

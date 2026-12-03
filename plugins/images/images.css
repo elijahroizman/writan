@@ -281,7 +281,7 @@
   width: 44px;
   min-width: 44px;
   height: 44px;
-  border-radius: var(--m-radius-sm);
+  border-radius: var(--m-pill-inner, var(--m-radius-sm));
   color: var(--fg);
 }
 
@@ -410,7 +410,7 @@
     content: '';
     position: absolute;
     inset: 4px 1px;
-    border-radius: var(--m-radius-sm);
+    border-radius: var(--m-pill-inner, var(--m-radius-sm));
     background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));
   }
 

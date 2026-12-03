@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
@@ -21,6 +21,7 @@ import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { Heading } from './render'
 import { renderMarkdown } from './render'
+import { setHistory } from '../../mobile/store'
 import './markdown.css'
 
 const NEW_NOTE = '# Untitled\n\n'
@@ -101,6 +102,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
               file.update(u.changes)
               onDocChange(u.state.doc)
             }
+            // For the phone's pill: Undo and Redo show whether there's anything to undo or redo.
+            if (platform.isMobile) setHistory(tab.id, { canUndo: undoDepth(u.state) > 0, canRedo: redoDepth(u.state) > 0 })
           }),
           EditorView.domEventHandlers({
             scroll: () => syncPreviewToSource(),
@@ -110,7 +113,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     })
     viewRef.current = view
     documentReady(tab.id)
-    return () => view.destroy()
+    if (platform.isMobile) setHistory(tab.id, { canUndo: false, canRedo: false })
+    return () => {
+      view.destroy()
+      setHistory(tab.id, null)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -249,6 +256,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           savedText.current = viewRef.current?.state.doc.toString() ?? initial
         },
         viewMode: (next) => setMode((m) => nextView(m, next)),
+        // The phone's pill's Undo and Redo.
+        actions: {
+          undo: () => void (viewRef.current && undo(viewRef.current)),
+          redo: () => void (viewRef.current && redo(viewRef.current)),
+        },
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
           else setFindOpen(true)
