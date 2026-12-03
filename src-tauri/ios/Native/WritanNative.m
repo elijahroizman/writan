@@ -9,7 +9,8 @@
 // - A bridge the page calls as window.webkit.messageHandlers.writan.postMessage({cmd, ...}), which
 //   answers (src/mobile/native.ts): iOS's spell checker (UITextChecker) in English and the
 //   phone's languages, turning the screen to landscape for a presentation, the system share
-//   sheet for a document, and iOS's own alerts for the app's questions.
+//   sheet for a document, iOS's own alerts for the app's questions, and hiding the status bar
+//   while a picture is shown on its own.
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -76,6 +77,9 @@ static __weak WKWebView *bridged;
     [WritanNative share:body from:message.webView reply:reply];
   } else if ([cmd isEqualToString:@"alert"]) {
     [WritanNative alert:body from:message.webView reply:reply];
+  } else if ([cmd isEqualToString:@"statusBar"]) {
+    [WritanNative hideStatusBar:[body[@"hidden"] boolValue] in:message.webView];
+    reply(@YES, nil);
   } else if ([cmd isEqualToString:@"openSettings"]) {
     // Writan's own page in the Settings app (the camera, for one).
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:UIApplicationOpenSettingsURLString] options:@{} completionHandler:nil];
@@ -83,6 +87,31 @@ static __weak WKWebView *bridged;
   } else {
     reply(nil, [NSString stringWithFormat:@"Unknown command %@", cmd]);
   }
+}
+
+// ── The status bar
+
+/// Whether the status bar is hidden: the root view controller's prefersStatusBarHidden answers this.
+static BOOL statusBarHidden = NO;
+
+/// Hides or shows the status bar, fading, by answering for the web view's root view controller.
++ (void)hideStatusBar:(BOOL)hidden in:(WKWebView *)webView {
+  UIViewController *root = webView.window.rootViewController;
+  if (!root) return;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    Class cls = root.class;
+    SEL prefers = @selector(prefersStatusBarHidden);
+    IMP hiddenImp = imp_implementationWithBlock(^BOOL(id self) { return statusBarHidden; });
+    if (!class_addMethod(cls, prefers, hiddenImp, method_getTypeEncoding(class_getInstanceMethod(cls, prefers))))
+      method_setImplementation(class_getInstanceMethod(cls, prefers), hiddenImp);
+    SEL animation = @selector(preferredStatusBarUpdateAnimation);
+    IMP fadeImp = imp_implementationWithBlock(^UIStatusBarAnimation(id self) { return UIStatusBarAnimationFade; });
+    if (!class_addMethod(cls, animation, fadeImp, method_getTypeEncoding(class_getInstanceMethod(cls, animation))))
+      method_setImplementation(class_getInstanceMethod(cls, animation), fadeImp);
+  });
+  statusBarHidden = hidden;
+  [UIView animateWithDuration:0.25 animations:^{ [root setNeedsStatusBarAppearanceUpdate]; }];
 }
 
 /// The spell checker's languages to use: the phone's preferred ones it has, and English.
