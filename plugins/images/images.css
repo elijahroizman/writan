@@ -285,6 +285,13 @@
   color: var(--fg);
 }
 
+/* Drawn at the editors' pill's size and weight: 20 points, a 2-point stroke. */
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn > svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
+
 /* The tool in hand: the phone's shared active-tool tint (app.css --m-tool-on-bg / --m-tool-on-fg). */
 :root[data-mobile] .img-viewer > .img-toolbar .icon-btn.active {
   background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));

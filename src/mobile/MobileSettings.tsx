@@ -5,7 +5,7 @@
 // Both use the same stores.
 import { Check, ChevronLeft, ChevronDown, Download, ExternalLink, FileText, Hand, Info, Palette, Pencil, ScanText, Trash2, User, X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import './mobile-settings.css'
 import { displayName, setDisplayName } from '../collab/session'
@@ -266,13 +266,29 @@ function Screen({ page, state, enter, title, large, back, onBack, right, childre
     setCollapsed(!large)
   }, [large])
   const top = state === 'top'
+  // The title is always centred, as iOS centres it. When the back button's name doesn't fit beside
+  // it, the button keeps only its chevron rather than pushing the title aside.
+  const inner = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = inner.current
+    if (!el || !back) return
+    const fit = () => {
+      el.removeAttribute('data-bare-back')
+      const label = el.querySelector<HTMLElement>('.ms-back > span')
+      if (label && label.scrollWidth > label.clientWidth + 1) el.setAttribute('data-bare-back', '')
+    }
+    fit()
+    const watch = new ResizeObserver(fit)
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [back, title])
   return (
     <section className="ms-page" data-page={page} data-state={state} data-enter={enter || undefined} aria-hidden={!top || undefined} inert={!top}>
       <header className="ms-bar" data-scrolled={scrolled || undefined} data-collapsed={collapsed || undefined}>
-        <div className="ms-bar-inner">
+        <div className="ms-bar-inner" ref={inner}>
           <div className="ms-bar-side">
             {back && (
-              <button type="button" className="ms-bar-btn ms-back" onClick={onBack}>
+              <button type="button" className="ms-bar-btn ms-back" aria-label={back} onClick={onBack}>
                 <ChevronLeft size={28} strokeWidth={2.25} aria-hidden="true" />
                 <span>{back}</span>
               </button>

@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { ChevronUp, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { ChevronUp, CircleCheck, CircleDashed, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -614,7 +614,7 @@ function MarkupRow({ tab, viewer }: { tab: DocTab; viewer: ViewerState }) {
           <Redo2 size={20} />
         </button>
       </div>
-      <button type="button" className="m-done" onClick={() => run(tab.id, 'markup-done')}>
+      <button type="button" className="m-done m-glass" onClick={() => run(tab.id, 'markup-done')}>
         Done
       </button>
     </div>
@@ -681,7 +681,8 @@ function SaveState({ tab }: { tab: DocTab }) {
   if (tab.dirty && covered) {
     return (
       <span className="m-save m-save-word" data-pending="" role="status" aria-label="Changes save in a moment">
-        Edited
+        <span className="m-save-label">Edited</span>
+        <CircleDashed size={19} className="m-save-icon" aria-hidden="true" />
       </span>
     )
   }
@@ -698,9 +699,11 @@ function SaveState({ tab }: { tab: DocTab }) {
     <button
       type="button"
       className="m-save m-save-word"
+      aria-label="Saved"
       onClick={() => void showMessage(block ? `${block.message} Changes show Save until you save them.` : 'Changes save on their own a moment after you make them.', 'Saved')}
     >
-      Saved
+      <span className="m-save-label">Saved</span>
+      <CircleCheck size={19} className="m-save-icon" aria-hidden="true" />
     </button>
   )
 }

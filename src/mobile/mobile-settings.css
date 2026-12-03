@@ -154,7 +154,9 @@
 
 :root[data-mobile] .ms-bar-inner {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(0, 1fr);
+  /* Two equal sides, so the title sits in the middle of the screen on every page. */
+  grid-template-columns: minmax(44px, 1fr) minmax(0, max-content) minmax(44px, 1fr);
+  column-gap: 12px;
   align-items: center;
   height: 44px;
   padding: 0 calc(var(--m-side) - 8px);
@@ -236,6 +238,11 @@
 :root[data-mobile] .ms-back span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Too long to sit beside the centred title: the chevron alone (MobileSettings.tsx). */
+:root[data-mobile] .ms-bar-inner[data-bare-back] .ms-back span {
+  display: none;
 }
 
 /* ── The list, scrolling under the bar ── */
@@ -415,25 +422,8 @@
   color: var(--m-row-check, var(--ms-accent-text));
 }
 
-/* Selected radio/language rows share the phone's full-row neutral fill + checkmark. */
-:root[data-mobile] .ms-row[role='radio'][aria-checked='true'],
-:root[data-mobile] .ms-lang:has(> .ms-lang-pick[aria-checked='true']) {
-  background: var(--m-row-selected);
-}
-
-:root[data-mobile] .ms-row[role='radio'][aria-checked='true'] .ms-row-label,
-:root[data-mobile] .ms-lang:has(> .ms-lang-pick[aria-checked='true']) .ms-row-label {
-  font-weight: 600;
-}
-
-:root[data-mobile] .ms-list > :has([aria-checked='true'])::before,
-:root[data-mobile] .ms-list > :has([aria-checked='true']) + ::before,
-:root[data-mobile] .ms-list > [role='radio'][aria-checked='true']::before,
-:root[data-mobile] .ms-list > [role='radio'][aria-checked='true'] + ::before,
-:root[data-mobile] .ms-rows > .ms-lang:has(> .ms-lang-pick[aria-checked='true'])::before,
-:root[data-mobile] .ms-rows > .ms-lang:has(> .ms-lang-pick[aria-checked='true']) + .ms-lang::before {
-  opacity: 0;
-}
+/* A chosen radio or language row is marked by its checkmark alone, as iOS Settings marks it: no
+   fill, no bold, and its hairlines stay. */
 
 :root[data-mobile] .ms .ms-action .ms-row-label {
   color: var(--ms-accent-text);

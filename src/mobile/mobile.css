@@ -255,6 +255,11 @@
   line-height: 1.2;
 }
 
+/* The word, or sideways beside a panel, where the row is short of room, the same state as an icon. */
+.m-shell .m-save-icon {
+  display: none;
+}
+
 .m-save[data-tone='error'] {
   color: var(--danger);
 }
@@ -325,16 +330,16 @@
   opacity: 0.6;
 }
 
-/* One Done style across Settings, Documents, Find and Markup: bare bold accent text, no extra pill. */
+/* Markup's Done: bold accent text on the same glass as Undo and Redo opposite it, as Find's Done
+   sits in Find's bar. */
 .m-shell .m-done {
   margin-left: auto;
   height: var(--m-control);
   display: inline-flex;
   align-items: center;
-  padding: 0 8px;
+  padding: 0 16px;
   border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
+  border-radius: var(--m-radius);
   color: var(--accent-text, var(--accent));
   font-size: 17px;
   font-weight: 600;
@@ -342,7 +347,6 @@
 }
 
 .m-shell .m-done:active {
-  background: none;
   opacity: 0.35;
 }
 
@@ -1496,15 +1500,16 @@
   }
 }
 
-/* Subtle bottom continuation fade when a tabbed inspector or landscape panel has controls below the fold. */
+/* More below: a hairline across the sheet where its controls scroll out of sight, as iOS marks a
+   bar that content scrolls under. Nothing fades over the controls themselves. */
 :root[data-mobile] .workbench > .pane.right:has(> .sidebar-scroll[data-more-below])::after {
   content: '';
   position: absolute;
   left: 0;
   right: 0;
   bottom: var(--m-home-space);
-  height: 28px;
-  background: linear-gradient(to bottom, transparent, var(--panel));
+  height: 0;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--fg) 22%, var(--panel));
   pointer-events: none;
   z-index: 4;
 }
@@ -1525,7 +1530,9 @@
   /* Under the sheet's title (48 points), with the sheet's colour filling the gaps around it. */
   top: 48px;
   z-index: 2;
-  box-shadow: 0 0 0 8px var(--panel);
+  /* The sheet's colour fills the gap above the tabs and beside them, so nothing scrolls into
+     view there; never below them, where it would clip the top of the first row. */
+  box-shadow: 0 -8px 0 8px var(--panel);
   flex: none;
   /* Each tab as wide as its name, with what's left shared out, so a long name (Rows & cols) gets
      the room a short one (Cell) doesn't need. */
@@ -2198,24 +2205,41 @@
 
   :root[data-mobile='phone'] .workbench > .pane.left .sidebar-footer,
   :root[data-mobile='phone'] .workbench > .pane.left > .sidebar-scroll:last-child,
-  :root[data-mobile='phone'] .workbench > .pane.right .sidebar-scroll {
+  :root[data-mobile='phone'] .workbench > .pane.right .sidebar-scroll:not([data-tabbed]) {
     padding-bottom: 18px;
   }
 
-  /* Slightly tighter control spacing inside landscape Format panels so the next card (e.g.
-     Highlight) peeks above the fold with the scroll continuation fade. */
+  /* The inspector's tabs end 10 points above the panel's bottom instead (app.css). */
+  :root[data-mobile='phone'] .workbench > .pane.right .sidebar-scroll[data-tabbed] {
+    padding-bottom: 4px;
+  }
+
+  /* A shorter header sideways: the title row is 40 points and the tabs sit right under it, so
+     the controls get the height. Every panel (Outline, Sheets, Slides, Pages) shares it. */
+  :root[data-mobile='phone'] .workbench > .pane .sidebar-header {
+    height: 40px;
+  }
+
+  :root[data-mobile='phone'] .workbench > .pane .sidebar-header .icon-btn {
+    height: 40px;
+  }
+
+  /* 8 points under the tabs: the sticky tabs fill that much around them with the panel's colour. */
   :root[data-mobile='phone'] .workbench > .pane.right .m-tabs {
-    margin: 4px 14px 6px;
+    top: 40px;
+    margin: 4px 16px 8px;
+  }
+
+  :root[data-mobile='phone'] .workbench > .pane.right .m-tabs button {
+    height: 30px;
   }
 
   :root[data-mobile='phone'] .workbench > .pane.right .section-body {
-    gap: 8px;
-    padding-top: 2px;
+    padding-top: 0;
   }
 
   :root[data-mobile='phone'] .workbench > .pane.right:has(> .sidebar-scroll[data-more-below])::after {
-    bottom: 0;
-    height: 30px;
+    bottom: 10px;
   }
 
   /* A panel runs top to bottom, so its list takes the height and its footer (2 sheets, 3 slides)
@@ -2242,8 +2266,8 @@
   }
 
   /* Beside a panel (or behind Share), the top row keeps its center pill intact; beside left/right
-     panels, secondary tools move into More and the quiet "Saved" label hides so the full document
-     name stays readable without truncating to 4–5 letters. */
+     panels, secondary tools move into More and "Saved" and "Edited" become icons, so the save state
+     stays in the row and the document's name stays readable. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumbs {
     z-index: 56;
   }
@@ -2252,9 +2276,10 @@
     display: flex;
   }
 
+  /* The breadcrumb hugs its name ("Lease" leaves no empty glass after it), up to 220 points. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb {
     flex: 0 1 auto;
-    min-width: 120px;
+    min-width: 0;
     max-width: 220px;
     gap: 6px;
     padding: 0 12px 0 10px;
@@ -2266,7 +2291,16 @@
   }
 
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save-word {
+    min-width: var(--m-control);
+    padding: 0;
+  }
+
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-save-word > .m-save-label {
     display: none;
+  }
+
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-save-word > .m-save-icon {
+    display: block;
   }
 
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-share {
@@ -2298,21 +2332,16 @@
     padding-bottom: var(--m-bottom-exclusion);
   }
 
-  /* Centered modal sheets in landscape (New, Join, Share): float cleanly above the home indicator
-     with all four corners rounded (one consistent corner rule for non-full-width sheets). */
+  /* New, Join and Share stay what they are upright: sheets from the bottom edge, with the grabber,
+     the top corners rounded and the bottom running into the screen's, their content clear of the
+     home indicator. Only their width is capped, centred, so a line of text stays readable. The
+     close question alone is a centred alert. */
   :root[data-mobile='phone'] .modal-backdrop:has(> .new-file, > .share-join) {
-    padding: var(--m-crumb-top) var(--m-edge-right) max(var(--m-home-space), var(--m-keyboard)) var(--m-edge-left);
-  }
-
-  :root[data-mobile='phone'] .modal-backdrop > :is(.new-file, .share-join) {
-    padding-bottom: 16px;
-    border-radius: var(--m-radius);
+    padding: var(--m-crumb-top) 0 var(--m-keyboard);
   }
 
   :root[data-mobile='phone'] .share-panel {
-    bottom: var(--m-home-space);
-    padding-bottom: 16px;
-    border-radius: var(--m-radius);
+    max-height: calc(100vh - var(--m-crumb-top)) !important;
   }
 
   :root[data-mobile='phone'] .new-file {
@@ -2543,6 +2572,11 @@
     max-width: none;
   }
 
+  /* Its end clears the home indicator by 16 points, as a list's last row should. */
+  :root[data-mobile='phone'] .m-start-scroll {
+    padding-bottom: max(24px, calc(var(--m-home-inset) + 16px));
+  }
+
   :root[data-mobile='phone'] .m-start-head {
     grid-column: 1 / -1;
     min-height: var(--m-control);
@@ -2558,11 +2592,19 @@
     line-height: 34px;
   }
 
+  /* The tiles start level with the Recent card, not its heading: one top line for both columns
+     (12pt above the heading, its 22pt line and the 6pt under it). */
   :root[data-mobile='phone'] .m-start-actions {
     align-self: start;
     grid-template-columns: 1fr 1fr;
-    margin-top: 12px;
+    margin-top: calc(12px + 22px + 6px);
     padding-right: 0;
+  }
+
+  /* Rows a little shorter sideways, so five recent documents fit above the home indicator. */
+  :root[data-mobile='phone'] .m-start .m-doc-main {
+    min-height: 52px;
+    padding-block: 5px;
   }
 
   :root[data-mobile='phone'] .m-start .m-action {
