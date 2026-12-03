@@ -289,26 +289,26 @@ function lift(color: [number, number, number], backgrounds: [number, number, num
 /**
  * Text that reads on every surface. A theme's secondary text and accent, especially a VS Code
  * theme's (whose "description" and button colors were never meant as text on its panels), can
- * fall below WCAG AA. Secondary text gets 4.5:1 (text); faint text and the accent 3:1 (icons,
- * placeholders, and the accent's fills, switches and rings). `--accent-text` is the accent at
- * 4.5:1, for links and text buttons. Only lightness changes, so the theme keeps its hues.
+ * fall below WCAG AA on a phone's small type. Secondary and faint text get 4.5:1; the accent 3:1
+ * (its fills, switches and rings). `--accent-text` is the accent at 4.5:1, for links and text
+ * buttons. Only lightness changes, so the theme keeps its hues.
  */
 function readable(vars: Record<string, string>, mode: Appearance): Record<string, string> {
   const canvas = vars['--canvas'] && parseColor(vars['--canvas'])
-  // The default theme's surfaces are app.css's, which already read.
-  if (!canvas) return vars
+  // On a phone only: the desktop keeps a theme's colors exactly as its author made them. The
+  // default theme's surfaces are app.css's, which already read.
   const phone = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-mobile')
+  if (!canvas || !phone) return vars
   const base: [number, number, number] = [canvas[0], canvas[1], canvas[2]]
   const backgrounds: [number, number, number][] = [base]
   for (const name of ['--panel', '--raised', '--field', '--chrome']) {
     const c = vars[name] && parseColor(vars[name])
     if (c) backgrounds.push(over(c, base))
   }
-  if (phone) {
-    const raised = (vars['--raised'] && parseColor(vars['--raised'])) || canvas
-    const soft = vars['--accent-soft'] && parseColor(vars['--accent-soft'])
-    if (soft) backgrounds.push(over(soft, over(raised, base)))
-  }
+  // A chosen row's tint, under its text.
+  const raised = (vars['--raised'] && parseColor(vars['--raised'])) || canvas
+  const soft = vars['--accent-soft'] && parseColor(vars['--accent-soft'])
+  if (soft) backgrounds.push(over(soft, over(raised, base)))
   const fix = (name: string, ratio: number) => {
     const c = vars[name] && parseColor(vars[name])
     if (!c) return
@@ -317,7 +317,7 @@ function readable(vars: Record<string, string>, mode: Appearance): Record<string
     if (lifted) vars[name] = lifted
   }
   fix('--fg-muted', 4.5)
-  fix('--fg-faint', phone ? 4.5 : 3)
+  fix('--fg-faint', 4.5)
   const accentBefore = vars['--accent']
   fix('--accent', 3)
   const accent = parseColor(vars['--accent'])
