@@ -160,12 +160,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     }
   }, [mode, rendered])
 
-  // Relative images resolve against the file's folder, cached across preview re-renders.
-  const imageUrls = useRef(new Map<string, string>())
+  // Relative images resolve against the file's folder. Keep existing Blob URLs across preview
+  // re-renders while revalidating file bytes so replaced images update without flickering unchanged ones.
+  const imageUrls = useRef(new Map<string, { url: string; len: number; hash: number }>())
   useEffect(() => {
     const cache = imageUrls.current
     return () => {
-      for (const u of cache.values()) URL.revokeObjectURL(u)
+      for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
       cache.clear()
     }
   }, [tab.path])
@@ -177,6 +178,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const cache = imageUrls.current
     const used = new Set<string>()
     let live = true
+    const byPath = new Map<string, HTMLImageElement[]>()
     for (const img of preview.querySelectorAll('img')) {
       const src = img.getAttribute('src') ?? ''
       if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
@@ -188,26 +190,45 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       }
       used.add(path)
       const cached = cache.get(path)
-      if (cached) {
-        img.src = cached
-        continue
+      if (cached) img.src = cached.url
+      let list = byPath.get(path)
+      if (!list) {
+        list = []
+        byPath.set(path, list)
       }
+      list.push(img)
+    }
+    for (const [path, imgs] of byPath) {
       void platform
         .readFile(path)
         .then((bytes) => {
           if (!live) return
-          let url = cache.get(path)
-          if (!url) {
+          let h = 2166136261
+          for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619)
+          const existing = cache.get(path)
+          let url = existing?.url
+          if (!existing || existing.len !== bytes.length || existing.hash !== h) {
+            if (existing) URL.revokeObjectURL(existing.url)
             url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
-            cache.set(path, url)
+            cache.set(path, { url, len: bytes.length, hash: h })
           }
-          img.src = url
+          for (const img of imgs) {
+            img.classList.remove('missing')
+            if (img.src !== url) img.src = url!
+          }
         })
-        .catch(() => img.classList.add('missing'))
+        .catch(() => {
+          const existing = cache.get(path)
+          if (existing) {
+            URL.revokeObjectURL(existing.url)
+            cache.delete(path)
+          }
+          for (const img of imgs) img.classList.add('missing')
+        })
     }
-    for (const [path, url] of cache) {
+    for (const [path, entry] of cache) {
       if (!used.has(path)) {
-        URL.revokeObjectURL(url)
+        URL.revokeObjectURL(entry.url)
         cache.delete(path)
       }
     }

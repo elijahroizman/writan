@@ -365,3 +365,23 @@ fn damaged_spans_and_sizes_are_contained() {
     assert!(office_core::convert::to_kind(&doc, Kind::Word).is_err());
     assert!(office_core::convert::plain_text(&doc).is_err());
 }
+
+#[test]
+fn editing_word_run_with_cdata_does_not_reuse_stale_origin() {
+    let mut doc = Document::new(Kind::Word);
+    doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::text("placeholder"))] };
+    let bytes = office_core::Compiler::new().write(&doc, Kind::Word).unwrap();
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let patched = xml.replace("<w:t>placeholder</w:t>", "<w:t>A<![CDATA[B]]>C</w:t>");
+    pkg.replace("word/document.xml", patched.into_bytes()).unwrap();
+    let mut opened = office_core::Compiler::new().read(&pkg.to_bytes().unwrap(), Some("cdata.docx")).unwrap();
+    let Body::Flow { blocks } = &mut opened.body else { panic!() };
+    let Block::Paragraph(p) = &mut blocks[0] else { panic!() };
+    let Inline::Text(r) = &mut p.content[0] else { panic!() };
+    assert_eq!(r.text, "ABC");
+    r.text = "AC".into();
+    let saved = office_core::Compiler::new().write(&opened, Kind::Word).unwrap();
+    let reopened = office_core::Compiler::new().read(&saved, Some("cdata.docx")).unwrap();
+    assert_eq!(office_core::convert::plain_text(&reopened).unwrap(), "AC");
+}

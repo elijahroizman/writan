@@ -473,36 +473,24 @@ pub fn has_any_formula(doc: &Document) -> bool {
     sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(cell_has_formula)))
 }
 
-/// Single-pass open evaluation: detects circular references and, when `now` is known, fills
-/// uncached formula values without scanning or evaluating the workbook twice. Returns
-/// `(has_formulas, circular)`.
+/// Open-time evaluation: short-circuits formula-free workbooks without scanning again, detects
+/// circular references across all formulas, and (when `now` is known) fills only uncached formula
+/// values while reading stored results from already-cached dependencies.
 pub(crate) fn open_evaluate(doc: &mut Document, now: Option<f64>) -> (bool, Vec<(usize, CellRef)>) {
     if !has_any_formula(doc) {
         return (false, Vec::new());
     }
-    let (results, circular) = evaluate(doc, now, |_| true);
+    let (_, circular) = evaluate(doc, now, |_| true);
     if now.is_some() {
-        let mut changed_circular = false;
         if let Body::Workbook { sheets } = &mut doc.body {
             for &(s, c) in &circular {
                 let cell = sheets[s].cell_mut(c);
                 if cell.value != Value::Number(0.0) {
                     cell.value = Value::Number(0.0);
-                    changed_circular = true;
-                }
-            }
-            if !changed_circular {
-                for ((s, r, c), value) in results {
-                    let cell = sheets[s].cell_mut(CellRef::new(r, c));
-                    if cell.value.is_empty() && !value.is_empty() {
-                        cell.value = value;
-                    }
                 }
             }
         }
-        if changed_circular {
-            calculate_uncached(doc, now);
-        }
+        calculate_uncached(doc, now);
     }
     (true, circular)
 }

@@ -1298,3 +1298,31 @@ fn exact_lookup_through_a_chain_deeper_than_the_depth_limit() {
     v.set_input(0, CellRef::new(300, 1), "42");
     assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "1");
 }
+
+#[test]
+fn open_uncached_formula_reads_stored_cached_dependency() {
+    let blank = SheetsView::blank(Kind::Sheets).save().unwrap();
+    let mut pkg = Package::read(&blank).unwrap();
+    let sheet_xml = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+    let rows = r#"<row r="1"><c r="A1"><f>1+1</f><v>50</v></c><c r="B1"><f>A1+1</f></c></row>"#;
+    let patched = sheet_xml
+        .replace("<sheetData/>", &format!("<sheetData>{rows}</sheetData>"))
+        .replace("<sheetData></sheetData>", &format!("<sheetData>{rows}</sheetData>"));
+    assert_ne!(patched, sheet_xml);
+    pkg.replace("xl/worksheets/sheet1.xml", patched.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "cached.xlsx").unwrap();
+    v.set_now(46000.0);
+    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "50");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "51");
+}
+
+#[test]
+fn doc_mut_formula_addition_is_not_bypassed() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    if let Body::Workbook { sheets } = &mut v.doc_mut().body {
+        let c = sheets[0].cell_mut(CellRef::new(0, 1));
+        c.formula = Some(Box::new("A1*3".into()));
+    }
+    v.set_input(0, CellRef::new(0, 0), "7");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "21");
+}

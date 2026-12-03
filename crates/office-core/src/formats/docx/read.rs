@@ -193,6 +193,22 @@ fn inline_picture(r: &Element) -> Option<&Element> {
     inline.descendant(ns::PIC, "pic").and(Some(inline))
 }
 
+/// Strips `el`'s concatenated text (matching [`Element::text`], including CDATA and descendant
+/// elements) from the front of `rest` without allocating.
+fn strip_element_text(el: &Element, rest: &mut &str) -> bool {
+    for n in &el.children {
+        match n {
+            Node::Text(t) | Node::CData(t) => {
+                let Some(after) = rest.strip_prefix(t.as_str()) else { return false };
+                *rest = after;
+            }
+            Node::Element(c) if !strip_element_text(c, rest) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Whether a run's origin reads back as the exact same single model run (text and formatting,
 /// with no page or column break splitting it), checked directly without cloning the origin tree.
 pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
@@ -209,11 +225,8 @@ pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
                 }
             }
             "t" => {
-                for n in &c.children {
-                    if let Node::Text(t) = n {
-                        let Some(after) = rest.strip_prefix(t.as_str()) else { return false };
-                        rest = after;
-                    }
+                if !strip_element_text(c, &mut rest) {
+                    return false;
                 }
             }
             "tab" => {

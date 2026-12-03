@@ -110,7 +110,7 @@ impl Grid {
 }
 
 pub struct SheetsView {
-    pub doc: Document,
+    pub(crate) doc: Document,
     /// What it saves as: a workbook, or CSV.
     pub kind: Kind,
     pub(crate) measure: Measure,
@@ -280,6 +280,9 @@ impl SheetsView {
             return;
         }
         self.now = Some(serial);
+        if !self.has_formulas {
+            return;
+        }
         // A circular reference's cached result is whatever the app that saved it got to round
         // the loop, so it is 0 instead, before the formulas that read it are worked out.
         // Without the clock, NOW() would make some look circular.
@@ -293,9 +296,6 @@ impl SheetsView {
                     zeroed = true;
                 }
             }
-        }
-        if !self.has_formulas {
-            return;
         }
         let worked_out = crate::calculate_uncached(&mut self.doc, self.now) > 0;
         if worked_out || zeroed {
@@ -336,6 +336,17 @@ impl SheetsView {
         let report = crate::recalculate_with_report(&mut self.doc, self.now);
         self.has_formulas = report.formulas > 0;
         self.circular = report.circular;
+    }
+
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Mutable access to the underlying workbook; marks formulas as potentially present so
+    /// subsequent edits and [`Self::set_now`] cannot bypass formula evaluation.
+    pub fn doc_mut(&mut self) -> &mut Document {
+        self.has_formulas = true;
+        &mut self.doc
     }
 
     pub fn sheets(&self) -> &[Sheet] {

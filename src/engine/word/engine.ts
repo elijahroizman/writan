@@ -148,14 +148,14 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
    * finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
    */
   static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
-    return openHeldEngine<WordEngine>(async (release, track) => {
+    return openHeldEngine<WordEngine>(async (release, track, trackDoc) => {
       const t = timer()
       const engine = await loadEngine()
       expectKind(bytes, 'word')
       t('engine')
       await preloadFonts(BASE_FONTS)
       t('fonts')
-      const doc = new engine.WordDoc(bytes ?? new Uint8Array(), host)
+      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       if (fonts.length) await preloadFonts(fonts)

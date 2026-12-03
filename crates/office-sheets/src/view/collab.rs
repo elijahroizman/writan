@@ -61,6 +61,8 @@ struct SentCell {
     style: Option<SentStyle>,
     #[serde(default, skip_serializing_if = "office_core::model::wire::off", with = "office_core::model::wire::origin")]
     origin: Origin,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inline_str: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -205,6 +207,7 @@ impl SheetsView {
                 }
             }),
             origin: c.origin.clone(),
+            inline_str: c.inline_str.0,
         }
     }
 
@@ -213,6 +216,8 @@ impl SheetsView {
     /// doesn't work it out again before checking.
     fn checked_cell(&self, c: &SheetCell) -> SentCell {
         let mut sent = self.sent_cell(c);
+        // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
+        sent.inline_str = false;
         if c.formula.is_some() || c.origin.get().is_some_and(|o| o.elements().any(|e| e.local == "f")) {
             sent.value = office_core::model::Value::Empty;
         }
@@ -242,7 +247,14 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
-        SheetCell { col: c.col, value: c.value, formula: c.formula.map(Box::new), style, origin: c.origin, inline_str: Default::default() }
+        SheetCell {
+            col: c.col,
+            value: c.value,
+            formula: c.formula.map(Box::new),
+            style,
+            origin: c.origin,
+            inline_str: office_core::model::InlineFlag(c.inline_str),
+        }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {
@@ -615,7 +627,7 @@ mod tests {
             "same index, different format"
         );
         room.sync();
-        for (i, v) in room.views.iter().enumerate() {
+        for (i, v) in room.views.iter_mut().enumerate() {
             assert!(crate::format_of(&v.doc, 0, CellRef::new(0, 0)).font.bold, "copy {i}: A1 bold");
             assert!(!crate::format_of(&v.doc, 0, CellRef::new(0, 0)).font.italic, "copy {i}: A1 not italic");
             assert!(crate::format_of(&v.doc, 0, CellRef::new(0, 1)).font.italic, "copy {i}: B1 italic");
@@ -680,5 +692,31 @@ mod tests {
         room.agree();
         assert_eq!(room.views[0].sheets()[0].name, "Renamed");
         assert_eq!(room.views[0].sheets()[0].value(CellRef::new(5, 0)), &Value::Text("new row".into()));
+    }
+
+    #[test]
+    fn collaborative_formatting_preserves_inline_string_flag() {
+        let blank = SheetsView::blank(office_core::Kind::Sheets).save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&blank).unwrap();
+        let sheet_xml = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        let row = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>hello</t></is></c></row></sheetData>"#;
+        let patched = sheet_xml.replace("<sheetData/>", row).replace("<sheetData></sheetData>", row);
+        assert_ne!(patched, sheet_xml);
+        pkg.replace("xl/worksheets/sheet1.xml", patched.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut room = Room::new(&bytes, 2);
+        let a1 = Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) };
+        room.views[0].format(0, a1, &FormatPatch { bold: Some(true), ..Default::default() });
+        room.sync();
+        room.agree();
+        for (i, v) in room.views.iter_mut().enumerate() {
+            assert!(v.sheets()[0].cell(CellRef::new(0, 0)).unwrap().inline_str.0, "copy {i} lost inline_str");
+            let saved = v.save().unwrap();
+            let xml =
+                String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part("xl/worksheets/sheet1.xml").unwrap().to_vec())
+                    .unwrap();
+            assert!(xml.contains(r#"t="inlineStr""#), "copy {i} saved non-inline XML: {xml}");
+        }
     }
 }

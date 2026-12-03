@@ -106,19 +106,30 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
 
 /** Holds the shared WASM engine while opening a document, cleaning up on any failure. */
 export async function openHeldEngine<T extends { dispose(): void }>(
-  build: (release: () => void, track: (engine: T) => T) => Promise<T>,
+  build: (release: () => void, track: (engine: T) => T, trackDoc: <D extends { free(): void }>(doc: D) => D) => Promise<T>,
 ): Promise<T> {
   const release = holdEngine()
   let engine: T | undefined
+  let rawDoc: { free(): void } | undefined
   try {
-    return await build(release, (e) => {
-      engine = e
-      return e
-    })
+    return await build(
+      release,
+      (e) => {
+        engine = e
+        rawDoc = undefined
+        return e
+      },
+      (doc) => {
+        rawDoc = doc
+        return doc
+      },
+    )
   } catch (err) {
     // A wrapper that failed its first layout still listens for fonts; dispose releases it.
+    // A raw WASM doc created before the wrapper also needs freeing.
     try {
-      engine?.dispose()
+      if (engine) engine.dispose()
+      else rawDoc?.free()
     } finally {
       release()
     }

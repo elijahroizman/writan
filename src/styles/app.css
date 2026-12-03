@@ -2239,6 +2239,23 @@ button.section-title:hover {
   top: 58px;
 }
 
+/* Shared progress bar used by extensions, setup and the standalone TeX installer. */
+.plugin-progress {
+  align-self: stretch;
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--press);
+  overflow: hidden;
+}
+
+.plugin-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s;
+}
+
 .link-btn {
   padding: 0;
   border: 0;
