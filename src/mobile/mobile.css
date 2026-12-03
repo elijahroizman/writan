@@ -255,11 +255,6 @@
   line-height: 1.2;
 }
 
-/* The word, or sideways beside a panel, where the row is short of room, the same state as an icon. */
-.m-shell .m-save-icon {
-  display: none;
-}
-
 .m-save[data-tone='error'] {
   color: var(--danger);
 }
@@ -482,6 +477,15 @@
   display: none;
 }
 
+/* One rule for the pill's band, in every editor: the document runs to the bottom of the screen and
+   the pill floats over it, with no band of its own. The room for the pill is only padding at the end
+   of what scrolls (--m-bottom-exclusion), so the last line can clear it. With the pill gone (Find,
+   the keyboard, a picture with its bars hidden) that room shrinks to what clears the home indicator. */
+.m-shell:has(.view[data-active='true'] :is(.find-bar, .img-viewer[data-bare])),
+:root[data-mobile][data-keyboard] .m-shell {
+  --m-bottom-exclusion: calc(var(--m-home-inset) + 16px);
+}
+
 /* While a sheet is open, a tap outside it closes it. The format and outline sheets leave the
    document as it is, so what they change stays readable; Share, a task of its own, dims it, as
    New and Join do. */
@@ -537,7 +541,19 @@
   background: var(--m-side-bg);
   box-shadow: 0.5px 0 0 var(--m-side-edge), 4px 0 12px rgba(0, 0, 0, 0.1), 16px 0 40px rgba(0, 0, 0, 0.22);
   transform: translateX(calc((var(--m-open) - 1) * (100% + 40px)));
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Closed, it isn't drawn at all, so its shadow can't lie along the document's left edge. It
+     hides once it has slid away, and shows the moment it's opened or a finger drags it. */
+  visibility: hidden;
+  transition:
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s linear 0.3s;
+}
+
+.m-shell:is([data-side], [data-dragging]) .m-side {
+  visibility: visible;
+  transition:
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s;
 }
 
 /* Dark: a raised surface over the dimmed document, with a hairline you can see against it. */
@@ -822,11 +838,20 @@
   border-radius: 7px;
 }
 
-/* The document in front: its name in the accent colour and heavier, as a list marks what's
-   chosen without filling the row. */
-.m-doc[data-current] .m-doc-name {
-  color: var(--accent-text, var(--accent));
-  font-weight: 600;
+/* The document in front: its row tinted with the accent, the full height of the row and inside the
+   group's corners, as Files, Notes and Mail mark what's chosen in a sidebar. The name keeps its
+   weight and colour; the hairlines beside the tint go, as iOS's do. */
+.m-doc[data-current] > .m-doc-front {
+  background: color-mix(in srgb, var(--accent) 15%, var(--m-group-fill));
+}
+
+:root[data-theme='dark'] .m-doc[data-current] > .m-doc-front {
+  background: color-mix(in srgb, var(--accent) 24%, var(--m-group-fill));
+}
+
+.m-doc[data-current]::before,
+.m-doc[data-current] + .m-doc::before {
+  display: none;
 }
 
 /* What ends a side-tabs row: Close (a plain x, as light as More's …) or More, each a 44-point
@@ -987,6 +1012,48 @@
 
 .m-menu button[data-destructive] {
   color: var(--m-red);
+}
+
+.m-menu-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+/* A choice's tick, before its name, as iOS's menus put it; every row keeps the room for it. */
+.m-menu[data-ticks] button {
+  gap: 8px;
+  padding-left: 10px;
+}
+
+.m-menu[data-ticks] button > svg:last-child {
+  margin-left: 8px;
+}
+
+.m-menu-tick {
+  flex: none;
+  width: 22px;
+  display: grid;
+  place-items: center;
+}
+
+/* A group's name, small and grey over its first item, and the wider gap between groups. */
+.m-menu-head {
+  padding: 8px 16px 2px 40px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.m-menu-gap {
+  display: block;
+  height: 8px;
+  background: color-mix(in srgb, var(--fg) 8%, var(--canvas));
+}
+
+.m-menu-head + button,
+.m-menu-gap + button {
+  box-shadow: none !important;
 }
 
 @keyframes m-fade {
@@ -1321,16 +1388,17 @@
 
 /* PowerPoint's notes, when shown, end above the pill. */
 :root[data-mobile] .notes-pane {
-  padding-bottom: var(--m-pill-space);
+  padding-bottom: var(--m-bottom-exclusion);
 }
 
 :root[data-mobile] .notes-pane textarea {
   padding: 12px 16px;
 }
 
-/* Markdown: below the band, like every document, its page runs to the sides and ends above the pill. */
+/* Markdown: below the band, like every document, its page runs to the sides and to the bottom,
+   under the pill, and its end scrolls clear of it. */
 :root[data-mobile] .md-body {
-  padding: 16px calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
+  padding: 16px calc(20px + var(--m-safe-right)) var(--m-bottom-exclusion) calc(20px + var(--m-safe-left));
 }
 
 /* The source has the page's gutters, so switching between them moves no text sideways. */
@@ -1339,7 +1407,7 @@
 }
 
 :root[data-mobile] .md-source .cm-content {
-  padding: 16px calc(20px + var(--m-safe-right)) var(--m-pill-space) calc(20px + var(--m-safe-left));
+  padding: 16px calc(20px + var(--m-safe-right)) var(--m-bottom-exclusion) calc(20px + var(--m-safe-left));
 }
 
 /* ── Sheets ── */
@@ -1534,8 +1602,8 @@
      view there; never below them, where it would clip the top of the first row. */
   box-shadow: 0 -8px 0 8px var(--panel);
   flex: none;
-  /* Each tab as wide as its name, with what's left shared out, so a long name (Rows & cols) gets
-     the room a short one (Cell) doesn't need. */
+  /* Every tab one width, as iOS's segmented controls are (SectionTabs.tsx shows only as many as
+     fit that way with their names whole). */
   display: flex;
   gap: 2px;
   margin: 8px 16px 8px;
@@ -1544,14 +1612,14 @@
 }
 
 :root[data-mobile] .m-tabs button {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 0;
   border-radius: calc(var(--m-radius-sm) - var(--m-group-inset));
   background: none;
@@ -1684,6 +1752,78 @@
 
 :root[data-mobile] .dialog-icon {
   margin-top: 2px;
+}
+
+/* A question (Dialogs.tsx) when iOS's own alert isn't there to ask it: drawn as one, narrow and in
+   the middle, its title and text centred, its answers stacked full width under hairlines, the
+   preferred one bold, a destructive one red and Cancel last. */
+:root[data-mobile] .modal-backdrop > .dialog:not(.share-join) {
+  max-width: 300px;
+  gap: 0;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--raised);
+  text-align: center;
+}
+
+:root[data-mobile] .dialog:not(.share-join) .dialog-body {
+  display: block;
+  padding: 20px 16px 16px;
+}
+
+:root[data-mobile] .dialog:not(.share-join) .dialog-icon {
+  display: none;
+}
+
+:root[data-mobile] .dialog:not(.share-join) .dialog-text {
+  gap: 4px;
+}
+
+:root[data-mobile] .dialog:not(.share-join) .dialog-text p {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+:root[data-mobile] .dialog:not(.share-join) .dialog-actions {
+  flex-direction: column;
+  gap: 0;
+}
+
+:root[data-mobile] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn {
+  order: 3;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  border: 0;
+  border-top: 0.5px solid color-mix(in srgb, var(--fg) 18%, var(--raised));
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent-text, var(--accent));
+  font-size: 17px;
+  font-weight: 400;
+}
+
+:root[data-mobile] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn.primary {
+  order: 1;
+  font-weight: 600;
+}
+
+:root[data-mobile] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn.danger {
+  order: 2;
+  color: var(--m-red);
+}
+
+/* It focuses its preferred answer for a keyboard; a touch screen shows no ring for that. */
+:root[data-mobile] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn:focus:not(:focus-visible),
+:root[data-mobile][data-mobile='phone'] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+:root[data-mobile] .modal-backdrop .dialog:not(.share-join) .dialog-actions .btn:active {
+  background: var(--press);
 }
 
 :root[data-mobile] .share-head {
@@ -2266,8 +2406,8 @@
   }
 
   /* Beside a panel (or behind Share), the top row keeps its center pill intact; beside left/right
-     panels, secondary tools move into More and "Saved" and "Edited" become icons, so the save state
-     stays in the row and the document's name stays readable. */
+     panels, secondary tools move into More, so the save state keeps its word and the document's
+     name stays readable. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumbs {
     z-index: 56;
   }
@@ -2290,17 +2430,14 @@
     min-width: 36px;
   }
 
-  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save-word {
-    min-width: var(--m-control);
-    padding: 0;
+  /* The save state stays a word beside a panel too (a bare tick at the top right reads as Done),
+     with less room around it. */
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save {
+    min-width: 54px;
   }
 
-  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-save-word > .m-save-label {
-    display: none;
-  }
-
-  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-save-word > .m-save-icon {
-    display: block;
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > :is(.m-save-word, .m-save-text) {
+    padding: 0 2px 0 10px;
   }
 
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-share {

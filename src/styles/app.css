@@ -1999,6 +1999,13 @@ button.section-title:hover {
   color: var(--fg-muted);
 }
 
+/* B, I, U, S and the alignments are drawn in the text's own colour, as Pages draws them: a heavy B
+   in grey reads as a button that's off limits. Only a disabled one greys. */
+:root[data-mobile] .pane .toggle-row .icon-btn:not(:disabled, .active),
+:root[data-mobile] .pane .segmented:has(> button > svg) button:not(:disabled, .on) {
+  color: var(--fg);
+}
+
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
   flex: 1 1 0;
   min-width: 0;
@@ -2010,11 +2017,9 @@ button.section-title:hover {
   border-radius: calc(var(--m-radius-sm) - 3px);
 }
 
-@media (orientation: landscape) {
-  :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
-    flex: 1 1 auto;
-    padding: 0 6px;
-  }
+/* One width for every tab in both orientations (SectionTabs.tsx keeps only as many as fit whole). */
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
+  padding: 0 6px;
 }
 
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button {
@@ -2065,6 +2070,16 @@ button.section-title:hover {
 
 :root[data-mobile] .pane :is(.btn:not(.primary, .quiet), .tool-btn:not(.on)):active:not(:disabled) {
   background: var(--field-hover);
+}
+
+/* A control that switches between places or views (a panel's Pages | Outline) is a segmented
+   control with iOS's raised grey thumb, as the inspector's tabs are; the accent tint is only for a
+   value that's chosen (alignment, B/I/U, line spacing). */
+:root[data-mobile] .pane .sidebar-tabs .segmented button.on {
+  border-color: transparent;
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
 }
 
 /* Inspector tabs: iOS's elevated neutral thumb. */

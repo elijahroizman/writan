@@ -1,8 +1,8 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { ChevronUp, CircleCheck, CircleDashed, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronUp, CircleX, Ellipsis, FileText, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, BookOpenText, Search, Settings, Share, Shrink, Smartphone, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/session'
@@ -17,7 +17,7 @@ import { DocBadge, Logo } from '../components/ui'
 import { useViewerState } from '../plugins/viewerState'
 import type { ViewerState } from '../plugins/api'
 import { hasNative, shareFile } from './native'
-import { useMobile } from './store'
+import { isSoloSection, useMobile } from './store'
 import './mobile.css'
 
 const MobileCamera = lazy(() => import('./MobileCamera'))
@@ -74,7 +74,11 @@ function toggleSheet(tab: DocTab, sheet: 'left' | 'right', inspectorTab: string 
   const ws = useWorkspace.getState()
   const already =
     (sheet === 'left' && ws.leftOpen[tab.kind] && !useSharePanel.getState().tabId) ||
-    (sheet === 'right' && ws.rightOpen[tab.kind] && !useSharePanel.getState().tabId && (!inspectorTab || useMobile.getState().inspectorTab === inspectorTab))
+    (sheet === 'right' &&
+      ws.rightOpen[tab.kind] &&
+      !useSharePanel.getState().tabId &&
+      // Format closes Format; on a section that's a sheet of its own (Comments) it switches to Format.
+      (inspectorTab ? useMobile.getState().inspectorTab === inspectorTab : !isSoloSection(tab.kind, useMobile.getState().inspectorTab)))
   if (already) return closeSheets(tab)
   openSheet(tab, sheet, inspectorTab)
 }
@@ -104,7 +108,8 @@ function comment(tab: DocTab) {
   // Through null, so asking for Comments again still switches to it.
   useMobile.setState({ inspectorTab: null })
   useMobile.setState({ inspectorTab: 'Comments' })
-  run(tab.id, 'docx.comment')
+  // Nothing selected to comment on: the comments, to read them.
+  if (getEditor(tab.id)?.actions?.['docx.comment']?.() === false && !ws.rightOpen[tab.kind]) ws.toggleRight(tab.kind, tab.id)
 }
 
 /** Where the selection or the caret is in the document in front: Word draws its own (Pages.tsx); other editors use the page's. */
@@ -682,7 +687,6 @@ function SaveState({ tab }: { tab: DocTab }) {
     return (
       <span className="m-save m-save-word" data-pending="" role="status" aria-label="Changes save in a moment">
         <span className="m-save-label">Edited</span>
-        <CircleDashed size={19} className="m-save-icon" aria-hidden="true" />
       </span>
     )
   }
@@ -703,7 +707,6 @@ function SaveState({ tab }: { tab: DocTab }) {
       onClick={() => void showMessage(block ? `${block.message} Changes show Save until you save them.` : 'Changes save on their own a moment after you make them.', 'Saved')}
     >
       <span className="m-save-label">Saved</span>
-      <CircleCheck size={19} className="m-save-icon" aria-hidden="true" />
     </button>
   )
 }
@@ -760,23 +763,35 @@ interface Tool {
   on?: boolean
   /** Shed into a More menu when a side panel narrows the landscape top bar. */
   secondary?: boolean
+  /** Always in the pill's More menu (…): a choice of how the document shows. */
+  menu?: boolean
+  /** In the menu, the choice that's made: a tick before it. */
+  checked?: boolean
+  /** In the menu, the group it heads (View). */
+  section?: string
 }
 
-/** Which view a Markdown document shows: its page (read) or its source (write). Read off its editor's class. */
-function useMarkdownView(tab: DocTab): string | null {
-  const [view, setView] = useState<string | null>(null)
+/**
+ * Something an editor shows on its page, read off an attribute and kept up to date: Markdown's
+ * view (read or write) from its class, Word's and PDF's chosen view from data attributes.
+ */
+function useEditorAttr(tab: DocTab, enabled: boolean, selector: string, attr: string, read: (el: Element) => string | null): string | null {
+  const [value, setValue] = useState<string | null>(null)
   useEffect(() => {
-    if (tab.kind !== 'md') return
-    let split: Element | null = null
-    const read = () => setView(split?.className.match(/\bmode-(\w+)/)?.[1] ?? null)
-    const observer = new MutationObserver(read)
+    if (!enabled) {
+      setValue(null)
+      return
+    }
+    let el: Element | null = null
+    const update = () => setValue(el ? read(el) : null)
+    const observer = new MutationObserver(update)
     // The editor may still be loading: wait for its page to show.
     const find = () => {
-      split = document.querySelector(`.view[data-report-tab="${CSS.escape(tab.id)}"] .md-split`)
-      if (!split) return false
+      el = document.querySelector(`.view[data-report-tab="${CSS.escape(tab.id)}"] ${selector}`)
+      if (!el) return false
       observer.disconnect()
-      observer.observe(split, { attributes: true, attributeFilter: ['class'] })
-      read()
+      observer.observe(el, { attributes: true, attributeFilter: [attr] })
+      update()
       return true
     }
     let timer = 0
@@ -788,13 +803,45 @@ function useMarkdownView(tab: DocTab): string | null {
       clearTimeout(timer)
       observer.disconnect()
     }
-  }, [tab.id, tab.kind])
-  return view
+    // `read` is the same for a selector and attribute.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.id, enabled, selector, attr])
+  return value
+}
+
+/** Which view a Markdown document shows: its page (read) or its source (write). */
+function useMarkdownView(tab: DocTab): string | null {
+  return useEditorAttr(tab, tab.kind === 'md', '.md-split', 'class', (el) => el.className.match(/\bmode-(\w+)/)?.[1] ?? null)
+}
+
+/** How Word or a PDF is chosen to show on a phone: wrapped to the screen (screen, read) or as its pages (pages, fit). */
+function useDocView(tab: DocTab): string | null {
+  const docx = tab.kind === 'docx'
+  return useEditorAttr(tab, docx || tab.kind === 'pdf', docx ? '.docx-stage' : '.pdf-stage', docx ? 'data-docx-view' : 'data-pdf-choice', (el) =>
+    el.getAttribute(docx ? 'data-docx-view' : 'data-pdf-choice'),
+  )
+}
+
+/**
+ * Word's Screen and Page views, and a PDF's Reading and Page views, in the pill's More menu: the
+ * same place in both, named, with a tick on the one that shows.
+ */
+function viewChoices(tab: DocTab, view: string | null): Tool[] {
+  if (!view) return []
+  const reflowed = tab.kind === 'docx' ? 'screen' : 'read'
+  const pick = (want: boolean) => () => {
+    if ((view === reflowed) !== want) getEditor(tab.id)?.viewMode?.('cycle')
+  }
+  return [
+    { label: tab.kind === 'docx' ? 'Screen view' : 'Reading view', icon: tab.kind === 'docx' ? <Smartphone size={18} /> : <BookOpenText size={18} />, menu: true, section: 'View', checked: view === reflowed, onClick: pick(true) },
+    { label: 'Page view', icon: <FileText size={18} />, menu: true, section: 'View', checked: view !== reflowed, onClick: pick(false) },
+  ]
 }
 
 /** The document's own tools in the pill, by kind. */
-function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | undefined, sheet: ReturnType<typeof useOpenSheet>, inspectorTab: string | null, compact: boolean): Tool[] {
-  const formatOn = sheet === 'right' && !(tab.kind === 'pptx' && !compact && inspectorTab === 'Insert')
+function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, viewer: ViewerState | undefined, sheet: ReturnType<typeof useOpenSheet>, inspectorTab: string | null): Tool[] {
+  // Word's Comments and PowerPoint's Insert are sheets of their own, with their own buttons.
+  const formatOn = sheet === 'right' && !isSoloSection(tab.kind, inspectorTab)
   const format: Tool = { label: 'Format', icon: <span className="m-aa">Aa</span>, on: formatOn, onClick: () => toggleSheet(tab, 'right') }
   const insert: Tool = { label: 'Insert', icon: <Plus size={20} />, on: sheet === 'right' && inspectorTab === 'Insert', secondary: true, onClick: () => toggleSheet(tab, 'right', 'Insert') }
   const outline = (label: string, icon: ReactNode = <ListTree size={19} />): Tool => ({ label, icon, on: sheet === 'left', onClick: () => toggleSheet(tab, 'left') })
@@ -802,7 +849,7 @@ function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | unde
   switch (tab.kind) {
     case 'docx':
       // No room for + as well: Insert is a tab under Aa.
-      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, secondary: true, onClick: () => comment(tab) }]
+      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, ...viewChoices(tab, docView)]
     case 'pptx':
       // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
       return [format, insert, outline('Slides', <LayoutGrid size={19} />), { label: 'Play', icon: <Play size={19} />, secondary: true, onClick: () => run(tab.id, 'present') }]
@@ -810,7 +857,7 @@ function toolsFor(tab: DocTab, mdView: string | null, viewer: ViewerState | unde
     case 'csv':
       return [format, outline('Sheets'), find]
     case 'pdf':
-      return [{ label: 'Tools', icon: <PenLine size={19} />, on: sheet === 'right', onClick: () => toggleSheet(tab, 'right') }, outline('Pages', <LayoutGrid size={19} />), find]
+      return [{ label: 'Tools', icon: <PenLine size={19} />, on: sheet === 'right', onClick: () => toggleSheet(tab, 'right') }, outline('Pages', <LayoutGrid size={19} />), find, ...viewChoices(tab, docView)]
     case 'md': {
       // Read or edit the source, nothing in between on a phone: the button is on while editing.
       const editing = mdView === 'write'
@@ -840,16 +887,18 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
   const inspectorTab = useMobile((s) => s.inspectorTab)
   const landscape = useLandscapePhone()
   const compact = landscape && (sheet === 'left' || sheet === 'right')
-  const tools = toolsFor(tab, useMarkdownView(tab), viewer, sheet, inspectorTab, compact)
+  const tools = toolsFor(tab, useMarkdownView(tab), useDocView(tab), viewer, sheet, inspectorTab)
   // Editing together, for the kinds that can: last, on while the document is shared or its sheet is open.
   const shareable = useCollab((s) => SHAREABLE.has(tab.kind) || !!s[tab.id])
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
   const [moreAt, setMoreAt] = useState<DOMRect | null>(null)
   const moreBtn = useRef<HTMLButtonElement>(null)
-  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: sheet === 'share' || live, secondary: true, onClick: (e) => toggleShare(tab, e.currentTarget) })
-  const secondary = compact ? tools.filter((t) => t.secondary) : []
-  const collapse = secondary.length >= 2
-  const shown = collapse ? tools.filter((t) => !t.secondary) : tools
+  // A pill with a More menu for its views keeps Edit together there too, so it doesn't grow.
+  const hasMenu = tools.some((t) => t.menu)
+  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={19} />, on: sheet === 'share' || live, secondary: true, menu: hasMenu, onClick: (e) => toggleShare(tab, e.currentTarget) })
+  const secondary = tools.filter((t) => t.menu || (compact && t.secondary))
+  const collapse = hasMenu || secondary.length >= 2
+  const shown = collapse ? tools.filter((t) => !secondary.includes(t)) : tools
   useEffect(() => {
     if (!collapse) setMoreAt(null)
   }, [collapse])
@@ -872,10 +921,14 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
           <button
             ref={moreBtn}
             type="button"
-            aria-label="More tools"
+            aria-label="More"
             aria-expanded={!!moreAt}
             data-on={!!moreAt || secondary.some((t) => t.on) || undefined}
-            onClick={(e) => setMoreAt((prev) => (prev ? null : e.currentTarget.getBoundingClientRect()))}
+            onClick={(e) => {
+              // Read now: React clears the event's currentTarget before an updater runs.
+              const at = e.currentTarget.getBoundingClientRect()
+              setMoreAt((prev) => (prev ? null : at))
+            }}
           >
             <Ellipsis size={20} />
           </button>
@@ -887,9 +940,11 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
       {moreAt && (
         <RowMenu
           at={moreAt}
-          items={secondary.map((t) => ({
+          items={[...secondary.filter((t) => t.section), ...secondary.filter((t) => !t.section)].map((t) => ({
             label: t.label,
             icon: t.icon,
+            checked: t.checked,
+            section: t.section,
             run: () => t.onClick({ currentTarget: moreBtn.current! } as React.MouseEvent<HTMLButtonElement>),
           }))}
           onClose={() => setMoreAt(null)}
@@ -1205,45 +1260,60 @@ interface MenuItem {
   icon: ReactNode
   run: () => void
   destructive?: boolean
+  /** One of a choice (Word's Screen and Page views): a tick before the one that's made. */
+  checked?: boolean
+  /** The group it's in, named over its first item; a wider gap parts groups, as in iOS's menus. */
+  section?: string
 }
 
 /** A row's menu from a long press: under the row, or over it near the bottom, as iOS places one. */
 function RowMenu({ at, items, onClose }: { at: DOMRect; items: MenuItem[]; onClose: () => void }) {
-  const below = at.bottom + 8 + items.length * 48 < innerHeight - 40
+  const heads = new Set(items.map((i) => i.section ?? ''))
+  const tall = items.length * 48 + (heads.size - 1) * 8 + [...heads].filter(Boolean).length * 30
+  const below = at.bottom + 8 + tall < innerHeight - 40
   const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
   // At the row's end, under its More, as iOS opens a button's menu.
   style.right = Math.max(8, Math.min(innerWidth - 238, innerWidth - at.right))
+  const ticks = items.some((i) => i.checked !== undefined)
   return createPortal(
     <div className="m-menu-layer" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="m-menu" role="menu" style={style} data-below={below || undefined} onClick={(e) => e.stopPropagation()}>
-        {items.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            role="menuitem"
-            data-destructive={item.destructive || undefined}
-            onClick={() => {
-              onClose()
-              item.run()
-            }}
-          >
-            <span>{item.label}</span>
-            {item.icon}
-          </button>
-        ))}
+      <div className="m-menu" role="menu" style={style} data-below={below || undefined} data-ticks={ticks || undefined} onClick={(e) => e.stopPropagation()}>
+        {items.map((item, i) => {
+          const starts = i === 0 || item.section !== items[i - 1].section
+          return (
+            <Fragment key={item.label}>
+              {starts && i > 0 && <i className="m-menu-gap" role="separator" />}
+              {starts && item.section && <div className="m-menu-head">{item.section}</div>}
+              <button
+                type="button"
+                role={item.checked !== undefined ? 'menuitemradio' : 'menuitem'}
+                aria-checked={item.checked}
+                data-destructive={item.destructive || undefined}
+                onClick={() => {
+                  onClose()
+                  item.run()
+                }}
+              >
+                {ticks && <span className="m-menu-tick">{item.checked && <Check size={17} strokeWidth={2.4} />}</span>}
+                <span className="m-menu-label">{item.label}</span>
+                {item.icon}
+              </button>
+            </Fragment>
+          )
+        })}
       </div>
     </div>,
     document.body,
   )
 }
 
-function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
+function TabRow({ tab, active, showFolder = true }: { tab: DocTab; active: boolean; showFolder?: boolean }) {
   const live = useCollab((s) => s[tab.id]?.status === 'live')
   const guest = useCollab((s) => s[tab.id]?.role === 'guest')
   const opened = useWorkspace((s) => (tab.path ? s.recents.find((r) => r.path === tab.path)?.openedAt : undefined))
   // A shared document says so, so two Untitled ones can be told apart.
   const state = live ? (guest ? 'Shared with you' : 'Shared') : tab.dirty ? 'Edited' : opened ? openedWhen(opened) : !tab.path ? 'Not saved yet' : null
-  const where = folderOf(tab.path) ?? (live || !tab.path ? null : KINDS[tab.kind]?.label)
+  const where = (showFolder ? folderOf(tab.path) : null) ?? (live || !tab.path || state ? null : KINDS[tab.kind]?.label)
   const close = () => void useWorkspace.getState().closeTab(tab.id)
   return (
     <DocRow
@@ -1264,14 +1334,14 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
   )
 }
 
-function RecentRow({ recent, more }: { recent: RecentFile; more?: boolean }) {
+function RecentRow({ recent, more, showFolder = true }: { recent: RecentFile; more?: boolean; showFolder?: boolean }) {
   const remove = () => useWorkspace.getState().removeRecent(recent.path)
   const open = () => void useWorkspace.getState().openPaths([recent.path])
   return (
     <DocRow
       kind={recent.kind}
       title={recentTitle(recent.path)}
-      sub={[openedWhen(recent.openedAt), folderOf(recent.path)].filter(Boolean).join(' · ')}
+      sub={[openedWhen(recent.openedAt), showFolder && folderOf(recent.path)].filter(Boolean).join(' · ')}
       onOpen={open}
       action={{ label: 'Remove', run: remove }}
       end={more ? 'more' : undefined}
@@ -1318,6 +1388,9 @@ function SideTabs({ open }: { open: boolean }) {
   const shown = tabs.filter((t) => matches(query, t.title))
   const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
   const settings = fromSide(() => useSettings.getState().setOpen(true))
+  // Where a file is helps only to tell files apart: when they're all in one folder it says nothing.
+  const folders = new Set([...shown.map((t) => folderOf(t.path)), ...recent.map((r) => folderOf(r.path))].filter(Boolean))
+  const showFolder = folders.size > 1
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
       {/* Upright, one column: the title row (Writan's mark, Documents, Settings), search, the four
@@ -1347,7 +1420,7 @@ function SideTabs({ open }: { open: boolean }) {
             <h3 className="m-section-head">Open</h3>
             <div className="m-group">
               {shown.map((t) => (
-                <TabRow key={t.id} tab={t} active={t.id === activeId} />
+                <TabRow key={t.id} tab={t} active={t.id === activeId} showFolder={showFolder} />
               ))}
             </div>
           </section>
@@ -1357,7 +1430,7 @@ function SideTabs({ open }: { open: boolean }) {
           {recent.length > 0 && (
             <div className="m-group">
               {recent.map((r) => (
-                <RecentRow key={r.path} recent={r} more />
+                <RecentRow key={r.path} recent={r} more showFolder={showFolder} />
               ))}
             </div>
           )}
