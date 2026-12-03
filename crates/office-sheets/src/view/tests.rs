@@ -1310,10 +1310,18 @@ fn open_uncached_formula_reads_stored_cached_dependency() {
         .replace("<sheetData></sheetData>", &format!("<sheetData>{rows}</sheetData>"));
     assert_ne!(patched, sheet_xml);
     pkg.replace("xl/worksheets/sheet1.xml", patched.into_bytes()).unwrap();
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "cached.xlsx").unwrap();
-    v.set_now(46000.0);
+    let bytes = pkg.to_bytes().unwrap();
+
+    // Opening directly with a clock exercises `open_evaluate` with `now.is_some()`.
+    let v = SheetsView::open_with_now(&bytes, "cached.xlsx", Some(46000.0)).unwrap();
     assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "50");
     assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "51");
+
+    // Opening without a clock and supplying `set_now` later must agree.
+    let mut v2 = SheetsView::open(&bytes, "cached.xlsx").unwrap();
+    v2.set_now(46000.0);
+    assert_eq!(v2.cell_info(0, CellRef::new(0, 0)).display, "50");
+    assert_eq!(v2.cell_info(0, CellRef::new(0, 1)).display, "51");
 }
 
 #[test]

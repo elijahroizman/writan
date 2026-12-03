@@ -180,9 +180,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     let live = true
     const byPath = new Map<string, HTMLImageElement[]>()
     for (const img of preview.querySelectorAll('img')) {
-      const src = img.getAttribute('src') ?? ''
-      if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
-      const path = src.startsWith('/') ? src : platform.joinPath(dir, safeDecodeURI(src))
+      const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
+      if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
+      img.dataset.writanSrc = raw
+      const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
       // Only pictures: a document mustn't make the app read /dev/zero or a huge file.
       if (!IMAGE_EXT.test(path)) {
         img.classList.add('missing')
@@ -218,6 +219,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           }
         })
         .catch(() => {
+          if (!live) return
           const existing = cache.get(path)
           if (existing) {
             URL.revokeObjectURL(existing.url)
