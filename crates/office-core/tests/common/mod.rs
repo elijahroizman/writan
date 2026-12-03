@@ -173,10 +173,11 @@ pub fn sheets() -> Document {
     s.set(CellRef::new(2, 0), Value::Bool(true));
     s.set(CellRef::new(2, 1), Value::Error("#DIV/0!".into()));
     s.set(CellRef::new(2, 2), Value::Text("control \u{1} char and _x0041_".into()));
-    let rich = Value::Rich(vec![Run::new("bold").with_props(RunProps { bold: Some(true), ..Default::default() }), Run::new(" plain")]);
+    let rich =
+        Value::Rich(vec![Run::new("bold").with_props(RunProps { bold: Some(true), ..Default::default() }), Run::new(" plain")].into());
     s.set(CellRef::new(3, 0), rich);
     let f = s.cell_mut(CellRef::new(4, 0));
-    f.formula = Some("SUM(A2:B2)".into());
+    f.formula = Some(Box::new("SUM(A2:B2)".into()));
     f.value = Value::Number(1e20);
     s.merges.push(Range::parse("A6:C6").unwrap());
     s.set(CellRef::new(5, 0), Value::Text("merged".into()));

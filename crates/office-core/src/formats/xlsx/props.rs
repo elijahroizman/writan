@@ -73,7 +73,7 @@ pub fn read_string(si: &Element) -> crate::model::Value {
     use crate::model::Value;
     let runs: Vec<&Element> = si.children_named(ns::X, "r").collect();
     if runs.is_empty() {
-        return Value::Text(si.child(ns::X, "t").map(|t| unescape(&t.text())).unwrap_or_default());
+        return Value::Text(si.child(ns::X, "t").map(|t| unescape(&t.text())).unwrap_or_default().into());
     }
     Value::Rich(
         runs.into_iter()

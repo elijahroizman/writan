@@ -57,7 +57,8 @@ const WORKSHEET: &[&[&str]] = &[
 #[derive(Default)]
 struct Strings {
     items: Vec<Element>,
-    index: HashMap<String, usize>,
+    plain: HashMap<std::sync::Arc<str>, usize>,
+    rich: HashMap<String, usize>,
     uses: usize,
     /// How many strings the workbook's own table had.
     original: usize,
@@ -77,7 +78,15 @@ impl Strings {
     fn from_table(items: Vec<Element>) -> Strings {
         let mut s = Strings::default();
         for si in items {
-            s.index.entry(string_key(&super::props::read_string(&si))).or_insert(s.items.len());
+            let idx = s.items.len();
+            match super::props::read_string(&si) {
+                Value::Text(t) => {
+                    s.plain.entry(t).or_insert(idx);
+                }
+                v => {
+                    s.rich.entry(string_key(&v)).or_insert(idx);
+                }
+            }
             s.items.push(si);
         }
         s.original = s.items.len();
@@ -86,13 +95,23 @@ impl Strings {
 
     fn add(&mut self, value: &Value) -> usize {
         self.uses += 1;
+        if let Value::Text(t) = value {
+            if let Some(&i) = self.plain.get(t.as_ref()) {
+                return i;
+            }
+            let idx = self.items.len();
+            self.items.push(string_item("si", value));
+            self.plain.insert(std::sync::Arc::clone(t), idx);
+            return idx;
+        }
         let key = string_key(value);
-        if let Some(&i) = self.index.get(&key) {
+        if let Some(&i) = self.rich.get(&key) {
             return i;
         }
+        let idx = self.items.len();
         self.items.push(string_item("si", value));
-        self.index.insert(key, self.items.len() - 1);
-        self.items.len() - 1
+        self.rich.insert(key, idx);
+        idx
     }
 }
 
@@ -108,7 +127,7 @@ fn string_item(local: &str, value: &Value) -> Element {
     let mut el = Element::new(ns::X, local);
     match value {
         Value::Rich(runs) => {
-            for r in runs {
+            for r in runs.iter() {
                 let mut run = Element::new(ns::X, "r");
                 if let Some(pr) = run_props(r) {
                     run.push(pr);
@@ -752,9 +771,9 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     // The formula: kept as it was if it hasn't changed (or if the cell is part of a shared
     // formula, which has no text of its own), else written plain.
     let formula = match (&cell.formula, old_formula) {
-        (Some(f), Some(old)) if old.text() == *f => Some(old),
+        (Some(f), Some(old)) if old.text() == **f => Some(old),
         (None, Some(old)) if old.text().is_empty() => Some(old),
-        (Some(f), _) => Some(Element::new(ns::X, "f").with_text(f.clone())),
+        (Some(f), _) => Some(Element::new(ns::X, "f").with_text((**f).clone())),
         (None, _) => None,
     };
     let has_formula = formula.is_some();
@@ -766,10 +785,10 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
         Value::Empty => ((empty_text && has_formula).then_some("str"), empty_v.then(|| Element::new(ns::X, "v"))),
         Value::Number(n) => (None, Some(v(xlsx_number(*n)))),
         Value::Bool(b) => (Some("b"), Some(v(if *b { "1" } else { "0" }.into()))),
-        Value::Error(e) => (Some("e"), Some(v(e.clone()))),
+        Value::Error(e) => (Some("e"), Some(v(e.to_string()))),
         // A formula's text result is a plain string, not a shared one.
         Value::Text(s) if has_formula => (Some("str"), Some(v(escape(s)))),
-        Value::Text(s) if iso_date && valid_iso_date(s) => (Some("d"), Some(v(s.clone()))),
+        Value::Text(s) if iso_date && valid_iso_date(s) => (Some("d"), Some(v(s.to_string()))),
         value @ (Value::Text(_) | Value::Rich(_)) if inline => {
             (Some("inlineStr"), Some(old_inline.unwrap_or_else(|| string_item("is", value))))
         }

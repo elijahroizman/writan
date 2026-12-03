@@ -320,7 +320,7 @@ fn underline_off_stays_off_in_excel() {
     let mut run = Run::new("plain");
     run.props.underline = Some("none".into());
     let Body::Workbook { sheets } = &mut doc.body else { panic!() };
-    sheets[0].set(CellRef::new(0, 0), Value::Rich(vec![run, Run::new(" and more")]));
+    sheets[0].set(CellRef::new(0, 0), Value::Rich(vec![run, Run::new(" and more")].into()));
     let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
     let pkg = Package::read(&bytes).unwrap();
     let strings = String::from_utf8(pkg.part("xl/sharedStrings.xml").unwrap().to_vec()).unwrap();

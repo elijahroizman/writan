@@ -1,5 +1,6 @@
 use super::props::read_string;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
 use crate::model::{Body, CellRef, Document, Fingerprint, InlineFlag, Kind, Origin, Range, Sheet, SheetCell, SheetRow, Value};
@@ -29,7 +30,7 @@ pub fn read(pkg: Package) -> Result<Document> {
     let duplicate: Vec<bool> = strings
         .iter()
         .map(|v| match v {
-            Value::Text(text) => !plain.insert(text.as_str()),
+            Value::Text(text) => !plain.insert(&**text),
             value => !rich.insert(super::write::string_key(value)),
         })
         .collect();
@@ -148,7 +149,7 @@ fn read_sst_items(content: &str, scope: &[Attr]) -> Result<Vec<Value>, String> {
 /// Reads a plain `<si><t>…</t></si>` (or `<si/>`) without constructing elements.
 fn fast_si(cur: &mut Cursor, empty: bool) -> Result<Option<Value>, String> {
     if empty {
-        return Ok(Some(Value::Text(String::new())));
+        return Ok(Some(Value::Text(Arc::from(""))));
     }
     let mut text: Option<Cow<str>> = None;
     loop {
@@ -176,7 +177,11 @@ fn fast_si(cur: &mut Cursor, empty: bool) -> Result<Option<Value>, String> {
             }
             Event::End(e) if e.name().as_ref() == "si" => {
                 let raw = text.unwrap_or(Cow::Borrowed(""));
-                return Ok(Some(Value::Text(if raw.contains("_x") { super::props::unescape(&raw) } else { raw.into_owned() })));
+                return Ok(Some(Value::Text(if raw.contains("_x") {
+                    Arc::from(super::props::unescape(&raw))
+                } else {
+                    Arc::from(raw.as_ref())
+                })));
             }
             Event::End(e) => return Err(format!("`</{}>` closes an `si`", e.name().as_ref())),
             Event::Text(_) => {}
@@ -301,7 +306,7 @@ fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budge
         t => cell_value(t, v.map(Cow::Owned), strings, budget)?,
     };
     // A shared formula's other cells have an `f` with no text; the Excel layer works out theirs.
-    let formula = c.child(ns::X, "f").map(Element::text).filter(|f| !f.is_empty());
+    let formula = c.child(ns::X, "f").map(Element::text).filter(|f| !f.is_empty()).map(Box::new);
     let plain_inline = is_plain_inline_cell(c);
     Ok(SheetCell {
         col,
@@ -332,13 +337,13 @@ fn cell_value(t: &str, v: Option<Cow<str>>, strings: &[Value], budget: &mut Text
             value.clone()
         }
         ("b", Some(v)) => Value::Bool(v.trim() == "1"),
-        ("e", Some(v)) => Value::Error(v.into_owned()),
-        ("str", Some(v)) => Value::Text(super::props::unescape(&v)),
+        ("e", Some(v)) => Value::Error(Box::from(v.as_ref())),
+        ("str", Some(v)) => Value::Text(Arc::from(super::props::unescape(&v))),
         // Strict files can store dates as ISO text.
-        ("d", Some(v)) => Value::Text(v.into_owned()),
+        ("d", Some(v)) => Value::Text(Arc::from(v.as_ref())),
         (_, Some(v)) => match fast_float2::parse::<f64, _>(v.trim()) {
             Ok(n) => Value::Number(n),
-            Err(_) => Value::Text(v.into_owned()),
+            Err(_) => Value::Text(Arc::from(v.as_ref())),
         },
     })
 }
@@ -675,7 +680,7 @@ fn try_scan_plain_row(
             next_col = col + 1;
             cells.push(SheetCell {
                 col,
-                value: Value::Text(text.to_owned()),
+                value: Value::Text(Arc::from(text)),
                 formula: None,
                 style,
                 origin: Origin::default(),
@@ -683,7 +688,7 @@ fn try_scan_plain_row(
             });
             continue;
         }
-        let mut formula: Option<String> = None;
+        let mut formula: Option<Box<String>> = None;
         if b[p..].starts_with(b"<f>") {
             p += 3;
             let fs = p;
@@ -694,7 +699,7 @@ fn try_scan_plain_row(
                 return None;
             }
             if p > fs {
-                formula = Some(content[fs..p].to_owned());
+                formula = Some(Box::new(content[fs..p].to_owned()));
             }
             p += 4;
         } else if b[p..].starts_with(b"<f/>") {
@@ -727,7 +732,7 @@ fn try_scan_plain_row(
                 } else {
                     match fast_float2::parse::<f64, _>(v.trim()) {
                         Ok(n) => Value::Number(n),
-                        Err(_) => Value::Text(v.to_owned()),
+                        Err(_) => Value::Text(Arc::from(v)),
                     }
                 }
             }
@@ -741,8 +746,8 @@ fn try_scan_plain_row(
                 val.clone()
             }
             (b'b', Some(v)) => Value::Bool(v.trim() == "1"),
-            (b'e', Some(v)) => Value::Error(v.to_owned()),
-            (b'S', Some(v)) => Value::Text(if v.contains("_x") { super::props::unescape(v) } else { v.to_owned() }),
+            (b'e', Some(v)) => Value::Error(Box::from(v)),
+            (b'S', Some(v)) => Value::Text(if v.contains("_x") { Arc::from(super::props::unescape(v)) } else { Arc::from(v) }),
             _ => return None,
         };
         next_col = col + 1;
@@ -953,7 +958,7 @@ fn fast_cell(
         let Some(text) = inline_text else { return Ok(None) };
         return Ok(Some(SheetCell {
             col: col.flatten().unwrap_or(next_col),
-            value: Value::Text(text.into_owned()),
+            value: Value::Text(Arc::from(text.as_ref())),
             formula: None,
             style: style.flatten(),
             origin: Origin::default(),
@@ -1001,7 +1006,7 @@ fn fast_cell(
     Ok(Some(SheetCell {
         col: col.flatten().unwrap_or(next_col),
         value: cell_value(t, v, strings, budget)?,
-        formula: f.filter(|f| !f.is_empty()).map(Cow::into_owned),
+        formula: f.filter(|f| !f.is_empty()).map(|s| Box::new(s.into_owned())),
         style: style.flatten(),
         origin: Origin::default(),
         inline_str: InlineFlag(false),
@@ -1284,7 +1289,7 @@ mod tests {
 
     #[test]
     fn a_row_read_again_spends_its_shared_strings_once() {
-        let strings = vec![Value::Text("x".repeat(1000))];
+        let strings = vec![Value::Text(Arc::from("x".repeat(1000)))];
         let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
         // Two cells' worth of budget: the extLst sends the row to the element path after the fast
         // path has read both cells.

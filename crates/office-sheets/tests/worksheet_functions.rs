@@ -24,11 +24,14 @@ fn typed_functions_save_with_excel_markers_and_reopen_with_visible_names() {
         assert_eq!(v.cell_info(0, prefixed).input, "=IFS(TRUE,STDEV.S(B1:B3))");
     }
     // The live model is unchanged by save; the file and reopened model carry the markers.
-    assert_eq!(view.sheets()[0].cell(lookup).unwrap().formula.as_deref(), Some("XLOOKUP(\"pear\",A1:A3,B1:B3)"));
+    assert_eq!(view.sheets()[0].cell(lookup).unwrap().formula.as_deref().map(String::as_str), Some("XLOOKUP(\"pear\",A1:A3,B1:B3)"));
     let mut back = SheetsView::open(&view.save().unwrap(), "functions.xlsx").unwrap();
-    assert_eq!(back.sheets()[0].cell(lookup).unwrap().formula.as_deref(), Some("_xlfn.XLOOKUP(\"pear\",A1:A3,B1:B3)"));
-    assert_eq!(back.sheets()[0].cell(sum).unwrap().formula.as_deref(), Some("SUMIFS(B1:B3,A1:A3,\"apple\")"));
-    assert_eq!(back.sheets()[0].cell(prefixed).unwrap().formula.as_deref(), Some("_xlfn.IFS(TRUE,_xlfn.STDEV.S(B1:B3))"));
+    assert_eq!(back.sheets()[0].cell(lookup).unwrap().formula.as_deref().map(String::as_str), Some("_xlfn.XLOOKUP(\"pear\",A1:A3,B1:B3)"));
+    assert_eq!(back.sheets()[0].cell(sum).unwrap().formula.as_deref().map(String::as_str), Some("SUMIFS(B1:B3,A1:A3,\"apple\")"));
+    assert_eq!(
+        back.sheets()[0].cell(prefixed).unwrap().formula.as_deref().map(String::as_str),
+        Some("_xlfn.IFS(TRUE,_xlfn.STDEV.S(B1:B3))")
+    );
     // Editing an input recalculates imported prefixed formulas as well.
     back.set_input(0, CellRef::new(1, 1), "9");
     assert_eq!(back.cell_info(0, lookup).display, "9");

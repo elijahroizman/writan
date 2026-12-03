@@ -196,7 +196,7 @@ impl SheetsView {
         SentCell {
             col: c.col,
             value: c.value.clone(),
-            formula: c.formula.clone(),
+            formula: c.formula.as_deref().cloned(),
             style: c.style.map(|i| {
                 if (i as usize) < self.shared_styles {
                     SentStyle::Index(i)
@@ -242,7 +242,7 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
-        SheetCell { col: c.col, value: c.value, formula: c.formula, style, origin: c.origin, inline_str: Default::default() }
+        SheetCell { col: c.col, value: c.value, formula: c.formula.map(Box::new), style, origin: c.origin, inline_str: Default::default() }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {

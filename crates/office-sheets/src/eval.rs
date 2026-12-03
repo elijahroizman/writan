@@ -36,9 +36,9 @@ impl V {
     pub fn to_value(&self) -> Value {
         match self {
             V::Num(n) => Value::Number(*n),
-            V::Text(t) => Value::Text(t.clone()),
+            V::Text(t) => Value::Text(t.as_str().into()),
             V::Bool(b) => Value::Bool(*b),
-            V::Err(e) => Value::Error(e.to_string()),
+            V::Err(e) => Value::Error((*e).into()),
             // A formula that comes to an empty cell shows 0.
             V::Empty => Value::Number(0.0),
             V::Range(r) => r.first().and_then(|row| row.first()).map(V::to_value).unwrap_or(Value::Number(0.0)),
@@ -1625,7 +1625,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             let v = arg(0, book)?;
             let code = text(&arg(1, book)?)?;
             let value = match &v {
-                V::Text(t) => t.trim().parse::<f64>().map(Value::Number).unwrap_or_else(|_| Value::Text(t.clone())),
+                V::Text(t) => t.trim().parse::<f64>().map(Value::Number).unwrap_or_else(|_| Value::Text(t.as_str().into())),
                 other => other.to_value(),
             };
             V::Text(crate::numfmt::format(&value, &code, sys).text)
