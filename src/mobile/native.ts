@@ -2,6 +2,8 @@
 // web view can't do itself. Each call answers through a promise. The native side adds the
 // bridge a moment after launch, so calls wait briefly for it before giving up.
 import { isIOS } from '../lib/platform'
+import { useViewerState } from '../plugins/viewerState'
+import { useWorkspace } from '../state/workspace'
 
 interface Handler {
   postMessage(body: unknown): Promise<unknown>
@@ -54,4 +56,24 @@ export interface AlertButton {
 /** One of the app's questions as an iOS alert. Resolves the index of the button tapped. */
 export function nativeAlert(title: string, message: string | undefined, buttons: AlertButton[]): Promise<number> {
   return native<number>('alert', { title, message, buttons })
+}
+
+/**
+ * Hides iOS's status bar while a picture is shown on its own (its bars tapped away), as Photos
+ * does, and brings it back for everything else.
+ */
+export function setStatusBarHidden(hidden: boolean) {
+  if (hasNative()) void native('statusBar', { hidden }).catch(() => {})
+}
+
+// The picture in front with its bars put away: the status bar goes too.
+if (hasNative()) {
+  let hidden = false
+  const update = () => {
+    const tabId = useWorkspace.getState().activeId
+    const next = !!useViewerState.getState()[tabId]?.chromeHidden
+    if (next !== hidden) setStatusBarHidden((hidden = next))
+  }
+  useWorkspace.subscribe(update)
+  useViewerState.subscribe(update)
 }
