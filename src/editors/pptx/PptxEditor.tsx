@@ -9,18 +9,15 @@ import {
   Crop,
   EyeOff,
   Group,
-  Minus,
   MoveDown,
   MoveUp,
   Play,
   Plus,
-  Redo2,
   Scissors,
   SendToBack,
   Sigma,
   StickyNote,
   Trash2,
-  Undo2,
   Ungroup,
 } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -28,7 +25,7 @@ import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, Workbench, formatZoom } from '../../components/Workbench'
+import { FindBar, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu } from '../../components/ui'
 import type { Element } from '../../engine/slides/engine'
@@ -304,8 +301,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
   const zoomStep = (dir: 'in' | 'out' | 'fit' | 'reset') => {
     if (dir === 'fit' || dir === 'reset') return setScale(1)
-    const s = scaleRef.current
-    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001)
+    const next = stepZoom(ZOOM_STEPS, scaleRef.current, dir)
     if (next) zoomAround(() => setScale(next))
   }
 
@@ -651,12 +647,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       />
       {slides.length > 0 && (
         <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
-          <IconButton label="Undo (⌘Z)" size="sm" disabled={!st.canUndo} onClick={() => engine.run({ cmd: 'undo' })}>
-            <Undo2 size={14} />
-          </IconButton>
-          <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!st.canRedo} onClick={() => engine.run({ cmd: 'redo' })}>
-            <Redo2 size={14} />
-          </IconButton>
+          <UndoRedoButtons canUndo={st.canUndo} canRedo={st.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
           <span className="sep" />
           <IconButton label="Previous slide" size="sm" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}>
             <ChevronLeft size={14} />
@@ -668,15 +659,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
             <ChevronRight size={14} />
           </IconButton>
           <span className="sep" />
-          <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => zoomStep('out')} disabled={scale <= ZOOM_STEPS[0] + 0.001}>
-            <Minus size={14} />
-          </IconButton>
-          <IconButton label="Fit to window (⌘0)" size="sm" className="readout" aria-label={formatZoom(scale)} onClick={() => zoomStep('fit')}>
-            {formatZoom(scale)}
-          </IconButton>
-          <IconButton label="Zoom in (⌘+)" size="sm" onClick={() => zoomStep('in')} disabled={scale >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}>
-            <Plus size={14} />
-          </IconButton>
+          <ZoomControls
+            zoom={scale}
+            canZoomOut={scale > ZOOM_STEPS[0] + 0.001}
+            canZoomIn={scale < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
+            onZoomOut={() => zoomStep('out')}
+            onZoomIn={() => zoomStep('in')}
+            onReset={() => zoomStep('fit')}
+          />
           <span className="sep" />
           <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={() => setNotesOpen(!notesOpen)}>
             <StickyNote size={14} />

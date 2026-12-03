@@ -50,7 +50,6 @@
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #fff);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --page-shadow: 0 1px 3px rgba(0, 0, 0, 0.5), 0 8px 28px rgba(0, 0, 0, 0.35);
-  --scrollbar: rgba(255, 255, 255, 0.14);
 }
 
 :root[data-theme='light'] {
@@ -79,7 +78,6 @@
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #000);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
   --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 6px 22px rgba(0, 0, 0, 0.1);
-  --scrollbar: rgba(0, 0, 0, 0.2);
 }
 
 /* ───────────────────────── Base ───────────────────────── */
@@ -949,7 +947,7 @@ select optgroup {
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 26%;
+  border-radius: 24%;
   color: #fff;
 }
 
@@ -2217,14 +2215,6 @@ button.section-title:hover {
 
 /* ───────────────────────── Plugins ───────────────────────── */
 
-.doc-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 24%;
-  color: #fff;
-}
-
 /* An optional plugin's editor: the plugin renders into the host element. */
 .plugin-editor {
   position: relative;
@@ -2389,6 +2379,9 @@ button.section-title:hover {
 }
 
 .plugin-group h4 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   margin: 18px 0 4px;
   font-size: 11.5px;
   font-weight: 600;
@@ -2403,12 +2396,6 @@ button.section-title:hover {
   gap: 12px;
   padding: 12px 0;
   border-top: 1px solid var(--line-soft);
-}
-
-.plugin-group h4 {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
 }
 
 .plugin-group-hint {
