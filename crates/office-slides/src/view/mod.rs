@@ -286,12 +286,16 @@ impl SlidesView {
     /// Draws a slide.
     pub fn paint(&mut self, host: &mut dyn Measurer, index: usize) -> SlidePaint {
         let (w, h) = self.size();
-        let Some(slide) = self.slides().get(index).cloned() else { return SlidePaint { width: w, height: h, items: Vec::new() } };
-        let mut items = Vec::new();
         let caret = self.caret_para(index);
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let mut d = draw::Drawer { doc: &self.doc, art: &self.art, tables: &self.tables, ctx: &mut ctx, cache: &mut self.cache, caret };
-        d.slide(&slide, &mut items, w, h);
+        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let Body::Slides { slides, .. } = &doc.body else {
+            return SlidePaint { width: w, height: h, items: Vec::new() };
+        };
+        let Some(slide) = slides.get(index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
+        let mut items = Vec::new();
+        let mut ctx = Ctx { host, measure, styles };
+        let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        d.slide(slide, &mut items, w, h);
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 

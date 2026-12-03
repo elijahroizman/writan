@@ -193,20 +193,61 @@ fn inline_picture(r: &Element) -> Option<&Element> {
     inline.descendant(ns::PIC, "pic").and(Some(inline))
 }
 
-/// A plain run's text and formatting, if it reads as one model run (no page or column break
-/// splits it): what the writer compares a run with to see if it can reuse the run's origin.
-pub(super) fn single_run(r: &Element) -> Option<(String, crate::model::RunProps)> {
-    if !r.is(ns::W, "r")
-        || !is_plain_run(r)
-        || r.children_named(ns::W, "br").any(|b| matches!(b.attr_ns(ns::W, "type"), Some("page" | "column")))
-    {
-        return None;
+/// Whether a run's origin reads back as the exact same single model run (text and formatting,
+/// with no page or column break splitting it), checked directly without cloning the origin tree.
+pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
+    if !r.is(ns::W, "r") || !is_plain_run(r) {
+        return false;
     }
-    let mut out = Vec::new();
-    read_text_run(r, None, &mut out);
-    match out.pop() {
-        Some(Inline::Text(run)) if out.is_empty() => Some((run.text, run.props)),
-        _ => None,
+    let mut rest = run.text.as_str();
+    let mut rpr: Option<&Element> = None;
+    for c in r.elements() {
+        match c.local.as_str() {
+            "rPr" => {
+                if rpr.is_none() {
+                    rpr = Some(c);
+                }
+            }
+            "t" => {
+                for n in &c.children {
+                    if let Node::Text(t) = n {
+                        let Some(after) = rest.strip_prefix(t.as_str()) else { return false };
+                        rest = after;
+                    }
+                }
+            }
+            "tab" => {
+                let Some(after) = rest.strip_prefix('\t') else { return false };
+                rest = after;
+            }
+            "cr" => {
+                let Some(after) = rest.strip_prefix('\n') else { return false };
+                rest = after;
+            }
+            "noBreakHyphen" => {
+                let Some(after) = rest.strip_prefix('\u{2011}') else { return false };
+                rest = after;
+            }
+            "softHyphen" => {
+                let Some(after) = rest.strip_prefix('\u{AD}') else { return false };
+                rest = after;
+            }
+            "br" => match c.attr_ns(ns::W, "type") {
+                Some("page" | "column") => return false,
+                _ => {
+                    let Some(after) = rest.strip_prefix('\n') else { return false };
+                    rest = after;
+                }
+            },
+            _ => {}
+        }
+    }
+    if !rest.is_empty() {
+        return false;
+    }
+    match rpr {
+        None => run.props.is_empty(),
+        Some(el) => read_run_props(el) == run.props,
     }
 }
 

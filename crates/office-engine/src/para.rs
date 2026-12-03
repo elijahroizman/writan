@@ -487,9 +487,10 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
             ItemKind::Text(style) => {
                 let lo = breaks.partition_point(|&b| b <= item.start);
                 let mut start = item.start;
-                let mut cuts: Vec<u32> = breaks[lo..].iter().copied().take_while(|&b| b < item.end).collect();
-                cuts.push(item.end);
-                for cut in cuts {
+                let mut idx = lo;
+                while idx < breaks.len() && breaks[idx] < item.end {
+                    let cut = breaks[idx];
+                    idx += 1;
                     if cut <= start {
                         continue;
                     }
@@ -498,8 +499,18 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                     let spaces = seg.len() - body.len();
                     let width = ctx.width(*style, body);
                     let trailing = if spaces > 0 { ctx.width(*style, " ") * spaces as f64 } else { 0.0 };
-                    out.push(Piece { start, end: cut, width, trailing, kind: PieceKind::Text(*style), break_after: can_break(cut) });
+                    out.push(Piece { start, end: cut, width, trailing, kind: PieceKind::Text(*style), break_after: true });
                     start = cut;
+                }
+                if item.end > start {
+                    let cut = item.end;
+                    let seg = &text[start as usize..cut as usize];
+                    let body = seg.trim_end_matches(' ');
+                    let spaces = seg.len() - body.len();
+                    let width = ctx.width(*style, body);
+                    let trailing = if spaces > 0 { ctx.width(*style, " ") * spaces as f64 } else { 0.0 };
+                    let break_after = breaks.get(idx) == Some(&cut);
+                    out.push(Piece { start, end: cut, width, trailing, kind: PieceKind::Text(*style), break_after });
                 }
             }
             ItemKind::Tab(style) => out.push(Piece {
@@ -582,6 +593,9 @@ struct Builder<'a, 'b, 'c> {
 /// The paragraph's bidi embedding levels by byte, or `None` when it's left to right with
 /// nothing right to left in it.
 fn bidi_levels(text: &str, rtl: bool) -> Option<Vec<u8>> {
+    if !rtl && text.is_ascii() {
+        return None;
+    }
     if !rtl
         && !text.chars().any(|c| {
             matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI)

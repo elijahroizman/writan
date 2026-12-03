@@ -498,7 +498,7 @@ impl Resolver for WordResolver<'_> {
         for row in &t.rows {
             (row.origin.id(), row.height.map(|e| e.0), row.cells.len()).hash(&mut h);
             for c in &row.cells {
-                (c.origin.id(), c.col_span, c.row_span, c.covered, c.fill.as_ref().map(|f| format!("{f:?}"))).hash(&mut h);
+                (c.origin.id(), c.col_span, c.row_span, c.covered, &c.fill).hash(&mut h);
             }
         }
         let key = std::hash::Hasher::finish(&h);

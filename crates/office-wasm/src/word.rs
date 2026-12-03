@@ -911,13 +911,16 @@ impl WordDoc {
             }
             Cmd::SelectRevision { index } => serde_json::json!(v.select_revision(index)),
             Cmd::Select { anchor, focus } => {
-                let blocks = v.current_blocks().to_vec();
-                let conv = |(path, units): (Vec<u32>, u32)| {
-                    let path = Path(path);
-                    let text = office_engine::pos::para(&blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
-                    Pos::new(path, byte_offset(&text, units))
+                let (anchor, focus) = {
+                    let blocks = v.current_blocks();
+                    let conv = |(path, units): (Vec<u32>, u32)| {
+                        let path = Path(path);
+                        let text = office_engine::pos::para(blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
+                        Pos::new(path, byte_offset(&text, units))
+                    };
+                    (conv(anchor), conv(focus))
                 };
-                v.set_selection(Selection { anchor: conv(anchor), focus: conv(focus) });
+                v.set_selection(Selection { anchor, focus });
                 serde_json::Value::Null
             }
         };
