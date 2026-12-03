@@ -245,11 +245,9 @@
   background: var(--press);
 }
 
-:root[data-mobile] .formula-chart-info,
-:root[data-mobile] .formula-chart-source {
+:root[data-mobile] .formula-chart-info {
   flex: 1;
   min-width: 0;
-  max-width: 320px;
   margin-right: auto;
   display: flex;
   align-items: center;
@@ -260,25 +258,30 @@
 }
 
 :root[data-mobile] .formula-chart-source {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-width: 91px;
+  max-width: 124px;
+  height: 36px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
   background: var(--field);
-  text-align: left;
+  color: var(--fg);
+  font: 600 13px/1.15 var(--font-ui);
+  white-space: nowrap;
 }
 
 :root[data-mobile] .formula-chart-source:active {
   background: var(--press);
 }
 
-:root[data-mobile] .formula-chart-info > svg,
-:root[data-mobile] .formula-chart-source > svg {
+:root[data-mobile] .formula-chart-info > svg {
   flex: none;
   color: var(--accent-text, var(--accent));
-}
-
-:root[data-mobile] .formula-chart-source > svg:last-child {
-  margin-left: auto;
 }
 
 :root[data-mobile] .formula-chart-label {
@@ -294,10 +297,15 @@
 }
 
 :root[data-mobile] .formula-chart-range {
+  max-width: 100%;
   color: var(--fg-muted);
   font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .formula-chart-name {
+  white-space: normal;
 }
 
 @container (max-width: 440px) {
@@ -307,7 +315,26 @@
 }
 
 @container (max-width: 340px) {
-  :root[data-mobile] .formula-chart-source > svg,
+  :root[data-mobile] .formula-bar.is-chart {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  :root[data-mobile] .formula-chart-info,
+  :root[data-mobile] .formula-chart-source,
+  :root[data-mobile] .formula-chart-btn.formula-chart-view {
+    font-size: 12px;
+  }
+
+  :root[data-mobile] .formula-chart-source,
+  :root[data-mobile] .formula-chart-btn.formula-chart-view {
+    padding-inline: 6px;
+  }
+
+  :root[data-mobile] .formula-chart-source {
+    max-width: 104px;
+  }
+
   :root[data-mobile] .formula-chart-info > svg {
     display: none;
   }

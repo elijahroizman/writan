@@ -575,21 +575,27 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 export function CommentsSection({ store, editor, canAdd }: { store: CommentStore; editor: Editor | null; canAdd: boolean }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
+  const begin = () => editor && store.begin(editor)
   return (
     <Section
       title={open ? `Comments · ${open}` : 'Comments'}
-      actions={
+      actions={isMobile ? undefined : (
         <IconButton
           label={withKeys('Add comment', 'docx.comment')}
           size="sm"
           disabled={!canAdd || !editor}
           onMouseDown={(e) => e.preventDefault() /* keep the selection */}
-          onClick={() => editor && store.begin(editor)}
+          onClick={begin}
         >
           <MessageSquarePlus size={14} />
         </IconButton>
-      }
+      )}
     >
+      {isMobile && canAdd && editor && !store.draft && (
+        <Button block onMouseDown={(e) => e.preventDefault()} onClick={begin}>
+          <MessageSquarePlus size={16} /> Add comment
+        </Button>
+      )}
       {store.draft && (
         <div className="comment active">
           <div className="comment-quote">{store.draft.text}</div>
@@ -614,11 +620,10 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
       {!store.draft &&
         !store.threads.length &&
         (isMobile ? (
-          // A phone's Comments tab shares the sheet's height with the others: say so plainly in its middle.
           <div className="m-empty-comments">
             <MessageSquare size={28} aria-hidden="true" />
             <strong>No comments</strong>
-            <span>Select some text, then tap the comment button to add one.</span>
+            {!canAdd && <span>Select text in the document to add a comment.</span>}
           </div>
         ) : (
           <Hint tone="faint" as="p">Select text, then add a comment.</Hint>

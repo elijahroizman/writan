@@ -426,3 +426,23 @@
   padding-bottom: calc(var(--m-keyboard) + 24px);
 }
 
+:root[data-mobile] .workbench:has(.docx-stage) .sidebar-scroll[data-tabbed] .color-row-toggle {
+  min-height: 32px;
+}
+
+/* The paper continues under the floating tools. Text scrolls in the area above them. */
+@media (orientation: portrait) {
+  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage {
+    background: var(--canvas);
+  }
+
+  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage:has(.docx-viewport[data-screen-view]) {
+    background: #fff;
+  }
+
+  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage .docx-viewport {
+    margin-block-end: var(--m-bottom-exclusion);
+    padding-bottom: 16px;
+  }
+}
+

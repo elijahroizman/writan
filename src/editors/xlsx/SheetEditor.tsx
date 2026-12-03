@@ -5,7 +5,6 @@ import {
   ArrowDownToLine,
   ArrowLeftToLine,
   ArrowRightToLine,
-  ArrowUpRight,
   ArrowUpToLine,
   Bold,
   Check,
@@ -493,14 +492,21 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (!c) return
     const z = zoomRef.current
     const box = el.getBoundingClientRect()
-    const sheetTop = document.querySelector('.workbench > .pane.right')?.getBoundingClientRect().top ?? box.bottom
-    const seen = Math.min(box.bottom, sheetTop) - box.top - GRID_HEAD_H
+    const panel = el.closest('.workbench')?.querySelector('.pane.right')?.getBoundingClientRect()
+    const covered = panel && panel.left < box.right && panel.right > box.left
+    const gestureInset = parseFloat(getComputedStyle(el).getPropertyValue('--sheet-gesture-inset')) || 0
+    const viewportBottom = box.bottom - gestureInset
+    const seen = Math.min(viewportBottom, covered ? panel.top : viewportBottom) - box.top - GRID_HEAD_H
     const top = c.y * z - 8
     const bottom = (c.y + c.h) * z + 8
     let y = el.scrollTop
     if (bottom - y > seen) y = bottom - seen
     if (top < y) y = top
-    el.scrollTo({ left: Math.min(el.scrollLeft, Math.max(0, c.x * z - 8)), top: Math.max(0, y), behavior: 'smooth' })
+    const left = c.x * z - 8
+    const right = (c.x + c.w) * z + 8
+    const width = el.clientWidth - GRID_HEAD_W
+    const x = Math.min(left, Math.max(el.scrollLeft, right - width))
+    el.scrollTo({ left: Math.max(0, x), top: Math.max(0, y), behavior: 'smooth' })
   }
   const chartSourceRange = useMemo(() => (chart?.range ? parseA1Range(chart.range) : null), [chart?.range])
   /** Toggles between bringing the chart's source cells into view and returning to the chart, without deselecting it. */
@@ -543,7 +549,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             if (!rightOpen) workspace.toggleRight(tab.kind, tab.id)
           },
         },
-        ...(chartSourceRange ? [{ label: sourceShown ? 'Back to chart on sheet' : 'Show source cells', onSelect: toggleChartSource }] : []),
+        ...(chartSourceRange ? [{ label: sourceShown ? 'Back to chart' : 'Show source', onSelect: toggleChartSource }] : []),
         {
           label: 'Delete chart',
           icon: <Trash2 size={14} />,
@@ -1050,32 +1056,25 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
               </button>
             )}
-            {chartSourceRange ? (
+            <div className="formula-chart-info">
+              {chartKind?.icon ?? <ChartColumn size={14} />}
+              <span className="formula-chart-label">
+                <span className="formula-chart-name">{chartType}</span>
+                {!chartSourceRange && chart.range && <span className="formula-chart-range">{chart.range}</span>}
+              </span>
+            </div>
+            {chartSourceRange && (
               <button
                 type="button"
                 className="formula-chart-source"
-                aria-label={sourceShown ? `Back to ${chartType} on sheet` : `${chartType}. Show source cells ${chart.range}`}
-                title={sourceShown ? 'Back to chart on sheet' : `Show source cells ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                {chartKind?.icon ?? <ChartColumn size={14} />}
-                <span className="formula-chart-label">
-                  <span className="formula-chart-name">{chartType}</span>
-                  <span className="formula-chart-range">{chart.range}</span>
-                </span>
-                <ArrowUpRight size={14} aria-hidden="true" />
+                <span>{sourceShown ? 'Back to chart' : 'Show source'}</span>
+                {!sourceShown && <span className="formula-chart-range">{chart.range}</span>}
               </button>
-            ) : (
-              <div className="formula-chart-info">
-                {chartKind?.icon ?? <ChartColumn size={14} />}
-                <span className="formula-chart-label">
-                  <span className="formula-chart-name">{chartType}</span>
-                  {chart.range && <span className="formula-chart-range">{chart.range}</span>}
-                </span>
-              </div>
             )}
             <button type="button" className="formula-chart-btn formula-chart-view" onClick={() => setInspectChart(true)}>
-              View chart
+              Expand chart
             </button>
             <button
               type="button"

@@ -171,6 +171,28 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen.docx))
   const rightOpenRef = useRef(rightOpen)
   rightOpenRef.current = rightOpen
+  useEffect(() => {
+    if (!isMobile || !active || !rightOpen) return
+    const stage = stageRef.current
+    const viewport = stage?.querySelector<HTMLElement>('.docx-viewport')
+    const panel = stage?.closest('.workbench')?.querySelector(':scope > .pane.right')
+    if (!viewport || !panel) return
+
+    // The shell reveals the selection on open. Keep its end above a growing Format tab too.
+    let previousTop = panel.getBoundingClientRect().top
+    const observer = new ResizeObserver(() => {
+      const top = panel.getBoundingClientRect().top
+      const growing = top < previousTop
+      previousTop = top
+      if (!growing || window.innerWidth > window.innerHeight || top < window.innerHeight / 3) return
+      const visibleTop = viewport.getBoundingClientRect().top
+      const ends = [...viewport.querySelectorAll('.wp-sel, .wp-caret')].map((el) => el.getBoundingClientRect())
+      const bottom = Math.max(...ends.filter((box) => box.height > 0 && box.bottom > visibleTop).map((box) => box.bottom))
+      if (bottom > top - 8 && bottom < window.innerHeight) viewport.scrollTop += bottom - top + 8
+    })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [active, rightOpen])
   const markDirty = useWorkspace((s) => s.markDirty)
   const [excelModalOpen, setExcelModalOpen] = useState(false)
   const excelTarget = useMemo<LinkedDocumentTarget | null>(
@@ -703,6 +725,7 @@ function Inspector({
           <>
             <SelectField label="Style" value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
             <TextStyleBlock
+              collapsibleColors
               font={family.value}
               fonts={family.options}
               fontPlaceholder="Font"
