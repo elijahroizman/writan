@@ -1297,8 +1297,9 @@ function RowMenu({ at, items, onClose, align = 'end' }: { at: DOMRect; items: Me
   const heads = new Set(items.map((i) => i.section ?? ''))
   const tall = items.length * 48 + (heads.size - 1) * 8 + [...heads].filter(Boolean).length * 30
   const below = at.bottom + 8 + tall < innerHeight - 40
-  const style: React.CSSProperties = below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }
   const WIDTH = 250
+  // As wide as the placement assumes, so it can't run past the screen's edge.
+  const style: React.CSSProperties = { maxWidth: WIDTH, ...(below ? { top: at.bottom + 6 } : { bottom: innerHeight - at.top + 6 }) }
   if (align === 'start') style.left = Math.max(8, Math.min(innerWidth - WIDTH - 8, at.left))
   else style.right = Math.max(8, Math.min(innerWidth - WIDTH - 8, innerWidth - at.right))
   const ticks = items.some((i) => i.checked !== undefined)
@@ -1495,7 +1496,7 @@ function SideTabs({ open }: { open: boolean }) {
 const MENU_LABELS: Record<string, string> = {
   New: 'New Document',
   Open: 'Open from Files',
-  Join: 'Join Shared Document',
+  Join: 'Join a Document',
   Scan: 'Scan Document',
 }
 
