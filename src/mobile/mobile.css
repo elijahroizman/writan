@@ -509,13 +509,12 @@
 }
 
 /* The document switcher: a drawer attached to the screen's left edge, top to bottom, 300 points
-   wide so its edge falls between the Dynamic Island and the status bar's icons (sideways, 320 past
-   the island). Only its left side meets the screen's curve; where it meets the top and bottom
-   edges on its right its corners are square, so no sliver of the document shows past them, and a
-   hairline and a soft shadow draw its edge. Like Files' and Notes' lists: one title row with
-   Writan's mark and Settings; a search field; Open and Recent as inset grouped lists on a grouped
-   background, as Home and Settings draw theirs; and a light toolbar with New, Open, Join and Scan
-   at the bottom, above the home indicator. */
+   wide so its edge falls between the Dynamic Island and the status bar's icons. Only its left side
+   meets the screen's curve; on its right its corners are square, so no sliver of the document shows
+   past them, and a hairline and a shadow you can see in both themes draw its edge. Upright it's one
+   column, as Files' and Notes' lists are: a title row with Writan's mark and Settings, a search
+   field, New, Open, Join and Scan as Home's tiles, then Open and Recent as inset grouped lists that
+   run to the bottom of the screen. Every row ends in what it does (Close, or More for its menu). */
 .m-side {
   --m-side-width: min(300px, calc(100vw - 56px));
   /* Light: white lists on the grey that Home and Settings put behind theirs. */
@@ -532,7 +531,7 @@
   padding-top: var(--m-crumb-top);
   border-radius: 0;
   background: var(--m-side-bg);
-  box-shadow: 0.5px 0 0 var(--m-side-edge), 2px 0 6px rgba(0, 0, 0, 0.06), 10px 0 30px rgba(0, 0, 0, 0.16);
+  box-shadow: 0.5px 0 0 var(--m-side-edge), 4px 0 12px rgba(0, 0, 0, 0.1), 16px 0 40px rgba(0, 0, 0, 0.22);
   transform: translateX(calc((var(--m-open) - 1) * (100% + 40px)));
   transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
@@ -540,8 +539,34 @@
 /* Dark: a raised surface over the dimmed document, with a hairline you can see against it. */
 :root[data-theme='dark'] .m-side {
   --m-side-bg: var(--panel);
-  --m-side-edge: rgba(255, 255, 255, 0.16);
-  box-shadow: 0.5px 0 0 var(--m-side-edge), 10px 0 32px rgba(0, 0, 0, 0.5);
+  --m-side-edge: rgba(255, 255, 255, 0.18);
+  box-shadow: 0.5px 0 0 var(--m-side-edge), 12px 0 40px rgba(0, 0, 0, 0.6);
+}
+
+/* What's above the lists: the title row, search, and the four ways to add a document. */
+.m-side-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.m-side-head .m-search {
+  margin: 2px 16px 0;
+}
+
+.m-side-actions {
+  margin-top: 12px;
+}
+
+.m-shell .m-side-actions .m-action {
+  height: 60px;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* Upright, Settings is the gear in the title row; sideways it's a row under the four. */
+.m-shell .m-side-settings {
+  display: none;
 }
 
 /* What floats over the document (the breadcrumb, Share, the pill) fades with it as the side tabs
@@ -793,39 +818,44 @@
   border-radius: 7px;
 }
 
-/* The document in front: an iOS sidebar's selection, a tinted rounded row inset in its group,
-   and a tick at its end, so it isn't told by colour alone. What says where it is keeps 4.5:1 on
-   the tint. */
-.m-doc {
-  --m-current: color-mix(in srgb, var(--accent) 15%, var(--m-group-fill));
-}
-
-:root[data-theme='dark'] .m-doc {
-  --m-current: color-mix(in srgb, var(--accent) 28%, var(--m-group-fill));
-}
-
-.m-doc[data-current] .m-doc-front::before {
-  content: '';
-  position: absolute;
-  inset: 4px 6px;
-  border-radius: var(--m-radius-sm);
-  background: var(--m-current);
-  pointer-events: none;
-}
-
-.m-doc[data-current] .m-doc-sub {
-  color: color-mix(in srgb, var(--fg-muted) 45%, var(--fg));
-}
-
-.m-doc-check {
-  flex: none;
-  margin-left: 4px;
+/* The document in front: its name in the accent colour and heavier, as a list marks what's
+   chosen without filling the row. */
+.m-doc[data-current] .m-doc-name {
   color: var(--accent-text, var(--accent));
+  font-weight: 600;
 }
 
-.m-doc[data-current] + .m-doc::before,
-.m-doc[data-current]::before {
-  opacity: 0;
+/* What ends a side-tabs row: Close (a plain x, as light as More's …) or More, each a 44-point
+   target on the row's right edge. */
+.m-shell .m-doc-end {
+  flex: none;
+  width: 44px;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg-muted);
+}
+
+.m-doc-end[data-end='close'] > span {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.m-shell .m-doc-end:active {
+  background: none;
+  opacity: 0.4;
+}
+
+.m-doc-front:has(.m-doc-end) .m-doc-main {
+  padding-right: 4px;
 }
 
 .m-doc-front:has(.m-doc-main:active),
@@ -1009,35 +1039,6 @@
 .m-shell .m-action:active,
 .m-start .m-action:active {
   background: color-mix(in srgb, var(--fg) 12%, var(--m-action-fill, var(--raised)));
-}
-
-/* In the side tabs the same four are a light toolbar, as Files and Notes end theirs: tinted icons
-   with their names, no tiles, over a hairline. Home keeps the filled buttons. */
-.m-side-tools {
-  flex: none;
-  gap: 0;
-  padding: 6px 8px var(--m-home-space);
-  background: var(--m-side-bg);
-  box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--fg) 18%, var(--m-side-bg));
-}
-
-.m-shell .m-side-tools .m-action {
-  height: 52px;
-  gap: 4px;
-  border-radius: var(--m-radius-sm);
-  background: none;
-  color: var(--accent-text, var(--accent));
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.m-shell .m-side-tools .m-action:active {
-  background: var(--press);
-}
-
-.m-side-tools .m-action svg {
-  width: 24px;
-  height: 24px;
 }
 
 /* ── Nothing open ── */
@@ -2330,68 +2331,176 @@
     min-height: 46px;
   }
 
-  /* The side tabs keep their shape: attached to the left edge, top to bottom, one column 320
-     points wide past the notch's inset, as Files' and Notes' sidebars are, with the same title row
-     as upright. The screen is short, so everything is a step tighter (the search field, the lists'
-     heads and rows) and the toolbar is one short row with names beside icons, so Recent starts in
-     the first view. The home indicator is in the middle of the bottom edge, past the toolbar. */
+  /* The side tabs, sideways: still the drawer on the left edge, top to bottom, but in two columns,
+     as an iPad's Files sidebar sits beside its list. On the left (196 points past the island's
+     inset): Writan's mark and Documents, search, New, Open, Join and Scan as a list, and Settings
+     under them. On the right (340 points): Open and Recent, scrolling, with tighter rows, so the
+     lists start at the top and three or more recent documents show in the first view. The lists
+     scroll clear of the home indicator. */
   :root[data-mobile='phone'] .m-side {
-    --m-side-width: calc(var(--m-safe-left) + 320px);
-    padding-left: var(--m-safe-left);
+    --m-side-col: 196px;
+    --m-side-width: calc(var(--m-safe-left) + 16px + var(--m-side-col) + 16px + 340px);
+    display: grid;
+    grid-template-columns: var(--m-side-col) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: 16px;
+    padding-left: calc(var(--m-safe-left) + 16px);
+    padding-top: var(--m-crumb-top);
   }
 
-  :root[data-mobile='phone'] .m-side .m-search {
+  :root[data-mobile='phone'] .m-side-head {
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: var(--m-home-space);
+  }
+
+  :root[data-mobile='phone'] .m-side-nav {
+    padding: 0;
+  }
+
+  :root[data-mobile='phone'] .m-side-title {
+    font-size: 20px;
+  }
+
+  :root[data-mobile='phone'] .m-shell .m-side-gear {
+    display: none;
+  }
+
+  :root[data-mobile='phone'] .m-side-head .m-search {
     height: 34px;
-    margin: 0 16px 2px;
+    margin: 4px 0 0;
+  }
+
+  :root[data-mobile='phone'] .m-side-actions {
+    --m-group-fill: var(--raised);
+    border-radius: var(--m-radius);
+    background: var(--m-group-fill);
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-top: 12px;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  :root[data-mobile='phone'][data-theme='dark'] .m-side-actions,
+  :root[data-mobile='phone'][data-theme='dark'] .m-shell .m-side-settings {
+    --m-group-fill: color-mix(in srgb, var(--fg) 7%, var(--panel));
+  }
+
+  :root[data-mobile='phone'] .m-shell .m-side-actions .m-action,
+  :root[data-mobile='phone'] .m-shell .m-side-settings {
+    height: 44px;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    font-size: 16px;
+    font-weight: 400;
+  }
+
+  /* Hairlines between them that start at the names, as the lists' do. */
+  :root[data-mobile='phone'] .m-shell .m-side-actions .m-action {
+    position: relative;
+  }
+
+  :root[data-mobile='phone'] .m-side-actions .m-action + .m-action::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 46px;
+    right: 0;
+    height: 1px;
+    background: color-mix(in srgb, var(--fg) 16%, var(--m-group-fill));
+    transform: scaleY(0.5);
+    transform-origin: top;
+  }
+
+  :root[data-mobile='phone'] .m-shell .m-side-actions .m-action:active,
+  :root[data-mobile='phone'] .m-shell .m-side-settings:active {
+    background: color-mix(in srgb, var(--fg) 10%, var(--m-group-fill));
+  }
+
+  :root[data-mobile='phone'] .m-side-actions .m-action svg,
+  :root[data-mobile='phone'] .m-side-settings svg {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    color: var(--accent-text, var(--accent));
+  }
+
+  :root[data-mobile='phone'] .m-shell .m-side-settings {
+    display: flex;
+    align-items: center;
+    flex: none;
+    margin-top: 12px;
+    border-radius: var(--m-radius);
+    background: var(--m-group-fill, var(--raised));
   }
 
   :root[data-mobile='phone'] .m-side-scroll {
-    padding-top: 2px;
+    padding: 0 0 var(--m-home-space);
   }
 
   :root[data-mobile='phone'] .m-side .m-section {
     margin-top: 10px;
   }
 
+  :root[data-mobile='phone'] .m-side .m-section:first-child {
+    margin-top: 0;
+  }
+
+  /* The first head sits on the title row's centre line. */
   :root[data-mobile='phone'] .m-side .m-section-head {
-    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    min-height: 28px;
+    margin: 0 0 4px 4px;
     font-size: 15px;
     line-height: 20px;
   }
 
+  :root[data-mobile='phone'] .m-side .m-section:first-child .m-section-head {
+    min-height: var(--m-control);
+    margin-bottom: 0;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-group {
+    margin: 0 16px 0 0;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-quiet {
+    margin: 4px 16px 0 4px;
+  }
+
   :root[data-mobile='phone'] .m-side .m-doc-main {
-    min-height: 48px;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    min-height: 46px;
+    gap: 10px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-doc + .m-doc::before {
+    left: 52px;
   }
 
   :root[data-mobile='phone'] .m-side .m-doc-name {
     font-size: 16px;
-    line-height: 21px;
+    line-height: 20px;
+  }
+
+  :root[data-mobile='phone'] .m-side .m-doc-sub {
+    line-height: 17px;
   }
 
   :root[data-mobile='phone'] .m-side .m-doc .doc-icon {
     width: 28px !important;
     height: 28px !important;
-  }
-
-  /* Its hairline runs the drawer's whole width, past the island's inset too. */
-  :root[data-mobile='phone'] .m-side-tools {
-    margin-left: calc(-1 * var(--m-safe-left));
-    padding: 4px 8px 6px calc(var(--m-safe-left) + 8px);
-  }
-
-  :root[data-mobile='phone'] .m-shell .m-side-tools .m-action {
-    height: 40px;
-    flex-direction: row;
-    gap: 6px;
-    font-size: 15px;
-    font-weight: 400;
-  }
-
-  :root[data-mobile='phone'] .m-side-tools .m-action svg {
-    width: 20px;
-    height: 20px;
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by

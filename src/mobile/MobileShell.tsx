@@ -1,7 +1,7 @@
 // The phone and tablet app's shell: a breadcrumb that opens the side tabs, the side tabs, and a
 // floating pill for the document in front. The editors, panels and dialogs are the desktop's;
 // mobile.css lays their panels out as sheets. See docs/internals/mobile.md.
-import { Check, ChevronUp, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
+import { ChevronUp, CircleX, Ellipsis, FileWarning, Files, Folder, FolderOpen, LayoutGrid, ListTree, LoaderCircle, MessageSquare, PanelLeft, PenLine, PenTool, Play, Plus, Redo2, ScanLine, Search, Settings, Share, Shrink, SquarePen, Undo2, Users, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { PeerAvatar } from '../collab/cursors'
@@ -999,10 +999,11 @@ export async function shareDocument(tab: DocTab) {
 let swiped: (() => void) | null = null
 
 /**
- * A row of the side tabs or Recent: a document's badge, name and where it is, and nothing at its
- * end, so the name and where it is get the row's width, as in Files and Notes. Swiping it left
- * shows its action (Close, Remove), and a long way left does it; pressing and holding offers
- * the same in a menu. The document in front is marked with a tick as well as its tint.
+ * A row of the side tabs or Recent: a document's badge, name and where it is. In the side tabs it
+ * ends in a button you can see, as Files' rows do: Close (an x in a grey circle) on an open
+ * document, More (…) on a recent one. Swiping it left shows its action (Close, Remove) too, and a
+ * long way left does it; pressing and holding opens the menu. The document in front has its name
+ * in the accent colour and a heavier weight, not a fill.
  */
 function DocRow({
   kind,
@@ -1014,6 +1015,7 @@ function DocRow({
   onOpen,
   action,
   menu,
+  end,
 }: {
   kind: DocKind
   title: string
@@ -1025,6 +1027,8 @@ function DocRow({
   onOpen: () => void
   action: { label: string; run: () => void }
   menu: MenuItem[]
+  /** A button at the row's end: Close (an open document) or More (a recent one's menu). */
+  end?: 'close' | 'more'
 }) {
   const row = useRef<HTMLDivElement>(null)
   const front = useRef<HTMLDivElement>(null)
@@ -1171,8 +1175,22 @@ function DocRow({
               <span className="m-doc-where">{sub}</span>
             </span>
           </span>
-          {current && <Check size={18} strokeWidth={2.5} className="m-doc-check" aria-hidden="true" />}
         </button>
+        {end && (
+          <button
+            type="button"
+            className="m-doc-end"
+            data-end={end}
+            aria-label={end === 'close' ? `Close ${title}` : `More for ${title}`}
+            onClick={() => {
+              if (settle()) return
+              if (end === 'close') action.run()
+              else setMenuAt(row.current?.getBoundingClientRect() ?? null)
+            }}
+          >
+            <span aria-hidden="true">{end === 'close' ? <X size={18} strokeWidth={2} /> : <Ellipsis size={20} />}</span>
+          </button>
+        )}
       </div>
       {menuAt && <RowMenu at={menuAt} items={menu} onClose={() => setMenuAt(null)} />}
     </div>
@@ -1234,6 +1252,7 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
       current={active}
       onOpen={() => (active ? setSide(false) : useWorkspace.getState().activate(tab.id))}
       action={{ label: 'Close', run: close }}
+      end="close"
       menu={[
         { label: 'Share', icon: <Share size={18} />, run: fromSide(() => void shareDocument(tab)) },
         { label: 'Close', icon: <X size={18} />, run: close, destructive: true },
@@ -1242,7 +1261,7 @@ function TabRow({ tab, active }: { tab: DocTab; active: boolean }) {
   )
 }
 
-function RecentRow({ recent }: { recent: RecentFile }) {
+function RecentRow({ recent, more }: { recent: RecentFile; more?: boolean }) {
   const remove = () => useWorkspace.getState().removeRecent(recent.path)
   const open = () => void useWorkspace.getState().openPaths([recent.path])
   return (
@@ -1252,6 +1271,7 @@ function RecentRow({ recent }: { recent: RecentFile }) {
       sub={[openedWhen(recent.openedAt), folderOf(recent.path)].filter(Boolean).join(' · ')}
       onOpen={open}
       action={{ label: 'Remove', run: remove }}
+      end={more ? 'more' : undefined}
       menu={[
         { label: 'Open', icon: <FolderOpen size={18} />, run: open },
         { label: 'Remove from Recent', icon: <X size={18} />, run: remove, destructive: true },
@@ -1277,7 +1297,7 @@ function SearchField({ value, onChange }: { value: string; onChange: (value: str
 
 const matches = (query: string, name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
 
-/** The document switcher: a titled list of what's open and what was, with the ways to add one at the bottom. */
+/** The document switcher: Writan's mark and Settings, search, the ways to add a document, then what's open and what was. */
 function SideTabs({ open }: { open: boolean }) {
   const tabs = useWorkspace((s) => s.tabs)
   const activeId = useWorkspace((s) => s.activeId)
@@ -1294,21 +1314,31 @@ function SideTabs({ open }: { open: boolean }) {
   const openPaths = new Set(tabs.map((t) => t.path))
   const shown = tabs.filter((t) => matches(query, t.title))
   const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
+  const settings = fromSide(() => useSettings.getState().setOpen(true))
   return (
     <aside className="m-side" data-open={open || undefined} aria-label="Documents" inert={!open}>
-      {/* One title row, as Files and Notes have: Writan's mark and the title, and Settings at the
-          end. A tap on the dimmed document or a swipe to the left puts the tabs away. */}
-      <div className="m-side-nav">
-        <h2 className="m-side-title">
-          <Logo size={28} />
-          <span>Documents</span>
-        </h2>
-        <button type="button" className="m-nav-btn" aria-label="Settings" onClick={fromSide(() => useSettings.getState().setOpen(true))}>
-          <Settings size={22} />
+      {/* Upright, one column: the title row (Writan's mark, Documents, Settings), search, the four
+          ways to add a document as Home's tiles, then the lists, with the screen's bottom for
+          them. Sideways, two columns: the title, search, the four as a list and Settings on the
+          left; Open and Recent, scrolling, on the right, so several recent documents show. */}
+      <div className="m-side-head">
+        <div className="m-side-nav">
+          <h2 className="m-side-title">
+            <Logo size={28} />
+            <span>Documents</span>
+          </h2>
+          <button type="button" className="m-nav-btn m-side-gear" aria-label="Settings" onClick={settings}>
+            <Settings size={22} />
+          </button>
+        </div>
+        <SearchField value={query} onChange={setQuery} />
+        <CreateButtons className="m-side-actions" onRun={(a) => (a.label === 'Scan' ? a.run() : fromSide(a.run)())} />
+        <button type="button" className="m-side-settings" onClick={settings}>
+          <Settings size={20} aria-hidden="true" />
+          <span>Settings</span>
         </button>
       </div>
       <div ref={scroll} className="m-side-scroll">
-        <SearchField value={query} onChange={setQuery} />
         {shown.length > 0 && (
           <section className="m-section" aria-label="Open">
             <h3 className="m-section-head">Open</h3>
@@ -1324,7 +1354,7 @@ function SideTabs({ open }: { open: boolean }) {
           {recent.length > 0 && (
             <div className="m-group">
               {recent.map((r) => (
-                <RecentRow key={r.path} recent={r} />
+                <RecentRow key={r.path} recent={r} more />
               ))}
             </div>
           )}
@@ -1333,14 +1363,13 @@ function SideTabs({ open }: { open: boolean }) {
           )}
         </section>
       </div>
-      <CreateButtons className="m-side-tools" onRun={(a) => (a.label === 'Scan' ? a.run() : fromSide(a.run)())} />
     </aside>
   )
 }
 
 /**
- * New, Open, Join and Scan, as filled buttons with their names: on Home and at the foot of the side
- * tabs, the same four in the same order. Filled, so they read as things to do, not as a tab bar.
+ * New, Open, Join and Scan, as filled buttons with their names: on Home and under the side tabs'
+ * search, the same four in the same order. Filled, so they read as things to do, not as a tab bar.
  */
 function CreateButtons({ className, onRun }: { className: string; onRun: (a: ReturnType<typeof createActions>[number]) => void }) {
   return (
