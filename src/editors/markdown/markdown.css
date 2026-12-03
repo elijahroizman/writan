@@ -10,6 +10,15 @@
   --md-paper: #ffffff;
 }
 
+/* The source's syntax colours are drawn for a dark page; on a phone's white one they're the same
+   hues, deep enough for 4.5:1, so a task's [x] and a link's brackets read as clearly as the text. */
+:root[data-mobile][data-theme='light'] {
+  --md-syn-keyword: #a626a4;
+  --md-syn-string: #3a7d34;
+  --md-syn-atom: #8a5a00;
+  --md-syn-function: #2a62c9;
+}
+
 .md-split {
   flex: 1;
   min-height: 0;
@@ -215,6 +224,25 @@
   vertical-align: -0.1em;
 }
 
+/* A phone draws its own boxes: the system's are near the page's colour, dimmed as read-only. An
+   open box is an outline in the secondary text's colour, a done one the accent with a white tick. */
+:root[data-mobile] .md-body .task-list-item input[type='checkbox'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.05em;
+  height: 1.05em;
+  vertical-align: -0.17em;
+  border: 1.5px solid var(--fg-muted);
+  border-radius: 0.28em;
+  background: transparent;
+  opacity: 1;
+}
+
+:root[data-mobile] .md-body .task-list-item input[type='checkbox']:checked {
+  border-color: var(--accent-fill, var(--accent));
+  background: var(--accent-fill, var(--accent)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 88% no-repeat;
+}
+
 .md-body blockquote {
   padding: 0.1em 1em;
   color: var(--fg-muted);
@@ -228,6 +256,16 @@
   border-radius: 5px;
   background: var(--md-code-bg);
   color: var(--md-code);
+}
+
+/* On a phone a code chip never splits across lines: a short one moves to the next line whole, and
+   one longer than a line wraps inside its own rounded box. */
+:root[data-mobile] .md-body :not(pre) > code {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .md-body pre {

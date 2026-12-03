@@ -13,6 +13,20 @@ export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
+const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+/**
+ * The phone UI in an ordinary browser, for design reviews and Figma imports (mobile/preview.ts):
+ * `?mobile=ios` or `?mobile=android`. Development and test builds only.
+ */
+const previewParam =
+  (import.meta.env.DEV || !!import.meta.env.VITE_TEST_HOOKS) && typeof location !== 'undefined' ? new URLSearchParams(location.search).get('mobile') : null
+export const isMobilePreview = previewParam === 'ios' || previewParam === 'android'
+/** The app on Android. */
+export const isAndroid = (isTauri && /Android/.test(ua)) || previewParam === 'android'
+/** The app on iPhone or iPad. An iPad's web view says it's a Mac, so touch tells them apart. */
+export const isIOS = (isTauri && (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1))) || previewParam === 'ios'
+/** The phone and tablet app, which has its own shell (mobile/MobileShell.tsx) around the same editors. */
+export const isMobile = isAndroid || isIOS
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
@@ -285,7 +299,10 @@ export async function pathExists(path: string): Promise<boolean> {
 const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
 
 export async function pickFiles(): Promise<OpenedFile[]> {
-  if (!isTauri) return pickFilesInBrowser()
+  // The web view hands a phone's or tablet's file picker its own way (Files on iOS, the system
+  // picker on Android), with each file's name and bytes. Saving back to it needs a native picker.
+  // Android's picker reads `accept` as MIME types and hides what it can't match, so it gets no filter.
+  if (!isTauri || isMobile) return pickFilesInBrowser(isAndroid ? null : isIOS ? IOS_DOCUMENTS : ALL_EXTENSIONS.map((e) => '.' + e).join(','))
   const { open } = await dialog()
   const picked = await open({
     multiple: true,
@@ -300,25 +317,78 @@ export async function pickFiles(): Promise<OpenedFile[]> {
   return Promise.all(paths.map(async (path) => ({ path, name: basename(path), bytes: await readFile(path) })))
 }
 
+/** Each document extension's type, for pickers that match types rather than extensions. */
+const DOCUMENT_MIME: Record<string, string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  pdf: 'application/pdf',
+  md: 'text/markdown',
+  txt: 'text/plain',
+}
+
+/**
+ * What Open asks iOS for: documents, by extension and by type (older WebKit matched only types,
+ * and greyed out a PDF it could have opened). No pictures: any picture type makes iOS ask
+ * "Photo Library, Take Photo or Choose File" before Files.
+ */
+const IOS_DOCUMENTS = (() => {
+  const exts = Object.values(KINDS)
+    .filter((k) => k.id !== 'image')
+    .flatMap((k) => k.extensions)
+  return [...exts.map((e) => '.' + e), ...new Set(exts.flatMap((e) => DOCUMENT_MIME[e] ?? []))].join(',')
+})()
+
+/** The web view's picker that's up, if any. */
+let picking: ((files: File[]) => void) | null = null
+
+/**
+ * Asks the web view's file picker for files. Resolves to none when cancelled. iOS doesn't always
+ * say when its picker was dismissed, so asking again gives up on the one before rather than
+ * waiting for it: Open can't get stuck.
+ */
+function chooseFiles(accept: string | null, multiple: boolean): Promise<File[]> {
+  picking?.([])
+  return new Promise((resolve) => {
+    // A new input each time, in the page and out of sight: WebKit can drop one that isn't in the
+    // page while its picker is up, and its change event with it.
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = multiple
+    if (accept) input.accept = accept
+    input.tabIndex = -1
+    input.setAttribute('aria-hidden', 'true')
+    input.style.cssText = 'position:fixed;left:-100px;top:0;width:1px;height:1px;opacity:0;pointer-events:none'
+    const settle = (files: File[]) => {
+      if (picking === settle) picking = null
+      input.remove()
+      resolve(files)
+    }
+    picking = settle
+    input.addEventListener('change', () => settle(Array.from(input.files ?? [])), { once: true })
+    input.addEventListener('cancel', () => settle([]), { once: true })
+    document.body.append(input)
+    input.click()
+  })
+}
+
 /** ⌘O: documents or a folder, from one dialog (see open_dialog.rs). Empty when cancelled. */
 export async function pickPaths(): Promise<string[]> {
   const { invoke } = await core()
   return invoke<string[]>('pick_paths', { extensions: ALL_EXTENSIONS })
 }
 
-function pickFilesInBrowser(): Promise<OpenedFile[]> {
-  return new Promise((resolve) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.multiple = true
-    input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
-    input.onchange = async () => {
-      const files = Array.from(input.files ?? [])
-      resolve(await Promise.all(files.map(fileToOpened)))
-    }
-    input.oncancel = () => resolve([])
-    input.click()
-  })
+async function pickFilesInBrowser(accept: string | null): Promise<OpenedFile[]> {
+  // A phone's picker selects one file with a tap; with several allowed, a tap only marks it.
+  const files = await chooseFiles(accept, !isMobile)
+  const read = await Promise.allSettled(files.map(fileToOpened))
+  const failed = files.filter((_, i) => read[i].status === 'rejected')
+  if (failed.length) void showError(`Writan couldn’t read “${failed[0].name}”. If it’s in iCloud, wait for it to download and open it again.`, 'Couldn’t open the file')
+  return read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
 }
 
 /** The pictures a picker offers, by extension (see lib/images/formats.ts). */
@@ -328,17 +398,11 @@ const IMAGE_TYPES: Record<string, string> = Object.fromEntries(
 
 /** Ask for pictures. Resolves to none when cancelled. */
 export async function pickImages({ multiple = false } = {}): Promise<File[]> {
-  if (!isTauri) {
-    return new Promise((resolve) => {
-      const input = document.createElement('input')
-      input.type = 'file'
-      input.multiple = multiple
-      // Extensions as well as types: a browser doesn't know every picture's type (EMF, HEIC).
-      input.accept = [...Object.keys(IMAGE_TYPES).map((ext) => `.${ext}`), ...new Set(Object.values(IMAGE_TYPES))].join(',')
-      input.onchange = () => resolve(Array.from(input.files ?? []))
-      input.oncancel = () => resolve([])
-      input.click()
-    })
+  // A phone or tablet uses the web view's picker too: the dialog plugin's paths can't be read
+  // back there. Asking for image/* is what makes iOS offer Photos and the camera as well as Files.
+  if (!isTauri || isMobile) {
+    // Extensions as well as types: a browser doesn't know every picture's type (EMF, HEIC).
+    return chooseFiles(isMobile ? 'image/*' : [...Object.keys(IMAGE_TYPES).map((ext) => `.${ext}`), ...new Set(Object.values(IMAGE_TYPES))].join(','), multiple)
   }
   const { open } = await dialog()
   const picked = await open({ multiple, directory: false, filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES) }] })
@@ -365,6 +429,7 @@ export async function pickSavePath(suggestedName: string, kind: DocKind): Promis
   const ext = KINDS[kind].extensions[0]
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
   if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
+  if (isIOS) return documentsPath(name)
   const { save } = await dialog()
   const path = await save({
     defaultPath: name,
@@ -373,6 +438,26 @@ export async function pickSavePath(suggestedName: string, kind: DocKind): Promis
   if (!path) return null
   // The macOS save panel can drop the extension if the user deletes it.
   return kindFromPath(path) ? path : `${path}.${ext}`
+}
+
+/**
+ * Where a document called `name` goes in the iPhone or iPad app's own Documents folder (Files
+ * shows it under On My iPhone › Writan), numbered if that name is taken. iOS has no save dialog
+ * that hands back a path Writan may write to: the dialog plugin's exports an empty file to a
+ * place outside the app, which it then can't write.
+ */
+async function documentsPath(name: string): Promise<string> {
+  const { documentDir } = await import('@tauri-apps/api/path')
+  const dir = (await documentDir()).replace(/\/+$/, '')
+  // A title can hold characters a file name can't.
+  const clean = name.replace(/[/\\:\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim() || 'Untitled'
+  const dot = clean.lastIndexOf('.')
+  const stem = dot > 0 ? clean.slice(0, dot) : clean
+  const ext = dot > 0 ? clean.slice(dot) : ''
+  for (let n = 1; ; n++) {
+    const path = `${dir}/${n === 1 ? clean : `${stem} ${n}${ext}`}`
+    if (!(await pathExists(path))) return path
+  }
 }
 
 /** Asks a yes-or-no question in the app's own dialog. Resolves true for the OK button. */
@@ -557,6 +642,10 @@ export async function toggleMaximize(): Promise<void> {
 export async function saveBytesAs(name: string, bytes: Uint8Array): Promise<boolean> {
   if (!isTauri) {
     download(name, bytes)
+    return true
+  }
+  if (isIOS) {
+    await writeFile(await documentsPath(name), bytes)
     return true
   }
   const ext = name.includes('.') ? name.split('.').pop()! : ''

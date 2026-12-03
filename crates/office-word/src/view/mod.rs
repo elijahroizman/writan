@@ -10,6 +10,7 @@ mod fingerprint;
 pub mod math;
 mod paginate;
 pub mod resolve;
+mod screen;
 mod state;
 mod track;
 
@@ -33,6 +34,7 @@ use crate::{word, StoryKind, Words};
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 use extras::Extras;
 use resolve::{emu_px, PageFields, WordResolver};
+pub use screen::ScreenView;
 pub use state::*;
 
 /// Which story the caret is in.
@@ -71,7 +73,10 @@ impl Step for WStep {
 
 /// A section's share of the body, laid out.
 pub(crate) struct SectionFlow {
+    /// The section as it's laid out: the document's own, or as Screen View shows it.
     pub section: Section,
+    /// The document's own section, for page setup and what's sized to the page.
+    pub real: Section,
     pub first: u32,
     pub last: u32,
     pub flow: FlowLayout,
@@ -176,6 +181,12 @@ pub struct WordView {
     pub(crate) settings_changed: bool,
     /// The id the next tracked change gets, once worked out (0 before).
     pub(crate) next_change_id: std::cell::Cell<u64>,
+    /// Laid out to a screen's width rather than on the document's pages (see `screen`).
+    pub(crate) screen: Option<ScreenView>,
+    /// The last click selected a word (`false`) or a paragraph (`true`), for `drag_units`, and
+    /// the stretch it selected.
+    pub(crate) unit_drag: Option<bool>,
+    pub(crate) unit_start: Option<(Pos, Pos)>,
 }
 
 /// What changed in the body since it was last laid out, so a layout pass can keep every other
@@ -340,6 +351,9 @@ impl WordView {
             now: None,
             settings_changed: false,
             next_change_id: Default::default(),
+            screen: None,
+            unit_drag: None,
+            unit_start: None,
         };
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
@@ -491,7 +505,7 @@ impl WordView {
             && self.sections.len() == sections.len()
             && self.sections.iter().zip(&sections).zip(&ranges).all(|((old, new), &(f, l))| {
                 let shift = |x: u32| if x >= keep_from { (x as i64 + delta).max(0) as u32 } else { x };
-                old.section == *new
+                old.real == *new
                     && shift(old.first).min(f) == f
                     && (old.last >= keep_from || old.last == l)
                     && (old.last < keep_from || shift(old.last) == l)
@@ -505,7 +519,11 @@ impl WordView {
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
-        for (i, section) in sections.into_iter().enumerate() {
+        for (i, real) in sections.into_iter().enumerate() {
+            let section = match &self.screen {
+                Some(screen) => screen.apply(&real),
+                None => real.clone(),
+            };
             let (first, last) = ranges[i];
             let last = match prefix {
                 Some(max) if i == 0 => (first + max.saturating_sub(1)).min(last),
@@ -542,12 +560,15 @@ impl WordView {
                     flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width)
                 }
             };
-            flows.push(SectionFlow { section, first, last, flow });
+            flows.push(SectionFlow { section, real, first, last, flow });
         }
         self.sections = flows;
         let t_flow = timing::now();
         if !same_pagination {
             self.pages = paginate::paginate(self, host);
+            if self.screen.is_some() {
+                screen::fit_pages(&mut self.pages);
+            }
         }
         let t_pages = timing::now();
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
@@ -961,6 +982,22 @@ impl WordView {
         None
     }
 
+    /// Whether a point on a page is clear of the body's text: in the margin beside or above it,
+    /// below the page's last line, or off the page. A phone puts its keyboard away for a tap
+    /// there. Never while a header, footer or note is being edited.
+    pub fn blank_at(&self, page: usize, x: f64, y: f64) -> bool {
+        /// A finger's slack: a tap this close to the text is on it.
+        const SLACK: f64 = 6.0;
+        if self.story != StoryId::Body {
+            return false;
+        }
+        let Some(p) = self.pages.get(page) else { return true };
+        let Some(s) = self.sections.get(p.section) else { return true };
+        let right = p.width - s.section.margin_right.0 as f64 / 9525.0;
+        let bottom = p.body_y + (p.content_bottom - p.top);
+        x < p.body_x - SLACK || x > right + SLACK || y < p.body_y - SLACK || y > bottom + SLACK
+    }
+
     /// The story position at a point on a page. In the body unless a header or footer is open.
     pub fn hit(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Pos> {
         self.layout(host);
@@ -1001,6 +1038,9 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page)?;
+        if self.screen.is_some() {
+            return None;
+        }
         if y < p.body_y {
             Some(StoryKind::Header)
         } else if y > p.body_y + (p.bottom - p.top).max(0.0) && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {

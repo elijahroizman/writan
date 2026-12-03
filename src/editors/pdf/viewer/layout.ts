@@ -1,4 +1,5 @@
 import type { PageInfo } from '../engine/protocol'
+import { isMobile } from '../../../lib/platform'
 
 /** CSS pixels per PDF point at 100% (pages show at their real size on a 96 dpi screen). */
 export const CSS_UNITS = 96 / 72
@@ -7,13 +8,31 @@ export const MAX_ZOOM = 8
 /** Fit-to-window zoom never goes above this for portrait pages, like Preview and Firefox. */
 const MAX_AUTO_ZOOM = 1.25
 
-const PAD_TOP = 24
-const GAP = 16
-const SIDE = 24
+// A phone shows pages edge to edge under the top band, as Word does, with a narrow gap between them.
+const PAD_TOP = isMobile ? 0 : 24
+const GAP = isMobile ? 8 : 16
+/** Space beside the pages. None on a phone, where pages run edge to edge like Word's, so the
+ *  sheets (attached to the sides) never leave a strip of page beside them. */
+const SIDE = isMobile ? 0 : 24
 /** Room for the floating zoom bar under the last page. */
 const PAD_BOTTOM = 112
 
-export type ZoomMode = 'auto' | 'page-width' | 'page-fit'
+/**
+ * `reading`: an upright phone's, as wide as the page's text rather than its paper, so wide
+ * margins don't shrink the words (the page keeps its layout; the margins run off the sides).
+ */
+export type ZoomMode = 'auto' | 'page-width' | 'page-fit' | 'reading'
+
+/** Points either side of the text at the reading zoom. */
+export const READING_MARGIN = 12
+/** The reading zoom goes no further than this past fitting the page's width. */
+const MAX_READING = 1.6
+
+/** Where a page's text runs across it, in points. */
+export interface TextExtent {
+  x0: number
+  x1: number
+}
 
 export interface Layout {
   zoom: number
@@ -81,15 +100,25 @@ export function mostVisible(layout: Layout, top: number, bottom: number) {
   return best
 }
 
-export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }) {
+export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }, text?: TextExtent | null) {
   if (!page) return 1
   const widthZoom = (viewport.width - SIDE * 2) / (page.width * CSS_UNITS)
   const heightZoom = (viewport.height - PAD_TOP - GAP) / (page.height * CSS_UNITS)
   let zoom: number
-  if (mode === 'page-width') zoom = widthZoom
+  // On a wide view where the page already fits at 100%+, reading is the ordinary fit.
+  if (mode === 'reading' && viewport.width >= viewport.height && widthZoom >= 1) mode = 'auto'
+  if (mode === 'reading') zoom = readingZoom(widthZoom, viewport.width, text)
+  else if (mode === 'page-width') zoom = widthZoom
   else if (mode === 'page-fit') zoom = Math.min(widthZoom, heightZoom)
   else zoom = page.width > page.height ? Math.min(widthZoom, heightZoom) : Math.min(MAX_AUTO_ZOOM, widthZoom)
   return clampZoom(zoom)
+}
+
+/** The zoom that fits a page's text, not its paper, across the view: never smaller than fitting the paper. */
+export function readingZoom(widthZoom: number, viewportWidth: number, text?: TextExtent | null) {
+  if (!text || text.x1 - text.x0 < 1) return widthZoom
+  const fit = (viewportWidth - READING_MARGIN * 2) / ((text.x1 - text.x0) * CSS_UNITS)
+  return Math.max(widthZoom, Math.min(fit, widthZoom * MAX_READING))
 }
 
 export const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))

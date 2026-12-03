@@ -1,11 +1,14 @@
-import { PanelLeft, PanelRight, Search, X, ChevronUp, ChevronDown, ChevronRight } from 'lucide-react'
+import { PanelLeft, PanelRight, Search, X, CircleX, ChevronUp, ChevronDown, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { DocKind } from '../lib/kinds'
 import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
-import { shortcut } from '../lib/platform'
+import { isMobile, shortcut } from '../lib/platform'
+import { revealFindMatch } from '../mobile/findReveal'
+import { SectionTabs } from '../mobile/SectionTabs'
+import { isSoloSection, useMobile } from '../mobile/store'
 import { Button, DocBadge, IconButton } from './ui'
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
@@ -105,12 +108,14 @@ export function Workbench({
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
           <div className="sidebar-header">
-            <DocBadge kind={tab.kind} />
+            {/* A phone's sheet says what it shows, like its Format sheet; the desktop names the file. */}
+            {!isMobile && <DocBadge kind={tab.kind} />}
             <span className="title" title={tab.path ?? tab.title}>
-              {tab.title}
+              {isMobile ? (NAVIGATOR_TITLES[tab.kind] ?? 'Outline') : tab.title}
             </span>
-            <IconButton label="Hide sidebar (⌘\)" onClick={() => toggleLeft(tab.kind)}>
-              <PanelLeft size={16} />
+            {/* On a phone the sidebar is a sheet, closed like one. */}
+            <IconButton label={isMobile ? 'Close' : 'Hide sidebar (⌘\\)'} onClick={() => toggleLeft(tab.kind)}>
+              {isMobile ? <X size={18} /> : <PanelLeft size={16} />}
             </IconButton>
           </div>
           <div className="sidebar-scroll">{left}</div>
@@ -139,7 +144,8 @@ export function Workbench({
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label="Inspector">
-          <div className="sidebar-scroll">{right}</div>
+          {/* A phone's inspector is a sheet: its sections are tabs rather than a long scroll. */}
+          {isMobile ? <SectionTabs kind={tab.kind}>{right}</SectionTabs> : <div className="sidebar-scroll">{right}</div>}
           <Resizer side="right" />
         </aside>
       )}
@@ -149,14 +155,19 @@ export function Workbench({
 
 const NO_PANELS = { left: false, right: false }
 
+/** What a phone's left sheet is called, by what it lists. */
+const NAVIGATOR_TITLES: Partial<Record<DocKind, string>> = { xlsx: 'Sheets', pptx: 'Slides', pdf: 'Pages' }
+
 /** Inspector header row with the panel toggle, mirroring the left sidebar header. */
 export function InspectorHeader({ kind, children }: { kind: DocKind; children?: ReactNode }) {
   const toggleRight = useWorkspace((s) => s.toggleRight)
+  // On a phone, a section that's a sheet of its own (Word's Comments) titles the sheet.
+  const solo = useMobile((s) => (isMobile && isSoloSection(kind, s.inspectorTab) ? s.inspectorTab : null))
   return (
     <div className="sidebar-header inspector-header">
-      <div className="title">{children}</div>
-      <IconButton label="Hide inspector (⌥⌘\)" onClick={() => toggleRight(kind)}>
-        <PanelRight size={16} />
+      <div className="title">{solo ?? children}</div>
+      <IconButton label={isMobile ? 'Close' : 'Hide inspector (⌥⌘\\)'} onClick={() => toggleRight(kind)}>
+        {isMobile ? <X size={18} /> : <PanelRight size={16} />}
       </IconButton>
     </div>
   )
@@ -195,6 +206,7 @@ export function FindBar({
   focusRequest?: number
 }) {
   const input = useRef<HTMLInputElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const [showReplace, setShowReplace] = useState(false)
@@ -207,6 +219,12 @@ export function FindBar({
     input.current?.select()
   }, [open, replacing, canReplace, focusRequest])
 
+  // On a phone the editor's own scrolling can leave the match under Find or the pill.
+  useEffect(() => {
+    if (!open || !isMobile || !count) return
+    return revealFindMatch(bar.current)
+  }, [open, count, current])
+
   if (!open) return null
   const escape = (e: React.KeyboardEvent) => {
     if (e.key !== 'Escape') return false
@@ -215,9 +233,21 @@ export function FindBar({
     return true
   }
   return (
-    <div className="find-bar" role="search">
+    <div className="find-bar" role="search" ref={bar}>
       <div className="find-row">
-        {canReplace ? (
+        {isMobile ? (
+          // A phone's Find looks the same in every editor: magnifier, field, count, up and down,
+          // Done. Where it can replace, the magnifier is a button that shows Replace under it.
+          canReplace ? (
+            <button type="button" className="find-lead" aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace} data-on={showReplace || undefined} onClick={() => setShowReplace((v) => !v)}>
+              <Search size={17} />
+            </button>
+          ) : (
+            <span className="find-lead">
+              <Search size={17} />
+            </span>
+          )
+        ) : canReplace ? (
           <IconButton label={showReplace ? 'Hide replace' : withKeys('Replace', 'replace')} size="sm" onClick={() => setShowReplace((v) => !v)}>
             {showReplace ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </IconButton>
@@ -227,7 +257,7 @@ export function FindBar({
         <input
           ref={input}
           value={query}
-          placeholder={placeholder}
+          placeholder={isMobile ? 'Find' : placeholder}
           aria-label="Find"
           spellCheck={false}
           onChange={(e) => {
@@ -244,16 +274,36 @@ export function FindBar({
             }
           }}
         />
+        {isMobile && query && (
+          <button
+            type="button"
+            className="find-clear"
+            aria-label="Clear"
+            onClick={() => {
+              setQuery('')
+              onQuery('')
+              input.current?.focus()
+            }}
+          >
+            <CircleX size={17} />
+          </button>
+        )}
         <span className="count">{query && count != null ? (count === 0 ? 'No results' : `${(current ?? 0) + 1} of ${count}`) : ''}</span>
-        <IconButton label="Previous (⇧↩)" size="sm" onClick={onPrev} disabled={!count}>
-          <ChevronUp size={14} />
+        <IconButton label={isMobile ? 'Previous' : 'Previous (⇧↩)'} size="sm" onClick={onPrev} disabled={!count}>
+          <ChevronUp size={isMobile ? 20 : 14} />
         </IconButton>
-        <IconButton label="Next (↩)" size="sm" onClick={onNext} disabled={!count}>
-          <ChevronDown size={14} />
+        <IconButton label={isMobile ? 'Next' : 'Next (↩)'} size="sm" onClick={onNext} disabled={!count}>
+          <ChevronDown size={isMobile ? 20 : 14} />
         </IconButton>
-        <IconButton label="Close (Esc)" size="sm" onClick={onClose}>
-          <X size={14} />
-        </IconButton>
+        {isMobile ? (
+          <button type="button" className="find-done" onClick={onClose}>
+            Done
+          </button>
+        ) : (
+          <IconButton label="Close (Esc)" size="sm" onClick={onClose}>
+            <X size={14} />
+          </IconButton>
+        )}
       </div>
       {canReplace && showReplace && (
         <div className="find-row">

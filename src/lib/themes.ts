@@ -155,6 +155,9 @@ function derivedVars(theme: ThemeDef, mode: Appearance, accentColor: string): Re
     '--accent': accentColor,
     '--accent-fg': textOn(accentColor),
     '--accent-soft': `rgba(${accentR}, ${accentG}, ${accentB}, ${mode === 'dark' ? 0.22 : 0.16})`,
+    // app.css darkens Writan's blue under a phone's white button labels; a theme's accent is
+    // already paired with its own --accent-fg.
+    '--accent-fill': accentColor,
   }
   // Writan's own keeps app.css's colors, and its accent unless a variant changes it.
   if (theme.id === DEFAULT_THEME_ID) return accentColor === theme.accent ? {} : accent
@@ -213,6 +216,119 @@ export function themeVars(theme: ThemeDef, mode: Appearance): Record<string, str
     const value = own[role.key]
     if (isColor(value)) vars[role.css] = value.trim()
   }
+  return readable(vars, mode)
+}
+
+// ── Keeping text readable
+
+/** [r, g, b, a] from hex, rgb() or hsl(), with r, g and b from 0 to 255. Null for anything else. */
+function parseColor(value: string): [number, number, number, number] | null {
+  const v = value.trim().toLowerCase()
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(v)
+  if (hex) {
+    const h = hex[1].length <= 4 ? [...hex[1]].map((c) => c + c).join('') : hex[1]
+    const n = (i: number) => parseInt(h.slice(i, i + 2), 16)
+    return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1]
+  }
+  const fn = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(v)
+  if (!fn) return null
+  const parts = fn[2].split(/[\s,/]+/).filter(Boolean)
+  if (parts.length < 3) return null
+  const num = (p: string, scale: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * scale : parseFloat(p))
+  const alpha = parts[3] === undefined ? 1 : num(parts[3], 1)
+  let rgbValues: number[]
+  if (fn[1].startsWith('rgb')) rgbValues = parts.slice(0, 3).map((p) => num(p, 255))
+  else rgbValues = rgb(hsl(parseFloat(parts[0]), num(parts[1], 1) / (parts[1].endsWith('%') ? 1 : 100), num(parts[2], 1) / (parts[2].endsWith('%') ? 1 : 100)))
+  if ([...rgbValues, alpha].some((n) => !Number.isFinite(n))) return null
+  return [rgbValues[0], rgbValues[1], rgbValues[2], Math.max(0, Math.min(1, alpha))]
+}
+
+/** `top` over `under`, both [r, g, b, a]; the result is opaque. */
+function over(top: [number, number, number, number], under: [number, number, number]): [number, number, number] {
+  const a = top[3]
+  return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)) as [number, number, number]
+}
+
+function luminance([r, g, b]: [number, number, number]) {
+  const lin = (v: number) => {
+    const c = v / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/** WCAG's contrast ratio, from 1 to 21. */
+function contrast(a: [number, number, number], b: [number, number, number]) {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p)
+  return (x + 0.05) / (y + 0.05)
+}
+
+const toHexRgb = (c: [number, number, number]) => `#${c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('')}`
+
+/**
+ * The least change in lightness, keeping hue and saturation, that gives `color` at least `ratio`
+ * against every background: lighter in dark, darker in light. The color as it was if it's enough.
+ */
+function lift(color: [number, number, number], backgrounds: [number, number, number][], ratio: number, mode: Appearance): string | null {
+  const worst = (c: [number, number, number]) => Math.min(...backgrounds.map((bg) => contrast(c, bg)))
+  if (worst(color) >= ratio) return null
+  const [h, s, l] = toHsl(toHexRgb(color))
+  // Lightness only moves one way, so the search is a bisection between now and white or black.
+  let [lo, hi] = mode === 'dark' ? [l, 1] : [0, l]
+  const at = (x: number) => rgb(hsl(h, s, x))
+  if (worst(at(mode === 'dark' ? hi : lo)) < ratio) return hsl(h, s, mode === 'dark' ? hi : lo)
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2
+    const ok = worst(at(mid)) >= ratio
+    if (mode === 'dark') ok ? (hi = mid) : (lo = mid)
+    else ok ? (lo = mid) : (hi = mid)
+  }
+  return hsl(h, s, mode === 'dark' ? hi : lo)
+}
+
+/**
+ * Text that reads on every surface. A theme's secondary text and accent, especially a VS Code
+ * theme's (whose "description" and button colors were never meant as text on its panels), can
+ * fall below WCAG AA on a phone's small type. Secondary and faint text get 4.5:1; the accent 3:1
+ * (its fills, switches and rings). `--accent-text` is the accent at 4.5:1, for links and text
+ * buttons. Only lightness changes, so the theme keeps its hues.
+ */
+function readable(vars: Record<string, string>, mode: Appearance): Record<string, string> {
+  const canvas = vars['--canvas'] && parseColor(vars['--canvas'])
+  // On a phone only: the desktop keeps a theme's colors exactly as its author made them. The
+  // default theme's surfaces are app.css's, which already read.
+  const phone = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-mobile')
+  if (!canvas || !phone) return vars
+  const base: [number, number, number] = [canvas[0], canvas[1], canvas[2]]
+  const backgrounds: [number, number, number][] = [base]
+  for (const name of ['--panel', '--raised', '--field', '--chrome']) {
+    const c = vars[name] && parseColor(vars[name])
+    if (c) backgrounds.push(over(c, base))
+  }
+  // A chosen row's tint, under its text.
+  const raised = (vars['--raised'] && parseColor(vars['--raised'])) || canvas
+  const soft = vars['--accent-soft'] && parseColor(vars['--accent-soft'])
+  if (soft) backgrounds.push(over(soft, over(raised, base)))
+  const fix = (name: string, ratio: number) => {
+    const c = vars[name] && parseColor(vars[name])
+    if (!c) return
+    // A translucent color is judged, and replaced, as it shows on the page's background.
+    const lifted = lift(over(c, base), backgrounds, ratio, mode)
+    if (lifted) vars[name] = lifted
+  }
+  fix('--fg-muted', 4.5)
+  fix('--fg-faint', 4.5)
+  const accentBefore = vars['--accent']
+  fix('--accent', 3)
+  const accent = parseColor(vars['--accent'])
+  if (!accent) return vars
+  const solid: [number, number, number] = [accent[0], accent[1], accent[2]]
+  // A lighter or darker accent may need the other text color on it.
+  const onAccent = vars['--accent-fg'] && parseColor(vars['--accent-fg'])
+  if (vars['--accent'] !== accentBefore && (!onAccent || contrast(over(onAccent, solid), solid) < 4.5)) vars['--accent-fg'] = textOn(vars['--accent'])
+  vars['--accent-fill'] = vars['--accent']
+  // The accent as text, such as a link or a text button: 4.5:1.
+  vars['--accent-text'] = lift(over(accent, base), backgrounds, 4.5, mode) ?? vars['--accent']
   return vars
 }
 
@@ -224,6 +340,12 @@ export function orbBackground(theme: ThemeDef, mode: Appearance) {
   const [h, s, l] = toHsl(tone)
   const high = hsl(h, Math.min(1, s) * (mode === 'dark' ? 0.6 : 0.45), mode === 'dark' ? Math.min(0.34, l + 0.16) : 0.97)
   return `radial-gradient(circle at 30% 24%, ${high} 0%, ${tone} 52%, ${accent} 175%)`
+}
+
+/** The theme's flat surface tone in one appearance, for flat phone swatches. */
+export function flatSwatchColor(theme: ThemeDef, mode: Appearance) {
+  const own = theme.variants?.[mode] ?? {}
+  return (own.canvas && toHex6(own.canvas)) || (mode === 'dark' ? theme.dark : theme.light)
 }
 
 // ── Theme files: what's exported, imported, and published in the themes folder

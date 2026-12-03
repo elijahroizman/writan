@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { Button, Modal, Segmented } from '../../components/ui'
 import * as platform from '../../lib/platform'
-import { clearTextSelection } from './viewer/layers'
+import { clearTextSelection, onTap } from './viewer/layers'
 
 /**
  * Signatures and initials you've made, kept on this computer (in the app's storage, never in a
@@ -282,7 +282,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
               el.addEventListener('pointercancel', up)
             }}
           />
-          {mode === 'draw' && !drawn && <span className="signature-placeholder">Sign here with the trackpad or mouse</span>}
+          {mode === 'draw' && !drawn && <span className="signature-placeholder">{platform.isMobile ? 'Sign here with your finger' : 'Sign here with the trackpad or mouse'}</span>}
           {mode === 'image' && !image && (
             <Button className="signature-placeholder-btn" onClick={() => void pickImage()}>
               <ImageIcon size={14} /> Choose a picture of your {what}…
@@ -330,7 +330,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
             {mode === 'image' && image && <Button onClick={() => void pickImage()}>Another picture…</Button>}
           </div>
         </div>
-        <p className="signature-note faint">Kept on this computer only, for signing PDFs in Writan.</p>
+        <p className="signature-note faint">Kept on this {platform.isMobile ? 'device' : 'computer'} only, for signing PDFs in Writan.</p>
         <div className="dialog-actions">
           <Button onClick={() => onClose(null)}>Cancel</Button>
           <Button variant="primary" disabled={!ready} onClick={save}>
@@ -430,10 +430,12 @@ export function PlaceLayer({ unit, onPlace }: { unit: number; onPlace(x: number,
       className="tool-layer place"
       onPointerDown={(e) => {
         if (e.button !== 0) return
-        e.preventDefault()
-        clearTextSelection()
-        const r = e.currentTarget.getBoundingClientRect()
-        onPlace((e.clientX - r.left) / unit, (e.clientY - r.top) / unit)
+        const el = e.currentTarget
+        onTap(e, (x, y) => {
+          clearTextSelection()
+          const r = el.getBoundingClientRect()
+          onPlace((x - r.left) / unit, (y - r.top) / unit)
+        })
       }}
     />
   )

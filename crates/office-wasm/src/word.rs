@@ -44,6 +44,12 @@ enum Cmd {
         x: f64,
         y: f64,
     },
+    /// Extends a double- or triple-click's selection a word or paragraph at a time.
+    DragUnits {
+        page: usize,
+        x: f64,
+        y: f64,
+    },
     Move {
         to: String,
         extend: bool,
@@ -372,6 +378,38 @@ impl WordDoc {
         json(&self.view.style_options())
     }
 
+    /// The text around a caret, for a phone's keyboard to correct and suggest words from:
+    /// `{ path, text, offset, prev }`, the caret's paragraph, where the caret is in it (UTF-16
+    /// units) and the paragraph before it (`{ path, text }`, or null). Null while something is
+    /// selected.
+    #[wasm_bindgen(js_name = caretContext)]
+    pub fn caret_context(&self) -> String {
+        let s = self.view.selection();
+        if !s.is_collapsed() {
+            return "null".into();
+        }
+        let blocks = self.view.current_blocks();
+        let path = &s.focus.path;
+        let Some(p) = office_engine::pos::para(blocks, path) else { return "null".into() };
+        let text = office_engine::text::flat(p).text;
+        let prev = office_engine::pos::prev_para(blocks, path).and_then(|q| {
+            let p = office_engine::pos::para(blocks, &q)?;
+            Some(serde_json::json!({ "path": q.0, "text": office_engine::text::flat(p).text }))
+        });
+        json(&serde_json::json!({ "path": path.0, "offset": utf16_offset(&text, s.focus.offset), "text": text, "prev": prev }))
+    }
+
+    /// Lays the document out to a screen's width (Screen View): `{"width": px, "margin": px}`, or
+    /// `null` for the document's own pages. A view only: the document doesn't change.
+    #[wasm_bindgen(js_name = setScreenView)]
+    pub fn set_screen_view(&mut self, screen: &str) -> Result<(), JsError> {
+        let screen: Option<office_word::view::ScreenView> = serde_json::from_str(screen).map_err(err)?;
+        self.complete_layout();
+        self.view.set_screen_view(screen);
+        self.drawn.clear();
+        Ok(())
+    }
+
     #[wasm_bindgen(js_name = pageSetup)]
     pub fn page_setup(&self) -> String {
         json(&self.view.page_setup_state())
@@ -396,6 +434,13 @@ impl WordDoc {
     #[wasm_bindgen(js_name = noteAt)]
     pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
         self.view.note_at(page, y)
+    }
+
+    /// Whether a point on a page is clear of the body's text (a margin, or below the last line),
+    /// where a phone's tap puts the keyboard away.
+    #[wasm_bindgen(js_name = blankAt)]
+    pub fn blank_at(&self, page: usize, x: f64, y: f64) -> bool {
+        self.view.blank_at(page, x, y)
     }
 
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
@@ -609,6 +654,10 @@ impl WordDoc {
             Cmd::Click { page, x, y, extend, count } => serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
             Cmd::Drag { page, x, y } => {
                 v.drag(&mut m, page, x, y);
+                serde_json::Value::Null
+            }
+            Cmd::DragUnits { page, x, y } => {
+                v.drag_units(&mut m, page, x, y);
                 serde_json::Value::Null
             }
             Cmd::Move { to, extend } => {
@@ -911,13 +960,16 @@ impl WordDoc {
             }
             Cmd::SelectRevision { index } => serde_json::json!(v.select_revision(index)),
             Cmd::Select { anchor, focus } => {
-                let blocks = v.current_blocks().to_vec();
-                let conv = |(path, units): (Vec<u32>, u32)| {
-                    let path = Path(path);
-                    let text = office_engine::pos::para(&blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
-                    Pos::new(path, byte_offset(&text, units))
+                let sel = {
+                    let blocks = v.current_blocks();
+                    let conv = |(path, units): (Vec<u32>, u32)| {
+                        let path = Path(path);
+                        let text = office_engine::pos::para(blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
+                        Pos::new(path, byte_offset(&text, units))
+                    };
+                    Selection { anchor: conv(anchor), focus: conv(focus) }
                 };
-                v.set_selection(Selection { anchor: conv(anchor), focus: conv(focus) });
+                v.set_selection(sel);
                 serde_json::Value::Null
             }
         };

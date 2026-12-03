@@ -44,6 +44,10 @@
   --fg-muted: #a3a3a3;
   --fg-faint: #7c7c7c;
   --accent-soft: rgba(79, 140, 255, 0.18);
+  /* The accent as text (links, a picked tool's label) at 4.5:1 on panels and on its own tint, and
+     as a fill under white text at 4.5:1. Other themes work out their own (lib/themes.ts). */
+  --accent-text: color-mix(in srgb, var(--accent) 75%, #fff);
+  --accent-fill: color-mix(in srgb, var(--accent) 76%, #000);
   --menu-danger: #ff6b6f;
   --home-hint: var(--fg-muted);
   /* A lighter shade of the theme's accent, so a focus ring keeps 4.5:1 on the menu's focus fill. */
@@ -70,6 +74,8 @@
   --fg-muted: #6b6b70;
   --fg-faint: #8b8b90;
   --accent-soft: rgba(79, 140, 255, 0.14);
+  --accent-text: color-mix(in srgb, var(--accent) 66%, #000);
+  --accent-fill: color-mix(in srgb, var(--accent) 76%, #000);
   --menu-danger: #c4282d;
   /* Home's Open… hint sits on the bare canvas, where --fg-muted is a little too light. Mixed from
      the theme's own colours, so it keeps a tinted theme's tone. */
@@ -1632,6 +1638,58 @@ button.section-title:hover {
   gap: 6px;
 }
 
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 2px 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.stepper .field-label {
+  flex: 1;
+}
+
+.stepper-value {
+  min-width: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A phone's font size: − size +, wide enough for a finger, beside the font list. */
+.font-stepper {
+  padding: 0 2px;
+  justify-content: space-between;
+}
+
+.font-stepper .stepper-value {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.docx-font-row:has(> .font-stepper) {
+  grid-template-columns: 1fr auto;
+}
+
+:root[data-mobile] .stepper {
+  min-height: var(--m-control);
+}
+
+.color-field-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table-picker-touch {
+  align-items: stretch;
+}
+
 /* Insert-table size picker */
 .table-picker {
   display: flex;
@@ -1700,6 +1758,691 @@ button.section-title:hover {
   grid-template-columns: 1fr auto;
   gap: 10px;
   align-items: center;
+}
+
+/* ── A phone's colours: ColorPicker (ui.tsx), the same in every editor ──
+   One compact rounded card: a header naming the colour with the current one at its end, then
+   one row of 8 equal-sized swatches. A clear ring keeps black showing on dark and white on light. */
+.color-picker {
+  --swatch-ring: color-mix(in srgb, var(--fg) 36%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-mobile] .color-picker {
+  padding: 7px 12px 9px;
+  border-radius: var(--m-radius-sm);
+  background: var(--field);
+  gap: 7px;
+}
+
+:root[data-mobile] .color-picker.is-disabled {
+  opacity: 0.45;
+}
+
+.color-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+:root[data-mobile] .color-row {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+:root[data-mobile] .color-row-custom {
+  cursor: pointer;
+}
+
+.color-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.color-row-well {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
+}
+
+.color-row-well.empty {
+  background: var(--raised);
+}
+
+.color-row-value {
+  flex: none;
+  font-size: 14px;
+  color: var(--fg-muted);
+}
+
+.color-row .chevron {
+  flex: none;
+  margin-right: -3px;
+  color: var(--fg-faint);
+}
+
+/* The system's colour picker opens from anywhere on the header row. */
+.color-row input[type='color'] {
+  position: absolute;
+  inset: -7px -12px -4px;
+  width: calc(100% + 24px);
+  height: calc(100% + 11px);
+  opacity: 0;
+}
+
+.swatch-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+:root[data-mobile] .swatch-row .swatch {
+  flex: none;
+  width: 26px;
+  min-width: 0;
+  height: 26px;
+  aspect-ratio: 1;
+  border: 0;
+  box-shadow: inset 0 0 0 1.25px var(--swatch-ring);
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile] .swatch-row .swatch {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+/* What a finger can hit is more than the dot: each swatch's target runs to halfway to its
+   neighbours and 44 points tall, so the row is one strip of targets with no dead gaps, also in the
+   300-point landscape inspector where the dots sit 33 points apart. */
+:root[data-mobile] .swatch-row .swatch {
+  position: relative;
+}
+
+:root[data-mobile] .swatch-row .swatch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100% + 16px);
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+/* The picked colour: a ring in the text's colour, set off from the swatch by the card's fill. */
+:root[data-mobile] .swatch-row .swatch.on {
+  box-shadow: inset 0 0 0 2px var(--fg), inset 0 0 0 4.5px var(--field);
+}
+
+:root[data-mobile] .swatch-row .swatch:disabled {
+  opacity: 0.4;
+}
+
+/* None: a red stroke across the sheet's own colour. */
+.swatch.none,
+.color-row-well.none {
+  background:
+    linear-gradient(to top right, transparent calc(50% - 1px), var(--danger) calc(50% - 1px), var(--danger) calc(50% + 1px), transparent calc(50% + 1px)),
+    var(--raised);
+}
+
+/* Shared mobile text-style block (ui.tsx TextStyleBlock) */
+.text-style-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fmt-glyph {
+  display: inline-block;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.fmt-b {
+  font-weight: 800;
+  font-size: 17.5px;
+}
+
+.fmt-i {
+  font-style: italic;
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-size: 17px;
+}
+
+.fmt-u {
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.5px;
+}
+
+.fmt-s {
+  font-weight: 500;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+/* ── A phone's controls: shared tokens for tabs, "on" controls, chosen rows, pills and Done ──
+   One "on" language for anything that sets a value: toggles (pill tools, Markup, PDF Tools,
+   B/I/U/S) and segmented choices (alignment) share one soft accent tint (--m-tool-on-bg /
+   --m-tool-on-fg). Tabs, which only say which page of a panel shows, keep iOS's own neutral thumb
+   (--m-on-bg / --m-on-fg / --m-on-shadow). A chosen row in a list (Outline, Sheets, Settings) is
+   marked as iOS marks it: an accent checkmark (--m-row-check) and nothing else, no fill, no bold.
+   Floating pills share --m-pill-bg / --m-pill-shadow. Desktop keeps its own look. */
+:root[data-mobile] {
+  --m-group-inset: 4px;
+  --m-on-fg: var(--fg);
+  --m-tool-on-fg: var(--accent-text, var(--accent));
+  --m-row-check: var(--accent-text, var(--accent));
+  --m-done-fg: var(--accent-text, var(--accent));
+}
+
+:root[data-mobile][data-theme='dark'] {
+  --fg-muted: #b5b5ba;
+  --fg-faint: #9c9ca1;
+  --m-on-bg: color-mix(in srgb, var(--fg) 18%, var(--field));
+  --m-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --m-tool-on-bg: color-mix(in srgb, var(--accent) 24%, transparent);
+  --m-pill-bg: color-mix(in srgb, var(--fg) 7%, var(--panel));
+  --m-pill-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 2px 6px rgba(0, 0, 0, 0.4), 0 8px 18px rgba(0, 0, 0, 0.35);
+  --tab-active: var(--m-on-bg) !important;
+}
+
+:root[data-mobile][data-theme='light'] {
+  --fg-muted: #59595e;
+  --fg-faint: #636368;
+  --m-on-bg: var(--raised);
+  --m-on-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --m-tool-on-bg: color-mix(in srgb, var(--accent) 16%, transparent);
+  --m-pill-bg: var(--panel);
+  --m-pill-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.1), 0 6px 16px rgba(0, 0, 0, 0.1);
+  --tab-active: var(--m-on-bg) !important;
+}
+
+:root[data-mobile] ::placeholder {
+  color: var(--fg-faint);
+  opacity: 1;
+}
+
+/* One 16pt gutter for every list, row highlight and segmented control inside mobile inspectors. */
+:root[data-mobile] .pane .list {
+  padding: 8px 16px;
+  gap: 2px;
+}
+
+:root[data-mobile] .pane .list-item {
+  padding: 6px 12px;
+  border-radius: var(--m-radius-sm);
+}
+
+:root[data-mobile] .pane .sidebar-tabs {
+  padding: 8px 16px;
+}
+
+:root[data-mobile] .section-body.flush {
+  padding: 0 16px;
+}
+
+/* One 4pt inset inside every segmented control, toggle group, tab strip and stepper. */
+:root[data-mobile] .pane .segmented,
+:root[data-mobile] .pane .toggle-row,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more {
+  padding: var(--m-group-inset);
+  gap: 4px;
+}
+
+:root[data-mobile] .pane .segmented button,
+:root[data-mobile] .pane .toggle-row .icon-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  border-radius: calc(var(--m-radius-sm) - 3px);
+  color: var(--fg-muted);
+}
+
+/* B, I, U, S and the alignments are drawn in the text's own colour, as Pages draws them: a heavy B
+   in grey reads as a button that's off limits. Only a disabled one greys. */
+:root[data-mobile] .pane .toggle-row .icon-btn:not(:disabled, .active),
+:root[data-mobile] .pane .segmented:has(> button > svg) button:not(:disabled, .on) {
+  color: var(--fg);
+}
+
+/* iOS's segmented control: 13-point names, regular, the chosen one semibold. Every tab one width
+   while the names fit that way; where one doesn't (SectionTabs.tsx sets data-fit), each tab is as
+   wide as its name and the room left is shared out, then the type and padding get a little
+   smaller. A name is never cut short. */
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  border-radius: calc(var(--m-radius-sm) - 3px);
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button[aria-selected='true'] {
+  font-weight: 600;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs[data-fit] button {
+  flex: 1 1 auto;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs[data-fit='short'] button {
+  padding: 0 3px;
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button {
+  border-radius: calc(var(--m-radius-sm) - 3px);
+}
+
+:root[data-mobile] .pane .stepper {
+  padding: var(--m-group-inset);
+  gap: 2px;
+}
+
+:root[data-mobile] .pane .stepper .icon-btn.sm {
+  min-width: 34px;
+  min-height: 34px;
+  height: 34px;
+  border-radius: calc(var(--m-radius-sm) - 3px);
+}
+
+:root[data-mobile] .pane .btn:not(.primary, .quiet),
+:root[data-mobile] .pane .tool-btn {
+  border-color: transparent;
+  background: var(--field);
+  color: var(--fg);
+}
+
+/* One button family across mobile inspector sheets: icon beside label, matching .btn. */
+:root[data-mobile] .pane .tool-btn {
+  flex-direction: row;
+  gap: 6px;
+  height: auto;
+  min-height: var(--m-control);
+  padding: 0 12px;
+  font-size: inherit;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .pane .tool-btn > svg {
+  flex: none;
+}
+
+/* A tap leaves no hover behind; a press darkens the fill. */
+:root[data-mobile] .pane .tool-btn:not(.on):hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--field);
+}
+
+:root[data-mobile] .pane :is(.btn:not(.primary, .quiet), .tool-btn:not(.on)):active:not(:disabled) {
+  background: var(--field-hover);
+}
+
+/* A control that switches between places or views (a panel's Pages | Outline) is a segmented
+   control with iOS's raised grey thumb, as the inspector's tabs are; the accent tint is only for a
+   value that's chosen (alignment, B/I/U, line spacing). */
+:root[data-mobile] .pane .sidebar-tabs .segmented button.on {
+  border-color: transparent;
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
+}
+
+/* A panel's own segments (Thumbnails | Outline) read as the inspector's tabs do: 13 points,
+   regular, the chosen one semibold. */
+:root[data-mobile] .pane .sidebar-tabs .segmented button {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+:root[data-mobile] .pane .sidebar-tabs .segmented button.on {
+  font-weight: 600;
+}
+
+/* Inspector tabs: iOS's elevated neutral thumb. */
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button[aria-selected='true'],
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button[aria-selected='true'] {
+  border-color: transparent;
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
+}
+
+/* Anything that's on (B/I/U/S, alignment and other segmented choices, PDF Tools, pill toggles,
+   Markup tools): one soft accent-tinted style. */
+:root[data-mobile] .icon-btn.active,
+:root[data-mobile] .pane .toggle-row .icon-btn.active,
+:root[data-mobile] .pane .segmented button.on,
+:root[data-mobile] .tool-btn.on,
+:root[data-mobile] .pane .tool-btn.on,
+:root[data-mobile] .pane .btn:not(.primary):is(.on, .active-chip, [aria-pressed='true']) {
+  border-color: transparent;
+  background: var(--m-tool-on-bg);
+  color: var(--m-tool-on-fg);
+  box-shadow: none;
+}
+
+/* Landscape pill active chip: align with portrait's accent-tinted active-tool style. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] .m-crumbs .m-pill button[data-on]::before {
+    background: var(--m-tool-on-bg);
+    box-shadow: none;
+  }
+}
+
+/* Where you are in an outline (Word, Markdown): the heading in the accent colour, nothing more.
+   It's a place, not a choice, so it takes no checkmark. */
+:root[data-mobile] .pane .outline-item[aria-current='location'] {
+  color: var(--m-row-check);
+}
+
+/* The chosen row in a list (Sheets): the checkmark alone, at the row's own weight. */
+:root[data-mobile] .pane .list-item.active,
+:root[data-mobile] .pane .sheet-list-row.active,
+:root[data-mobile] .pane .sheet-list-row > .list-item.active {
+  background: transparent;
+  color: var(--fg);
+  font-weight: inherit;
+  box-shadow: none;
+}
+
+/* Unified trailing selection checkmark across navigation lists and Settings. */
+:root[data-mobile] .list-check {
+  flex: none;
+  color: var(--m-row-check);
+}
+
+/* Single-line mobile labels: trim leading/descender slack so cap height sits dead-centre
+   across WebKit and Chromium regardless of font metrics. */
+:root[data-mobile] :is(
+  .m-aa,
+  .m-one-to-one,
+  .m-save-word,
+  .m-save-text,
+  .m-done,
+  .m-side-done,
+  .find-done,
+  .formula-chart-btn,
+  .formula-address,
+  .pane .btn,
+  .pane .tool-btn,
+  .pane .segmented button,
+  .sidebar-scroll[data-tabbed] .m-tabs button,
+  .sidebar-scroll[data-tabbed] .m-tabs-more button,
+  .ms .ms-bar-btn,
+  .ms .ms-get
+) {
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+
+/* Truncated single-line labels keep symmetric vertical padding so overflow: hidden never clips descenders. */
+:root[data-mobile] :is(.m-crumb-title, .formula-sheet-chip > span, .ms-back > span) {
+  line-height: 1;
+  padding-block: 4px;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+
+/* Uppercase grouped section labels in mobile inspectors, matching Settings and the sidebar. */
+:root[data-mobile] .field-caption {
+  margin-top: 4px;
+  padding-left: 2px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+:root[data-mobile] .m-disabled-hint {
+  margin: 2px 2px 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+:root[data-mobile] .tool-btn.on > svg {
+  color: inherit;
+}
+
+/* iOS form rows: 17pt label left, trailing value / input / chevron right. */
+:root[data-mobile] .field-row,
+:root[data-mobile] .form-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--m-control);
+  padding: 0 12px;
+}
+
+:root[data-mobile] :is(.field-row, .form-row) > .field-label {
+  flex: none;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 400;
+  color: var(--fg);
+}
+
+:root[data-mobile] .field-select-row > .field-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  line-height: 22px;
+  color: var(--fg-muted);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .field-select-row > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+:root[data-mobile] .field-select-row.is-disabled {
+  opacity: 0.45;
+}
+
+:root[data-mobile] .field-row > input {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px !important;
+  text-align: right;
+  color: var(--fg);
+}
+
+:root[data-mobile] .field-row > input::placeholder {
+  color: var(--fg-faint);
+  opacity: 1;
+}
+
+:root[data-mobile] .form-row > .form-row-control {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 17px;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .field:not(.field-row) {
+  padding: 0 12px;
+}
+
+/* Compact inspector sections on phones so cards fit cleanly without bottom slicing. */
+:root[data-mobile] .pane > .sidebar-scroll[data-tabbed] {
+  padding-bottom: 8px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] section.section {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] section.section > .section-body {
+  gap: 6px;
+}
+
+/* A sheet without tabs (Insert, Comments) starts its first row as far under the title's hairline
+   as a tabbed sheet starts its tabs, so nothing looks scrolled under the title. */
+:root[data-mobile] .sidebar-scroll[data-tabbed]:not(:has(> .m-tabs)) > section.section > .section-body {
+  padding-top: 10px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .text-style-block {
+  gap: 6px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .btn,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .tool-btn {
+  min-height: 40px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper {
+  height: 40px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .stepper .icon-btn.sm {
+  min-width: 32px;
+  min-height: 32px;
+  height: 32px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .segmented button,
+:root[data-mobile] .sidebar-scroll[data-tabbed] .toggle-row .icon-btn {
+  min-height: 30px;
+  height: 30px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .color-picker {
+  padding: 5px 12px 7px;
+  gap: 5px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .color-row {
+  min-height: 22px;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .field-caption {
+  margin-top: 2px;
+}
+
+@media (orientation: landscape) {
+  /* Sideways the screen is short. The controls scroll to 10 points above the panel's rounded
+     bottom (where mobile.css draws a hairline when more is below), and the rows are a little
+     tighter, so a whole tab fits in one view: Word's Text tab down to Highlight's swatches. */
+  :root[data-mobile] .pane > .sidebar-scroll[data-tabbed] {
+    margin-bottom: 10px;
+    padding-bottom: 0;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] section.section > .section-body,
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .text-style-block {
+    gap: 5px;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .field,
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .stepper {
+    min-height: 34px;
+    height: 34px;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .stepper .icon-btn.sm {
+    min-width: 28px;
+    min-height: 28px;
+    height: 28px;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .segmented button,
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .toggle-row .icon-btn {
+    min-height: 30px;
+    height: 30px;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .color-picker {
+    padding: 4px 12px 6px;
+    gap: 4px;
+  }
+
+  :root[data-mobile] .sidebar-scroll[data-tabbed] .color-row {
+    min-height: 20px;
+  }
+}
+
+/* Balanced Insert & Annotate grids on mobile with equal-width icon-beside-label buttons. */
+:root[data-mobile] .insert-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+:root[data-mobile] .tool-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+/* Destructive text and white on the accent, both at 4.5:1.
+   Non-primary disabled buttons use a readable neutral muted grey rather than murky red. */
+:root[data-mobile] .btn.danger:not(.primary) {
+  color: var(--menu-danger);
+}
+
+:root[data-mobile] .btn:not(.primary):disabled,
+:root[data-mobile] .pane .btn:not(.primary):disabled,
+:root[data-mobile] .btn.danger:not(.primary):disabled,
+:root[data-mobile] .pane .btn.danger:not(.primary):disabled,
+:root[data-mobile] .pane .tool-btn:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--fg) 48%, var(--field));
+}
+
+:root[data-mobile] .pane .tool-btn:disabled > svg {
+  color: inherit;
+}
+
+:root[data-mobile] .btn.primary:not(.danger),
+:root[data-mobile] .btn.primary:not(.danger):hover:not(:disabled) {
+  background: var(--accent-fill, var(--accent));
 }
 
 /* ───────────────────────── Popover menu ───────────────────────── */

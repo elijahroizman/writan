@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- The iPhone and iPad icon: assets/app-icon.svg's W on a tile that fills the square, with no
+       shadow or edge, because iOS rounds the corners itself and App Store Connect refuses an icon
+       with transparency. src-tauri/icons/ios/AppIcon-1024.png is made from it:
+       `npx tauri icon assets/app-icon-ios.svg -o /tmp/ios-icon -p 1024`, then
+       `magick /tmp/ios-icon/1024x1024.png -alpha off src-tauri/icons/ios/AppIcon-1024.png`. -->
+  <rect width="200" height="200" fill="#1C1C1C"/>
+  <g transform="translate(100 102) scale(1.12) translate(-100 -102)" stroke-linejoin="round">
+    <path d="M45 56 H67 L93 148 H71 Z" fill="#7FAAFF" stroke="#7FAAFF" stroke-width="4"/>
+    <path d="M133 56 H155 L129 148 H107 Z" fill="#2F66D8" stroke="#2F66D8" stroke-width="4"/>
+    <path d="M71 148 L89 88 H111 L129 148 H107 L100 124.7 L93 148 Z" fill="#1C1C1C" stroke="#1C1C1C" stroke-width="9"/>
+    <path d="M71 148 L89 88 H100 V124.7 L93 148 Z" fill="#4F8CFF" stroke="#4F8CFF" stroke-width="3"/>
+    <path d="M100 88 H111 L129 148 H107 L100 124.7 Z" fill="#3B74EA" stroke="#3B74EA" stroke-width="3"/>
+  </g>
+</svg>

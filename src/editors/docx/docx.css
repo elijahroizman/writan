@@ -383,3 +383,84 @@
 .revision.movedFrom .revision-text {
   text-decoration: line-through;
 }
+
+/* A phone's empty Comments tab: centred in the sheet, like an iOS empty list. */
+/* Compact, so an empty Comments sheet opens low and keeps the document in view. */
+.m-empty-comments {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px 16px 6px;
+  text-align: center;
+  color: var(--fg-muted);
+}
+
+.m-empty-comments strong {
+  color: var(--fg);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.m-empty-comments span {
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+/* On phones, Find highlights matches without text-selection lollipops. */
+:root[data-mobile] .docx-stage[data-find-match] .wp-sel-handle {
+  display: none;
+}
+
+:root[data-mobile] .docx-stage[data-find-match] .wp-sel {
+  background: rgba(255, 166, 0, 0.42);
+  border-radius: 3px;
+}
+
+:root[data-mobile] .workbench .pane .outline-item[aria-current='location'] {
+  background: var(--m-tool-on-bg);
+  color: var(--fg);
+}
+
+:root[data-mobile][data-keyboard] .docx-stage .docx-viewport {
+  padding-bottom: calc(var(--m-keyboard) + 24px);
+}
+
+/* The paper continues under the floating tools upright, and under the home indicator sideways
+   (as Excel's grid and a PDF do). Text scrolls in the area above them. */
+:root[data-mobile='phone']:not([data-keyboard]) .docx-stage {
+  background: var(--canvas);
+}
+
+:root[data-mobile='phone']:not([data-keyboard]) .docx-stage:has(.docx-viewport[data-screen-view]) {
+  background: #fff;
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage .docx-viewport {
+    margin-block-end: var(--m-bottom-exclusion);
+    padding-bottom: 16px;
+  }
+}
+
+/* Sideways the text scrolls on under the home indicator, as Excel's, a PDF's and Markdown's do,
+   and its end clears it. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone']:not([data-keyboard]) .docx-stage .docx-viewport {
+    padding-bottom: calc(var(--m-home-inset, 0px) + 16px);
+  }
+}
+
+
+/* A phone's Paragraph tab: Bullets and Numbered, then the two indent buttons, on one row. */
+:root[data-mobile] .docx-list-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 52px 52px;
+  gap: 8px;
+}
+
+:root[data-mobile] .docx-list-row > .btn {
+  min-width: 0;
+  padding-inline: 0;
+}

@@ -12,8 +12,29 @@ const AXIS = '#bfbfbf'
 const FONT = 11
 const TITLE = 14
 
-/** About how wide text is, for laying out labels without measuring. */
-const textWidth = (s: string, size = FONT) => s.length * size * 0.56
+let measurer: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined
+const widths = new Map<string, number>()
+/** How wide text is in the chart's font: measured, or about, where there's no canvas. */
+const textWidth = (s: string, size = FONT) => {
+  if (measurer === undefined) {
+    try {
+      const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
+      measurer = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
+    } catch {
+      measurer = null
+    }
+  }
+  if (!measurer) return s.length * size * 0.56
+  const key = `${size}\0${s}`
+  let w = widths.get(key)
+  if (w === undefined) {
+    measurer.font = `${size}px Calibri, Carlito, 'Segoe UI', sans-serif`
+    w = measurer.measureText(s).width
+    if (widths.size > 5000) widths.clear()
+    widths.set(key, w)
+  }
+  return w
+}
 
 /** Round tick values covering lo..hi. */
 function ticks(lo: number, hi: number, count: number): number[] {
@@ -47,8 +68,39 @@ const full = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits:
 
 function clip(s: string, room: number, size = FONT) {
   if (textWidth(s, size) <= room) return s
-  const n = Math.max(1, Math.floor(room / (size * 0.56)) - 1)
-  return s.length > n ? `${s.slice(0, n)}…` : s
+  let n = s.length - 1
+  while (n > 1 && textWidth(`${s.slice(0, n).trimEnd()}…`, size) > room) n--
+  return `${s.slice(0, n).trimEnd()}…`
+}
+
+/** A label in at most two lines of `room`, broken between words; what still doesn't fit ends in "…". */
+function twoLines(s: string, room: number, size: number): string[] {
+  if (textWidth(s, size) <= room) return [s]
+  const words = s.split(/\s+/).filter(Boolean)
+  let first = words[0] ?? ''
+  let k = 1
+  while (k < words.length && textWidth(`${first} ${words[k]}`, size) <= room) first += ` ${words[k++]}`
+  if (k === words.length) return [clip(first, room, size)]
+  if (textWidth(first, size) > room) return [clip(first, room, size), clip(words.slice(1).join(' '), room, size)]
+  return [first, clip(words.slice(k).join(' '), room, size)]
+}
+
+/** How a column chart's category names fit under it: across in one or two lines, or turned. */
+type CatLayout = { mode: 'across'; lines: string[][]; height: number } | { mode: 'turned'; labels: string[]; height: number }
+function layoutCategories(labels: string[], band: number, room: number, size: number): CatLayout {
+  const across = band - 6
+  if (labels.every((c) => textWidth(c, size) <= across)) return { mode: 'across', lines: labels.map((c) => [c]), height: size + 8 }
+  // Two lines while each band is wide enough for a few letters a line; turned beyond that.
+  if (across >= 40) {
+    const lines = labels.map((c) => twoLines(c, across, size))
+    if (size === FONT || lines.every((l) => l.every((part) => !part.endsWith('…')))) {
+      return { mode: 'across', lines, height: (lines.some((l) => l.length > 1) ? 2 * size + 10 : size + 8) }
+    }
+  }
+  // Turned 45°, as Excel does: each label as long as a third of the chart is tall.
+  const longest = Math.min(Math.max(...labels.map((c) => textWidth(c, size))), Math.max(40, room / 3))
+  const shown = labels.map((c) => clip(c, longest, size))
+  return { mode: 'turned', labels: shown, height: Math.ceil(Math.max(...shown.map((c) => textWidth(c, size))) * Math.SQRT1_2 + size + 6) }
 }
 
 interface Tip {
@@ -63,7 +115,7 @@ function seriesColor(c: ChartView, i: number) {
   return c.series[i]?.color ?? c.palette[i % c.palette.length] ?? '#4472C4'
 }
 
-export function ChartSvg({ chart, width, height }: { chart: ChartView; width: number; height: number }) {
+export function ChartSvg({ chart, width, height, labelSize = FONT, showTitle = true }: { chart: ChartView; width: number; height: number; labelSize?: number; showTitle?: boolean }) {
   const [tip, setTip] = useState<Tip | null>(null)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
   // What the legend lists: series, or a pie's categories.
@@ -79,13 +131,13 @@ export function ChartSvg({ chart, width, height }: { chart: ChartView; width: nu
   let left = pad
   let right = width - pad
   let bottom = height - pad
-  const title = chart.title?.trim()
+  const title = showTitle ? chart.title?.trim() : null
   if (title) top += TITLE + 10
   const legend = chart.legend && legendItems.length > 0 ? chart.legend : null
   const legendRows: { label: string; color: string; x: number; y: number }[] = []
   if (legend === 'bottom' || legend === 'top') {
     // Rows of swatches, centered.
-    const items = legendItems.map((it) => ({ ...it, w: 14 + Math.min(textWidth(it.label), 140) + 14 }))
+    const items = legendItems.map((it) => ({ ...it, w: 14 + Math.min(textWidth(it.label, labelSize), 140) + 14 }))
     const rows: (typeof items)[] = [[]]
     let rowW = 0
     for (const it of items) {
@@ -97,23 +149,25 @@ export function ChartSvg({ chart, width, height }: { chart: ChartView; width: nu
       rowW += it.w
     }
     const shown = rows.slice(0, 3)
-    const h = shown.length * 16 + 6
+    const line = labelSize + 5
+    const h = shown.length * line + 6
     const y0 = legend === 'bottom' ? bottom - h + 12 : top + 2
     shown.forEach((row, ri) => {
       const total = row.reduce((s, it) => s + it.w, 0)
       let x = (width - total) / 2
       for (const it of row) {
-        legendRows.push({ label: it.label, color: it.color, x, y: y0 + ri * 16 })
+        legendRows.push({ label: it.label, color: it.color, x, y: y0 + ri * line })
         x += it.w
       }
     })
     if (legend === 'bottom') bottom -= h + 4
     else top += h
   } else if (legend === 'right' || legend === 'left') {
-    const w = Math.min(Math.max(...legendItems.map((it) => textWidth(it.label))) + 24, width * 0.35)
-    const n = Math.min(legendItems.length, Math.floor((bottom - top) / 18))
-    const y0 = (top + bottom) / 2 - (n * 18) / 2 + 6
-    legendItems.slice(0, n).forEach((it, i) => legendRows.push({ ...it, label: clip(it.label, w - 20), x: legend === 'right' ? right - w + 6 : left, y: y0 + i * 18 }))
+    const w = Math.min(Math.max(...legendItems.map((it) => textWidth(it.label, labelSize))) + 24, width * 0.35)
+    const line = labelSize + 7
+    const n = Math.min(legendItems.length, Math.floor((bottom - top) / line))
+    const y0 = (top + bottom) / 2 - (n * line) / 2 + 6
+    legendItems.slice(0, n).forEach((it, i) => legendRows.push({ ...it, label: clip(it.label, w - 20, labelSize), x: legend === 'right' ? right - w + 6 : left, y: y0 + i * line }))
     if (legend === 'right') right -= w + 6
     else left += w + 6
   }
@@ -127,11 +181,11 @@ export function ChartSvg({ chart, width, height }: { chart: ChartView; width: nu
   let plot: React.ReactNode
   if (pie) plot = <PiePlot chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
   else if (chart.kind === 'other') plot = <text x={width / 2} y={(top + bottom) / 2} textAnchor="middle" fill={MUTED} fontSize={12}>This kind of chart isn’t shown here</text>
-  else plot = <AxisPlot chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  else plot = <AxisPlot chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} labelSize={labelSize} />
 
   return (
     <div className="sg-chart-svg" onMouseLeave={hide}>
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Calibri, Carlito, 'Segoe UI', sans-serif" fontSize={FONT}>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Calibri, Carlito, 'Segoe UI', sans-serif" fontSize={labelSize}>
         <rect x={0.5} y={0.5} width={width - 1} height={height - 1} fill="#fff" stroke="#d9d9d9" />
         {title && (
           <text x={width / 2} y={pad + TITLE} textAnchor="middle" fill={INK} fontSize={TITLE}>
@@ -143,7 +197,7 @@ export function ChartSvg({ chart, width, height }: { chart: ChartView; width: nu
           <g key={i} transform={`translate(${it.x} ${it.y})`}>
             <rect x={0} y={-8} width={9} height={9} rx={2} fill={it.color} />
             <text x={14} y={0} fill={INK}>
-              {clip(it.label, 140)}
+              {clip(it.label, 140, labelSize)}
             </text>
           </g>
         ))}
@@ -215,7 +269,7 @@ function PiePlot({ chart, box, show, hide }: PlotProps) {
   )
 }
 
-function AxisPlot({ chart, box, show, hide }: PlotProps) {
+function AxisPlot({ chart, box, show, hide, labelSize }: PlotProps & { labelSize: number }) {
   const horizontal = chart.kind === 'bar'
   const scatter = chart.kind === 'scatter'
   const stacked = chart.grouping !== 'standard' && !scatter
@@ -257,19 +311,22 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
   const valueTicks = ticks(lo, hi, horizontal ? Math.max(2, Math.floor((box.right - box.left) / 70)) : Math.max(2, Math.floor((box.bottom - box.top) / 40)))
   const vmin = valueTicks[0]
   const vmax = valueTicks[valueTicks.length - 1]
-  const labelW = Math.max(...valueTicks.map((t) => textWidth(compact(t, percent))))
+  const labelW = Math.max(...valueTicks.map((t) => textWidth(compact(t, percent), labelSize)))
   const catLabels = chart.categories.length ? chart.categories : Array.from({ length: n }, (_, i) => String(i + 1))
-  const catW = horizontal ? Math.min(Math.max(...catLabels.map((c) => textWidth(c)), 10), (box.right - box.left) * 0.3) : 0
+  const catW = horizontal ? Math.min(Math.max(...catLabels.map((c) => textWidth(c, labelSize)), 10), (box.right - box.left) * 0.3) : 0
   // Axis titles sit where the axes are: along the bottom, turned on the side — when the
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
   const right = box.right - 4
   const top = box.top + 4
-  const showX = !!xTitle && box.bottom - (horizontal ? FONT + 6 : FONT + 8) - (FONT + 8) - top >= 10
-  const showY = !!yTitle && right - box.left - (horizontal ? catW + 6 : labelW + 6) - (FONT + 6) >= 10
-  const left = box.left + (horizontal ? catW + 6 : labelW + 6) + (showY ? FONT + 6 : 0)
-  const bottom = box.bottom - (horizontal ? FONT + 6 : FONT + 8) - (showX ? FONT + 8 : 0)
+  const showY = !!yTitle && right - box.left - (horizontal ? catW + 6 : labelW + 6) - (labelSize + 6) >= 10
+  const left = box.left + (horizontal ? catW + 6 : labelW + 6) + (showY ? labelSize + 6 : 0)
+  // A column chart's categories, every one named: in one or two lines across, or turned.
+  const cats = horizontal || scatter ? null : layoutCategories(catLabels, (right - left) / Math.max(1, n), box.bottom - box.top, labelSize)
+  const catH = cats ? cats.height : horizontal ? labelSize + 6 : labelSize + 8
+  const showX = !!xTitle && box.bottom - catH - (labelSize + 8) - top >= 10
+  const bottom = box.bottom - catH - (showX ? labelSize + 8 : 0)
   if (right - left < 10 || bottom - top < 10) return null
 
   // Scatter's x axis is numbers too.
@@ -290,7 +347,7 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
       horizontal ? (
         <g key={`g${t}`}>
           <line x1={p} x2={p} y1={top} y2={bottom} stroke={GRID} />
-          <text x={p} y={bottom + FONT + 4} textAnchor="middle" fill={MUTED}>
+          <text x={p} y={bottom + labelSize + 4} textAnchor="middle" fill={MUTED}>
             {compact(t, percent)}
           </text>
         </g>
@@ -307,27 +364,43 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
   if (scatter) {
     for (const t of xTicks) {
       els.push(
-        <text key={`x${t}`} x={xPos(t)} y={bottom + FONT + 4} textAnchor="middle" fill={MUTED}>
+        <text key={`x${t}`} x={xPos(t)} y={bottom + labelSize + 4} textAnchor="middle" fill={MUTED}>
           {compact(t)}
         </text>,
       )
     }
+  } else if (cats) {
+    // Every category named, as Numbers and Excel do: none is skipped while its band has room for
+    // a turned label; past that (hundreds of categories), every so many.
+    const step = cats.mode === 'turned' ? Math.max(1, Math.ceil((labelSize + 2) / Math.max(1, band))) : 1
+    catLabels.forEach((_, i) => {
+      if (i % step) return
+      if (cats.mode === 'turned')
+        els.push(
+          <text key={`c${i}`} transform={`translate(${catPos(i) + 3} ${bottom + 8}) rotate(-45)`} textAnchor="end" dominantBaseline="hanging" fill={MUTED}>
+            {cats.labels[i]}
+          </text>,
+        )
+      else
+        // A text element a line, not tspans, so a PDF export (which draws each text element) keeps
+        // every line, searchable.
+        cats.lines[i].forEach((l, k) =>
+          els.push(
+            <text key={`c${i}-${k}`} x={catPos(i)} y={bottom + labelSize + 6 + k * (labelSize + 2)} textAnchor="middle" fill={MUTED}>
+              {l}
+            </text>,
+          ),
+        )
+    })
   } else {
-    // Category labels, skipping some when they'd overlap.
-    const each = horizontal ? FONT + 2 : Math.max(...catLabels.map((c) => Math.min(textWidth(c), 120))) + 8
-    const step = Math.max(1, Math.ceil(each / Math.max(1, band)))
+    // A bar chart's categories down its side, skipping some when they'd overlap.
+    const step = Math.max(1, Math.ceil((labelSize + 2) / Math.max(1, band)))
     catLabels.forEach((c, i) => {
       if (i % step) return
       els.push(
-        horizontal ? (
-          <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={MUTED}>
-            {clip(c, catW)}
-          </text>
-        ) : (
-          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={MUTED}>
-            {clip(c, band * step - 4)}
-          </text>
-        ),
+        <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={MUTED}>
+          {clip(c, catW, labelSize)}
+        </text>,
       )
     })
   }
@@ -336,13 +409,13 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
   if (showX && xTitle)
     els.push(
       <text key="xt" x={(left + right) / 2} y={box.bottom - 4} textAnchor="middle" fill={MUTED}>
-        {clip(xTitle, right - left)}
+        {clip(xTitle, right - left, labelSize)}
       </text>,
     )
   if (showY && yTitle)
     els.push(
-      <text key="yt" transform={`translate(${box.left + FONT} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={MUTED}>
-        {clip(yTitle, bottom - top)}
+      <text key="yt" transform={`translate(${box.left + labelSize} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={MUTED}>
+        {clip(yTitle, bottom - top, labelSize)}
       </text>,
     )
 

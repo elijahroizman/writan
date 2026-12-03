@@ -56,7 +56,7 @@ import { InspectorHeader } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TableSizePicker, TextField, ToolButton } from '../../components/ui'
+import { Button, ColorField, ColorPicker, FILL_SWATCH_PALETTE, FontSizeField, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Stepper, SWATCH_PALETTE, TableSizePicker, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -89,6 +89,15 @@ const SHAPES: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
 
 const FONTS = ['Helvetica Neue', 'Arial', 'Avenir Next', 'Calibri', 'Futura', 'Georgia', 'Gill Sans', 'Inter', 'Menlo', 'Times New Roman', 'Verdana']
 const SWATCHES = ['FFFFFF', '000000', '6B6B70', '4F8CFF', 'FF8A3D', 'F2555A', '3ECF8E', 'A98BFF', 'F5A524']
+/** A phone's line widths, in points; 0 is no line. */
+const LINE_WIDTHS = ['0', '1', '2', '4'] as const
+
+/**
+ * The phone keeps the everyday controls: inserting, text, fill and line colour, stacking, and the
+ * slide. Themes, transitions, links, LaTeX math, exact positions, flips and aligning several
+ * objects stay on the computer; whatever a deck already has of them is kept and still plays.
+ */
+const phone = platform.isMobile
 
 export function Inspector({
   deck,
@@ -140,29 +149,31 @@ export function Inspector({
   const count = deck.selectedIds.length
   const slide = slides[activeIndex]
 
-  const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
-
-  return (
-    <>
-      <InspectorHeader kind="pptx">Presentation</InspectorHeader>
-
-      <Section title="Insert">
-        <div className="insert-grid">
-          <ToolButton icon={<Type size={15} />} label="Text" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
-          <ToolButton
-            icon={<Shapes size={15} />}
-            label="Shape"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              setShapeMenu({ x: r.left, y: r.bottom + 4 })
-            }}
-          />
-          <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
-          <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
-          <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-          <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+  // On a phone the selection's own tabs (Text, Shape, Image, Table) come first; Insert follows.
+  const insert = (
+    <Section title="Insert">
+      <div className="insert-grid">
+        <ToolButton icon={<Type size={15} />} label="Text" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
+        <ToolButton
+          icon={<Shapes size={15} />}
+          label="Shape"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            setShapeMenu({ x: r.left, y: r.bottom + 4 })
+          }}
+        />
+        <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
+        <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
+        {/* A phone leaves out linked Excel and LaTeX math; slides keep them. */}
+        {!platform.isMobile && (
+          <>
+            <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+            <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+          </>
+        )}
+        {!phone && <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />}
+        {!phone && (
           <ToolButton
             icon={<Plus size={15} />}
             label="Slide"
@@ -172,28 +183,39 @@ export function Inspector({
               onNewSlide({ x: r.left, y: r.bottom + 4 })
             }}
           />
-        </div>
-        {tableOpen && (
-          <TableSizePicker
-            max={{ rows: 12, cols: 10 }}
-            onPick={(rows, cols) => {
-              setTableOpen(false)
-              onInsertTable(rows, cols)
-            }}
-          />
         )}
-        {videoOpen && (
-          <UrlField
-            placeholder="Paste a YouTube or Vimeo link"
-            submitLabel="Add"
-            autoFocus
-            onSubmit={async (url) => {
-              if (await onInsertVideo(url)) setVideoOpen(false)
-            }}
-          />
-        )}
-      </Section>
+      </div>
+      {tableOpen && (
+        <TableSizePicker
+          max={{ rows: 12, cols: 10 }}
+          onPick={(rows, cols) => {
+            setTableOpen(false)
+            onInsertTable(rows, cols)
+          }}
+        />
+      )}
+      {!phone && videoOpen && (
+        <UrlField
+          placeholder="Paste a YouTube or Vimeo link"
+          submitLabel="Add"
+          autoFocus
+          onSubmit={async (url) => {
+            if (await onInsertVideo(url)) setVideoOpen(false)
+          }}
+        />
+      )}
+    </Section>
+  )
 
+  const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
+
+  return (
+    <>
+      <InspectorHeader kind="pptx">{phone ? 'Format' : 'Presentation'}</InspectorHeader>
+
+      {!phone && insert}
+
+      {!phone && (
       <Section title="Design">
         <Button
           block
@@ -228,27 +250,31 @@ export function Inspector({
         )}
         {themeError && <p role="alert">Couldn’t apply the theme.</p>}
       </Section>
+      )}
 
-      <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!el?.linkTag}>
-        <LinkedExcelSection
-          controller={excelLinks}
-          activeTag={el?.linkTag}
-          onOpenInsert={onOpenExcelModal}
-          onOpenSource={onOpenExcelSource}
-        />
-      </Section>
+      {!platform.isMobile && (
+        <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!el?.linkTag}>
+          <LinkedExcelSection
+            controller={excelLinks}
+            activeTag={el?.linkTag}
+            onOpenInsert={onOpenExcelModal}
+            onOpenSource={onOpenExcelSource}
+          />
+        </Section>
+      )}
 
       {count > 1 ? (
         <MultiSelection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
       ) : el ? (
         <>
-          <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} />
+          {!phone && <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} />}
           {isTable(el) && <TableSection deck={deck} el={el} />}
           {el.type === 'group' && <GroupTextSection deck={deck} />}
           {!el.mathTag && hasText(el) && <TextSection deck={deck} el={el} />}
           {!el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') && <FillSection deck={deck} el={el} />}
-          <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} />
-          <LinkSection deck={deck} el={el} onPlayVideo={onPlayVideo} />
+          {/* A phone's Table tab has Duplicate and Delete; a second tab called Table would clash with it. */}
+          {!(phone && isTable(el)) && <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} onPlayVideo={onPlayVideo} />}
+          {!phone && <LinkSection deck={deck} el={el} onPlayVideo={onPlayVideo} />}
         </>
       ) : selectedSlides.length > 1 ? (
         <>
@@ -264,14 +290,14 @@ export function Inspector({
             <Button block onClick={() => engine.run({ cmd: 'toggleHidden', indexes: selectedSlides })}>
               <EyeOff size={14} /> Hide or show in slideshow
             </Button>
-            <Hint tone="faint" as="p">Shift-click picks a run of slides; {platform.isMac ? '⌘' : 'Ctrl'}-click adds or removes one.</Hint>
+            {!phone && <Hint tone="faint" as="p">Shift-click picks a run of slides; {platform.isMac ? '⌘' : 'Ctrl'}-click adds or removes one.</Hint>}
           </Section>
-          <TransitionSection deck={deck} indexes={selectedSlides} />
+          {!phone && <TransitionSection deck={deck} indexes={selectedSlides} />}
         </>
       ) : (
         slide && (
           <>
-          <Section title={`Slide ${activeIndex + 1} of ${slides.length}`}>
+          <Section title={phone ? 'Slide' : `Slide ${activeIndex + 1} of ${slides.length}`}>
             {engine.layouts.length > 1 && (
               <SelectField
                 label="Layout"
@@ -297,13 +323,17 @@ export function Inspector({
             <Button block onClick={() => engine.run({ cmd: 'toggleHidden', indexes: [activeIndex] })}>
               <EyeOff size={14} /> {slide.hidden ? 'Show slide in slideshow' : 'Hide slide in slideshow'}
             </Button>
-            <Hint tone="faint" as="p">Drag across the slide or shift-click to select several objects. Double-click text to edit it.</Hint>
+            {!phone && <Hint tone="faint" as="p">Drag across the slide or shift-click to select several objects. Double-click text to edit it.</Hint>}
           </Section>
-          <TransitionSection deck={deck} indexes={[activeIndex]} />
+          {!phone && <TransitionSection deck={deck} indexes={[activeIndex]} />}
           </>
         )
       )}
 
+      {phone && insert}
+
+      {/* A phone presents from the pill's Play and More's Play from Start: presenting isn't formatting. */}
+      {!phone && (
       <Section title="Present">
         <Button variant="primary" block disabled={!slides.length} onClick={() => onPresent(false)}>
           <Play size={14} /> Play from this slide
@@ -312,6 +342,7 @@ export function Inspector({
           Play from start
         </Button>
       </Section>
+      )}
 
       {shapeMenu && (
         <PopoverMenu
@@ -415,10 +446,13 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
         <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => op('rows', n)} />
         <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => op('cols', n)} />
       </div>
-      <div className="docx-font-row">
-        <SelectField value={first?.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => style({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
-      </div>
+      {/* A table's style sets its type; a phone leaves the font to it. */}
+      {!phone && (
+        <div className="docx-font-row">
+          <SelectField value={first?.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => style({ fontFamily: f })} />
+          <NumberField label={<span className="faint">pt</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
+        </div>
+      )}
       <Segmented
         value={first?.align === 'center' || first?.align === 'right' ? first.align : 'left'}
         onChange={(a) => style({ align: a })}
@@ -428,25 +462,17 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
           { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
         ]}
       />
-      <Hint tone="faint" as="p">Double-click a cell to type in it. Drag the frame to resize the table.</Hint>
+      {phone ? (
+        <DuplicateDelete deck={deck} />
+      ) : (
+        <Hint tone="faint" as="p">Double-click a cell to type in it. Drag the frame to resize the table.</Hint>
+      )}
     </Section>
   )
 }
 
-function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
-  return (
-    <div className="stepper">
-      <span className="field-label">{label}</span>
-      <IconButton label={`Fewer ${label.toLowerCase()}`} size="sm" disabled={value <= min} onClick={() => onChange(value - 1)}>
-        <Minus size={13} />
-      </IconButton>
-      <span className="stepper-value">{value}</span>
-      <IconButton label={`More ${label.toLowerCase()}`} size="sm" disabled={value >= max} onClick={() => onChange(value + 1)}>
-        <Plus size={13} />
-      </IconButton>
-    </div>
-  )
-}
+/** Justified text, which a phone leaves out: slides seldom use it. */
+const JUSTIFY = phone ? [] : [{ value: 'justify' as const, icon: <AlignJustify size={15} />, title: 'Justify' }]
 
 function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: TextStyle } }) {
   const { engine } = deck
@@ -454,11 +480,59 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
   const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
   const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean) as string[]))
   const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
+  if (phone) {
+    return (
+      <Section title="Text">
+        <TextStyleBlock
+          font={style.fontFamily ?? null}
+          fonts={fonts}
+          fontPlaceholder="Theme font"
+          onFont={(f) => set({ fontFamily: f })}
+          size={style.fontSize ?? null}
+          sizeMin={1}
+          sizeMax={400}
+          onSize={(v) => set({ fontSize: v })}
+          bold={!!style.bold}
+          italic={!!style.italic}
+          underline={!!style.underline}
+          strike={!!style.strikethrough}
+          boldLabel={withKeys('Bold', 'text.bold')}
+          italicLabel={withKeys('Italic', 'text.italic')}
+          underlineLabel={withKeys('Underline', 'text.underline')}
+          onBold={() => set({ bold: !style.bold })}
+          onItalic={() => set({ italic: !style.italic })}
+          onUnderline={() => set({ underline: !style.underline })}
+          onStrike={() => set({ strikethrough: !style.strikethrough })}
+          color={normalizeHex(style.color)}
+          onColor={(hex) => set({ color: `#${hex}` })}
+        />
+        {/* The paragraph's alignment and lists share a row, after the letters' own styles, so the
+            tab, the sheet's tallest, leaves the slide more room. */}
+        <div className="pptx-para-row">
+          <Segmented
+            value={align === 'justify' ? 'left' : align}
+            onChange={(a) => set({ align: a })}
+            options={[
+              { value: 'left', icon: <AlignLeft size={16} />, title: 'Align left' },
+              { value: 'center', icon: <AlignCenter size={16} />, title: 'Center' },
+              { value: 'right', icon: <AlignRight size={16} />, title: 'Align right' },
+            ]}
+          />
+          <Button aria-label="Bullets" title="Bullets" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+            <List size={17} />
+          </Button>
+          <Button aria-label="Numbered" title="Numbered" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+            <ListOrdered size={17} />
+          </Button>
+        </div>
+      </Section>
+    )
+  }
   return (
     <Section title="Text">
       <div className="docx-font-row">
         <SelectField value={style.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+        <FontSizeField value={style.fontSize ?? null} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
       </div>
       <div className="toggle-row">
         <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
@@ -487,11 +561,10 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
           { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
           { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
           { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-          { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
+          ...JUSTIFY,
         ]}
       />
-      <ColorField value={normalizeHex(style.color)} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
+      <TextColor value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
       <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>
     </Section>
   )
@@ -503,17 +576,37 @@ function FillSection({ deck, el }: { deck: Deck; el: Element }) {
   const noFill = s.fillMode === 'none' || (!s.fillColor && s.fillMode !== 'solid')
   return (
     <Section title="Fill & line">
-      <div className="docx-color-row">
-        <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
-        <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
-          None
-        </Button>
-      </div>
-      <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
-      <div className="grid-2">
-        <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
-        <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
-      </div>
+      {phone ? (
+        <>
+          <FillColor value={noFill ? null : normalizeHex(s.fillColor)} none={noFill} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
+          <ColorPicker
+            name="Line"
+            value={s.strokeColor && s.strokeWidth ? normalizeHex(s.strokeColor) : null}
+            choices={hexChoices(SWATCH_PALETTE)}
+            onPick={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
+            onCustom={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })}
+          />
+          <Segmented
+            value={!s.strokeColor || !s.strokeWidth ? '0' : (LINE_WIDTHS.find((w) => Number(w) === s.strokeWidth) ?? null)}
+            onChange={(w) => engine.run({ cmd: 'line', hex: null, width: Number(w) })}
+            options={LINE_WIDTHS.map((w) => ({ value: w, label: w === '0' ? 'No line' : `${w} pt`, title: w === '0' ? 'No line' : `${w} point line` }))}
+          />
+        </>
+      ) : (
+        <>
+          <div className="docx-color-row">
+            <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" name="Fill color" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
+            <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
+              None
+            </Button>
+          </div>
+          <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
+          <div className="grid-2">
+            <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
+            <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
+          </div>
+        </>
+      )}
     </Section>
   )
 }
@@ -525,6 +618,7 @@ function ArrangeSection({
   onArrange,
   canArrange,
   onCrop,
+  onPlayVideo,
 }: {
   deck: Deck
   el: Element
@@ -532,11 +626,15 @@ function ArrangeSection({
   onArrange: (how: Restack) => void
   canArrange: (how: Restack) => boolean
   onCrop: (() => void) | null
+  onPlayVideo: (id: string) => void
 }) {
   const { engine } = deck
   const kind = el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
+  const video = phone && el.link?.url ? parseVideoLink(el.link.url) : null
   return (
     <Section title={kind}>
+      {/* A finger drags and resizes; exact numbers, rotation and flips stay on the computer. */}
+      {!phone && (
       <div className="grid-2">
         <NumberField label="X" value={el.x} onCommit={(x) => update({ x })} />
         <NumberField label="Y" value={el.y} onCommit={(y) => update({ y })} />
@@ -552,10 +650,19 @@ function ArrangeSection({
           </IconButton>
         </div>
       </div>
-      {(el.type === 'image') && (
-        <Button block disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()}>
-          <Crop size={14} /> Crop
+      )}
+      {video && video.provider !== 'other' && (
+        <Button block onClick={() => onPlayVideo(el.id)}>
+          <Play size={14} /> Play video
         </Button>
+      )}
+      {(el.type === 'image') && (
+        <>
+          <Button block disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()}>
+            <Crop size={14} /> Crop
+          </Button>
+          {phone && !onCrop && <Hint tone="faint" as="p" className="m-disabled-hint">Rotated or flipped images can’t be cropped.</Hint>}
+        </>
       )}
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       {el.type === 'group' && (
@@ -563,15 +670,22 @@ function ArrangeSection({
           <Ungroup size={14} /> Ungroup
         </Button>
       )}
-      <div className="grid-2">
-        <Button onClick={() => engine.run({ cmd: 'duplicate' })} title={platform.shortcut(withKeys('Duplicate', 'pptx.duplicate'))}>
-          <Copy size={14} /> Duplicate
-        </Button>
-        <Button variant="danger" onClick={() => engine.run({ cmd: 'delete' })}>
-          <Trash2 size={14} /> Delete
-        </Button>
-      </div>
+      <DuplicateDelete deck={deck} />
     </Section>
+  )
+}
+
+function DuplicateDelete({ deck }: { deck: Deck }) {
+  const { engine } = deck
+  return (
+    <div className="grid-2">
+      <Button onClick={() => engine.run({ cmd: 'duplicate' })} title={platform.shortcut(withKeys('Duplicate', 'pptx.duplicate'))}>
+        <Copy size={14} /> Duplicate
+      </Button>
+      <Button variant="danger" onClick={() => engine.run({ cmd: 'delete' })}>
+        <Trash2 size={14} /> Delete
+      </Button>
+    </div>
   )
 }
 
@@ -588,8 +702,9 @@ function LayerButtons({ onArrange, canArrange }: { onArrange: (how: Restack) => 
       <div className="grid-2">
         {layer('front', 'To front', 'Bring to front', <BringToFront size={14} />)}
         {layer('back', 'To back', 'Send to back', <SendToBack size={14} />)}
-        {layer('forward', 'Forward', 'Bring forward', <MoveUp size={14} />)}
-        {layer('backward', 'Backward', 'Send backward', <MoveDown size={14} />)}
+        {/* A phone has no layer list to nudge through one step at a time: front and back do. */}
+        {!phone && layer('forward', 'Forward', 'Bring forward', <MoveUp size={14} />)}
+        {!phone && layer('backward', 'Backward', 'Send backward', <MoveDown size={14} />)}
       </div>
     </>
   )
@@ -634,6 +749,8 @@ function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; co
           <Trash2 size={14} /> Delete
         </Button>
       </div>
+      {!phone && (
+      <>
       <div className="toggle-row">
         <IconButton label="Align left" onClick={() => engine.run({ cmd: 'align', how: 'left' })}>
           <AlignStartVertical size={15} />
@@ -662,6 +779,8 @@ function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; co
           Space down
         </Button>
       </div>
+      </>
+      )}
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
     </Section>
     <GroupTextSection deck={deck} />
@@ -686,11 +805,42 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   const all = (key: 'bold' | 'italic' | 'underline' | 'strikethrough') => texts.every((t) => !!t.textStyle?.[key])
   const color = normalizeHex(shared('color') as string | undefined)
   const align = shared('align')
+  if (phone) {
+    return (
+      <Section title="Text">
+        <TextStyleBlock
+          font={(shared('fontFamily') as string | undefined) ?? null}
+          fonts={fonts}
+          fontPlaceholder="Mixed fonts"
+          onFont={(f) => set({ fontFamily: f })}
+          size={(shared('fontSize') as number | undefined) ?? null}
+          sizeMin={1}
+          sizeMax={400}
+          onSize={(v) => set({ fontSize: v })}
+          bold={all('bold')}
+          italic={all('italic')}
+          underline={all('underline')}
+          strike={all('strikethrough')}
+          boldLabel={withKeys('Bold', 'text.bold')}
+          italicLabel={withKeys('Italic', 'text.italic')}
+          underlineLabel={withKeys('Underline', 'text.underline')}
+          onBold={() => set({ bold: !all('bold') })}
+          onItalic={() => set({ italic: !all('italic') })}
+          onUnderline={() => set({ underline: !all('underline') })}
+          onStrike={() => set({ strikethrough: !all('strikethrough') })}
+          align={align === 'center' || align === 'right' || align === 'left' ? align : null}
+          onAlign={(a) => set({ align: a })}
+          color={color}
+          onColor={(hex) => set({ color: `#${hex}` })}
+        />
+      </Section>
+    )
+  }
   return (
     <Section title={texts.length === 1 ? 'Text' : `Text · ${texts.length} boxes`}>
       <div className="docx-font-row">
         <SelectField value={(shared('fontFamily') as string | undefined) ?? null} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={(shared('fontSize') as number | undefined) ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+        <FontSizeField value={(shared('fontSize') as number | undefined) ?? null} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
       </div>
       <div className="toggle-row">
         <IconButton label={withKeys('Bold', 'text.bold')} active={all('bold')} onClick={() => set({ bold: !all('bold') })}>
@@ -702,9 +852,11 @@ function GroupTextSection({ deck }: { deck: Deck }) {
         <IconButton label={withKeys('Underline', 'text.underline')} active={all('underline')} onClick={() => set({ underline: !all('underline') })}>
           <Underline size={15} />
         </IconButton>
-        <IconButton label="Strikethrough" active={all('strikethrough')} onClick={() => set({ strikethrough: !all('strikethrough') })}>
-          <Strikethrough size={15} />
-        </IconButton>
+        {!phone && (
+          <IconButton label="Strikethrough" active={all('strikethrough')} onClick={() => set({ strikethrough: !all('strikethrough') })}>
+            <Strikethrough size={15} />
+          </IconButton>
+        )}
       </div>
       <Segmented
         value={align === 'center' || align === 'right' || align === 'justify' || align === 'left' ? align : null}
@@ -713,11 +865,10 @@ function GroupTextSection({ deck }: { deck: Deck }) {
           { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
           { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
           { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-          { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
+          ...JUSTIFY,
         ]}
       />
-      <ColorField value={color} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={color} onPick={(hex) => set({ color: `#${hex}` })} />
+      <TextColor value={color} onPick={(hex) => set({ color: `#${hex}` })} />
     </Section>
   )
 }
@@ -733,11 +884,17 @@ function GroupFillSection({ deck }: { deck: Deck }) {
   const value = fills.every((f) => normalizeHex(f?.fillMode === 'none' ? undefined : f?.fillColor) === first) ? first : null
   return (
     <Section title="Fill">
-      <div className="docx-color-row">
-        <ColorField value={value} label="Fill" onChange={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
-        <Button onClick={() => set({ fillMode: 'none' })}>None</Button>
-      </div>
-      <Swatches value={value} onPick={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+      {phone ? (
+        <FillColor value={value} none={fills.every((f) => f?.fillMode === 'none')} onPick={(hex) => set(hex ? { fillMode: 'solid', fillColor: `#${hex}` } : { fillMode: 'none' })} />
+      ) : (
+        <>
+          <div className="docx-color-row">
+            <ColorField value={value} label="Fill" name="Fill color" onChange={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+            <Button onClick={() => set({ fillMode: 'none' })}>None</Button>
+          </div>
+          <Swatches value={value} onPick={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
+        </>
+      )}
     </Section>
   )
 }
@@ -810,6 +967,22 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
       </Button>
     </Section>
   )
+}
+
+/** Text colour: a phone's ColorPicker, or the computer's field and swatches. */
+function TextColor({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
+  if (phone) return <ColorPicker name="Text color" value={value} choices={hexChoices(SWATCH_PALETTE)} onPick={onPick} onCustom={onPick} />
+  return (
+    <>
+      <ColorField value={value} label="Text color" name="Text color" onChange={onPick} />
+      <Swatches value={value} onPick={onPick} />
+    </>
+  )
+}
+
+/** A phone's fill colour, with None first. `onPick(null)` takes the fill away. */
+function FillColor({ value, none, onPick }: { value: string | null; none: boolean; onPick: (hex: string | null) => void }) {
+  return <ColorPicker name="Fill" value={value} choices={hexChoices(FILL_SWATCH_PALETTE)} none={{ label: 'No fill', active: none, onPick: () => onPick(null) }} onPick={onPick} onCustom={onPick} />
 }
 
 function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {

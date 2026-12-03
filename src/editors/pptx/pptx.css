@@ -230,26 +230,6 @@
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.stepper {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  height: 30px;
-  padding: 0 2px 0 8px;
-  border-radius: var(--radius-sm);
-  background: var(--field);
-}
-
-.stepper .field-label {
-  flex: 1;
-}
-
-.stepper-value {
-  min-width: 18px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Two slides stacked for a transition (slideshow and the inspector preview).
    Perspective and backface-visibility are only on while a transition plays.
    Left on the resting slide, WebKit flattens the layer and cuts text that
@@ -361,4 +341,541 @@
   align-items: flex-end;
   gap: 3px;
   margin-top: 5px;
+}
+
+/* The phone's deck: the slide, then its filmstrip (down the leading edge sideways), and upright
+   the speaker notes under them, as tall as what they hold. Upright the three sit together in the
+   middle of the room between the top row and the pill, so the slide leads and nothing below it
+   is an empty box; a sheet over the foot (Format) moves them up under the top row. The slide and
+   the filmstrip keep their size as sheets open and the slide zooms; only the notes give way. */
+:root[data-mobile] .deck-stage.deck-phone {
+  padding-bottom: var(--m-bottom-exclusion);
+}
+
+:root[data-mobile] .deck-stage.deck-phone[data-sheet] {
+  padding-bottom: max(var(--deck-cover, 0px), var(--m-bottom-exclusion));
+}
+
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone {
+  padding-bottom: max(var(--deck-cover, 0px), calc(var(--m-keyboard, 0px) + 8px));
+}
+
+:root[data-mobile] .deck-phone-workspace {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+:root[data-mobile] .deck-slide {
+  --deck-pad: 8px;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+}
+
+:root[data-mobile] .deck-phone .sc-caret {
+  background: var(--pptx-selection-outline-color);
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-slide {
+    --deck-pad: 16px;
+  }
+
+  /* Under the top row, as tall as the slide at full width needs: SlideCanvas's padding each side,
+     with the slide pinned 12 points down. A sheet that leaves less room shrinks it. */
+  :root[data-mobile]:not([data-keyboard]) .deck-slide {
+    flex: 0 1 calc((100cqw - 32px) * var(--deck-ratio) + 32px);
+  }
+
+  /* The room left over goes above and below the three, a little more below (the optical middle). */
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::before,
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::after {
+    content: '';
+    flex: 1 1 0;
+    transition: flex-grow 0.3s ease;
+  }
+
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::after {
+    flex-grow: 1.4;
+  }
+
+  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .deck-phone-workspace::before,
+  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .deck-phone-workspace::after {
+    flex-grow: 0;
+  }
+}
+
+@media (orientation: portrait) and (prefers-reduced-motion: reduce) {
+  :root[data-mobile] .deck-phone-workspace::before,
+  :root[data-mobile] .deck-phone-workspace::after {
+    transition: none;
+  }
+}
+
+:root[data-mobile] .m-shell[data-sheet='share'] .deck-phone-notes,
+:root[data-mobile][data-keyboard] .deck-phone-notes:not(:focus-within),
+:root[data-mobile][data-keyboard] .deck-phone-workspace:has(.deck-phone-notes:focus-within) .deck-slide,
+:root[data-mobile][data-keyboard] .deck-phone .phone-slides-wrap {
+  display: none;
+}
+
+/* Over Format's scrim, which still closes the sheet on a tap anywhere else. */
+:root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .phone-slides-wrap,
+:root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-slide-zoom,
+:root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-phone[data-zoomed] .deck-slide {
+  z-index: 56;
+}
+
+/* Zoom In and Fit Slide, a round button in the corner of the slide as it fits (the corner of the
+   view while zoomed): --fit-w is SlideCanvas's fitted width, from the view's size. */
+:root[data-mobile] .deck-slide-zoom {
+  --fit-w: min(100cqw - 2 * var(--deck-pad), (100cqh - 2 * var(--deck-pad)) / var(--deck-ratio));
+  position: absolute;
+  right: calc((100cqw - var(--fit-w)) / 2);
+  bottom: calc((100cqh - var(--fit-w) * var(--deck-ratio)) / 2);
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-slide-zoom {
+    bottom: calc(100cqh - 12px - var(--fit-w) * var(--deck-ratio));
+  }
+}
+
+:root[data-mobile] .deck-slide-zoom > span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgb(28 28 30 / 72%);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 18%), 0 2px 8px rgb(0 0 0 / 24%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:root[data-mobile] .deck-slide-zoom:active > span {
+  background: rgb(58 58 60 / 82%);
+}
+
+/* The speaker notes under the filmstrip, read at a glance and edited in place: as tall as their
+   text, three lines at least (one, saying Add speaker notes, while there are none), and never
+   taller than the slide; longer notes scroll inside. */
+:root[data-mobile] .deck-phone-notes {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc((100cqw - 32px) * var(--deck-ratio));
+  margin: 12px 16px 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-group);
+  overflow: hidden;
+}
+
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone {
+  flex: 0 1 auto;
+}
+
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone textarea {
+  flex: 0 1 auto;
+  height: max(var(--notes-text, 0px), calc(3lh + 20px));
+  overflow-y: auto;
+}
+
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone[data-empty] textarea {
+  height: calc(1lh + 20px);
+}
+
+/* With the keyboard up, the slide and filmstrip step aside for the notes being typed. */
+:root[data-mobile][data-keyboard] .deck-phone-notes {
+  flex: 1 1 0;
+  max-height: none;
+  margin-top: 8px;
+}
+
+:root[data-mobile][data-keyboard] .deck-phone-notes .notes-pane.notes-phone,
+:root[data-mobile][data-keyboard] .deck-phone-notes .notes-pane.notes-phone textarea {
+  flex: 1 1 0;
+  height: auto;
+}
+
+:root[data-mobile] .deck-phone-notes > header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 6px 0 14px;
+  color: var(--fg-muted);
+  font: 600 13px/1 var(--font-ui);
+}
+
+:root[data-mobile] .deck-notes-done {
+  display: none;
+  min-width: 44px;
+  min-height: 36px;
+  margin-inline-start: auto;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: 600 15px/1 var(--font-ui);
+}
+
+:root[data-mobile] .deck-phone-notes:focus-within .deck-notes-done {
+  display: block;
+}
+
+.phone-slides-wrap {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  margin-inline: 16px;
+}
+
+.phone-slides {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 6px 5px 5px;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.phone-slides-wrap > .phone-slide-new {
+  margin: 5px 0 5px 8px;
+}
+
+.phone-slides::-webkit-scrollbar {
+  display: none;
+}
+
+.phone-slide,
+.phone-slide-new {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-faint);
+  font: 500 11px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  -webkit-touch-callout: none;
+}
+
+/* A thumbnail has the slide's own square corners (rounded a hair, as Keynote's are); the current
+   one gets a ring a little way out, so the slide itself isn't covered. */
+.phone-slide-thumb {
+  display: block;
+  border-radius: 2px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--line);
+  outline: 2.5px solid transparent;
+  outline-offset: 2px;
+  transition: transform 0.15s, box-shadow 0.15s, outline-color 0.15s;
+}
+
+.phone-slide[data-active] .phone-slide-thumb {
+  outline-color: var(--accent);
+}
+
+.phone-slide-number {
+  min-width: 22px;
+  padding: 3px 0;
+  font-size: 12px;
+  text-align: center;
+}
+
+.phone-slide[data-active] .phone-slide-number {
+  color: var(--m-row-check, var(--accent));
+}
+
+.phone-slide[data-hidden] .phone-slide-thumb {
+  opacity: 0.45;
+}
+
+.phone-slide[data-lifted] .phone-slide-thumb {
+  transform: scale(1.08);
+  outline-color: var(--accent);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+
+/* Where a held slide would go. */
+.phone-slide[data-drop]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 3px;
+  height: calc(100% - 16px);
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.phone-slide[data-drop='before']::before {
+  left: -7px;
+}
+
+.phone-slide[data-drop='after']::before {
+  right: -7px;
+}
+
+.phone-slide-new-tile {
+  display: grid;
+  place-items: center;
+  border-radius: 2px;
+  outline: 1px solid var(--line);
+  background: var(--field);
+  color: var(--fg-muted);
+}
+
+.phone-slide-new:active .phone-slide-new-tile,
+.phone-slide:active .phone-slide-thumb {
+  filter: brightness(0.85);
+}
+
+.phone-slide-new[aria-expanded='true'] .phone-slide-new-tile {
+  background: var(--press);
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile] .deck-phone-workspace {
+    flex-direction: row;
+  }
+
+  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap {
+    order: -1;
+  }
+
+  /* With the keyboard up, the breadcrumb makes way for the slide editor. */
+  :root[data-mobile='phone'][data-keyboard] .deck-stage.deck-phone {
+    margin-top: calc(8px - var(--m-crumb-space));
+  }
+
+  :root[data-mobile] .phone-slides-wrap {
+    align-self: stretch;
+    width: 134px;
+    margin-inline: 0;
+  }
+
+  :root[data-mobile] .phone-slides {
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 9px;
+    overflow: hidden auto;
+    touch-action: pan-y;
+  }
+
+  :root[data-mobile] .phone-slide {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+  }
+
+  :root[data-mobile] .phone-slides-wrap .phone-slide-new {
+    min-height: 44px;
+    justify-content: center;
+    margin-inline-start: 26px;
+  }
+
+  /* With Format open beside the slide, the filmstrip narrows to small thumbnails with their
+     numbers under them: the slide keeps most of its width and every slide is still one tap away.
+     PhoneSlides sizes the thumbnails to the narrower strip. */
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides-wrap {
+    width: 64px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides {
+    gap: 8px;
+    padding-inline: 0;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slide {
+    flex-direction: column-reverse;
+    gap: 3px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slide-number {
+    min-width: 0;
+    padding: 0;
+    font-size: 11px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides-wrap .phone-slide-new {
+    min-height: 0;
+    margin-inline-start: 0;
+  }
+
+  :root[data-mobile] .phone-slide[data-drop]::before {
+    left: 0;
+    width: 100%;
+    height: 3px;
+  }
+
+  :root[data-mobile] .phone-slide[data-drop='before']::before {
+    top: -7px;
+  }
+
+  :root[data-mobile] .phone-slide[data-drop='after']::before {
+    top: auto;
+    bottom: -7px;
+  }
+}
+
+/* The slideshow on a phone: no Escape key, so a close button, with the slide number beside it,
+   shows for a moment after each touch. A swipe goes back or on, so the show takes the finger. */
+:root[data-mobile] .present {
+  touch-action: none;
+}
+
+.present-phone {
+  position: absolute;
+  top: max(12px, var(--m-top, 0px));
+  left: max(16px, var(--m-safe-left, 0px));
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s;
+}
+
+.present-phone[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.present-close {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-radius, 16px);
+  background: rgba(30, 30, 30, 0.6);
+  color: #fff;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.present-count {
+  padding: 6px 10px;
+  border-radius: var(--m-radius-sm, 10px);
+  background: rgba(30, 30, 30, 0.6);
+  color: rgba(255, 255, 255, 0.9);
+  font: 500 13px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The edit menu over a picked frame is for the slide alone: with a sheet or a panel open, it
+   would sit over the slide beside the same commands' controls. */
+:root[data-mobile] .m-shell[data-sheet] .deck-phone .sc-edit-menu,
+:root[data-mobile] .workbench:has(> .pane.right) .deck-phone .sc-edit-menu,
+:root[data-mobile] .workbench:has(> .pane.left) .deck-phone .sc-edit-menu {
+  display: none;
+}
+
+:root[data-mobile] .notes-pane.notes-phone {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-group);
+  overflow: hidden;
+}
+
+:root[data-mobile] .notes-pane.notes-phone textarea {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  padding: 8px 14px 12px;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+:root[data-mobile] .deck-notes-dialog {
+  box-sizing: border-box;
+  width: min(calc(100% - 32px), 440px);
+  max-height: calc(100dvh - var(--m-keyboard, 0px) - var(--m-top, 0px) - var(--m-home-inset, 0px) - 32px);
+  margin: auto;
+  padding: 0 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--m-radius-lg, 20px);
+  background: var(--panel);
+  color: var(--fg);
+}
+
+:root[data-mobile][data-keyboard] .deck-notes-dialog {
+  margin-bottom: calc(var(--m-keyboard, 0px) + 12px);
+}
+
+:root[data-mobile] .deck-notes-dialog::backdrop {
+  background: rgb(0 0 0 / 42%);
+}
+
+:root[data-mobile] .deck-notes-dialog > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-left: 4px;
+}
+
+:root[data-mobile] .deck-notes-dialog h2 {
+  margin: 0;
+  font: 650 16px/1.2 var(--font-ui);
+}
+
+:root[data-mobile] .deck-notes-dialog button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: 600 14px/1 var(--font-ui);
+}
+
+:root[data-mobile] .deck-notes-dialog .notes-phone {
+  height: min(200px, max(60px, calc(100dvh - var(--m-keyboard, 0px) - var(--m-top, 0px) - var(--m-home-inset, 0px) - 92px)));
+}
+
+/* A phone's Text tab: alignment, then Bullets and Numbered, on one row. */
+:root[data-mobile] .pptx-para-row {
+  display: grid;
+  grid-template-columns: 1fr 56px 56px;
+  gap: 8px;
+}
+
+:root[data-mobile] .pptx-para-row > .btn {
+  min-width: 0;
+  padding-inline: 0;
 }

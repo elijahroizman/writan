@@ -1,5 +1,6 @@
 import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
-import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { Check, MessageSquare, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { isMobile } from '../../lib/platform'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Hint, IconButton, Section, TextField } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
@@ -574,21 +575,27 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 export function CommentsSection({ store, editor, canAdd }: { store: CommentStore; editor: Editor | null; canAdd: boolean }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
+  const begin = () => editor && store.begin(editor)
   return (
     <Section
       title={open ? `Comments · ${open}` : 'Comments'}
-      actions={
+      actions={isMobile ? undefined : (
         <IconButton
           label={withKeys('Add comment', 'docx.comment')}
           size="sm"
           disabled={!canAdd || !editor}
           onMouseDown={(e) => e.preventDefault() /* keep the selection */}
-          onClick={() => editor && store.begin(editor)}
+          onClick={begin}
         >
           <MessageSquarePlus size={14} />
         </IconButton>
-      }
+      )}
     >
+      {isMobile && canAdd && editor && !store.draft && (
+        <Button block onMouseDown={(e) => e.preventDefault()} onClick={begin}>
+          <MessageSquarePlus size={16} /> Add comment
+        </Button>
+      )}
       {store.draft && (
         <div className="comment active">
           <div className="comment-quote">{store.draft.text}</div>
@@ -610,7 +617,17 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
       {store.threads.map((t) => (
         <ThreadCard key={t.id} store={store} editor={editor} thread={t} />
       ))}
-      {!store.draft && !store.threads.length && <Hint tone="faint" as="p">Select text, then add a comment.</Hint>}
+      {!store.draft &&
+        !store.threads.length &&
+        (isMobile ? (
+          <div className="m-empty-comments">
+            <MessageSquare size={24} aria-hidden="true" />
+            <strong>No Comments</strong>
+            {!canAdd && <span>Select text in the document to add a comment.</span>}
+          </div>
+        ) : (
+          <Hint tone="faint" as="p">Select text, then add a comment.</Hint>
+        ))}
     </Section>
   )
 }

@@ -12,13 +12,22 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './lib/updater'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWeb, isWindows } from './lib/platform'
+import { isIOS, isMobile, isMobilePreview, isTauri, isWeb, isWindows } from './lib/platform'
 import { stopWindowZoom } from './lib/pinch'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
 import './styles/app.css'
 
+// Phones and tablets get their own shell around the editors (mobile/MobileShell.tsx).
+if (isMobile) document.documentElement.dataset.mobile = innerWidth >= 700 && innerHeight >= 700 ? 'tablet' : 'phone'
+// iOS scrolls the page up to keep a focused field above the keyboard, and the page is fixed to the
+// screen, so nothing scrolls it back. Put it back once the keyboard goes.
+if (isIOS) {
+  const settle = () => requestAnimationFrame(() => (window.scrollY || window.scrollX) && window.scrollTo(0, 0))
+  window.addEventListener('focusout', settle)
+  window.visualViewport?.addEventListener('resize', settle)
+}
 startAppearance()
 startAppIcon()
 if (isTauri && isWindows) stopWindowZoom()
@@ -63,6 +72,9 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     },
   })
 }
+
+// The phone UI in a browser, for design reviews (mobile/preview.ts).
+if (isMobilePreview) void import('./mobile/preview').then((m) => m.startPreview())
 
 // The web build for guests of a shared document has its own shell (web/WebApp.tsx).
 const WebApp = isWeb ? lazy(() => import('./web/WebApp')) : null

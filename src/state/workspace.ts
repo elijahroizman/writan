@@ -455,10 +455,14 @@ const defaultPanels = {
 
 const savedPanels = load<Partial<typeof defaultPanels>>(STORAGE.panels, {})
 // Kinds added since the panels were last saved take their defaults.
-const initialPanels = {
-  left: { ...defaultPanels.left, ...savedPanels.left },
-  right: { ...defaultPanels.right, ...savedPanels.right },
-}
+// On a phone or tablet the sidebar and inspector are sheets over the document: they start closed.
+const closedPanels = (panels: Record<DocKind, boolean>) => Object.fromEntries(Object.keys(panels).map((k) => [k, false])) as Record<DocKind, boolean>
+const initialPanels = platform.isMobile
+  ? { left: closedPanels(defaultPanels.left), right: closedPanels(defaultPanels.right) }
+  : {
+      left: { ...defaultPanels.left, ...savedPanels.left },
+      right: { ...defaultPanels.right, ...savedPanels.right },
+    }
 const systemTheme = (): Theme => (typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
 
 /** An earlier build stored only a fixed light or dark; with nothing stored, follow the system. */
@@ -742,7 +746,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openDialog: async () => {
-      if (!platform.isTauri) return get().openFiles(await platform.pickFiles())
+      if (!platform.isTauri || platform.isMobile) return get().openFiles(await platform.pickFiles())
       // Documents open in tabs, a folder in the sidebar.
       await get().openPaths(await platform.pickPaths())
     },
@@ -830,7 +834,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           let path = opts?.to ?? tab.path
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
-          if (!path || opts?.saveAs || saveAsPpt) {
+          // A phone or tablet opens a file through the web view's picker as a copy (browser:…),
+          // which can't be written back: saving it keeps it in the app's own folder.
+          const copy = platform.isTauri && platform.isMobile && !!path?.startsWith('browser:')
+          if (!path || opts?.saveAs || saveAsPpt || copy) {
             path = await platform.pickSavePath(tab.title, tab.kind)
             if (!path) return false
           }
@@ -1134,7 +1141,8 @@ export function pruneRecents() {
 let lastPersistedSession: string | null = null
 /** Remember which files were open so the next launch picks up where you left off. */
 export function persistSession() {
-  if (!sessionRestored) return
+  // Several previews of the phone UI run side by side in one browser; none restores another's tabs.
+  if (!sessionRestored || platform.isMobilePreview) return
   const { tabs, activeId } = useWorkspace.getState()
   const paths = tabs.filter((t) => t.path && !t.path.startsWith('browser:')).map((t) => t.path as string)
   const active = tabs.find((t) => t.id === activeId)?.path ?? null
@@ -1148,6 +1156,7 @@ export function persistSession() {
 }
 
 export async function restoreSession() {
+  if (platform.isMobilePreview) return
   try {
     await reopen(initialSession)
   } finally {

@@ -1,0 +1,165 @@
+/* Phone reflowed reading view for text-layer PDFs (Reader.tsx). */
+
+.pdf-reader {
+  background: #fff;
+  color: #1d1d1f;
+  -webkit-overflow-scrolling: touch;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-reader-body {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 16px 20px calc(var(--m-bottom-exclusion, 112px) + 8px);
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  font-size: 15.5px;
+  line-height: 1.48;
+  color: #1d1d1f;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pdf-reader-page > :first-child {
+  margin-top: 0;
+}
+
+.pdf-reader-page h1 {
+  margin: 0 0 6px;
+  font-size: 20.5px;
+  line-height: 1.24;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #111;
+}
+
+.pdf-reader-page h2 {
+  margin: 15px 0 3px;
+  font-size: 15.5px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: #111;
+}
+
+.pdf-reader-page p {
+  margin: 0 0 8px;
+  overflow-wrap: break-word;
+}
+
+.pdf-reader-page p.pdf-reader-li {
+  padding-left: 14px;
+  text-indent: -14px;
+  margin-bottom: 8px;
+}
+
+.pdf-reader-page .b {
+  font-weight: 600;
+}
+
+.pdf-reader-page .i {
+  font-style: italic;
+}
+
+.pdf-reader-page a {
+  color: #0066cc;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pdf-reader-hit {
+  background: rgba(255, 214, 10, 0.5);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+.pdf-reader-hit.current {
+  background: rgba(255, 149, 0, 0.65);
+  box-shadow: 0 0 0 1.5px rgba(255, 149, 0, 0.7);
+}
+
+.pdf-reader-break {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 26px 0 18px;
+  color: #6b6b70;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-reader-break::before,
+.pdf-reader-break::after {
+  content: '';
+  flex: 1;
+  height: 0.5px;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.pdf-reader-empty {
+  color: #6b6b70;
+  font-size: 14px;
+  text-align: center;
+  padding: 32px 0;
+}
+
+.pdf-reader-loading {
+  height: 160px;
+}
+
+/* Landscape phone: the paper runs to the screen's edges (pdf.css) and the text keeps to a column as
+   wide as Word's Screen View and Markdown's, about 75 characters, centred, so lines stay easy to
+   read. Its end scrolls clear of the home indicator. */
+@media (orientation: landscape) {
+  :root[data-mobile] .pdf-reader-body {
+    box-sizing: content-box;
+    max-width: 540px;
+    padding: 16px max(24px, var(--m-safe-right, 0px)) calc(var(--m-home-inset, 0px) + 24px) max(24px, var(--m-safe-left, 0px));
+  }
+}
+
+/* What the reflowed view is, over its first line: it isn't the page as printed. A quiet line,
+   as Safari's Reader names itself, with the way to the page itself beside it. */
+.pdf-reader-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px 0 14px;
+  padding-bottom: 10px;
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.14);
+  color: #6b6b70;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-reader-mode > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pdf-reader-mode > span > svg {
+  flex: none;
+}
+
+.pdf-reader-mode button {
+  flex: none;
+  /* A 44-point target around a 13-point word. */
+  margin: -13px -10px -13px 0;
+  padding: 13px 10px;
+  border: 0;
+  background: none;
+  /* On the white paper in both themes: the paper's link blue, 5.6:1, not the theme's accent, which
+     is drawn for the app's own surfaces. */
+  color: #0066cc;
+  font: inherit;
+  font-weight: 600;
+}
+
+.pdf-reader-mode button:active {
+  opacity: 0.4;
+}

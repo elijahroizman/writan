@@ -39,6 +39,10 @@ const MIN_ZOOM = 0.02
 const MAX_ZOOM = 16
 const JPEG_QUALITY = 0.92
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
+/** A second tap this soon after the first is a double tap; a single tap waits this long to be sure. */
+const TAP_MS = 300
+/** A tap moves less than this many points. */
+const TAP_SLOP = 10
 
 let styled = false
 
@@ -192,6 +196,11 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   let copyAs: 'png' | 'jpeg' = format && PHOTOS.has(format) ? 'jpeg' : 'png'
   let checkedOpacity = copyAs === 'png'
 
+  // On a phone the picture is shown on its own, as in Photos: a tap puts Writan's bars away, and
+  // the markup tools come out only after Markup is tapped, in a bar where the pill was, with undo,
+  // redo and Done. Writan's pill offers Markup, Actual Size and More (setViewer below).
+  const onPhone = !!document.documentElement.dataset.mobile
+
   const root = el('div', 'img-viewer')
   root.tabIndex = -1
   const stage = el('div', 'img-stage tool-pan')
@@ -220,15 +229,35 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   let active = true
   let destroyed = false
   let note: { text: string; timer: number } | null = null
+  /** A phone: the markup tools are out. */
+  let markup = false
+  /** A phone: a tap put Writan's bars away. */
+  let chromeHidden = false
+
+  /** What Writan was last told, so it's told only of changes. */
+  let reported = ''
+  /** Tells Writan what the phone's pill and top row should offer. */
+  function report() {
+    if (!onPhone) return
+    root.toggleAttribute('data-markup', markup)
+    root.toggleAttribute('data-bare', chromeHidden)
+    const state = { markup, canMarkup: editable, fitted: zoom === null, chromeHidden, canUndo: edits.length > 0, canRedo: undone.length > 0 }
+    const key = JSON.stringify(state)
+    if (key === reported) return
+    reported = key
+    context.viewerChanged?.(state)
+  }
 
   // ── Layout and zoom
 
   function fitScale() {
     if (!work || stage.clientWidth === 0 || stage.clientHeight === 0) return 1
-    // Inside the stage's padding (the toolbar's room), with a little air.
+    // Inside the stage's padding (the toolbar's room), with a little air; a phone's picture goes
+    // from edge to edge, as in Photos.
     const style = getComputedStyle(stage)
-    const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 8
-    const height = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - 8
+    const air = onPhone ? 0 : 8
+    const width = stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - air
+    const height = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - air
     return Math.min(1, width / work.width, height / work.height)
   }
 
@@ -258,8 +287,10 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     const anchor = at ?? { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }
     const before = page.getBoundingClientRect()
     const spot = { x: (anchor.clientX - before.left) / scale, y: (anchor.clientY - before.top) / scale }
+    const wasFitted = zoom === null
     zoom = next === null ? null : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next))
     layout()
+    if (wasFitted !== (zoom === null)) report()
     const after = page.getBoundingClientRect()
     stage.scrollLeft += after.left + spot.x * scale - anchor.clientX
     stage.scrollTop += after.top + spot.y * scale - anchor.clientY
@@ -401,8 +432,78 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     | { kind: 'rect'; from: Point; to: Point }
     | null = null
 
+  // Fingers on a touch screen: two pinch to zoom (dropping whatever the first one began), and a
+  // double tap zooms in or back to fit, as in Photos.
+  const fingers = new Map<number, { x: number; y: number }>()
+  let pinch: { distance: number; scale: number; mid: { x: number; y: number } } | null = null
+  let lastTap = { t: 0, x: 0, y: 0 }
+  /** Where and when the gesture's first finger went down, and whether a second joined it. */
+  let press: { x: number; y: number; t: number; pinched: boolean } | null = null
+  /** A phone's single tap, waiting to be sure it isn't the first of two. */
+  let tapTimer = 0
+  const spread = () => {
+    const [a, b] = [...fingers.values()]
+    return { distance: Math.hypot(a.x - b.x, a.y - b.y), clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }
+  }
+  stage.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (e.pointerType !== 'touch') return
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (fingers.size === 1) press = { x: e.clientX, y: e.clientY, t: e.timeStamp, pinched: false }
+      if (fingers.size !== 2) return
+      drag = null
+      stage.classList.remove('panning')
+      if (press) press.pinched = true
+      const at = spread()
+      pinch = { distance: Math.max(1, at.distance), scale, mid: { x: at.clientX, y: at.clientY } }
+      drawOverlay()
+      e.stopImmediatePropagation()
+    },
+    true,
+  )
+  stage.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!fingers.has(e.pointerId)) return
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (!pinch || fingers.size < 2) return
+      const now = spread()
+      // Two fingers move the picture as well as zoom it: the way around it while marking up.
+      stage.scrollLeft -= now.clientX - pinch.mid.x
+      stage.scrollTop -= now.clientY - pinch.mid.y
+      pinch.mid = { x: now.clientX, y: now.clientY }
+      setZoom(pinch.scale * (now.distance / pinch.distance), now)
+      e.stopImmediatePropagation()
+    },
+    true,
+  )
+  const lift = (e: PointerEvent) => {
+    if (!fingers.delete(e.pointerId)) return
+    if (pinch) {
+      if (fingers.size < 2) pinch = null
+      return
+    }
+    if (e.type !== 'pointerup' || tool !== 'pan' || fingers.size) return
+    const tap = press && !press.pinched && e.timeStamp - press.t < 500 && Math.hypot(e.clientX - press.x, e.clientY - press.y) < TAP_SLOP
+    press = null
+    if (!tap) {
+      lastTap = { t: 0, x: 0, y: 0 }
+      return
+    }
+    const quick = e.timeStamp - lastTap.t < TAP_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30
+    lastTap = quick ? { t: 0, x: 0, y: 0 } : { t: e.timeStamp, x: e.clientX, y: e.clientY }
+    window.clearTimeout(tapTimer)
+    tapTimer = 0
+    if (quick) setZoom(zoom === null ? scale * 2.5 : null, e)
+    // One tap, looking at the picture: Writan's bars go, or come back.
+    else if (onPhone && !markup) tapTimer = window.setTimeout(() => ((tapTimer = 0), setChrome(!chromeHidden)), TAP_MS)
+  }
+  stage.addEventListener('pointerup', lift, true)
+  stage.addEventListener('pointercancel', lift, true)
+
   stage.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !work) return
+    if (e.button !== 0 || !work || pinch) return
     root.focus({ preventScroll: true })
     stage.setPointerCapture(e.pointerId)
     if (tool === 'pan') {
@@ -785,15 +886,27 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   const divider = () => el('span', 'img-divider')
   const keyLabel = (label: string, keys: string) => context.shortcut ? `${label} (${context.shortcut(keys)})` : label
 
-  const tools: { id: Tool; icon: IconName; label: string }[] = [
-    { id: 'pan', icon: 'hand', label: 'Move around (drag), double-click to zoom' },
-    { id: 'highlight', icon: 'highlighter', label: 'Highlight (hold Shift for a straight line)' },
-    { id: 'pen', icon: 'pen', label: 'Draw (hold Shift for a straight line)' },
-    { id: 'line', icon: 'line', label: 'Line (hold Shift to keep it level or at 45°)' },
-    { id: 'arrow', icon: 'arrow', label: 'Arrow (hold Shift to keep it level or at 45°)' },
-    { id: 'box', icon: 'box', label: 'Box' },
-    { id: 'crop', icon: 'crop', label: 'Select, to crop or copy part of the picture' },
-  ]
+  const tools: { id: Tool; icon: IconName; label: string }[] = onPhone
+    ? // A phone's bar is the six drawing tools and the colour, each a whole 44 points: undo,
+      // redo and Done are in Writan's top row (ViewerState.markup). Two fingers move the
+      // picture, and the tool that's on, tapped again, goes back to moving it with one.
+      [
+        { id: 'pen', icon: 'pen', label: 'Pen' },
+        { id: 'highlight', icon: 'highlighter', label: 'Highlighter' },
+        { id: 'line', icon: 'line', label: 'Line' },
+        { id: 'arrow', icon: 'arrow', label: 'Arrow' },
+        { id: 'box', icon: 'box', label: 'Box' },
+        { id: 'crop', icon: 'crop', label: 'Crop' },
+      ]
+    : [
+        { id: 'pan', icon: 'hand', label: 'Move around (drag), double-click to zoom' },
+        { id: 'highlight', icon: 'highlighter', label: 'Highlight (hold Shift for a straight line)' },
+        { id: 'pen', icon: 'pen', label: 'Draw (hold Shift for a straight line)' },
+        { id: 'line', icon: 'line', label: 'Line (hold Shift to keep it level or at 45°)' },
+        { id: 'arrow', icon: 'arrow', label: 'Arrow (hold Shift to keep it level or at 45°)' },
+        { id: 'box', icon: 'box', label: 'Box' },
+        { id: 'crop', icon: 'crop', label: 'Select, to crop or copy part of the picture' },
+      ]
   const swatches = el('span', 'img-swatches')
   const cropBar = el('span', 'img-crop-bar')
   const cropApply = el('button', 'btn primary', 'Crop')
@@ -803,6 +916,8 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   cropCancel.addEventListener('click', cancelSelection)
   cropBar.append(cropApply, cropCancel)
 
+  /** A phone's menu item for a copy to mark up, named for what the copy will be. */
+  let copyItem: HTMLButtonElement | null = null
   const menu = el('div', 'img-menu')
   menu.hidden = true
   const menuItem = (label: string, onClick: () => void) => {
@@ -813,10 +928,23 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       onClick()
     })
     menu.appendChild(item)
+    return item
+  }
+  // On a phone, turning and copying are in the pill's More, with the rest of this menu; the
+  // markup bar keeps to marking up. A picture that can't be marked up offers its copy here.
+  if (onPhone) {
+    if (editable) {
+      menuItem('Turn Left', () => rotate(-1))
+      menuItem('Turn Right', () => rotate(1))
+    } else if (format && context.openDocument) {
+      copyItem = menuItem(`Edit a ${copyAs === 'jpeg' ? 'JPEG' : 'PNG'} Copy`, () => void editCopy())
+    }
+    menuItem('Copy', () => void copy())
   }
   if (context.saveFile) {
-    menuItem('Save a copy as PNG…', () => void saveCopy('png'))
-    menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
+    // A phone's menus name their items in Title Case, as iOS's do.
+    menuItem(onPhone ? 'Save a Copy as PNG…' : 'Save a copy as PNG…', () => void saveCopy('png'))
+    menuItem(onPhone ? 'Save a Copy as JPEG…' : 'Save a copy as JPEG…', () => void saveCopy('jpeg'))
   }
   if (context.imageOcr) {
     menuItem('Show Recognized Text', () => void runOcr())
@@ -825,12 +953,35 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   menuItem('Print…', () => void print())
 
   const editButton = el('button', 'btn img-text-btn')
-  if (editable) {
+  /** A phone: the colour the tool that's on draws in, which opens the colours. */
+  const colorButton = el('button', 'icon-btn img-color')
+  /** A phone: the colours, and Crop and Cancel, float off the bar while they're needed. */
+  const pop = el('div', 'img-pop')
+  if (onPhone && editable) {
+    for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(tool === t.id ? 'pan' : t.id)))
+    colorButton.type = 'button'
+    colorButton.setAttribute('aria-label', 'Colour')
+    colorButton.appendChild(el('span', 'img-color-dot'))
+    const chevron = icon('chevronDown', 13)
+    chevron.classList.add('img-color-chevron')
+    colorButton.appendChild(chevron)
+    colorButton.addEventListener('click', () => {
+      showColors = !showColors
+      refreshToolbar()
+    })
+    toolbar.append(divider(), colorButton)
+    pop.append(swatches, cropBar)
+    root.appendChild(pop)
+    toolbar.hidden = true
+  } else if (onPhone) {
+    toolbar.hidden = true
+  } else if (editable) {
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
     toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
     toolbar.append(swatches, cropBar, divider())
   } else if (format && context.openDocument) {
+    // (A phone offers the copy in More, above.)
     editButton.type = 'button'
     editButton.addEventListener('click', () => void editCopy())
     labelEditButton()
@@ -840,8 +991,12 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     const kind = copyAs === 'jpeg' ? 'JPEG' : 'PNG'
     editButton.textContent = `Edit a ${kind} copy`
     editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
+    if (copyItem) copyItem.textContent = `Edit a ${kind} Copy`
   }
-  toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()), button('more', 'more', 'More', toggleMenu))
+  if (!onPhone) {
+    toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()))
+    toolbar.append(button('more', 'more', 'More', toggleMenu))
+  }
   root.appendChild(menu)
   function toggleMenu() {
     menu.hidden = !menu.hidden
@@ -849,11 +1004,59 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     const at = buttons.get('more')!.getBoundingClientRect()
     menu.style.left = `${at.right - root.getBoundingClientRect().left}px`
   }
+  /** Where the screen was last touched, and when a touch last closed the menu. */
+  let lastPress = { x: 0, y: 0 }
+  let menuClosedAt = -Infinity
   // Clicking anywhere else closes the menu.
   const closeMenu = (e: PointerEvent) => {
-    if (!menu.hidden && !menu.contains(e.target as Node) && !buttons.get('more')?.contains(e.target as Node)) menu.hidden = true
+    lastPress = { x: e.clientX, y: e.clientY }
+    if (!menu.hidden && !menu.contains(e.target as Node) && !buttons.get('more')?.contains(e.target as Node)) {
+      menu.hidden = true
+      menuClosedAt = e.timeStamp
+    }
   }
   document.addEventListener('pointerdown', closeMenu, true)
+
+  /** A phone: the menu, from the pill's More, over (or, near the top, under) where it was tapped. */
+  function phoneMenu() {
+    // The same tap that closed it: More pressed again.
+    if (performance.now() - menuClosedAt < 600) return
+    menu.hidden = false
+    const box = root.getBoundingClientRect()
+    const w = menu.offsetWidth
+    const h = menu.offsetHeight
+    const margin = 16
+    const x = Math.min(Math.max(lastPress.x - box.left - w / 2, margin), box.width - w - margin)
+    // Clear of the finger and the pill it pressed.
+    const above = lastPress.y - box.top - h - 40
+    const y = above >= margin ? above : Math.min(lastPress.y - box.top + 40, box.height - h - margin)
+    menu.style.left = `${x}px`
+    menu.style.top = `${y}px`
+  }
+
+  /** A phone: Writan's bars put away (a tap on the picture) or back. */
+  function setChrome(hidden: boolean) {
+    if (chromeHidden === hidden) return
+    chromeHidden = hidden
+    report()
+  }
+
+  /** A phone: the markup tools out, with the pen in hand, or put away. */
+  function setMarkup(on: boolean) {
+    if (!editable || markup === on) return
+    markup = on
+    toolbar.hidden = !on
+    menu.hidden = true
+    showColors = false
+    chromeHidden = false
+    window.clearTimeout(tapTimer)
+    tapTimer = 0
+    setTool(on ? 'pen' : 'pan')
+    if (!on) cancelSelection()
+    report()
+    // The picture fits the room between the breadcrumb and the bar.
+    if (zoom === null) layout()
+  }
 
   for (const c of COLORS) {
     const swatch = el('button', 'img-swatch')
@@ -864,6 +1067,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     swatch.dataset.color = c.value
     swatch.addEventListener('click', () => {
       if (isMarker(tool)) colors[tool] = c.value
+      showColors = false
       refreshToolbar()
     })
     swatches.appendChild(swatch)
@@ -877,16 +1081,27 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     refreshToolbar()
   }
 
+  /** A phone: the colours are showing, from the colour button. */
+  let showColors = false
+
   function refreshToolbar() {
+    // Undo and Redo are in Writan's top row on a phone, which hears whether they can be used.
+    report()
     for (const t of tools) buttons.get(`tool-${t.id}`)?.classList.toggle('active', tool === t.id)
     const undoButton = buttons.get('undo')
     const redoButton = buttons.get('redo')
     if (undoButton) undoButton.disabled = !edits.length
     if (redoButton) redoButton.disabled = !undone.length
     const marking = isMarker(tool)
-    swatches.hidden = !marking
+    swatches.hidden = !marking || (onPhone && !showColors)
     for (const s of swatches.children as HTMLCollectionOf<HTMLElement>) s.classList.toggle('on', marking && colors[tool as Marker] === s.dataset.color)
     cropBar.hidden = !(tool === 'crop' && selection)
+    if (onPhone) {
+      colorButton.disabled = !marking
+      colorButton.style.setProperty('--swatch', marking ? colors[tool as Marker] : 'transparent')
+      colorButton.setAttribute('aria-expanded', String(!swatches.hidden))
+      pop.hidden = swatches.hidden && cropBar.hidden
+    }
   }
 
   // ── Keyboard, while the tab is showing
@@ -909,6 +1124,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     } else if (e.key === 'Escape') {
       if (!menu.hidden) menu.hidden = true
       else if (selection) cancelSelection()
+      else if (markup) setMarkup(false)
       else if (tool !== 'pan') setTool('pan')
     } else if (e.key === 'Enter' && selection && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault()
@@ -934,6 +1150,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       if (destroyed) return
       showWork(source)
       refreshToolbar()
+      report()
       root.focus({ preventScroll: true })
       // Once the picture is up, so it doesn't wait for this.
       if (!checkedOpacity) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || checkOpacity())
@@ -960,9 +1177,15 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     },
     print,
     recognizeText: context.imageOcr ? () => void runOcr() : undefined,
+    undo: editable ? undo : undefined,
+    redo: editable ? redo : undefined,
+    markup: onPhone && editable ? setMarkup : undefined,
+    actualSize: () => setZoom(zoom === null && scale < 1 ? 1 : null),
+    more: onPhone ? phoneMenu : undefined,
     search: context.imageOcr ? search : undefined,
     destroy() {
       destroyed = true
+      window.clearTimeout(tapTimer)
       ocrJob?.abort()
       findJob?.abort()
       window.clearTimeout(rereadTimer)

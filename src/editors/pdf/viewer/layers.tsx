@@ -9,7 +9,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExt
 import type { Annot, Box, PageInfo, TextRun } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { wordPart } from '../ocr'
-import { isWebLink } from '../../../lib/platform'
+import { Trash2 } from 'lucide-react'
+import { isMobile, isWebLink } from '../../../lib/platform'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -34,10 +35,12 @@ function textWidth(text: string) {
 
 /**
  * Invisible text laid over the drawing so it can be selected, copied and highlighted. `recognized`
- * is set once text has been recognized on a scanned page, which adds its words.
+ * is set once text has been recognized on a scanned page, which adds its words. `highlight` is the
+ * Highlight tool's color on a phone, where a finger dragged across the text marks it.
  */
-export const TextLayer = memo(function TextLayer({ store, index, page, recognized }: { store: DocStore; index: number; page: PageInfo; recognized?: boolean }) {
+export const TextLayer = memo(function TextLayer({ store, index, page, recognized, highlight }: { store: DocStore; index: number; page: PageInfo; recognized?: boolean; highlight?: string }) {
   const [runs, setRuns] = useState<TextRun[] | null>(null)
+  const layerRef = useRef<HTMLDivElement>(null)
   const indexRef = useRef(index)
   indexRef.current = index
   const ocrRev = useSyncExternalStore(
@@ -58,18 +61,45 @@ export const TextLayer = memo(function TextLayer({ store, index, page, recognize
   const children = useMemo(() => {
     if (!runs) return null
     const out: React.ReactNode[] = []
-    let prev: TextRun | null = null
+    const sameLine = (a: TextRun, b: TextRun) => !a.vertical && !b.vertical && Math.abs(b.box.y + b.box.h / 2 - (a.box.y + a.box.h / 2)) < a.box.h / 2
     runs.forEach((run, i) => {
-      if (prev) {
-        const sameLine = !run.vertical && !prev.vertical && Math.abs(run.box.y + run.box.h / 2 - (prev.box.y + prev.box.h / 2)) < prev.box.h / 2
-        out.push(sameLine ? ' ' : <br key={`b${i}`} />)
-      }
-      prev = run
+      // Between runs goes a space on the same line, else a line break, so copied text reads right.
+      // On a computer they sit in the layer itself. A phone puts each at the end of its run instead:
+      // iOS draws a selection from the boxes of everything in it, and in the layer those breaks are
+      // lines of their own, stacked at the top of the page, which it stretches to the page's width.
+      const prev = runs[i - 1]
+      const next = runs[i + 1]
+      if (prev && !isMobile) out.push(sameLine(prev, run) ? ' ' : <br key={`b${i}`} />)
+      const after = next && isMobile ? (sameLine(run, next) ? ' ' : <br />) : null
       const { x, y, w, h } = run.box
       // Every span uses the layer's one font size and is scaled to fit its box. A font size per
       // line (OCR text has a slightly different one on each) makes WebKit build a font for each
       // and crawl while scrolling.
       const size = (run.vertical ? w : h) / TEXT_SIZE
+      // A phone sets each word at its own place on the line: the invisible letters are a
+      // stand-in font, and stretched over a whole line they drift off the drawn ones mid-line,
+      // so a double tap could pick the word beside the one under the finger. The line keeps one
+      // top and height, so the system sees one line of words.
+      if (isMobile && run.words) {
+        run.words.forEach((word, k) => {
+          const end = run.words![k + 1]?.at ?? run.text.length
+          const text = run.text.slice(word.at, end)
+          const natural = textWidth(text.trimEnd()) * TEXT_SIZE
+          const stretch = natural > 0 ? word.box.w / natural : 1
+          out.push(
+            <span
+              key={`${i}.${k}`}
+              data-run={i}
+              data-at={word.at}
+              style={{ left: `calc(var(--u) * ${word.box.x}px)`, top: `calc(var(--u) * ${y}px)`, transform: `scale(${stretch}, ${size})` }}
+            >
+              {text}
+              {end === run.text.length && after}
+            </span>,
+          )
+        })
+        return
+      }
       const natural = textWidth(run.text) * TEXT_SIZE
       const stretch = natural > 0 ? (run.vertical ? h : w) / natural : 1
       const style: CSSProperties = run.vertical
@@ -78,18 +108,45 @@ export const TextLayer = memo(function TextLayer({ store, index, page, recognize
       out.push(
         <span key={i} data-run={i} data-vertical={run.vertical || undefined} style={style}>
           {run.text}
+          {after}
         </span>,
       )
     })
     return out
   }, [runs])
 
+  // With the Highlight tool on a phone, a finger on the text marks it rather than scrolling (two
+  // fingers still scroll and zoom). iOS would otherwise start its own selection on a long press.
+  useEffect(() => {
+    const el = layerRef.current
+    if (!el || !highlight) return
+    const onTouch = (e: TouchEvent) => {
+      if (e.touches.length === 1 && (e.target as Element).closest?.('span[data-run]')) e.preventDefault()
+    }
+    el.addEventListener('touchstart', onTouch, { passive: false })
+    return () => el.removeEventListener('touchstart', onTouch)
+  }, [highlight])
+
   return (
-    <div className="text-layer" data-key={page.key} onMouseDown={dragSelect}>
+    <div
+      ref={layerRef}
+      className={`text-layer ${highlight ? 'touch-highlight' : ''}`}
+      data-key={page.key}
+      onMouseDown={dragSelect}
+      onPointerDown={isMobile ? (e) => notePointer(e, highlight) : undefined}
+    >
       {children}
     </div>
   )
 })
+
+/** What last pressed on a page's text: a phone's taps make mouse events too, which aren't drags. */
+let lastPointer = 'mouse'
+
+function notePointer(e: React.PointerEvent<HTMLElement>, highlight: string | undefined) {
+  lastPointer = e.pointerType
+  if (highlight && e.pointerType !== 'mouse') touchHighlight(e, highlight)
+}
 
 // ── Selecting text with the mouse
 
@@ -104,6 +161,8 @@ type Caret = { node: Node; offset: number }
  */
 function dragSelect(e: React.MouseEvent<HTMLElement>) {
   if (e.button !== 0 || e.detail > 1 || e.metaKey || e.ctrlKey || e.altKey) return
+  // A tap's mouse events: on a phone the system selects by touch (a long press, the handles).
+  if (isMobile && lastPointer !== 'mouse') return
   const pages = e.currentTarget.closest('.pdf-pages')
   const sel = window.getSelection()
   if (!pages || !sel) return
@@ -117,51 +176,150 @@ function dragSelect(e: React.MouseEvent<HTMLElement>) {
   if (!start) return
   e.preventDefault()
   scroller?.focus({ preventScroll: true })
-  let last = { x: e.clientX, y: e.clientY }
   let end = start
-  const extend = () => {
+  followDrag(scroller, { x: e.clientX, y: e.clientY }, 16, (last) => {
     end = at(last.x, last.y) ?? end
     sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
-  }
-  extend()
-  // Near or past the edge of the view, the pages scroll and the selection follows.
+  }, (listen) => {
+    window.addEventListener('mousemove', listen.move)
+    window.addEventListener('mouseup', listen.up)
+    window.addEventListener('blur', listen.up)
+    return () => {
+      window.removeEventListener('mousemove', listen.move)
+      window.removeEventListener('mouseup', listen.up)
+      window.removeEventListener('blur', listen.up)
+    }
+  })
+}
+
+/**
+ * Follows a drag that selects: `extend` runs at the pointer's latest spot once a frame while it
+ * moves, and near or past the edge of the view the pages scroll and it runs again.
+ */
+function followDrag(
+  scroller: HTMLElement | null,
+  first: { x: number; y: number },
+  edge: number,
+  extend: (last: { x: number; y: number }) => void,
+  listen: (on: { move(ev: { clientX: number; clientY: number }): void; up(): void }) => () => void,
+  done?: () => void,
+) {
+  let last = first
+  extend(last)
   let frame = 0
   let moveFrame = 0
   const scroll = () => {
     frame = 0
     if (!scroller) return
     const r = scroller.getBoundingClientRect()
-    const edge = 16
     const speed = (p: number, lo: number, hi: number) => (p < lo + edge ? Math.max(-40, p - lo - edge) : p > hi - edge ? Math.min(40, p - hi + edge) : 0)
     const dx = speed(last.x, r.left, r.right)
     const dy = speed(last.y, r.top, r.bottom)
     if (!dx && !dy) return
     scroller.scrollBy(dx / 2, dy / 2)
-    extend()
+    extend(last)
     frame = requestAnimationFrame(scroll)
   }
-  const move = (ev: MouseEvent) => {
-    last = { x: ev.clientX, y: ev.clientY }
-    moveFrame ||= requestAnimationFrame(() => {
-      moveFrame = 0
-      extend()
-    })
-    frame ||= requestAnimationFrame(scroll)
-  }
-  const up = () => {
-    cancelAnimationFrame(frame)
-    if (moveFrame) {
-      cancelAnimationFrame(moveFrame)
-      moveFrame = 0
-      extend()
-    }
-    window.removeEventListener('mousemove', move)
-    window.removeEventListener('mouseup', up)
-    window.removeEventListener('blur', up)
-  }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', up)
-  window.addEventListener('blur', up)
+  const stop = listen({
+    move(ev) {
+      last = { x: ev.clientX, y: ev.clientY }
+      moveFrame ||= requestAnimationFrame(() => {
+        moveFrame = 0
+        extend(last)
+      })
+      frame ||= requestAnimationFrame(scroll)
+    },
+    up() {
+      cancelAnimationFrame(frame)
+      if (moveFrame) {
+        cancelAnimationFrame(moveFrame)
+        moveFrame = 0
+        extend(last)
+      }
+      stop()
+      done?.()
+    },
+  })
+}
+
+// ── Highlighting with a finger
+
+/**
+ * The Highlight tool on a phone: a finger dragged across the text marks it in the tool's color as
+ * it goes, and lifting it highlights that text (PdfEditor does, from the selection this leaves).
+ * A second finger (a pinch or a scroll) calls it off.
+ */
+function touchHighlight(e: React.PointerEvent<HTMLElement>, color: string) {
+  if (!e.isPrimary || !(e.target as Element).closest('span[data-run]')) return
+  const pages = e.currentTarget.closest('.pdf-pages')
+  const layer = e.currentTarget
+  const sel = window.getSelection()
+  if (!pages || !sel) return
+  const scroller = pages.closest<HTMLElement>('.pdf-container')
+  const start = caretIn(layer, e.clientX, e.clientY)
+  if (!start) return
+  e.preventDefault()
+  sel.removeAllRanges()
+  const id = e.pointerId
+  const range = document.createRange()
+  const marks = document.createElement('div')
+  marks.className = 'touch-highlight-marks'
+  marks.style.setProperty('--mark', color)
+  document.body.append(marks)
+  let cancelled = false
+  followDrag(
+    scroller,
+    { x: e.clientX, y: e.clientY },
+    40,
+    (last) => {
+      const l = layerAt(pages, last.x, last.y)
+      const end = (l && caretIn(l, last.x, last.y)) ?? { node: range.endContainer, offset: range.endOffset }
+      // Either way round: the range runs from whichever end comes first.
+      range.setStart(start.node, start.offset)
+      range.setEnd(start.node, start.offset)
+      if (range.comparePoint(end.node, end.offset) < 0) range.setStart(end.node, end.offset)
+      else range.setEnd(end.node, end.offset)
+      drawMarks(marks, range)
+    },
+    (on) => {
+      const move = (ev: PointerEvent) => ev.pointerId === id && on.move(ev)
+      const up = (ev: PointerEvent) => ev.pointerId === id && on.up()
+      // Another finger, or the system taking the touch over.
+      const other = (ev: PointerEvent) => {
+        if (ev.type === 'pointerdown' && ev.pointerId === id) return
+        cancelled = true
+        on.up()
+      }
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', up, true)
+      window.addEventListener('pointercancel', other, true)
+      window.addEventListener('pointerdown', other, true)
+      return () => {
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', up, true)
+        window.removeEventListener('pointercancel', other, true)
+        window.removeEventListener('pointerdown', other, true)
+      }
+    },
+    () => {
+      marks.remove()
+      // PdfEditor highlights the selection when the finger lifts.
+      if (!cancelled && !range.collapsed) sel.addRange(range)
+    },
+  )
+}
+
+/** Boxes over the text in `range`, in the highlight's color, while the finger is down. */
+function drawMarks(marks: HTMLElement, range: Range) {
+  const boxes = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5)
+  while (marks.children.length > boxes.length) marks.lastChild!.remove()
+  while (marks.children.length < boxes.length) marks.append(document.createElement('div'))
+  boxes.forEach((r, i) => {
+    const s = (marks.children[i] as HTMLElement).style
+    s.transform = `translate(${r.left}px, ${r.top}px)`
+    s.width = `${r.width}px`
+    s.height = `${r.height}px`
+  })
 }
 
 /** The text layer of the page under (or else nearest) a point, if its text has loaded. */
@@ -327,10 +485,19 @@ export async function selectedCharacters(store: DocStore): Promise<{ index: numb
       const run = runs[Number(span.dataset.run)]
       if (!run) continue
       const textNode = span.firstChild
+      // A phone has a span per word: where its text starts in the run's.
+      const at = Number(span.dataset.at ?? 0)
+      const length = textNode?.textContent?.length ?? 0
       let from = 0
-      let to = run.text.length
+      let to = length
+      // An end can also be beside the text: on the space or line break after it (a phone), or
+      // between nodes. Before the span's text it takes all of it; after, none.
       if (textNode && range.startContainer === textNode) from = range.startOffset
+      else if (textNode && range.comparePoint(textNode, 0) < 0) from = length
       if (textNode && range.endContainer === textNode) to = range.endOffset
+      else if (textNode && range.comparePoint(textNode, length) > 0) to = 0
+      from += at
+      to = Math.min(to + at, run.text.length)
       if (to <= from) continue
       const have = byKey.get(key) ?? { start: -1, end: -1, boxes: [] }
       byKey.set(key, have)
@@ -508,7 +675,7 @@ function markupBoxes(a: Annot): Box[] {
   return rects?.length ? rects.map((r) => ({ x: r.origin.x, y: r.origin.y, w: r.size.width, h: r.size.height })) : [a.box]
 }
 
-/** Outline with a resize handle; drag to move, Delete to remove. */
+/** Outline with a resize handle; drag to move, Delete to remove (a phone has a button for it). */
 function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot; unit: number; page: PageInfo; onChange(after: PdfAnnotationObject): void; onDelete(): void }) {
   const [drag, setDrag] = useState<{ dx: number; dy: number; sw: number; sh: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -519,6 +686,23 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
 
   useEffect(() => {
     ref.current?.focus({ preventScroll: true })
+  }, [])
+
+  // A phone's delete button goes above the annotation, or below it when there's no room above in
+  // the page or in the view.
+  const [roomAbove, setRoomAbove] = useState(true)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const view = el?.closest<HTMLElement>('.pdf-container')
+    if (!isMobile || !el || !view) return
+    const check = () => {
+      const top = el.getBoundingClientRect().top
+      const page = el.parentElement!.getBoundingClientRect().top
+      setRoomAbove(top - Math.max(page, view.getBoundingClientRect().top) >= 52)
+    }
+    check()
+    view.addEventListener('scroll', check, { passive: true })
+    return () => view.removeEventListener('scroll', check)
   }, [])
 
   const start = (e: React.PointerEvent, mode: 'move' | 'resize') => {
@@ -574,6 +758,22 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
       }}
     >
       {resizable && <div className="annot-handle" onPointerDown={(e) => start(e, 'resize')} />}
+      {isMobile && !drag && (
+        <button
+          type="button"
+          // Above the annotation, or below it when there's no room above (roomAbove).
+          className={`annot-delete ${roomAbove ? '' : 'below'}`}
+          aria-label="Delete"
+          title="Delete"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onDelete()
+          }}
+        >
+          <Trash2 size={16} />
+        </button>
+      )}
     </div>
   )
 }
@@ -590,6 +790,9 @@ function transformAnnot(raw: PdfAnnotationObject, b: Box, t: { dx: number; dy: n
   }
   return { ...raw, rect }
 }
+
+/** The size a phone's fields take text at (src/mobile/mobile.css sets it). */
+const PHONE_FIELD_PX = 16
 
 function FormField({
   annot,
@@ -639,11 +842,18 @@ function FormField({
       </select>
     )
   }
-  const fontSize = (f.fontSize > 0 ? f.fontSize : Math.min(12, annot.box.h * 0.7)) * unit
+  const points = f.fontSize > 0 ? f.fontSize : Math.min(12, annot.box.h * 0.7)
+  const fontSize = points * unit
+  // A phone types into fields at 16px, or iOS zooms in on them, so the field is laid out that much
+  // bigger and scaled down to its place on the page.
+  const big = PHONE_FIELD_PX / points
+  const fieldStyle: CSSProperties = isMobile
+    ? { ...style, width: `${annot.box.w * big}px`, height: `${annot.box.h * big}px`, fontSize: PHONE_FIELD_PX, transform: `scale(calc(var(--u) / ${big}))`, transformOrigin: '0 0' }
+    : { ...style, fontSize }
   const props = {
     className: `form-field text ${focused ? 'editing' : ''}`,
     'data-annot': annot.id,
-    style: { ...style, fontSize },
+    style: fieldStyle,
     'aria-label': f.name,
     defaultValue: f.value,
     spellCheck: false,
@@ -690,17 +900,28 @@ export function DrawLayer({ unit, color, width, strokes, onStroke }: { unit: num
           for (const c of events.length ? events : [ev]) stroke.push(at(c))
           setLive([...stroke])
         }
-        const up = () => {
+        const stop = () => {
           el.removeEventListener('pointermove', move)
           el.removeEventListener('pointerup', up)
           el.removeEventListener('pointercancel', up)
+          window.removeEventListener('pointerdown', second, true)
           setLive(null)
+        }
+        const up = () => {
+          stop()
           if (stroke.length === 1) stroke.push({ x: stroke[0].x + 0.01, y: stroke[0].y })
           onStroke(stroke)
+        }
+        // A second finger means a pinch or a scroll, not a line drawn by the first.
+        const second = (ev: PointerEvent) => {
+          if (ev.pointerId === e.pointerId) return
+          if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+          stop()
         }
         el.addEventListener('pointermove', move)
         el.addEventListener('pointerup', up)
         el.addEventListener('pointercancel', up)
+        if (e.pointerType === 'touch') window.addEventListener('pointerdown', second, true)
       }}
     >
       <InkPreview strokes={live ? [...strokes, live] : strokes} color={color} width={width} />
@@ -722,6 +943,32 @@ export function InkPreview({ strokes, color, width }: { strokes: Stroke[]; color
   )
 }
 
+/**
+ * Runs `fn` for a click, at once, or for a tap: a finger that lifts where it touched. A finger that
+ * moves scrolls the page instead (the browser cancels the pointer).
+ */
+export function onTap(e: React.PointerEvent, fn: (clientX: number, clientY: number) => void) {
+  if (e.pointerType !== 'touch') {
+    e.preventDefault()
+    fn(e.clientX, e.clientY)
+    return
+  }
+  const id = e.pointerId
+  const x = e.clientX
+  const y = e.clientY
+  const stop = () => {
+    window.removeEventListener('pointerup', up, true)
+    window.removeEventListener('pointercancel', stop, true)
+  }
+  const up = (ev: PointerEvent) => {
+    if (ev.pointerId !== id) return
+    stop()
+    if (Math.hypot(ev.clientX - x, ev.clientY - y) < 10) fn(x, y)
+  }
+  window.addEventListener('pointerup', up, true)
+  window.addEventListener('pointercancel', stop, true)
+}
+
 /** Click to start a text box (text tool). */
 export function TextToolLayer({ unit, onPlace }: { unit: number; onPlace(x: number, y: number): void }) {
   return (
@@ -729,10 +976,12 @@ export function TextToolLayer({ unit, onPlace }: { unit: number; onPlace(x: numb
       className="tool-layer text"
       onPointerDown={(e) => {
         if (e.button !== 0) return
-        e.preventDefault()
-        clearTextSelection()
-        const r = e.currentTarget.getBoundingClientRect()
-        onPlace((e.clientX - r.left) / unit, (e.clientY - r.top) / unit)
+        const el = e.currentTarget
+        onTap(e, (x, y) => {
+          clearTextSelection()
+          const r = el.getBoundingClientRect()
+          onPlace((x - r.left) / unit, (y - r.top) / unit)
+        })
       }}
     />
   )

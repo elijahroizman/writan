@@ -84,6 +84,9 @@ pub struct SpecCache {
     /// Tracked changes show as the text would be with them all accepted, without their marks
     /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
     pub hide_markup: bool,
+    /// Pictures wider than the text shrink to fit it (Screen View, where the text is narrower
+    /// than the page the pictures were sized for).
+    pub fit_objects: bool,
     /// Authors of tracked changes in the order they were first drawn: each one's color.
     pub authors: Vec<String>,
 }
@@ -478,14 +481,20 @@ impl Resolver for WordResolver<'_> {
     }
 
     fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, width: f64) -> (Arc<ParaSpec>, Keep) {
-        let _ = width;
-        let key = self.spec_key(path, p);
+        let mut key = self.spec_key(path, p);
+        if self.specs.fit_objects {
+            // Pictures are fitted to the width, so the spec depends on it.
+            key ^= width.to_bits().rotate_left(17) ^ 0x5c4e_e7b1;
+        }
         let pass = self.specs.pass;
         if let Some((spec, keep, used)) = self.specs.map.get_mut(&key) {
             *used = pass;
             return (spec.clone(), *keep);
         }
-        let (spec, keep) = self.build_spec(ctx, path, p);
+        let (mut spec, keep) = self.build_spec(ctx, path, p);
+        if self.specs.fit_objects {
+            fit_objects(&mut spec, width);
+        }
         let spec = Arc::new(spec);
         self.specs.map.insert(key, (spec.clone(), keep, pass));
         (spec, keep)
@@ -982,5 +991,18 @@ pub fn split_text(s: &str, base: u32, style: StyleId, items: &mut Vec<Item>) {
     }
     if s.len() > start {
         items.push(Item { start: base + start as u32, end: base + s.len() as u32, kind: ItemKind::Text(style) });
+    }
+}
+
+/// Shrinks pictures wider than a paragraph's lines to fit them, keeping their proportions.
+fn fit_objects(spec: &mut ParaSpec, width: f64) {
+    let room = (width - spec.indent_start - spec.indent_end - spec.first_line.max(0.0)).max(24.0);
+    for item in &mut spec.items {
+        if let ItemKind::Object { width: w, height: h, .. } = &mut item.kind {
+            if *w > room {
+                *h *= room / *w;
+                *w = room;
+            }
+        }
     }
 }

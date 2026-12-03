@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { wheelZoomFactor } from '../../../lib/pinch'
+import { isMobile } from '../../../lib/platform'
 import { Priority } from '../engine/client'
 import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
-import type { Layout, ZoomMode } from './layout'
-import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
+import type { Layout, TextExtent, ZoomMode } from './layout'
+import { clampZoom, computeLayout, CSS_UNITS, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, READING_MARGIN, stepZoom } from './layout'
 import { clearTextSelection } from './layers'
 import { PageRenderer } from './PageRenderer'
+import './viewer.css'
 
 export interface ViewerHandle {
   /** Scroll to a page and make it the current page; `y` is points from the page's top. */
@@ -45,6 +47,10 @@ interface Props {
    * same key mounts again (a PDF reloaded in place, like a LaTeX build opened in its own tab).
    */
   positionKey?: string
+  /** Optional initial zoom mode override (e.g. 'page-width' when the user chose Fit on a phone). */
+  initialMode?: ZoomMode
+  /** Optional starting page when switching from the reflowed reader to the fixed page viewer. */
+  initialPage?: number
 }
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
@@ -53,30 +59,80 @@ type Anchor = { index: number; u: number; v: number; px: number; py: number }
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey }, ref) {
+export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, initialMode, initialPage }, ref) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
-  /** A fixed zoom, or a fit mode measured against one page (the current one when it was chosen). */
-  const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({ zoom: 1, mode: 'auto', fitIndex: 0 })
+  /** On mobile, remembers the full viewport width before a side panel narrows it, so opening a panel doesn't shrink the reading scale. */
+  const fullWidthRef = useRef(0)
+  const lastHeightRef = useRef(0)
+  /**
+   * A fixed zoom, or a fit mode measured against one page (the current one when it was chosen).
+   * A phone opens at the reading zoom: the page's text, not its paper, across the screen.
+   */
+  const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({
+    zoom: 1,
+    mode: initialMode ?? (isMobile ? 'reading' : 'auto'),
+    fitIndex: initialPage ?? 0,
+  })
   const [range, setRange] = useState<[number, number]>([0, -1])
-  const [current, setCurrent] = useState(0)
+  const [current, setCurrent] = useState(initialPage ?? 0)
   const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
-  const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport) : zoomState.zoom
+  /** Where the fitted page's text runs across it, for the reading zoom, once its text is read. */
+  const [extent, setExtent] = useState<{ key: number; text: TextExtent | null } | null>(null)
+  const fitText = extent && fitPage && extent.key === fitPage.key ? extent.text : null
+  const fitViewport = isMobile && fullWidthRef.current > viewport.width ? { width: fullWidthRef.current, height: viewport.height } : viewport
+  const zoom = zoomState.mode && fitViewport.width ? fitZoom(zoomState.mode, fitPage, fitViewport, fitText) : zoomState.zoom
   const layout = useMemo(() => computeLayout(pages, zoom, viewport.width), [pages, zoom, viewport.width])
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   /** Where to put the view after the next layout (zoom origin, or the spot at the top before an edit). */
   const pendingAnchor = useRef<Anchor | null>(null)
+  const initialPageRef = useRef<number | null>(initialPage && initialPage > 0 ? initialPage : null)
   const topAnchor = useRef<Anchor | null>(null)
   const listeners = useRef(new Set<() => void>())
-  const currentRef = useRef(0)
+  const currentRef = useRef(initialPage ?? 0)
   /** A page the user just edited or went to stays current until they scroll or click. */
   const held = useRef(false)
   /** A position from an earlier viewer to go back to, once there is a layout to put it in. */
   const restore = useRef(positionKey ? positions.get(positionKey) : undefined)
 
   useEffect(() => onZoomChange(zoom), [zoom, onZoomChange])
+
+  // The reading zoom: the fitted page's text, read for its extent. Its left edge goes a margin
+  // in from the view's, where the eye starts each line.
+  const readingKey = zoomState.mode === 'reading' && fitPage ? fitPage.key : null
+  useEffect(() => {
+    if (readingKey === null || extent?.key === readingKey) return
+    const index = Math.min(zoomState.fitIndex, pages.length - 1)
+    const page = pages[index]
+    let live = true
+    void store.getText(index).then(
+      (runs) => {
+        if (!live) return
+        let x0 = Infinity
+        let x1 = -Infinity
+        for (const r of runs) {
+          if (r.vertical || !r.text.trim()) continue
+          x0 = Math.min(x0, r.box.x)
+          x1 = Math.max(x1, r.box.x + r.box.w)
+        }
+        const text = x1 > x0 ? { x0: Math.max(0, x0), x1: Math.min(page.width, x1) } : null
+        if (text) {
+          const el = scrollRef.current
+          const l = layoutRef.current
+          const top = el && l.tops.length ? topAnchor.current : null
+          pendingAnchor.current = { index, u: text.x0 / page.width, v: top && top.index === index ? top.v : 0, px: READING_MARGIN, py: 0 }
+        }
+        setExtent({ key: page.key, text })
+      },
+      () => live && setExtent({ key: page.key, text: null }),
+    )
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readingKey, store])
 
   // ── Track what's on screen.
   const update = useCallback(() => {
@@ -123,6 +179,13 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.addEventListener(type, release, { passive: true })
     const resize = new ResizeObserver(() => {
       if (!el.clientWidth) return // hidden
+      if (isMobile) {
+        // An orientation change alters height too; a side panel opening only narrows width.
+        if (lastHeightRef.current !== el.clientHeight || el.clientWidth > fullWidthRef.current) {
+          lastHeightRef.current = el.clientHeight
+          fullWidthRef.current = el.clientWidth
+        }
+      }
       pendingAnchor.current ??= topAnchor.current
       setViewport((v) => (v.width === el.clientWidth && v.height === el.clientHeight ? v : { width: el.clientWidth, height: el.clientHeight }))
     })
@@ -155,6 +218,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         pendingAnchor.current = anchor
         setZoomState({ zoom: clampZoom(back.zoom), mode: null, fitIndex: i })
       }
+    }
+    if (!a && !back && initialPageRef.current !== null && layout.tops.length && viewport.width) {
+      const i = Math.min(initialPageRef.current, layout.tops.length - 1)
+      initialPageRef.current = null
+      a = { index: i, u: 0.5, v: 0, px: el.clientWidth / 2, py: 0 }
     }
     if (a && layout.tops.length) {
       const i = Math.min(a.index, layout.tops.length - 1)
@@ -233,16 +301,19 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     type GestureEvent = Event & { scale: number; clientX: number; clientY: number }
     const onGestureStart = (e: Event) => {
       e.preventDefault()
+      // A phone's pinch is the touch events' (below); this only keeps the page itself from zooming.
+      if (isMobile) return
       gestureActive = true
       const g = e as GestureEvent
       begin(g.clientX, g.clientY)
     }
     const onGestureChange = (e: Event) => {
       e.preventDefault()
-      preview((e as GestureEvent).scale)
+      if (!isMobile) preview((e as GestureEvent).scale)
     }
     const onGestureEnd = (e: Event) => {
       e.preventDefault()
+      if (isMobile) return
       gestureActive = false
       commit()
     }
@@ -267,6 +338,67 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       el.removeEventListener('wheel', onWheel)
     }
   }, [zoomTo])
+
+  // A phone: two fingers zoom and move the pages together, whatever tool is on, on iOS and Android
+  // alike. The spot first under the fingers stays under them: the view scrolls with them, and a
+  // transform scales the pages around that spot (and moves them past where scrolling stops). The
+  // real zoom is laid out once, when a finger lifts.
+  useEffect(() => {
+    if (!isMobile) return
+    const el = scrollRef.current!
+    const content = contentRef.current!
+    let pinch: { zoom: number; dist: number; ox: number; oy: number; factor: number; x: number; y: number } | null = null
+    const fingers = (t: TouchList) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2, d: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) })
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinch) return
+      const f = fingers(e.touches)
+      const r = el.getBoundingClientRect()
+      pinch = { zoom: layoutRef.current.zoom, dist: Math.max(f.d, 1), ox: el.scrollLeft + f.x - r.left, oy: el.scrollTop + f.y - r.top, factor: 1, x: f.x, y: f.y }
+      content.style.transformOrigin = `${pinch.ox}px ${pinch.oy}px`
+      content.style.willChange = 'transform'
+      if (e.cancelable) e.preventDefault()
+    }
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length < 2) return
+      if (e.cancelable) e.preventDefault()
+      const f = fingers(e.touches)
+      const r = el.getBoundingClientRect()
+      pinch.factor = clampZoom(pinch.zoom * (f.d / pinch.dist)) / pinch.zoom
+      pinch.x = f.x
+      pinch.y = f.y
+      const sx = pinch.ox - (f.x - r.left)
+      const sy = pinch.oy - (f.y - r.top)
+      el.scrollLeft = sx
+      el.scrollTop = sy
+      content.style.transform = `translate(${el.scrollLeft - sx}px, ${el.scrollTop - sy}px) scale(${pinch.factor})`
+    }
+    const onEnd = (e: TouchEvent) => {
+      if (!pinch || e.touches.length >= 2) return
+      const p = pinch
+      pinch = null
+      content.style.willChange = ''
+      if (Math.abs(p.factor - 1) < 0.01) {
+        content.style.transform = ''
+        content.style.transformOrigin = ''
+        return
+      }
+      const l = layoutRef.current
+      const r = el.getBoundingClientRect()
+      const i = pageAt(l, p.oy)
+      pendingAnchor.current = { index: i, u: (p.ox - pageLeft(l, i)) / l.widths[i], v: (p.oy - l.tops[i]) / l.heights[i], px: p.x - r.left, py: p.y - r.top }
+      setZoomState({ zoom: clampZoom(p.zoom * p.factor), mode: null, fitIndex: currentRef.current })
+    }
+    el.addEventListener('touchstart', onStart, { passive: false })
+    el.addEventListener('touchmove', onMove, { passive: false })
+    el.addEventListener('touchend', onEnd)
+    el.addEventListener('touchcancel', onEnd)
+    return () => {
+      el.removeEventListener('touchstart', onStart)
+      el.removeEventListener('touchmove', onMove)
+      el.removeEventListener('touchend', onEnd)
+      el.removeEventListener('touchcancel', onEnd)
+    }
+  }, [])
 
   /** Make a page current and hold it there until the user scrolls or clicks in the viewer. */
   const select = (index: number) => {
@@ -294,6 +426,25 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         const l = layoutRef.current
         if (!el || index >= l.tops.length) return
         select(index)
+        // On an upright phone in fixed-page view, bring tiny Find hits into view at a legible reading size.
+        if (isMobile && el.clientHeight > el.clientWidth && box.h > 0 && box.h * l.unit < 13) {
+          const p = pages[index]
+          if (p) {
+            const wZoom = el.clientWidth / (p.width * CSS_UNITS)
+            const target = clampZoom(Math.min(wZoom * 2.2, Math.max(l.zoom, 15 / (box.h * CSS_UNITS))))
+            if (target > l.zoom * 1.08) {
+              pendingAnchor.current = {
+                index,
+                u: (box.x + box.w / 2) / p.width,
+                v: (box.y + box.h / 2) / p.height,
+                px: el.clientWidth / 2,
+                py: el.clientHeight * 0.34,
+              }
+              setZoomState({ zoom: target, mode: null, fitIndex: index })
+              return
+            }
+          }
+        }
         const top = l.tops[index] + box.y * l.unit
         const bottom = top + box.h * l.unit
         if (top < el.scrollTop + 40 || bottom > el.scrollTop + el.clientHeight - 100) el.scrollTop = top - el.clientHeight / 3

@@ -3,13 +3,13 @@
 // Colours, radii and type come from the tokens at the top of styles/app.css (the brand board's
 // light and dark palettes), which themes override.
 
-import { ChevronDown, FileText } from 'lucide-react'
-import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, ChevronRight, ChevronsUpDown, FileText, Minus, Plus, RemoveFormatting } from 'lucide-react'
+import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
-import { shortcut } from '../lib/platform'
+import { isMobile, shortcut } from '../lib/platform'
 
 /* ───────────────────────── Brand ───────────────────────── */
 
@@ -62,8 +62,25 @@ export function Wordmark({ size = 32, variant }: { size?: number; variant?: Logo
   )
 }
 
+/** A distinct PDF icon: folded page with crisp PDF lettering, clearly separate from text files. */
+function PdfKindIcon({ size = 14, strokeWidth = 1.75 }: { size?: number; strokeWidth?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <g strokeWidth={1.5}>
+        <path d="M6.4 17.5v-5h1.5a1.25 1.25 0 0 1 0 2.5H6.4" />
+        <path d="M11 12.5h1.1a2 2.5 0 0 1 0 5H11Z" />
+        <path d="M15.6 17.5v-5h2" />
+        <path d="M15.6 15h1.5" />
+      </g>
+    </svg>
+  )
+}
+
 /** A file type's icon, as drawn in tabs and lists. */
 export function KindIcon({ kind, size = 14 }: { kind: DocKind; size?: number }) {
+  if (kind === 'pdf') return <PdfKindIcon size={size} strokeWidth={1.75} />
   const Icon = KINDS[kind]?.icon ?? FileText
   return <Icon size={size} strokeWidth={1.75} />
 }
@@ -317,6 +334,55 @@ export function NumberField({
   )
 }
 
+/** A small whole number with − and + beside it: table rows and columns. */
+export function Stepper({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
+  return (
+    <div className="stepper">
+      <span className="field-label">{label}</span>
+      <IconButton label={`Fewer ${label.toLowerCase()}`} size="sm" disabled={value <= min} onClick={() => onChange(value - 1)}>
+        <Minus size={13} />
+      </IconButton>
+      <span className="stepper-value">{value}</span>
+      <IconButton label={`More ${label.toLowerCase()}`} size="sm" disabled={value >= max} onClick={() => onChange(value + 1)}>
+        <Plus size={13} />
+      </IconButton>
+    </div>
+  )
+}
+
+/** The sizes − and + step through, as Pages and Keynote do. */
+const FONT_SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96]
+
+/** The next size up (`dir` 1) or down (-1) from `size`. */
+export function stepFontSize(size: number, dir: 1 | -1): number {
+  if (dir > 0) return FONT_SIZES.find((s) => s > size + 0.01) ?? Math.floor(size / 8) * 8 + 8
+  const below = [...FONT_SIZES].reverse().find((s) => s < size - 0.01)
+  return below ?? Math.max(1, Math.ceil(size) - 1)
+}
+
+/**
+ * A font size in points. A computer types it in a NumberField; a phone steps it with − and +,
+ * so the keyboard doesn't come up over the sheet.
+ */
+export function FontSizeField({ value, onCommit, min = 1, max = 400, precision = 1, step = 1, disabled }: { value: number | null; onCommit: (value: number) => void; min?: number; max?: number; precision?: number; step?: number; disabled?: boolean }) {
+  if (!isMobile) return <NumberField label={<span className="faint">pt</span>} value={value} precision={precision} step={step} min={min} max={max} disabled={disabled} onCommit={onCommit} />
+  const clamp = (v: number) => Math.min(max, Math.max(min, v))
+  const shown = value == null ? '–' : String(Number(value.toFixed(precision)))
+  return (
+    <div className="stepper font-stepper">
+      <IconButton label="Smaller" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={disabled || (value != null && value <= min)} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, -1)))}>
+        <Minus size={14} />
+      </IconButton>
+      <span className="stepper-value">
+        {shown} <span className="faint">pt</span>
+      </span>
+      <IconButton label="Bigger" size="sm" onMouseDown={(e) => e.preventDefault()} disabled={disabled || (value != null && value >= max)} onClick={() => onCommit(clamp(stepFontSize(value ?? 12, 1)))}>
+        <Plus size={14} />
+      </IconButton>
+    </div>
+  )
+}
+
 export function SelectField({
   label,
   value,
@@ -334,6 +400,24 @@ export function SelectField({
 }) {
   const known = value != null && options.some((o) => o.value === value)
   const select = useRef<HTMLSelectElement>(null)
+  if (isMobile && label) {
+    const shown = known ? options.find((o) => o.value === value)?.label : (value ?? placeholder ?? '—')
+    return (
+      <label className={`field field-row field-select-row ${disabled ? 'is-disabled' : ''}`}>
+        <span className="field-label">{label}</span>
+        <span className="field-value">{shown}</span>
+        <ChevronsUpDown size={15} className="chevron" aria-hidden />
+        <select ref={select} value={known ? value! : ''} disabled={disabled} onChange={(e) => onChange(e.currentTarget.value)}>
+          {!known && <option value="">{value ?? placeholder ?? '—'}</option>}
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    )
+  }
   return (
     <label
       className="field"
@@ -359,7 +443,7 @@ export function SelectField({
           </option>
         ))}
       </select>
-      <ChevronDown size={14} className="chevron" />
+      {isMobile ? <ChevronsUpDown size={15} className="chevron" aria-hidden /> : <ChevronDown size={14} className="chevron" />}
     </label>
   )
 }
@@ -368,11 +452,14 @@ export function ColorField({
   value,
   onChange,
   label,
+  name = 'Custom color',
   disabled,
 }: {
   value: string | null
   onChange: (hex: string) => void
   label?: string
+  /** What a phone shows beside the color well, in place of the hex box. */
+  name?: string
   disabled?: boolean
 }) {
   const hex = normalizeHex(value)
@@ -380,16 +467,29 @@ export function ColorField({
   const shown = hex ? `#${hex}` : ''
   const [text, setText] = useState(shown)
   useEffect(() => setText(shown), [shown])
+  const well = (
+    <span className="color-input" style={{ background: hex ? `#${hex}` : 'transparent' }}>
+      <input
+        type="color"
+        disabled={disabled}
+        aria-label={isMobile ? name : undefined}
+        value={`#${hex ?? '000000'}`}
+        onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())}
+      />
+    </span>
+  )
+  // Nobody types hex on a phone: the well opens the system's color picker.
+  if (isMobile) {
+    return (
+      <label className="field color-field-touch">
+        {well}
+        <span className="color-field-name">{name}</span>
+      </label>
+    )
+  }
   return (
     <label className="field">
-      <span className="color-input" style={{ background: hex ? `#${hex}` : 'transparent' }}>
-        <input
-          type="color"
-          disabled={disabled}
-          value={`#${hex ?? '000000'}`}
-          onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())}
-        />
-      </span>
+      {well}
       <input
         value={text}
         disabled={disabled}
@@ -406,6 +506,244 @@ export function ColorField({
         }}
       />
     </label>
+  )
+}
+
+/** One swatch palette in one fixed order across Word, Excel and PowerPoint. */
+export const SWATCH_PALETTE: readonly string[] = ['000000', '6B6B70', 'FFFFFF', 'E5484D', 'F08C2E', '2FA36B', '4F8CFF', '8B5CF6']
+
+/** Seven swatches used alongside a leading None swatch (Fill), keeping every row at 8 swatches. */
+export const FILL_SWATCH_PALETTE: readonly string[] = SWATCH_PALETTE.slice(0, 7)
+
+/** Text colours every editor offers on a phone: same order as SWATCH_PALETTE. */
+export const TEXT_COLORS: readonly string[] = SWATCH_PALETTE
+
+/** A colour a ColorPicker offers: what it sets, how it shows, and its name for VoiceOver. */
+export interface ColorChoice {
+  value: string
+  color: string
+  name: string
+}
+
+/** Hex colours (without #) as ColorPicker's choices. */
+export const hexChoices = (hexes: readonly string[]): ColorChoice[] => hexes.map((h) => ({ value: h, color: `#${h}`, name: `#${h}` }))
+
+/**
+ * A colour on a phone, the same in every editor: one rounded control with a header naming it
+ * ("Text color", "Highlight", "Fill", "Line") and its current colour at the right, followed by
+ * one row of 8 equal-sized swatches. With `onCustom` the header opens the system colour picker;
+ * `none` puts a None swatch first.
+ */
+export function ColorPicker({
+  name,
+  value,
+  choices,
+  onPick,
+  onCustom,
+  none,
+  disabled,
+}: {
+  name: string
+  /** The current choice's value (a hex colour without #, or a name), or null for none or mixed. */
+  value: string | null
+  choices: ColorChoice[]
+  onPick: (value: string) => void
+  onCustom?: (hex: string) => void
+  none?: { label: string; active: boolean; onPick: () => void }
+  disabled?: boolean
+}) {
+  const same = (a: string | null, b: string) => a != null && a.toLowerCase() === b.toLowerCase()
+  const current = choices.find((c) => same(value, c.value))
+  const hex = current ? null : normalizeHex(value)
+  const shown = current?.color ?? (hex ? `#${hex}` : null)
+  const well = <span className={`color-row-well ${shown ? '' : none?.active ? 'none' : 'empty'}`} style={shown ? { background: shown } : undefined} />
+  const customValue = `#${hex ?? normalizeHex(current?.color) ?? '000000'}`
+  const swatches = (
+    <div className="swatch-row" role="group" aria-label={name}>
+      {none && (
+        <button type="button" aria-label={none.label} aria-pressed={none.active} title={none.label} className={`swatch none ${none.active ? 'on' : ''}`} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={none.onPick} />
+      )}
+      {choices.map((c) => {
+        const on = same(value, c.value)
+        return (
+          <button
+            key={c.value}
+            type="button"
+            aria-label={c.name}
+            aria-pressed={on}
+            className={`swatch ${on ? 'on' : ''}`}
+            style={{ background: c.color }}
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onPick(c.value)}
+          />
+        )
+      })}
+    </div>
+  )
+  return (
+    <div className={`color-picker ${disabled ? 'is-disabled' : ''}`}>
+      {onCustom ? (
+        <label className="color-row color-row-custom">
+          <span className="color-row-name">{name}</span>
+          {well}
+          <ChevronRight size={15} className="chevron" aria-hidden />
+          <input type="color" aria-label={name} disabled={disabled} value={customValue} onChange={(e) => onCustom(e.currentTarget.value.slice(1).toUpperCase())} />
+        </label>
+      ) : (
+        <div className="color-row">
+          <span className="color-row-name">{name}</span>
+          {!shown && none?.active ? <span className="color-row-value">None</span> : well}
+        </div>
+      )}
+      {swatches}
+    </div>
+  )
+}
+
+export type TextAlign = 'left' | 'center' | 'right' | 'justify'
+
+/**
+ * Shared mobile text-style block across Word, Excel and PowerPoint:
+ * font + size, B/I/U/S, alignment, and unified ColorPicker rows for text colour
+ * (and Highlight as its own row in Word).
+ */
+export function TextStyleBlock({
+  font,
+  fonts,
+  fontPlaceholder = 'Font',
+  fontDisabled,
+  onFont,
+  size,
+  sizeMin = 1,
+  sizeMax = 400,
+  sizeDisabled,
+  onSize,
+  bold,
+  italic,
+  underline,
+  strike,
+  onBold,
+  onItalic,
+  onUnderline,
+  onStrike,
+  boldLabel = 'Bold (⌘B)',
+  italicLabel = 'Italic (⌘I)',
+  underlineLabel = 'Underline (⌘U)',
+  strikeLabel = 'Strikethrough',
+  boldDisabled,
+  italicDisabled,
+  underlineDisabled,
+  strikeDisabled,
+  align,
+  onAlign,
+  justify = false,
+  alignDisabled,
+  color,
+  onColor,
+  colorDisabled,
+  highlight,
+  onClearFormatting,
+  clearFormattingDisabled,
+}: {
+  font: string | null
+  fonts: readonly string[]
+  fontPlaceholder?: string
+  fontDisabled?: boolean
+  onFont: (family: string) => void
+  size: number | null
+  sizeMin?: number
+  sizeMax?: number
+  sizeDisabled?: boolean
+  onSize: (pt: number) => void
+  bold: boolean
+  italic: boolean
+  underline: boolean
+  strike: boolean
+  onBold: () => void
+  onItalic: () => void
+  onUnderline: () => void
+  onStrike: () => void
+  boldLabel?: string
+  italicLabel?: string
+  underlineLabel?: string
+  strikeLabel?: string
+  boldDisabled?: boolean
+  italicDisabled?: boolean
+  underlineDisabled?: boolean
+  strikeDisabled?: boolean
+  /** Alignment, shown only when `onAlign` is given (Word's phone inspector has it under Paragraph). */
+  align?: TextAlign | null
+  onAlign?: (a: TextAlign) => void
+  justify?: boolean
+  alignDisabled?: boolean
+  color: string | null
+  onColor: (hex: string) => void
+  colorDisabled?: boolean
+  highlight?: {
+    value: string | null
+    choices: ColorChoice[]
+    disabled?: boolean
+    onPick: (value: string) => void
+    onClear: () => void
+  }
+  onClearFormatting?: () => void
+  clearFormattingDisabled?: boolean
+}) {
+  const textChoices = hexChoices(SWATCH_PALETTE)
+  const textHex = normalizeHex(color)
+  const alignOptions: { value: TextAlign; icon: ReactNode; title: string }[] = [
+    { value: 'left', icon: <AlignLeft size={16} />, title: 'Align left' },
+    { value: 'center', icon: <AlignCenter size={16} />, title: 'Center' },
+    { value: 'right', icon: <AlignRight size={16} />, title: 'Align right' },
+    ...(justify ? [{ value: 'justify' as const, icon: <AlignJustify size={16} />, title: 'Justify' }] : []),
+  ]
+  const keepCaret = (e: ReactMouseEvent) => e.preventDefault()
+
+  return (
+    <div className="text-style-block">
+      <div className="docx-font-row">
+        <SelectField
+          value={font}
+          placeholder={fontPlaceholder}
+          disabled={fontDisabled}
+          options={fonts.map((f) => ({ value: f, label: f }))}
+          onChange={onFont}
+        />
+        <FontSizeField value={size} min={sizeMin} max={sizeMax} disabled={sizeDisabled} onCommit={onSize} />
+      </div>
+      <div className="toggle-row text-style-marks" role="group" aria-label="Text style">
+        <IconButton label={boldLabel} active={bold} disabled={boldDisabled} onMouseDown={keepCaret} onClick={onBold}>
+          <span className="fmt-glyph fmt-b" aria-hidden="true">B</span>
+        </IconButton>
+        <IconButton label={italicLabel} active={italic} disabled={italicDisabled} onMouseDown={keepCaret} onClick={onItalic}>
+          <span className="fmt-glyph fmt-i" aria-hidden="true">I</span>
+        </IconButton>
+        <IconButton label={underlineLabel} active={underline} disabled={underlineDisabled} onMouseDown={keepCaret} onClick={onUnderline}>
+          <span className="fmt-glyph fmt-u" aria-hidden="true">U</span>
+        </IconButton>
+        <IconButton label={strikeLabel} active={strike} disabled={strikeDisabled} onMouseDown={keepCaret} onClick={onStrike}>
+          <span className="fmt-glyph fmt-s" aria-hidden="true">S</span>
+        </IconButton>
+        {onClearFormatting && (
+          <IconButton label="Clear formatting" disabled={clearFormattingDisabled} onMouseDown={keepCaret} onClick={onClearFormatting}>
+            <RemoveFormatting size={16} />
+          </IconButton>
+        )}
+      </div>
+      {onAlign && <Segmented value={align ?? null} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />}
+      <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
+      {highlight && (
+        <ColorPicker
+          name="Highlight"
+          value={highlight.value}
+          choices={highlight.choices}
+          disabled={highlight.disabled}
+          none={{ label: 'No highlight', active: !highlight.value, onPick: highlight.onClear }}
+          onPick={highlight.onPick}
+        />
+      )}
+    </div>
   )
 }
 
@@ -527,7 +865,28 @@ export function PopoverMenu({
  * Insert-table size picker. The grid grows as the pointer nears its edge, up to `max`,
  * so a big table is one sweep away without a huge empty grid up front.
  */
-export function TableSizePicker({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+export function TableSizePicker(props: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+  return isMobile ? <TableSizeSteppers {...props} /> : <TableSizeGrid {...props} />
+}
+
+/** A phone's table size: no pointer to sweep a grid with, so rows and columns are steppers. */
+function TableSizeSteppers({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
+  const [rows, setRows] = useState(3)
+  const [cols, setCols] = useState(3)
+  return (
+    <div className="table-picker table-picker-touch">
+      <div className="grid-2">
+        <Stepper label="Rows" value={rows} min={1} max={max.rows} onChange={setRows} />
+        <Stepper label="Columns" value={cols} min={1} max={max.cols} onChange={setCols} />
+      </div>
+      <Button variant="primary" block onClick={() => onPick(rows, cols)}>
+        Insert {rows} × {cols} table
+      </Button>
+    </div>
+  )
+}
+
+function TableSizeGrid({ onPick, max = { rows: 20, cols: 10 } }: { onPick: (rows: number, cols: number) => void; max?: { rows: number; cols: number } }) {
   const [hover, setHover] = useState({ rows: 0, cols: 0 })
   const rows = Math.min(max.rows, Math.max(6, hover.rows + 1))
   const cols = Math.min(max.cols, Math.max(6, hover.cols + 1))
@@ -733,10 +1092,33 @@ export function Checkbox({
   )
 }
 
+/**
+ * An iOS-style form row: a 17pt label on the left and the value, input, stepper or disclosure
+ * chevron on the right. Shared across mobile inspectors and available for sheets (Join, Share).
+ */
+export function FormRow({
+  label,
+  children,
+  className = '',
+  as: Tag = 'div',
+}: {
+  label: ReactNode
+  children: ReactNode
+  className?: string
+  as?: 'div' | 'label'
+}) {
+  return (
+    <Tag className={`field form-row ${className}`}>
+      <span className="field-label">{label}</span>
+      <span className="form-row-control">{children}</span>
+    </Tag>
+  )
+}
+
 /** A text input in the field style, with an optional leading icon (a search box, a name). */
 export function TextField({ icon, label, className = '', ...rest }: InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode; label?: ReactNode }) {
   return (
-    <label className={`field ${className}`}>
+    <label className={`field ${isMobile && label ? 'field-row' : ''} ${className}`}>
       {icon}
       {label && <span className="field-label">{label}</span>}
       <input spellCheck={false} {...rest} />

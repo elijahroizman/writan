@@ -336,3 +336,173 @@
 .sg-dropdown-list li:hover {
   background: var(--hover, #e8f0fe);
 }
+
+/* ── A phone or tablet ── */
+
+/* A drag along the column letters selects columns, and along the row numbers rows; the other
+   direction still scrolls. Resizing is the computer's. */
+:root[data-mobile] .sg-colhead {
+  touch-action: pan-y;
+}
+
+:root[data-mobile] .sg-rowhead {
+  touch-action: pan-x;
+}
+
+:root[data-mobile] .sg-edge {
+  display: none;
+}
+
+:root[data-mobile] .sg-sel.one {
+  background: none;
+}
+
+/* The selected cell, for a finger to drag a range out of. */
+.sg-grab {
+  position: absolute;
+  touch-action: none;
+}
+
+/* The handles at the selection's corners: a dot to see, a finger's width to hold. Under the
+   column letters and row numbers, which stay in view over them, once the corner scrolls under
+   them; until then over them (Grid.tsx), so a dot at A1 or along row 1 isn't cut in half. */
+.sg-knob {
+  position: absolute;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  touch-action: none;
+}
+
+.sg-knob.over {
+  z-index: 5;
+}
+
+.sg-knob::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--accent, #4f8cff);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 35%), 0 0 0 0.5px rgb(0 0 0 / 12%);
+}
+
+/* Live range readout while dragging a selection handle on mobile. */
+.sg-drag-badge {
+  position: absolute;
+  z-index: 6;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(28, 28, 30, 0.92);
+  color: #fff;
+  font: 600 12px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 28%);
+}
+
+/* Matched substring highlight during Find on mobile. */
+.sg-find-hit {
+  background: rgba(255, 214, 10, 0.55);
+  color: inherit;
+  border-radius: 2px;
+}
+
+.sg-find-hit.current {
+  background: rgba(255, 149, 0, 0.62);
+  box-shadow: 0 0 0 1px rgba(255, 149, 0, 0.72);
+}
+
+/* Subtle dashed source-range highlight while a chart is selected on mobile. */
+.sg-chart-source {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--accent, #4f8cff);
+  background: color-mix(in srgb, var(--accent, #4f8cff) 7%, transparent);
+  pointer-events: none;
+}
+
+/* What's being typed into the bar above the keyboard, shown in the cell. */
+.sg-editor-preview {
+  pointer-events: none;
+  min-height: 0;
+}
+
+/* A selected chart moves under a finger, with four prominent corner grips and a dedicated move handle. */
+:root[data-mobile] .sg-chart.on {
+  touch-action: none;
+}
+
+:root[data-mobile] .sg-chart-handles {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
+
+:root[data-mobile] .sg-chart-handles.over {
+  z-index: 5;
+}
+
+:root[data-mobile] .sg-chart-handles > * {
+  pointer-events: auto;
+}
+
+:root[data-mobile] .sg-handle {
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  box-sizing: border-box;
+  border: 2.5px solid #fff;
+  background: var(--accent, #4f8cff);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 35%), 0 0 0 0.5px rgb(0 0 0 / 12%);
+  touch-action: none;
+}
+
+:root[data-mobile] .sg-chart-handles .sg-handle.nw,
+:root[data-mobile] .sg-chart-handles .sg-handle.sw {
+  margin-left: calc(-8px + var(--in-l, 0px));
+}
+
+:root[data-mobile] .sg-chart-handles .sg-handle.nw,
+:root[data-mobile] .sg-chart-handles .sg-handle.ne {
+  margin-top: calc(-8px + var(--in-t, 0px));
+}
+
+:root[data-mobile] .sg-handle::after {
+  content: '';
+  position: absolute;
+  inset: -14px;
+}
+
+:root[data-mobile] .sg-chart-move {
+  position: absolute;
+  left: 50%;
+  top: var(--in-t, 0px);
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 18px;
+  border: 2px solid #fff;
+  border-radius: 9px;
+  background: var(--accent, #4f8cff);
+  color: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 35%);
+  touch-action: none;
+}
+
+:root[data-mobile] .sg-chart-move::after {
+  content: '';
+  position: absolute;
+  inset: -13px -5px;
+}

@@ -26,8 +26,16 @@
   font: italic 12px var(--font-ui);
 }
 
+.formula-input-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
 .formula-input {
   flex: 1;
+  min-width: 0;
   height: 24px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -153,4 +161,386 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+}
+
+/* ── A phone or tablet ── */
+
+/* Turned sideways on a tablet, the sheet keeps clear of the rounded corners (a phone's runs to
+   the edges, below). */
+:root[data-mobile] .sheet-stage {
+  box-sizing: border-box;
+  container-type: inline-size;
+  padding-left: var(--m-safe-left, env(safe-area-inset-left, 0px));
+  padding-right: var(--m-safe-right, env(safe-area-inset-right, 0px));
+}
+
+:root[data-mobile] .sheet-stage:has(.formula-bar.docked) .sg-scroller {
+  padding-bottom: calc(var(--m-keyboard, 0px) + 64px);
+}
+
+/* Sideways a phone's sheet is paper to every edge of the screen, as Word's Screen View and
+   Markdown are: the formula bar's band and the row numbers' column run out beside the island
+   (their contents stay inside the safe area), cells run on to the far edge, and rows scroll on
+   under the home indicator, the last one clearing it. Nothing stops in a frame of black. */
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] .sheet-stage {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  :root[data-mobile='phone'] .formula-bar:not(.docked) {
+    padding-left: calc(var(--m-side, 16px) + var(--m-safe-left, 0px));
+    padding-right: calc(var(--m-side, 16px) + var(--m-safe-right, 0px));
+  }
+
+  /* The band beside the island is the row numbers' colour; the numbers stay in view beside it. */
+  :root[data-mobile='phone'] .sheet-grid {
+    background: linear-gradient(to right, var(--raised) var(--m-safe-left, 0px), var(--canvas) 0);
+  }
+
+  :root[data-mobile='phone'] .sheet-grid .sg-scroller {
+    left: var(--m-safe-left, 0px);
+  }
+
+  :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid .sg-scroller {
+    padding-bottom: calc(var(--m-home-inset, 0px) + 8px);
+  }
+}
+
+/* Name box aligned to the 16pt gutter; formula input uses UI font except while editing a formula. */
+:root[data-mobile] .formula-bar {
+  height: var(--m-control, 44px);
+  gap: 8px;
+  padding: 0 var(--m-side, 16px);
+}
+
+:root[data-mobile] .formula-bar.is-range,
+:root[data-mobile] .formula-bar.is-chart {
+  gap: 6px;
+}
+
+/* Sheet-name chip on the formula row so the active sheet is always visible and one tap from switching. */
+:root[data-mobile] .formula-sheet-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  max-width: 112px;
+  height: 30px;
+  padding: 0 7px 0 9px;
+  border: 0;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--field);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .formula-sheet-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1;
+}
+
+:root[data-mobile] .formula-sheet-chip:active {
+  background: var(--press);
+}
+
+:root[data-mobile] .formula-bar.is-chart .chart-control {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--field);
+  color: var(--fg);
+  font: 500 13px/1 var(--font-ui);
+  white-space: nowrap;
+}
+
+:root[data-mobile] .chart-control > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-mobile] .chart-control > svg {
+  flex: none;
+}
+
+:root[data-mobile] .formula-bar.is-chart button.chart-control:active {
+  background: var(--press);
+}
+
+/* The same four in both orientations: the kind, the source, Expand and More. */
+:root[data-mobile] .formula-bar.is-chart .chart-control.icon-only {
+  flex: none;
+  width: 40px;
+  padding: 0;
+}
+
+:root[data-mobile] .chart-source b {
+  font-weight: 600;
+}
+
+/* Showing the source: tinted, as a tool that's on, and it goes back to the chart. */
+:root[data-mobile] .formula-bar.is-chart .chart-source[aria-pressed='true'] {
+  background: var(--m-tool-on-bg);
+  color: var(--m-tool-on-fg, var(--accent));
+  font-weight: 600;
+}
+
+@container (max-width: 350px) {
+  :root[data-mobile] .is-range .formula-sheet-chip {
+    max-width: 76px;
+  }
+
+  :root[data-mobile] .is-range .formula-fx {
+    display: none;
+  }
+}
+
+:root[data-mobile] .sheet-list {
+  padding: 8px var(--m-side, 16px);
+  gap: 2px;
+}
+
+:root[data-mobile] .sheet-list-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--m-radius-sm, 10px);
+}
+
+:root[data-mobile] .sheet-list-row > .list-item {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px 4px 12px;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-mobile] .sheet-list-row:has(> .list-item[aria-current='true']) {
+  background: var(--m-tool-on-bg);
+}
+
+:root[data-mobile] .sheet-row-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: var(--m-control, 44px);
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-radius-sm, 10px);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .sheet-row-more:active {
+  background: var(--press);
+  color: var(--fg);
+}
+
+:root[data-mobile] .sheet-list > .add-sheet {
+  padding: 4px 12px;
+  color: var(--accent-text, var(--accent));
+  font-weight: 500;
+}
+
+:root[data-mobile] .formula-address {
+  flex: none;
+  min-width: 24px;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .formula-fx {
+  flex: none;
+  line-height: 1;
+}
+
+:root[data-mobile] .formula-input-wrap {
+  height: 30px;
+  padding: 0 8px;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--field);
+  box-sizing: border-box;
+}
+
+:root[data-mobile] .formula-input-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+:root[data-mobile] .formula-bar .formula-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-ui);
+}
+
+:root[data-mobile] .formula-input.is-formula {
+  font-family: var(--font-mono);
+}
+
+/* Labelled Chart / Edit quick action on the formula bar: unified height, radius and centering. */
+:root[data-mobile] .formula-chart-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--m-radius-sm, 10px);
+  background: var(--m-tool-on-bg);
+  color: var(--m-tool-on-fg, var(--accent));
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .formula-chart-btn:active {
+  background: var(--m-row-press);
+}
+
+:root[data-mobile] .formula-chart-btn > span {
+  line-height: 1;
+}
+
+/* Chart type tiles in the mobile Chart inspector. */
+:root[data-mobile] .chart-kinds {
+  gap: 6px;
+}
+
+:root[data-mobile] .chart-kinds .tool-btn {
+  height: 52px;
+}
+
+:root[data-mobile] .sheet-chart-preview {
+  box-sizing: border-box;
+  width: min(640px, calc(100% - max(16px, var(--m-safe-left)) - max(16px, var(--m-safe-right))));
+  max-width: none;
+  padding: 0 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--m-radius);
+  background: var(--panel);
+  color: var(--fg);
+}
+
+:root[data-mobile] .sheet-chart-preview::backdrop {
+  background: var(--m-dim);
+}
+
+:root[data-mobile] .sheet-chart-preview > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0 4px 8px;
+}
+
+:root[data-mobile] .sheet-chart-preview h2 {
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  font: 600 16px/1.3 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .sheet-chart-preview > header button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .sheet-chart-preview-plot {
+  height: min(360px, calc(100dvh - var(--m-top) - var(--m-home-inset) - 84px));
+  border-radius: var(--m-radius-sm);
+  overflow: hidden;
+}
+
+/* While a cell is edited, the formula bar sits on the keyboard (--kb is its height), as in
+   Numbers: the address, what's typed, and Done. */
+:root[data-mobile] .formula-bar.docked {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--kb, 0px);
+  z-index: 44;
+  height: 52px;
+  box-sizing: border-box;
+  padding: 0 calc(6px + var(--m-safe-right, env(safe-area-inset-right, 0px))) 0 calc(16px + var(--m-safe-left, env(safe-area-inset-left, 0px)));
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  background: var(--raised);
+}
+
+:root[data-mobile] .formula-bar.docked .formula-fx {
+  display: none;
+}
+
+:root[data-mobile] .formula-bar.docked .formula-address {
+  min-width: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+:root[data-mobile] .formula-bar.docked .formula-input-wrap {
+  height: 38px;
+  border-color: var(--accent);
+}
+
+:root[data-mobile] .formula-bar.docked .formula-input {
+  height: 100%;
+  border-color: transparent;
+  font-family: var(--font-ui);
+}
+
+:root[data-mobile] .formula-bar.docked .formula-input.is-formula {
+  font-family: var(--font-mono);
+}
+
+.formula-done {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
 }

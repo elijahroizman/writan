@@ -52,6 +52,7 @@ const ICONS = {
     ['circle', { cx: '19', cy: '12', r: '1' }],
     ['circle', { cx: '5', cy: '12', r: '1' }],
   ],
+  chevronDown: [['path', { d: 'm6 9 6 6 6-6' }]],
 } satisfies Record<string, Node[]>
 
 export type IconName = keyof typeof ICONS

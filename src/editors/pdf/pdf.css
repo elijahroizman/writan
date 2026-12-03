@@ -608,3 +608,154 @@ textarea.form-field {
   margin: 10px 0 0;
   font-size: 11px;
 }
+
+/* A phone's Page tab has five buttons: Delete takes the last row. */
+.grid-2 > .pdf-span {
+  grid-column: 1 / -1;
+}
+
+/* A phone has no Delete key: a button over the selected annotation removes it. */
+.annot-delete {
+  position: absolute;
+  right: -2px;
+  bottom: calc(100% + 8px);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--danger, #e5484d);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  z-index: 2;
+}
+
+.annot-delete.below {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+/* ── A phone */
+
+/* Only the words take a touch: a long press or double tap on a picture, a diagram or the margin
+   finds no text there, rather than the layer's first line. */
+:root[data-mobile] .text-layer {
+  pointer-events: none;
+}
+
+:root[data-mobile] .text-layer span {
+  pointer-events: auto;
+}
+
+/* The Highlight tool: a finger on the text marks it (layers.tsx, touchHighlight). Touching the
+   margins or between paragraphs still scrolls. */
+.text-layer.touch-highlight span {
+  touch-action: none;
+}
+
+/* What the finger has marked so far, in the highlight's color. The boxes of neighbouring words
+   overlap, so the layer as a whole is see-through and darkens the page, as the highlight will. */
+.touch-highlight-marks {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0.7;
+  mix-blend-mode: multiply;
+}
+
+.touch-highlight-marks > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--mark);
+}
+
+/* The resize handle is drawn small but takes a fingertip. */
+:root[data-mobile] .annot-handle {
+  width: 14px;
+  height: 14px;
+  right: -8px;
+  bottom: -8px;
+  border-radius: 50%;
+}
+
+:root[data-mobile] .annot-handle::before {
+  content: '';
+  position: absolute;
+  inset: -15px;
+}
+
+/* With a sheet up, the end of the document can scroll above it, so what's selected there shows. */
+.m-shell[data-sheet] .pdf-container {
+  padding-bottom: calc(var(--m-sheet-height) + var(--m-edge) + 24px - 112px);
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile='phone'] .m-shell[data-sheet] .workbench:has(> .pane) .pdf-container {
+    padding-bottom: 0;
+  }
+
+  /* Sideways a PDF runs to the screen's bottom edge and scrolls on under the home indicator, as
+     Markdown and iOS's own lists do, rather than stopping hard above it; its end scrolls clear of it
+     (layout.ts leaves room after the last page, viewer.css after the last line). Reading View is
+     paper, as Word's Screen View and Markdown are: white to every edge of the screen, beside the
+     island too, with its text inside the safe area (viewer.css). */
+  :root[data-mobile='phone'] .pdf-stage > .pdf-container.pdf-reader {
+    left: 0;
+    right: 0;
+  }
+}
+
+/* A new signature on a phone: the title above its three ways, which take the dialog's width. */
+:root[data-mobile] .signature-head {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Unified neutral selected token on PDF toggles & signature pickers on mobile. */
+:root[data-mobile] .sign-marks .btn.on,
+:root[data-mobile] .pdf-inspector-toggle[aria-pressed='true'],
+:root[data-mobile] .signature-font.on {
+  border-color: transparent;
+  background: var(--m-on-bg);
+  color: var(--m-on-fg);
+  box-shadow: var(--m-on-shadow);
+}
+
+:root[data-mobile] .pdf-sidebar-tabs {
+  padding: 10px var(--m-side, 16px) 6px;
+}
+
+:root[data-mobile] .pdf-tool-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn {
+  min-width: 0;
+  padding: 0 12px;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+:root[data-mobile] .pdf-tool-grid > .tool-btn > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The button sets its label at line-height 1, which ends at the baseline: room for the tails of
+     g, p and y inside the clip, taken back outside it so the label stays centred. */
+  padding-block: 0.25em;
+  margin-block: -0.25em;
+}
+
+:root[data-mobile] .tool-hint {
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}

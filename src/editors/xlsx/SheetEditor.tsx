@@ -7,6 +7,9 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
+  Check,
+  ChevronDown,
+  Eraser,
   ChartArea,
   ChartBar,
   ChartColumn,
@@ -15,21 +18,26 @@ import {
   ChartScatter,
   Donut,
   Italic,
+  Maximize2,
   Merge,
   Minus,
+  MoreHorizontal,
   Plus,
   Redo2,
   Strikethrough,
+  Table2,
   Trash2,
   Underline,
   Undo2,
   WrapText,
+  X,
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, Hint, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, ColorPicker, FILL_SWATCH_PALETTE, hexChoices, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField, TextStyleBlock, ToolButton } from '../../components/ui'
+import { isMobile as phone } from '../../lib/platform'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -37,8 +45,11 @@ import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { EditorHooks } from '../../engine/sheets/Grid'
 import { Grid } from '../../engine/sheets/Grid'
+import { ChartSvg } from '../../engine/sheets/Chart'
 import { showDialog } from '../../lib/dialogs'
 import { usePinchZoom } from '../../lib/pinch'
+import { setHistory } from '../../mobile/store'
+import { phoneMenu } from '../phoneMenu'
 import { FormulaHelp } from './FormulaHelp'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -73,6 +84,10 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
   { kind: 'doughnut', label: 'Doughnut', icon: <Donut size={15} /> },
   { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
 ]
+/** A phone's number formats: the everyday ones. A cell with another keeps it and shows it. */
+const PHONE_FORMATS = ['General', '#,##0.00', '"$"#,##0.00', '0%', 'mmm d, yyyy', '@'].map((v) => NUMBER_FORMATS.find((f) => f.value === v)!)
+/** A phone's chart types; a chart of another kind keeps it. */
+const PHONE_CHART_KINDS = CHART_KINDS.filter((k) => ['column', 'bar', 'line', 'pie'].includes(k.kind))
 const LEGENDS = [
   { value: 'none', label: 'None' },
   { value: 'right', label: 'Right' },
@@ -136,10 +151,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
   const [zoom, setZoom] = useState(1)
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; align?: 'start' | 'end'; items: MenuEntry[]; opener?: HTMLElement } | null>(null)
+  const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen[tab.kind]))
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
+  const [findQuery, setFindQuery] = useState('')
   const [matches, setMatches] = useState<{ sheet: number; row: number; col: number }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
   const zoomRef = useRef(zoom)
@@ -148,13 +165,19 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(() => {
     let revision = engine.revision
     let dirty = engine.state.dirty
-    return engine.subscribe(() => {
+    if (phone) setHistory(tab.id, engine.state)
+    const unsubscribe = engine.subscribe(() => {
+      if (phone) setHistory(tab.id, engine.state)
       if (engine.revision !== revision || engine.state.dirty !== dirty) {
         revision = engine.revision
         dirty = engine.state.dirty
         markDirty(tab.id, dirty || !!(draft.current && draft.current.text !== draft.current.original))
       }
     })
+    return () => {
+      unsubscribe()
+      if (phone) setHistory(tab.id, null)
+    }
   }, [engine, markDirty, tab.id])
 
   useEffect(() => registerOpenWorkbook({ tabId: tab.id, name: tab.title, path: tab.path, engine }), [tab.id, engine])
@@ -343,6 +366,38 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     onKeyDown: assistKey,
   }
 
+  // ── A phone types into the formula bar, docked above the keyboard as in Numbers; the cell shows
+  // what's typed. Return puts it in and edits the cell below; Done puts it in and lowers the keyboard.
+  const docked = phone && editing !== null
+  const visibleBottom = useVisibleBottom(phone)
+  /** Starts or stops editing from the grid (a second tap on a cell). */
+  const gridEdit = (text: string | null) => {
+    const starting = phone && text !== null && !draft.current
+    edit(text)
+    if (!starting) return
+    // In the tap itself, so iOS raises the keyboard.
+    pendingCaret.current = text.length
+    formulaInput.current?.focus({ preventScroll: true })
+  }
+  const phoneReturn = (text: string) => {
+    const before = engine.state.focus
+    commit(text, 'down')
+    const [r, c] = engine.state.focus
+    if (r === before[0] + 1 && c === before[1]) {
+      pendingCaret.current = (engine.cell?.input ?? '').length
+      setDraft(engine.cell?.input ?? '')
+    }
+  }
+  const phoneDone = () => {
+    const d = draft.current
+    if (d) commit(d.text, 'none')
+    formulaInput.current?.blur()
+  }
+  // The keyboard goes when editing stops some other way (undo, a chart, another sheet).
+  useEffect(() => {
+    if (phone && editing === null && document.activeElement === formulaInput.current) formulaInput.current?.blur()
+  }, [editing])
+
   const canPoint = () => {
     const d = draft.current
     const el = editorEl.current
@@ -413,28 +468,121 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const charts = engine.chartsOf(sheet)
   const [chartSel, setChartSel] = useState<number | null>(null)
   const [chartNote, setChartNote] = useState<string | null>(null)
+  const [inspectChart, setInspectChart] = useState(false)
+  const [sourceShown, setSourceShown] = useState(false)
   useEffect(() => setChartSel(null), [sheet])
+  useEffect(() => {
+    setInspectChart(false)
+    setSourceShown(false)
+  }, [sheet, chartSel, active])
   useEffect(() => {
     if (chartSel !== null && chartSel >= charts.length) setChartSel(null)
   }, [chartSel, charts.length])
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
+  const chartKind = CHART_KINDS.find((k) => k.kind === chart?.kind)
+  const chartType = chartKind ? `${chartKind.label} chart` : 'Chart'
+  const chartTitle = chart?.title?.trim() || chartType
   const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
   const insertChart = (kind: ChartKind) => {
-    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind })
+    // A phone's screen is narrower than the cells and a chart beside them: the chart goes under
+    // the cells, as wide as the screen.
+    const el = gridRef.current?.querySelector<HTMLElement>('.sg-scroller')
+    const width = phone && el ? (el.clientWidth - GRID_HEAD_W - 20) / zoomRef.current : undefined
+    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind, width })
     if (index === null) setChartNote('Select cells with numbers to chart, with their labels if they have any.')
     else {
       setChartNote(null)
       setChartSel(index)
+      if (phone && el) requestAnimationFrame(() => revealChart(el, index))
     }
   }
+  /** Scrolls a phone's grid so a chart is in view above the inspector's sheet, or its top is. */
+  const revealChart = (el: HTMLElement, index: number) => {
+    const c = engine.chartsOf(engine.state.sheet)[index]
+    if (!c) return
+    const z = zoomRef.current
+    const box = el.getBoundingClientRect()
+    const panel = el.closest('.workbench')?.querySelector('.pane.right')?.getBoundingClientRect()
+    const covered = panel && panel.left < box.right && panel.right > box.left
+    const seen = Math.min(box.bottom, covered ? panel.top : box.bottom) - box.top - GRID_HEAD_H
+    const top = c.y * z - 8
+    const bottom = (c.y + c.h) * z + 8
+    let y = el.scrollTop
+    if (bottom - y > seen) y = bottom - seen
+    if (top < y) y = top
+    const left = c.x * z - 8
+    const right = (c.x + c.w) * z + 8
+    const width = el.clientWidth - GRID_HEAD_W
+    const x = Math.min(left, Math.max(el.scrollLeft, right - width))
+    el.scrollTo({ left: Math.max(0, x), top: Math.max(0, y), behavior: 'smooth' })
+  }
+  const chartSourceRange = useMemo(() => (chart?.range ? parseA1Range(chart.range) : null), [chart?.range])
+  /** Toggles between bringing the chart's source cells into view and returning to the chart, without deselecting it. */
+  const toggleChartSource = () => {
+    const el = gridRef.current?.querySelector<HTMLElement>('.sg-scroller')
+    if (!el || chartSel === null || !chartSourceRange) return
+    const geo = engine.geometryOf(engine.state.sheet)
+    const z = zoomRef.current
+    const srcTop = geo.y(chartSourceRange.r0) * z
+    if (sourceShown) {
+      revealChart(el, chartSel)
+    } else {
+      const left = Math.max(0, geo.x(chartSourceRange.c0) * z - 8)
+      const top = Math.max(0, srcTop - 8)
+      el.scrollTo({ left, top, behavior: 'smooth' })
+    }
+    setSourceShown(!sourceShown)
+  }
   const chartTypeMenu = (x: number, y: number) =>
-    setMenu({ x, y, items: CHART_KINDS.map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+    setMenu({ x, y, items: (phone ? PHONE_CHART_KINDS : CHART_KINDS).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+  const changeChartType = (button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect()
+    setMenu({
+      x: rect.left,
+      y: rect.bottom + 4,
+      opener: button,
+      items: PHONE_CHART_KINDS.map((kind) => ({
+        label: kind.label,
+        icon: chart?.kind === kind.kind ? <Check size={15} /> : kind.icon,
+        onSelect: () => setChart({ kind: kind.kind }),
+      })),
+    })
+  }
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
       y,
       items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => run({ cmd: 'deleteChart', sheet, index }) }],
     })
+  const chartActions = (button: HTMLButtonElement, index: number) => {
+    const rect = button.getBoundingClientRect()
+    setMenu({
+      x: rect.right,
+      y: rect.bottom + 4,
+      align: 'end',
+      opener: button,
+      items: [
+        {
+          label: 'Edit chart',
+          onSelect: () => {
+            const workspace = useWorkspace.getState()
+            if (workspace.leftOpen[tab.kind]) workspace.toggleLeft(tab.kind, tab.id)
+            if (!rightOpen) workspace.toggleRight(tab.kind, tab.id)
+          },
+        },
+        {
+          label: 'Delete chart',
+          icon: <Trash2 size={14} />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => {
+            run({ cmd: 'deleteChart', sheet, index })
+            setChartSel(null)
+          },
+        },
+      ],
+    })
+  }
 
   // A trackpad pinch (or ctrl-wheel) scales the grid while the fingers move, then zooms to it.
   const gridRef = useRef<HTMLDivElement>(null)
@@ -457,6 +605,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const query = useRef('')
   const runFind = (q: string, from = 0) => {
     query.current = q
+    setFindQuery(q)
     const found = q.trim() ? run<{ sheet: number; row: number; col: number }[]>({ cmd: 'find', query: q }) : []
     setMatches(found)
     const i = Math.min(from, Math.max(0, found.length - 1))
@@ -486,6 +635,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
+          undo: () => void engine.run({ cmd: 'undo' }),
+          redo: () => void engine.run({ cmd: 'redo' }),
           'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { bold: !engine.cell?.bold } }),
           'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { italic: !engine.cell?.italic } }),
           'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { underline: !engine.cell?.underline } }),
@@ -502,10 +653,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
 
-  const sheetMenu = (index: number, x: number, y: number) =>
+  const sheetMenu = (index: number, x: number, y: number, align?: 'start' | 'end') =>
     setMenu({
       x,
       y,
+      align,
       items: [
         { label: 'Rename…', onSelect: () => setRenamingSheet(index) },
         ...(index > 0 ? [{ label: 'Move up', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index - 1 }) }] : []),
@@ -534,7 +686,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
 
   const left = (
-    <nav className="list" aria-label="Sheets">
+    <nav className="list sheet-list" aria-label="Sheets">
       {engine.sheets.map((s, i) => !s.hidden && (renamingSheet === i ? (
         <TextField
           key={`${i}-${s.name}`}
@@ -551,6 +703,37 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             finishSheetRename(i, e.key === 'Enter' ? e.currentTarget.value : undefined)
           }}
         />
+      ) : phone ? (
+        <div key={`${i}-${s.name}`} className="sheet-list-row">
+          <button
+            type="button"
+            className="list-item"
+            aria-current={i === sheet ? 'true' : undefined}
+            ref={(el) => {
+              if (el && restoreSheetFocus.current === i) {
+                restoreSheetFocus.current = null
+                el.focus()
+              }
+            }}
+            onClick={() => openSheet(i)}
+          >
+            <span className="label">{s.name}</span>
+            <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
+          </button>
+          {!st.csv && (
+            <button
+              type="button"
+              className="sheet-row-more"
+              aria-label={`Actions for ${s.name}`}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                sheetMenu(i, r.right, r.bottom + 4, 'end')
+              }}
+            >
+              <MoreHorizontal size={18} />
+            </button>
+          )}
+        </div>
       ) : (
         <button
           key={`${i}-${s.name}`}
@@ -575,7 +758,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       )))}
       {!st.csv && (
         <button type="button" className="list-item add-sheet" onClick={() => run({ cmd: 'addSheet' })}>
-          <Plus size={13} /> <span className="label">Add sheet</span>
+          <Plus size={phone ? 16 : 13} /> <span className="label">Add sheet</span>
         </button>
       )}
     </nav>
@@ -584,12 +767,178 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const geometry = engine.geometryOf(sheet)
   const size = range.r1 - range.r0 + 1
   const width = range.c1 - range.c0 + 1
+  const multiCell = size * width > 1
+  const rangeAddress = multiCell
+    ? `${columnName(range.c0)}${range.r0 + 1}:${columnName(range.c1)}${range.r1 + 1}`
+    : (cell?.address ?? '')
+  const cellAlign: 'left' | 'center' | 'right' =
+    cell?.align === 'left' || cell?.align === 'center' || cell?.align === 'right'
+      ? cell.align
+      : cell?.display && /^[\s$€£¥+-]*\d[\d,.\s%]*$/.test(cell.display.trim())
+        ? 'right'
+        : 'left'
+  const cellFonts = [...new Set([...(cell?.font ? [cell.font] : []), ...FONTS])]
+
+  // Shared by the computer's Rows and columns section; phone uses labelled actions below.
+  const rowsAndColumns = (
+    <>
+      <span className="field-caption">Rows</span>
+      <div className="toggle-row">
+        <IconButton label="Insert row above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
+          <ArrowUpToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert row below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete rows" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+      <span className="field-caption">Columns</span>
+      <div className="toggle-row">
+        <IconButton label="Insert column left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
+          <ArrowLeftToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert column right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete columns" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+    </>
+  )
+  // Each on one row, as Numbers has them: two inserts and Delete, so the tab is no taller than Text.
+  const phoneRowsAndColumns = (
+    <>
+      <span className="field-caption">Rows</span>
+      <div className="grid-3">
+        <Button aria-label="Add Row Above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
+          <ArrowUpToLine size={14} /> Add Above
+        </Button>
+        <Button aria-label="Add Row Below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={14} /> Add Below
+        </Button>
+        <Button variant="danger" aria-label={size > 1 ? `Delete ${size} Rows` : 'Delete Row'} onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
+          <Trash2 size={14} /> Delete
+        </Button>
+      </div>
+      <span className="field-caption">Columns</span>
+      <div className="grid-3">
+        <Button aria-label="Add Column Left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
+          <ArrowLeftToLine size={14} /> Add Left
+        </Button>
+        <Button aria-label="Add Column Right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={14} /> Add Right
+        </Button>
+        <Button variant="danger" aria-label={width > 1 ? `Delete ${width} Columns` : 'Delete Column'} onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
+          <Trash2 size={14} /> Delete
+        </Button>
+      </div>
+    </>
+  )
+  const sheetSection = !st.csv && (
+    <Section title="Sheet" collapsible defaultOpen={false}>
+      <TextField
+        key={`${sheet}-${engine.sheets[sheet]?.name}`}
+        label={phone ? 'Name' : undefined}
+        defaultValue={engine.sheets[sheet]?.name ?? ''}
+        aria-label="Sheet name"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
+        }}
+        onBlur={(e) => run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
+      />
+      <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
+        <Trash2 size={14} /> Delete sheet
+      </Button>
+      {phone && engine.sheets.length <= 1 && (
+        <Hint tone="faint" as="p" className="m-disabled-hint">
+          A workbook needs at least one sheet.
+        </Hint>
+      )}
+    </Section>
+  )
+
+  /** A phone's cell tabs: Cell, Text, Rows & cols and Sheet. Borders, vertical alignment
+   *  and the sheet's size stay on the computer; a workbook keeps whatever it has of them. */
+  const phoneCells = (
+    <>
+      <Section title="Cell">
+        {!st.csv && multiCell && (
+          <Button
+            variant="primary"
+            block
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              chartTypeMenu(r.left, r.bottom + 4)
+            }}
+          >
+            <ChartColumn size={15} /> Chart {rangeAddress}
+          </Button>
+        )}
+        <SelectField label="Number format" value={PHONE_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={NUMBER_FORMATS.find((f) => f.value === cell?.numberFormat)?.label ?? (cell?.numberFormat || 'Custom')} options={PHONE_FORMATS} onChange={(v) => format({ numberFormat: v })} />
+        <ColorPicker
+          name="Fill"
+          value={normalizeHex(cell?.fill)}
+          choices={hexChoices(FILL_SWATCH_PALETTE)}
+          none={{ label: 'No fill', active: !cell?.fill, onPick: () => format({ fill: '' }) }}
+          onPick={(hex) => format({ fill: hex })}
+          onCustom={(hex) => format({ fill: hex })}
+        />
+        <div className="grid-2">
+          <Button className={cell?.wrap ? 'active-chip' : ''} aria-pressed={!!cell?.wrap} onClick={() => format({ wrap: !cell?.wrap })}>
+            <WrapText size={14} /> Wrap text
+          </Button>
+          <Button variant="danger" onClick={() => run({ cmd: 'clear', sheet, range })}>
+            <Eraser size={14} /> {multiCell ? 'Clear cells' : 'Clear cell'}
+          </Button>
+        </div>
+        {/* A chart comes from a picked range's Chart button (or a cell's menu), not from formatting. */}
+        {chartNote && <Hint tone="faint" as="p">{chartNote}</Hint>}
+      </Section>
+      <Section title="Text">
+        <TextStyleBlock
+          font={cell?.font ?? 'Calibri'}
+          fonts={cellFonts}
+          fontPlaceholder="Font"
+          onFont={(f) => format({ font: f })}
+          size={cell?.size ?? 11}
+          sizeMin={1}
+          sizeMax={409}
+          onSize={(v) => format({ size: v })}
+          bold={!!cell?.bold}
+          italic={!!cell?.italic}
+          underline={!!cell?.underline}
+          strike={!!cell?.strike}
+          onBold={() => format({ bold: !cell?.bold })}
+          onItalic={() => format({ italic: !cell?.italic })}
+          onUnderline={() => format({ underline: !cell?.underline })}
+          onStrike={() => format({ strike: !cell?.strike })}
+          align={cellAlign}
+          onAlign={(a) => format({ align: a })}
+          // Automatic text is black on a sheet: the chip shows it, as Word's and PowerPoint's show theirs.
+          color={normalizeHex(cell?.color) ?? '000000'}
+          onColor={(hex) => format({ color: hex })}
+        />
+      </Section>
+      <Section title="Rows & cols">
+        {phoneRowsAndColumns}
+        {/* Merging takes a range, dragged out by the selection's handles. */}
+        {(cell?.merged || multiCell) && (
+          <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
+            <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
+          </Button>
+        )}
+      </Section>
+    </>
+  )
 
   return (
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={<span>{engine.sheets.length === 1 ? '1 sheet' : `${engine.sheets.length} sheets`}</span>}
+      leftFooter={phone ? undefined : <span>{engine.sheets.length === 1 ? '1 sheet' : `${engine.sheets.length} sheets`}</span>}
       right={
         chart ? (
           <ChartPanel
@@ -602,6 +951,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               setChartSel(null)
             }}
           />
+        ) : phone ? (
+        <>
+          <InspectorHeader kind={tab.kind}>Format</InspectorHeader>
+          {phoneCells}
+        </>
         ) : (
         <>
           <InspectorHeader kind={tab.kind}>{st.csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
@@ -687,51 +1041,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <Hint tone="faint" as="p">
               {st.csv ? 'How many the sheet shows while it’s open. CSV files keep only cells.' : 'How many the sheet has, saved with the file. It never cuts off cells in use.'}
             </Hint>
-            <span className="field-caption">Rows</span>
-            <div className="toggle-row">
-              <IconButton label="Insert row above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
-                <ArrowUpToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert row below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
-                <ArrowDownToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete rows" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
-            <span className="field-caption">Columns</span>
-            <div className="toggle-row">
-              <IconButton label="Insert column left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
-                <ArrowLeftToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert column right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
-                <ArrowRightToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete columns" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
+            {rowsAndColumns}
             <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
               <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
             </Button>
             <Hint tone="faint" as="p">Drag a column or row edge in the headers to resize it.</Hint>
           </Section>
-          {!st.csv && (
-            <Section title="Sheet" collapsible defaultOpen={false}>
-              <TextField
-                key={`${sheet}-${engine.sheets[sheet]?.name}`}
-                defaultValue={engine.sheets[sheet]?.name ?? ''}
-                aria-label="Sheet name"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
-                }}
-                onBlur={(e) => run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
-              />
-              <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
-                <Trash2 size={14} /> Delete sheet
-              </Button>
-            </Section>
-          )}
+          {sheetSection}
           <Section title="File" collapsible defaultOpen={false}>
             <p className="faint" style={{ margin: 0, fontSize: 12 }}>
               {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
@@ -742,45 +1058,141 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       }
     >
       <div className="sheet-stage">
-        <div className="formula-bar">
-          <span className="formula-address">{cell?.address}</span>
+        {phone && !docked && chart ? (
+          // A picked chart's own controls: its kind, the cells it charts, Expand and More. The sheet
+          // it's on stays in the Sheets tool, so the source has room for its label.
+          <div className="formula-bar is-chart">
+            <button type="button" className="chart-control" aria-label={`Chart type: ${chartType}`} aria-haspopup="menu" onClick={(event) => changeChartType(event.currentTarget)}>
+              <span>{chartKind?.label ?? 'Chart type'}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            {chartSourceRange ? (
+              <button
+                type="button"
+                className="chart-control chart-source"
+                title={chart.range ?? undefined}
+                aria-pressed={sourceShown}
+                aria-label={sourceShown ? 'Back to Chart' : `Show Source, ${chart.range}`}
+                onClick={toggleChartSource}
+              >
+                {/* Scrolls to the cells it charts, and then, tinted, back to the chart. */}
+                {sourceShown ? chartKind?.icon ?? <ChartColumn size={15} /> : <Table2 size={15} aria-hidden="true" />}
+                <span>{sourceShown ? 'Back to Chart' : <>Source <b>{chart.range}</b></>}</span>
+              </button>
+            ) : chart.range && (
+              <div className="chart-control chart-source" title={`Source ${chart.range}`}>
+                <Table2 size={15} aria-hidden="true" />
+                <span>Source <b>{chart.range}</b></span>
+              </div>
+            )}
+            <button type="button" className="chart-control icon-only" aria-label="Expand chart" onClick={() => setInspectChart(true)}>
+              <Maximize2 size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="chart-control icon-only"
+              aria-label="Chart actions"
+              aria-haspopup="menu"
+              onClick={(e) => chartActions(e.currentTarget, chartSel!)}
+            >
+              <MoreHorizontal size={20} aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+        <div
+          className={`formula-bar ${docked ? 'docked' : ''} ${phone && !docked && multiCell ? 'is-range' : ''}`}
+          style={docked ? ({ '--kb': `${Math.max(0, window.innerHeight - visibleBottom)}px` } as React.CSSProperties) : undefined}
+        >
+          {phone && !st.csv && !docked && (
+            <button
+              type="button"
+              className="formula-sheet-chip"
+              aria-label={`Sheet: ${engine.sheets[sheet]?.name ?? 'Sheet'}. Open sheets`}
+              onClick={() => useWorkspace.getState().toggleLeft(tab.kind, tab.id)}
+            >
+              <span>{engine.sheets[sheet]?.name ?? 'Sheet'}</span>
+              <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
+            </button>
+          )}
+          {/* With a range picked on a phone the bar shows the active cell, whose contents it holds;
+              the range shows in its tint and highlighted headers. */}
+          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : phone && multiCell && cell?.address ? cell.address : rangeAddress}</span>
           <span className="formula-fx">fx</span>
-          <input
-            ref={formulaInput}
-            className="formula-input"
-            data-engine-input=""
-            aria-label="Cell contents"
-            value={editing ?? cell?.input ?? ''}
-            spellCheck={false}
-            onFocus={(e) => editorHooks.onFocus(e.currentTarget)}
-            onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
-            onChange={(e) => edit(e.target.value)}
-            onKeyDown={(e) => {
-              if (assistKey(e)) {
+          <div className="formula-input-wrap">
+            <input
+              ref={formulaInput}
+              className={`formula-input ${editing !== null && editing.startsWith('=') ? 'is-formula' : ''}`}
+              data-engine-input=""
+              aria-label={phone && multiCell && cell?.address ? `Cell ${cell.address} contents` : 'Cell contents'}
+              value={editing ?? cell?.input ?? ''}
+              spellCheck={false}
+              autoCapitalize={phone ? 'off' : undefined}
+              autoCorrect={phone ? 'off' : undefined}
+              enterKeyHint={phone ? 'next' : undefined}
+              onFocus={(e) => {
+                editorHooks.onFocus(e.currentTarget)
+                // A tap on the bar edits the cell, and the bar goes down to the keyboard.
+                if (phone && !draft.current) setDraft(cell?.input ?? '')
+              }}
+              onBlur={() => {
+                // The keyboard went with something else tapped: keep what was typed.
+                if (!phone) return
+                setTimeout(() => {
+                  const d = draft.current
+                  if (d && document.activeElement !== formulaInput.current && !pointer.current) commit(d.text, 'none')
+                })
+              }}
+              onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
+              onChange={(e) => edit(e.target.value)}
+              onKeyDown={(e) => {
+                if (assistKey(e)) {
+                  e.stopPropagation()
+                  return
+                }
+                if (e.key === 'Enter' && phone) {
+                  e.preventDefault()
+                  phoneReturn(editing ?? cell?.input ?? '')
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  commit(editing ?? cell?.input ?? '', 'down')
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  edit(null)
+                } else if (e.key === 'Tab') {
+                  e.preventDefault()
+                  commit(editing ?? cell?.input ?? '', 'right')
+                }
                 e.stopPropagation()
-                return
-              }
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'down')
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                edit(null)
-              } else if (e.key === 'Tab') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'right')
-              }
-              e.stopPropagation()
-            }}
-          />
+              }}
+            />
+          </div>
+          {phone && !st.csv && !docked && multiCell && (
+            <button
+              type="button"
+              className="formula-chart-btn"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                chartTypeMenu(r.right, r.bottom + 4)
+              }}
+            >
+              <ChartColumn size={14} aria-hidden="true" />
+              <span>Chart</span>
+            </button>
+          )}
+          {docked && (
+            <button type="button" className="formula-done" aria-label="Done" onMouseDown={(e) => e.preventDefault()} onClick={phoneDone}>
+              <Check size={20} />
+            </button>
+          )}
         </div>
+        )}
         <div className="sheet-grid" ref={gridRef}>
           <Grid
             engine={engine}
             zoom={zoom}
             active={active}
             editing={editing}
-            onEdit={edit}
+            onEdit={gridEdit}
             onCommit={commit}
             onContextMenu={cellMenu}
             editingHere={!draft.current || draft.current.sheet === sheet}
@@ -790,16 +1202,31 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             editorHooks={editorHooks}
             charts={charts}
             selectedChart={chartSel}
+            chartSourceRange={phone ? chartSourceRange : null}
             onSelectChart={setChartSel}
             onChartMenu={chartMenu}
             workbookSource={{ tabId: tab.id, name: tab.title, path: tab.path }}
+            visibleBottom={docked ? visibleBottom - DOCK_H : null}
+            findHighlight={
+              phone && findOpen && findQuery.trim()
+                ? {
+                    query: findQuery.trim(),
+                    matches: matches.filter((m) => m.sheet === sheet),
+                    current: matches[matchIndex]?.sheet === sheet ? matches[matchIndex] : null,
+                  }
+                : null
+            }
           />
         </div>
       </div>
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
-        onClose={() => setFindOpen(false)}
+        onClose={() => {
+          setFindOpen(false)
+          setFindQuery('')
+          setMatches([])
+        }}
         onQuery={(q) => runFind(q)}
         onNext={() => stepFind(1)}
         onPrev={() => stepFind(-1)}
@@ -851,7 +1278,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           <Plus size={14} />
         </IconButton>
       </div>
-      {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} items={phoneMenu(menu.items)} opener={menu.opener} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
           anchor={editorEl.current}
@@ -862,6 +1289,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           onHover={(index) => setPick({ index, moved: true })}
         />
       )}
+      {phone && active && chart && inspectChart && <ChartPreview chart={chart} title={chartTitle} onClose={() => setInspectChart(false)} />}
     </Workbench>
   )
 }
@@ -870,6 +1298,64 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
 function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col: number }) {
   const cell = `${columnName(c.col)}${c.row + 1}`
   return c.sheet === engine.state.sheet ? cell : `${quoteSheet(engine.sheets[c.sheet]?.name ?? '')}!${cell}`
+}
+
+/** Parses an A1 range like `A1:C6` or `Sheet1!$A$1:$C$6` into 0-based grid bounds. */
+function parseA1Range(text: string): { r0: number; c0: number; r1: number; c1: number } | null {
+  const clean = text.includes('!') ? text.slice(text.lastIndexOf('!') + 1) : text
+  const m = clean.trim().match(/^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?$/)
+  if (!m) return null
+  const col = (s: string) => s.toUpperCase().split('').reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1
+  const c0 = col(m[1])
+  const r0 = Number(m[2]) - 1
+  const c1 = m[3] ? col(m[3]) : c0
+  const r1 = m[4] ? Number(m[4]) - 1 : r0
+  if (r0 < 0 || c0 < 0 || r1 < 0 || c1 < 0) return null
+  return { r0: Math.min(r0, r1), c0: Math.min(c0, c1), r1: Math.max(r0, r1), c1: Math.max(c0, c1) }
+}
+
+/** A phone's chart at the size of the screen, from the chart bar's Expand. */
+function ChartPreview({ chart, title, onClose }: { chart: ChartView; title: string; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const plotRef = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  const titleId = useId()
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current!
+    const plot = plotRef.current!
+    dialog.showModal()
+    const measure = () => setSize({ width: plot.clientWidth, height: plot.clientHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(plot)
+    return () => {
+      observer.disconnect()
+      dialog.close()
+    }
+  }, [])
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="sheet-chart-preview"
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+    >
+      <header>
+        <h2 id={titleId}>{title}</h2>
+        <button type="button" aria-label="Close chart view" onClick={onClose}>
+          <X size={19} aria-hidden="true" />
+        </button>
+      </header>
+      <div className="sheet-chart-preview-plot" ref={plotRef}>
+        {size.width > 0 && <ChartSvg chart={chart} {...size} labelSize={14} showTitle={false} />}
+      </div>
+    </dialog>
+  )
 }
 
 /** The inspector for a selected chart: its kind, title, cells, colors and legend. */
@@ -895,6 +1381,63 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
       }}
     />
   )
+  const titleField = (
+    <TextField
+      key={chart.title ?? ''}
+      defaultValue={chart.title ?? ''}
+      placeholder="No title"
+      aria-label="Chart title"
+      onKeyDown={commitOnEnter}
+      onBlur={(e) => {
+        if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
+      }}
+    />
+  )
+  // A phone has one Chart tab: the basic types, the title and Delete. Stacking, axis titles, the
+  // cells it plots, series colors and the legend stay on the computer; the chart keeps them.
+  if (phone) {
+    return (
+      <>
+        <InspectorHeader kind={kind}>Format</InspectorHeader>
+        <Section title="Chart">
+          <span className="field-caption">Chart type</span>
+          <div className="chart-kinds">
+            {PHONE_CHART_KINDS.map((k) => (
+              <ToolButton key={k.kind} icon={k.icon} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })} />
+            ))}
+          </div>
+          <TextField
+            key={chart.title ?? ''}
+            label="Title"
+            defaultValue={chart.title ?? ''}
+            placeholder="No title"
+            aria-label="Chart title"
+            onKeyDown={commitOnEnter}
+            onBlur={(e) => {
+              if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
+            }}
+          />
+          <TextField
+            key={chart.range ?? ''}
+            label="Edit range"
+            defaultValue={chart.range ?? ''}
+            placeholder="A1:C7"
+            aria-label="Cells the chart plots"
+            spellCheck={false}
+            onKeyDown={commitOnEnter}
+            onBlur={(e) => {
+              const v = e.currentTarget.value.trim()
+              if (v && v !== (chart.range ?? '')) onChange({ range: v })
+            }}
+          />
+          <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
+          <Button variant="danger" block onClick={onDelete}>
+            <Trash2 size={14} /> Delete chart
+          </Button>
+        </Section>
+      </>
+    )
+  }
   return (
     <>
       <InspectorHeader kind={kind}>Chart</InspectorHeader>
@@ -919,18 +1462,7 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
           />
         )}
       </Section>
-      <Section title="Title">
-        <TextField
-          key={chart.title ?? ''}
-          defaultValue={chart.title ?? ''}
-          placeholder="No title"
-          aria-label="Chart title"
-          onKeyDown={commitOnEnter}
-          onBlur={(e) => {
-            if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
-          }}
-        />
-      </Section>
+      <Section title="Title">{titleField}</Section>
       {!pie && chart.kind !== 'other' && (
         <Section title="Axis titles">
           {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}
@@ -972,4 +1504,37 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
       </Section>
     </>
   )
+}
+
+/** The grid's row numbers' width and column letters' height (Grid.tsx). */
+const GRID_HEAD_W = 46
+const GRID_HEAD_H = 22
+/** The height of the bar a phone types into, docked above the keyboard (sheets.css). */
+const DOCK_H = 52
+
+/**
+ * On a phone, where the screen can be seen down to: the top of the keyboard while it's up
+ * (window.visualViewport shrinks for it), else the screen's foot.
+ */
+function useVisibleBottom(on: boolean) {
+  const read = () => {
+    const vv = window.visualViewport
+    return vv ? vv.offsetTop + vv.height : window.innerHeight
+  }
+  const [bottom, setBottom] = useState(read)
+  useEffect(() => {
+    if (!on) return
+    const vv = window.visualViewport
+    const update = () => setBottom(read())
+    update()
+    vv?.addEventListener('resize', update)
+    vv?.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
+    return () => {
+      vv?.removeEventListener('resize', update)
+      vv?.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [on])
+  return bottom
 }

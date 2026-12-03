@@ -3,7 +3,7 @@
 
 import { create } from 'zustand'
 import { KINDS } from './kinds'
-import { isTauri } from './platform'
+import { isMobilePreview, isTauri } from './platform'
 import type { AutosaveSettings } from '../state/settings'
 import { useSettings } from '../state/settings'
 import type { DocTab } from '../state/workspace'
@@ -106,6 +106,13 @@ async function run(tabId: string, timed = false): Promise<boolean> {
     await Promise.resolve()
     try {
       setStatus(tabId, { state: 'saving' })
+      // The phone preview (dev builds) loads its samples over HTTP and can't save them back; show
+      // what the app shows after an autosave, not a conflict that only the preview has.
+      if (isMobilePreview && path.startsWith('/dev-samples/')) {
+        useWorkspace.getState().markDirty(tabId, false)
+        setStatus(tabId, { state: 'saved' })
+        return true
+      }
       if (!(await useWorkspace.getState().save(tabId, { to: path, quiet: true }))) throw new Error('The document is still loading.')
       setStatus(tabId, { state: 'saved' })
       return true

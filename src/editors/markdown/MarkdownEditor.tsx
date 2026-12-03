@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
@@ -21,6 +21,7 @@ import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { Heading } from './render'
 import { renderMarkdown } from './render'
+import { setHistory } from '../../mobile/store'
 import './markdown.css'
 
 const NEW_NOTE = '# Untitled\n\n'
@@ -37,11 +38,11 @@ const highlight = HighlightStyle.define([
   { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--md-code)' },
   { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: 'var(--fg-faint)' },
   { tag: tags.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
-  { tag: [tags.keyword, tags.operator], color: '#c678dd' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
-  { tag: [tags.number, tags.bool, tags.atom], color: '#d19a66' },
+  { tag: [tags.keyword, tags.operator], color: 'var(--md-syn-keyword, #c678dd)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--md-syn-string, #98c379)' },
+  { tag: [tags.number, tags.bool, tags.atom], color: 'var(--md-syn-atom, #d19a66)' },
   { tag: tags.comment, color: 'var(--fg-faint)', fontStyle: 'italic' },
-  { tag: [tags.function(tags.variableName), tags.propertyName], color: '#61afef' },
+  { tag: [tags.function(tags.variableName), tags.propertyName], color: 'var(--md-syn-function, #61afef)' },
 ])
 
 export default function MarkdownEditor({ tab, active }: EditorProps) {
@@ -101,6 +102,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
               file.update(u.changes)
               onDocChange(u.state.doc)
             }
+            // For the phone's pill: Undo and Redo show whether there's anything to undo or redo.
+            if (platform.isMobile) setHistory(tab.id, { canUndo: undoDepth(u.state) > 0, canRedo: redoDepth(u.state) > 0 })
           }),
           EditorView.domEventHandlers({
             scroll: () => syncPreviewToSource(),
@@ -110,12 +113,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     })
     viewRef.current = view
     documentReady(tab.id)
-    return () => view.destroy()
+    if (platform.isMobile) setHistory(tab.id, { canUndo: false, canRedo: false })
+    return () => {
+      view.destroy()
+      setHistory(tab.id, null)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
-    if (active && mode !== 'read') viewRef.current?.focus()
+    // A phone brings the keyboard up on focus, so there the source waits for a tap.
+    if (active && mode !== 'read' && !platform.isMobile) viewRef.current?.focus()
   }, [active, mode])
 
   /** Keep the preview roughly aligned with the editor in split view. */
@@ -248,6 +256,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           savedText.current = viewRef.current?.state.doc.toString() ?? initial
         },
         viewMode: (next) => setMode((m) => nextView(m, next)),
+        // The phone's pill's Undo and Redo.
+        actions: {
+          undo: () => void (viewRef.current && undo(viewRef.current)),
+          redo: () => void (viewRef.current && redo(viewRef.current)),
+        },
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
           else setFindOpen(true)
@@ -284,7 +297,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           <button
             key={i}
             type="button"
-            className={`list-item outline-item ${activeSlug === h.slug ? 'active' : ''}`}
+            className={`list-item outline-item ${activeSlug === h.slug && !platform.isMobile ? 'active' : ''}`}
+            aria-current={activeSlug === h.slug ? 'location' : undefined}
             style={{ paddingLeft: 8 + (h.level - rendered.minHeadingLevel) * 14 }}
             onClick={() => goToHeading(h)}
           >

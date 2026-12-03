@@ -1,7 +1,7 @@
 // Sharing a document, over the internet in the app and on the network in a browser: the title
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
-import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
+import { Check, ClipboardPaste, Copy, Link2, LogIn, RefreshCw, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
@@ -9,7 +9,7 @@ import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
-import { isMac, isTauri, isWeb } from '../lib/platform'
+import { isMac, isMobile, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
@@ -142,18 +142,22 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     body = (
       <>
         <header className="share-head">
-          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
+          {/* On a phone the share button sends a copy; editing with others is its own sheet. */}
+          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isMobile ? 'Edit together' : isTauri ? 'Share' : 'Share on your network'}</h2>
           <p>
             {state?.message ??
-              `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
+              (isMobile
+                ? // On a phone, in plain words: who can join, and that the file stays yours.
+                  `${tab?.path ? '' : 'Once it’s saved, '}${tab?.path ? 'People' : 'people'} you give the code to and let in can edit “${tab?.title ?? 'this document'}” with you while it’s open here. The file stays with you, and you save it as usual.`
+                : `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`)}
           </p>
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
         {(!state || state.role === 'host') && (
           <div className="share-body">
-            <TextField label="Your name" value={name} placeholder="How others see you" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
+            <TextField label="Your name" value={name} placeholder="How others see you" autoFocus={!isMobile} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
-            {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
+            {!isTauri && !isMobile && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
         )}
         <footer className="share-foot">
@@ -167,7 +171,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             <Button onClick={() => stop(tabId)}>Close</Button>
           ) : (
             <Button variant="primary" disabled={busy} onClick={() => void start()}>
-              {busy ? <Spinner size={14} /> : null} {unsaved ? 'Save and Share' : 'Share'}
+              {busy ? <Spinner size={14} /> : null} {isMobile ? (unsaved ? 'Save and Start Sharing' : 'Start Sharing') : unsaved ? 'Save and Share' : 'Share'}
             </Button>
           )}
         </footer>
@@ -215,7 +219,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           {host && webShown && state.internet && state.code && (
             <div className="share-invite">
               <Link2 size={14} className="share-invite-icon" />
-              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
+              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus={!isMobile} onFocus={(e) => e.currentTarget.select()} />
             </div>
           )}
           {host && state.internet && (
@@ -255,7 +259,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </ul>
         </div>
         <footer className="share-foot">
-          <Button variant={host ? 'danger' : 'default'} onClick={() => stop(tabId)}>
+          <Button variant={host || isMobile ? 'danger' : 'default'} block={isMobile} onClick={() => stop(tabId)}>
             {host ? 'Stop sharing' : 'Leave'}
           </Button>
         </footer>
@@ -266,6 +270,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   return createPortal(
     <div ref={panel} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
       {body}
+      {/* On a phone Share is a sheet like the others, closed with the same X. */}
+      {isMobile && (
+        <button type="button" className="icon-btn share-close" aria-label="Close" onClick={close}>
+          <X size={18} />
+        </button>
+      )}
     </div>,
     document.body,
   )
@@ -277,6 +287,9 @@ export function JoinDialog() {
   const [name, setName] = useName()
   const [code, setCode] = useState('')
   const usable = !!parseCode(code) || (!isTauri && !!parseInvite(code))
+  // A phone asks for the code, as the app does, with Paste beside it for one sent in a message.
+  const app = isTauri || isMobile
+  const codeRow = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [network, setNetwork] = useState<Network>(null)
@@ -337,32 +350,68 @@ export function JoinDialog() {
       >
         <div className="dialog-text">
           <h2 id="join-title">Join a shared document</h2>
-          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
+          <p>{app ? 'Type or paste the code the person sharing sees. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
         </div>
         <div className="share-body">
-          <TextField
-            label={isTauri ? 'Code' : 'Code or link'}
-            value={code}
-            placeholder={isTauri ? '123 456' : 'ws://…'}
-            autoFocus
-            autoComplete="off"
-            spellCheck={false}
-            inputMode={isTauri ? 'numeric' : 'url'}
-            className="share-code-field"
-            onChange={(e) => setCode(e.target.value)}
-          />
+          {isMobile ? (
+            <div className="join-code-row" ref={codeRow}>
+              <TextField
+                label="Code"
+                value={code}
+                placeholder="123 456"
+                autoComplete="off"
+                spellCheck={false}
+                inputMode="numeric"
+                className="share-code-field"
+                onChange={(e) => setCode(e.target.value)}
+              />
+              <button
+                type="button"
+                className="join-paste"
+                onClick={async () => {
+                  try {
+                    const text = (await navigator.clipboard.readText()).trim()
+                    if (text) return setCode(text)
+                  } catch {
+                    // No clipboard access: the field takes a paste from its own menu.
+                  }
+                  codeRow.current?.querySelector('input')?.focus()
+                }}
+              >
+                <ClipboardPaste size={17} />
+                Paste
+              </button>
+            </div>
+          ) : (
+            <TextField
+              label={isTauri ? 'Code' : 'Code or link'}
+              value={code}
+              placeholder={isTauri ? '123 456' : 'ws://…'}
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              inputMode={isTauri ? 'numeric' : 'url'}
+              className="share-code-field"
+              onChange={(e) => setCode(e.target.value)}
+            />
+          )}
           <TextField label="Your name" value={name} placeholder="How others see you" onChange={(e) => setName(e.target.value)} />
           <NetworkNote state={network} />
           {error && <p className="share-error">{error}</p>}
         </div>
         <div className="dialog-actions">
-          <Button onClick={close}>
-            Cancel
-          </Button>
-          <button type="submit" className="btn primary" disabled={busy || !usable}>
+          {/* A phone's sheet closes with its X. */}
+          {!isMobile && <Button onClick={close}>Cancel</Button>}
+          <button type="submit" className={`btn primary ${isMobile ? 'block' : ''}`} disabled={busy || !usable}>
             {busy ? <Spinner size={14} /> : null} {busy && network !== 'waiting' && parseCode(code) ? 'Joining…' : 'Join'}
           </button>
         </div>
+        {/* On a phone Join is a sheet like the others, closed with the same X. */}
+        {isMobile && (
+          <button type="button" className="icon-btn share-close" aria-label="Close" onClick={close}>
+            <X size={18} />
+          </button>
+        )}
       </form>
     </Modal>
   )

@@ -22,8 +22,10 @@ import {
   Trash2,
   Undo2,
   Ungroup,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -41,6 +43,8 @@ import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
+import { setOrientation } from '../../mobile/native'
+import { setHistory } from '../../mobile/store'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import type { ExcelLink, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
@@ -51,7 +55,9 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
-import { NotesPane } from './Notes'
+import { phoneMenu } from '../phoneMenu'
+import { NotesDialog, NotesPane } from './Notes'
+import { PhoneSlides, useLandscape } from './PhoneSlides'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
@@ -107,21 +113,87 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const st = engine.state
   const activeIndex = st.active
   const markDirty = useWorkspace((s) => s.markDirty)
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; align?: 'end'; items: MenuEntry[]; opener?: HTMLButtonElement } | null>(null)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
   const [presenting, setPresenting] = useState<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
-  const [scale, setScale] = useState(1)
+  const [wideScale, setWideScale] = useState(1)
+  const [portraitScale, setPortraitScale] = useState(1)
+  const landscape = useLandscape()
+  const portrait = platform.isMobile && !landscape
+  const scale = portrait ? portraitScale : wideScale
+  const setScale = portrait ? setPortraitScale : setWideScale
+  const zoomed = scale > 1.001
+  const formatOpen = useWorkspace((s) => !!s.rightOpen.pptx)
   const scaleRef = useRef(scale)
   scaleRef.current = scale
   const stageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   const pixelScale = useRef(1)
+  const previousZoom = useRef<{ x: number; y: number; scale: number; selection: string } | null>(null)
+  const activeSlideId = slides[activeIndex]?.id
   /** Frames copied here, for the menu's Paste. */
   const copied = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    previousZoom.current = null
+    setPortraitScale(1)
+  }, [activeSlideId])
+
+  // ── An iPhone turns sideways for a presentation in front, and follows the phone again after.
+  useEffect(() => {
+    if (!platform.isMobile || !active) return
+    setOrientation('landscape')
+    return () => setOrientation('auto')
+  }, [active])
+
+  // Upright sheets cover the foot of the stage. Measure the cover so the slide fits above it.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!portrait || !stage) return
+    const shell = stage.closest('.m-shell')
+    const bench = stage.closest('.workbench')
+    let panel: globalThis.Element | null = null
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const open = shell?.hasAttribute('data-sheet') ? (bench?.querySelector(':scope > .pane.right, :scope > .pane.left') ?? document.querySelector('.share-panel')) : null
+      if (open !== panel) {
+        if (panel) sizes.unobserve(panel)
+        panel = open
+        if (panel) sizes.observe(panel)
+      }
+      const top = panel?.getBoundingClientRect().top ?? innerHeight
+      const cover = panel ? Math.max(0, Math.ceil(stage.getBoundingClientRect().bottom - top)) : 0
+      if (cover) {
+        stage.dataset.sheet = ''
+        stage.style.setProperty('--deck-cover', `${cover}px`)
+      } else if (stage.hasAttribute('data-sheet')) {
+        delete stage.dataset.sheet
+        stage.style.removeProperty('--deck-cover')
+      }
+    }
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure)
+    }
+    const sizes = new ResizeObserver(schedule)
+    sizes.observe(stage)
+    // A sheet opens or closes (the shell's data-sheet), or one sheet takes another's place.
+    const changes = new MutationObserver(schedule)
+    if (shell) changes.observe(shell, { attributes: true, attributeFilter: ['data-sheet'] })
+    if (bench) changes.observe(bench, { childList: true })
+    measure()
+    return () => {
+      cancelAnimationFrame(frame)
+      sizes.disconnect()
+      changes.disconnect()
+      delete stage.dataset.sheet
+      stage.style.removeProperty('--deck-cover')
+    }
+  }, [portrait])
 
   // ── Unsaved changes follow the engine's history.
   useEffect(() => {
@@ -129,7 +201,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     // follows the whole slide list's version.
     let revision = engine.slidesVersion
     let dirty = engine.state.dirty
-    return engine.subscribe(() => {
+    if (platform.isMobile) setHistory(tab.id, engine.state)
+    const unsubscribe = engine.subscribe(() => {
+      if (platform.isMobile) setHistory(tab.id, engine.state)
       const next = engine.slidesVersion
       if (next !== revision || engine.state.dirty !== dirty) {
         revision = next
@@ -137,6 +211,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         markDirty(tab.id, dirty)
       }
     })
+    return () => {
+      unsubscribe()
+      if (platform.isMobile) setHistory(tab.id, null)
+    }
   }, [engine, markDirty, tab.id])
 
   // ── Slides picked in the sidebar, by id so they survive moves. The active slide is always picked.
@@ -269,7 +347,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setZoom: (z) => setScale(z),
     commit: (z, anchor) => zoomAround(() => setScale(z), anchor),
     target: () => wrapperRef.current,
-    min: 0.25,
+    min: platform.isMobile ? 1 : 0.25,
     max: 4,
   })
 
@@ -277,28 +355,85 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
    * Zoom while keeping one point of the slide where it is on screen: the pointer for a pinch,
    * the middle of the view for buttons and keys.
    */
-  const zoomAround = (apply: () => void, at?: { x: number; y: number }) => {
+  const zoomAround = (apply: () => void, at?: { x: number; y: number }, center?: { x: number; y: number }) => {
     const viewport = viewportRef.current
     const wrapper = wrapperRef.current
     if (!viewport || !wrapper) return apply()
     const view = viewport.getBoundingClientRect()
     const before = wrapper.getBoundingClientRect()
     const point = at ?? { x: view.left + view.width / 2, y: view.top + view.height / 2 }
-    const fx = (point.x - before.left) / before.width
-    const fy = (point.y - before.top) / before.height
+    const fx = center?.x ?? (point.x - before.left) / before.width
+    const fy = center?.y ?? (point.y - before.top) / before.height
+    const slide = engine.state.active
     apply()
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
+        if (center && slide !== engine.state.active) return
         const after = wrapper.getBoundingClientRect()
-        viewport.scrollLeft += after.left + fx * after.width - point.x
-        viewport.scrollTop += after.top + fy * after.height - point.y
+        const currentView = center ? viewport.getBoundingClientRect() : view
+        const x = center ? currentView.left + currentView.width / 2 : point.x
+        const y = center ? currentView.top + currentView.height / 2 : point.y
+        viewport.scrollLeft += after.left + fx * after.width - x
+        viewport.scrollTop += after.top + fy * after.height - y
       }),
     )
   }
+
+  const toggleEditZoom = () => {
+    const viewport = viewportRef.current?.getBoundingClientRect()
+    const slide = wrapperRef.current?.getBoundingClientRect()
+    const selection = st.frames.join(',')
+    if (zoomed) {
+      if (viewport && slide?.width && slide.height) {
+        previousZoom.current = {
+          x: (viewport.left + viewport.width / 2 - slide.left) / slide.width,
+          y: (viewport.top + viewport.height / 2 - slide.top) / slide.height,
+          scale,
+          selection,
+        }
+      }
+      setScale(1)
+      return
+    }
+    const remembered = previousZoom.current
+    const next = remembered?.scale ?? 1.7
+    const box = st.boxes[0]
+    // With nothing selected, start at the slide's leading edge, where the text often begins.
+    const leading = viewport && slide?.width ? Math.min(0.5, viewport.width / (slide.width * next * 2)) : 0.5
+    let center = remembered ?? { x: leading, y: 0.5 }
+    if (box && selection !== remembered?.selection) {
+      center = { x: (box.x + box.w / 2) / engine.width, y: (box.y + box.h / 2) / engine.height }
+      // A text box can span the slide even if its writing is short and left-aligned.
+      const runs = wrapperRef.current?.querySelectorAll(`.slide-surface > .gr[data-id="${CSS.escape(st.frames[0])}"] span`)
+      if (slide && viewport && runs?.length) {
+        const text = Array.from(runs).filter((run) => run.textContent?.trim()).map((run) => run.getBoundingClientRect())
+        if (text.length) {
+          const left = Math.min(...text.map((rect) => rect.left))
+          const right = Math.max(...text.map((rect) => rect.right))
+          const focus = left + Math.min(right - left, (viewport.width - 32) / next) / 2
+          center = { x: (focus - slide.left) / slide.width, y: center.y }
+        }
+      }
+    }
+    zoomAround(() => setScale(next), undefined, center)
+  }
+  const editZoomRef = useRef(toggleEditZoom)
+  editZoomRef.current = toggleEditZoom
+
+  useLayoutEffect(() => {
+    const text = st.text
+    if (!portrait || !st.editing || !text || scaleRef.current > 1.001) return
+    const x = text.x + (text.caret?.[0] ?? text.w / 2)
+    const y = text.y + (text.caret?.[1] ?? text.h / 2)
+    zoomAround(() => setScale(1.7), undefined, { x: x / engine.width, y: y / engine.height })
+    // Entering text edit magnifies the caret once. The user can still fit or pinch while typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st.editing])
+
   const zoomStep = (dir: 'in' | 'out' | 'fit' | 'reset') => {
     if (dir === 'fit' || dir === 'reset') return setScale(1)
     const s = scaleRef.current
-    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001)
+    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001 && (!platform.isMobile || z >= 1))
     if (next) zoomAround(() => setScale(next))
   }
 
@@ -352,15 +487,31 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return true
   }
 
-  const newSlideMenu = (anchor: { x: number; y: number }) => {
+  const newSlideMenu = (anchor: { x: number; y: number; align?: 'end'; opener?: HTMLButtonElement }) => {
     const after = deckRef.current.activeIndex
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
     const items: MenuEntry[] = themed ? [] : NEW_SLIDE_TEMPLATES.map((id) => ({ label: templateLabel(id), onSelect: () => engine.run({ cmd: 'addTemplate', after, template: id }) }))
-    if (engine.layouts.length > 1) {
+    // A phone's menu would run off the screen with both lists: the templates are enough there.
+    if (engine.layouts.length > 1 && !(platform.isMobile && items.length)) {
       const layouts = engine.layouts.filter((l) => !l.path.startsWith('ppt/writan-design/default/'))
       layouts.forEach((l, i) => items.push({ label: l.name, separatorBefore: !themed && i === 0, onSelect: () => engine.run({ cmd: 'addSlide', after, layout: l.path }) }))
     }
+    if (anchor.opener) {
+      const layout = engine.slides[after]?.layout ?? null
+      if (items.length) items[0] = { ...items[0], separatorBefore: true }
+      items.unshift({ label: 'Same layout', onSelect: () => engine.run({ cmd: 'addSlide', after, layout }) })
+    }
     setMenu({ ...anchor, items })
+  }
+
+  const addSlideFromStrip = (button: HTMLButtonElement) => {
+    const { left, right, top, bottom } = button.getBoundingClientRect()
+    newSlideMenu({
+      x: landscape ? left : right,
+      y: landscape ? bottom + 4 : top - 4,
+      align: landscape ? undefined : 'end',
+      opener: button,
+    })
   }
 
   const slideMenu = (index: number, x: number, y: number) => {
@@ -382,7 +533,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       x,
       y,
       items: [
-        {
+        ...(!platform.isMobile ? [{
           label: 'New slide after',
           icon: <Plus size={14} />,
           onSelect: () => {
@@ -390,7 +541,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
             go(index)
             newSlideMenu({ x, y })
           },
-        },
+        }] : []),
         { label: 'Duplicate slide', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'duplicateSlides', indexes: [index] }) },
         { label: slides[index]?.hidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: [index] }) },
         ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index - 1 }) }] : []),
@@ -423,7 +574,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   openMathModalRef.current = openMathModal
 
   const openFrame = (id: string) => {
-    if (openMathModal(Number(id))) return true
+    // A phone leaves LaTeX to the computer; the equation stays on the slide as it is.
+    if (!platform.isMobile && openMathModal(Number(id))) return true
     return playVideo(id)
   }
 
@@ -456,7 +608,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       return
     }
     const el = ids.length === 1 ? engine.elements.find((e) => e.id === ids[0]) ?? null : null
-    if (el?.mathTag) {
+    if (el?.mathTag && !platform.isMobile) {
       items.push({ label: 'Edit equation', icon: <Sigma size={14} />, onSelect: () => openMathModal(Number(el.id)) })
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
@@ -482,6 +634,29 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setMenu({ x, y, items })
   }
 
+  /** A phone's edit menu over picked frames (SlideCanvas adds Edit Text), as Keynote's. */
+  const frameActions = () => [
+    {
+      label: 'Cut',
+      run: () => {
+        const frames = engine.doc.copyFrames()
+        if (frames === '[]') return
+        copied.current = frames
+        engine.run({ cmd: 'delete' })
+      },
+    },
+    {
+      label: 'Copy',
+      run: () => {
+        const frames = engine.doc.copyFrames()
+        if (frames !== '[]') copied.current = frames
+      },
+    },
+    { label: 'Delete', run: () => engine.run({ cmd: 'delete' }) },
+    { label: 'Duplicate', secondary: true, run: () => engine.run({ cmd: 'duplicate' }) },
+    ...(copied.current ? [{ label: 'Paste', secondary: true, run: () => engine.run({ cmd: 'pasteFrames', json: copied.current! }) }] : []),
+  ]
+
   // Shortcut actions (see state/shortcuts.ts); they read the deck through refs.
   const arrangeKey = (how: Restack) => {
     if (engine.state.editing || !deckRef.current.selectedIds.length) return false
@@ -494,6 +669,12 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Speaker notes
   const [notesOpen, setNotesOpen] = useState(true)
+  const [notesDialogOpen, setNotesDialogOpen] = useState(false)
+  const activeSlide = slides[activeIndex]
+  const saveNotes = (text: string) => {
+    const index = engine.slides.findIndex((slide) => slide.id === activeSlideId)
+    if (index !== -1) engine.run({ cmd: 'notes', index, text })
+  }
 
   // ── Find across every slide's text.
   const findQuery = useRef('')
@@ -547,6 +728,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
+          undo: () => void engine.run({ cmd: 'undo' }),
+          redo: () => void engine.run({ cmd: 'redo' }),
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),
@@ -558,8 +741,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
-          'pptx.notes': () => setNotesOpen((open) => !open),
+          'pptx.notes': () => {
+            if (platform.isMobile) setNotesDialogOpen((open) => !open)
+            else setNotesOpen((open) => !open)
+          },
+          'pptx.edit-zoom': () => editZoomRef.current(),
           'pptx.present': () => setPresenting(deckRef.current.activeIndex),
+          // The phone's pill: Play, from the slide on screen, as Keynote's.
+          present: () => setPresenting(deckRef.current.activeIndex),
           'pptx.present-start': () => setPresenting(0),
           'pptx.math': () => openMathModalRef.current(),
         },
@@ -571,18 +760,30 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // The strip's handlers stay the same functions across renders and call the latest ones, so
   // the memoized strip only renders again when the slides or the picked ones change.
-  const stripRef = useRef({ pickSlide, slideMenu, deleteSelected: () => deleteSlides(selectedSlides) })
-  stripRef.current = { pickSlide, slideMenu, deleteSelected: () => deleteSlides(selectedSlides) }
+  const stripRef = useRef({ pickSlide, slideMenu, addSlideFromStrip, deleteSelected: () => deleteSlides(selectedSlides) })
+  stripRef.current = { pickSlide, slideMenu, addSlideFromStrip, deleteSelected: () => deleteSlides(selectedSlides) }
   const strip = useMemo(
     () => ({
       onSelect: (index: number, mode: PickMode) => stripRef.current.pickSlide(index, mode),
       onMove: (from: number, to: number) => engine.run({ cmd: 'moveSlide', from, to }),
       onMenu: (index: number, x: number, y: number) => stripRef.current.slideMenu(index, x, y),
       onDelete: () => stripRef.current.deleteSelected(),
+      go: (index: number) => stripRef.current.pickSlide(index, 'only'),
+      onNew: (opener: HTMLButtonElement) => stripRef.current.addSlideFromStrip(opener),
     }),
     [engine],
   )
-  const left = (
+  const phoneSlides = {
+    engine,
+    slides,
+    activeIndex,
+    editing: !!st.editing,
+    onSelect: strip.go,
+    onMenu: strip.onMenu,
+    onMove: strip.onMove,
+    onNew: strip.onNew,
+  }
+  const left = platform.isMobile ? null : (
     <SlideStrip
       engine={engine}
       slides={slides}
@@ -594,12 +795,20 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onDelete={strip.onDelete}
     />
   )
+  const canvas = (
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} topInset={portrait ? 12 : undefined}
+      active={active}
+      onContextMenu={objectMenu} frameActions={platform.isMobile ? frameActions : undefined} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+      onOpenFrame={openFrame}
+      frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
+    />
+  )
 
   return (
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={slides.length ? <span>{slides.length === 1 ? '1 slide' : `${slides.length} slides`}</span> : undefined}
+      leftFooter={!platform.isMobile && slides.length ? <span>{slides.length === 1 ? '1 slide' : `${slides.length} slides`}</span> : undefined}
       right={
         <Inspector
           deck={deck}
@@ -622,13 +831,52 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         />
       }
     >
-      <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
-        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
-          onOpenFrame={openFrame}
-          frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
-        />
-      </div>
-      {notesOpen && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
+      {platform.isMobile ? (
+        <div
+          className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
+          ref={stageRef}
+          data-zoomed={zoomed || undefined}
+        >
+          <div className="deck-phone-workspace" style={{ '--deck-ratio': engine.height / engine.width } as CSSProperties}>
+            <div className="deck-slide">
+              {canvas}
+              {activeSlide && !crop && (
+                // Keeps the caret in the slide's text, so Fit works while typing.
+                <button type="button" className="deck-slide-zoom" aria-label={zoomed ? 'Fit Slide' : 'Zoom In'} onMouseDown={(event) => event.preventDefault()} onClick={toggleEditZoom}>
+                  <span>{zoomed ? <ZoomOut size={18} aria-hidden="true" /> : <ZoomIn size={18} aria-hidden="true" />}</span>
+                </button>
+              )}
+            </div>
+            <PhoneSlides {...phoneSlides} addOpen={!!menu?.opener} />
+            {portrait && activeSlide && !formatOpen && (
+              <section className="deck-phone-notes" aria-label="Speaker notes">
+                <header>
+                  <StickyNote size={15} aria-hidden="true" />
+                  <span>Speaker notes</span>
+                  <button
+                    type="button"
+                    className="deck-notes-done"
+                    // The textarea keeps focus until the tap lands, so the button is still there for it.
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={(event) => event.currentTarget.closest('.deck-phone-notes')?.querySelector('textarea')?.blur()}
+                  >
+                    Done
+                  </button>
+                </header>
+                <NotesPane key={activeSlide.id} slide={activeSlide} onChange={saveNotes} mobile />
+              </section>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
+          {canvas}
+        </div>
+      )}
+      {notesOpen && !platform.isMobile && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
+      {platform.isMobile && active && activeSlide && notesDialogOpen && (
+        <NotesDialog key={activeSlideId} slide={activeSlide} onChange={saveNotes} onClose={() => setNotesDialogOpen(false)} />
+      )}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -642,7 +890,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         current={matchIndex}
         placeholder="Find in slides"
       />
-      {slides.length > 0 && (
+      {slides.length > 0 && !platform.isMobile && (
         <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
           <IconButton label="Undo (⌘Z)" size="sm" disabled={!st.canUndo} onClick={() => engine.run({ cmd: 'undo' })}>
             <Undo2 size={14} />
@@ -679,7 +927,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           </IconButton>
         </div>
       )}
-      {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} opener={menu.opener} items={phoneMenu(menu.items)} onClose={() => setMenu(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Slides" />
       {mathModal && (

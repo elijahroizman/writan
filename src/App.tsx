@@ -119,8 +119,12 @@ function preloadOfficeEditors() {
   })
 }
 
-const SettingsPanel = lazy(() => import('./components/Settings'))
-const SetupScreen = lazy(() => import('./components/Setup'))
+// One lazy() per module: with both imports in one, the build preloads only one module's files,
+// and the phone's Settings came up without its stylesheet.
+const SettingsPanel = platform.isMobile ? lazy(() => import('./mobile/MobileSettings')) : lazy(() => import('./components/Settings'))
+// Phones and tablets have their own one-screen welcome: no agents, shortcuts or default apps.
+const SetupScreen = platform.isMobile ? lazy(() => import('./mobile/MobileWelcome')) : lazy(() => import('./components/Setup'))
+const MobileShell = lazy(() => import('./mobile/MobileShell').then((m) => ({ default: m.MobileShell })))
 
 
 /**
@@ -608,7 +612,7 @@ export function commandAvailable(command: string) {
     case 'close-folder':
       return !!useFolder.getState().root
     case 'install-cli':
-      return platform.isTauri && platform.isMac
+      return platform.isTauri && platform.isMac && !platform.isMobile
   }
   return true
 }
@@ -651,7 +655,14 @@ export default function App() {
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {
-      const paths = await platform.takePendingOpens()
+      const pending = await platform.takePendingOpens()
+      // writan:// links come from iOS: Scan in Control Centre or on the Action button.
+      const links = pending.filter((p) => p.startsWith('writan:'))
+      if (links.some((l) => /^writan:\/\/scan\b/.test(l))) {
+        useSettings.getState().setOpen(false)
+        void import('./mobile/store').then((m) => m.useMobile.setState({ camera: true, side: false }))
+      }
+      const paths = pending.filter((p) => !p.startsWith('writan:'))
       if (!paths.length) return
       // Opened from Finder or the command line: show it, not whatever was covering the window.
       useSettings.getState().setOpen(false)
@@ -700,15 +711,18 @@ export default function App() {
       }),
     )
     // Shortcuts changed in Settings: the menu is built with the defaults.
-    void syncMenu()
-    const stopUpdateChecks = startUpdateChecks()
+    // A phone or tablet has no menu bar, and its app store updates the app.
+    if (!platform.isMobile) void syncMenu()
+    const stopUpdateChecks = platform.isMobile ? () => {} : startUpdateChecks()
     void resetNative()
-    // AI agents connect through Writan's MCP server when Settings › AI lets them.
+    // AI agents connect through Writan's MCP server when Settings › AI lets them. They run on a
+    // computer, so a phone or tablet doesn't offer them.
     let disposed = false
     let stopAgents: (() => void) | undefined
-    void import('./collab/agents/bridge').then((m) => {
-      if (!disposed) stopAgents = m.followAiSettings(useAi)
-    })
+    if (!platform.isMobile)
+      void import('./collab/agents/bridge').then((m) => {
+        if (!disposed) stopAgents = m.followAiSettings(useAi)
+      })
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
     const stopRecovery = startRecovery()
@@ -736,7 +750,7 @@ export default function App() {
   // browser; and editor shortcuts (see state/shortcuts.ts, which Settings can change).
   // Capture phase, so an editor that swallows keys can't eat Save or Close Tab.
   useEffect(() => {
-    const menuOwnsShortcuts = platform.isTauri && platform.isMac
+    const menuOwnsShortcuts = platform.isTauri && platform.isMac && !platform.isMobile
     const onKey = (e: KeyboardEvent) => {
       if (useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || useVersionHistory.getState().tabId || useSharePanel.getState().joining) return
       // The palette answers its own keys; its shortcut still closes it.
@@ -817,16 +831,26 @@ export default function App() {
 
   return (
     <div className="app" data-focus={focus || undefined} data-focus-dim={dim || undefined} data-typewriter={typewriter || undefined}>
-      <TitleBar />
-      <SharingEnded />
-      <div className="app-body">
-        {explorer && (
-          <Suspense fallback={null}>
-            <Explorer />
-          </Suspense>
-        )}
-        <EditorViews />
-      </div>
+      {platform.isMobile ? (
+        <Suspense fallback={null}>
+          <MobileShell>
+            <EditorViews />
+          </MobileShell>
+        </Suspense>
+      ) : (
+        <>
+          <TitleBar />
+          <SharingEnded />
+          <div className="app-body">
+            {explorer && (
+              <Suspense fallback={null}>
+                <Explorer />
+              </Suspense>
+            )}
+            <EditorViews />
+          </div>
+        </>
+      )}
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsPanel />

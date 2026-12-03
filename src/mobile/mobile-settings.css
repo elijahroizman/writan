@@ -1,0 +1,1280 @@
+/* Settings on a phone or tablet (MobileSettings.tsx), drawn like iOS Settings: a large title, inset
+   grouped lists of 17px rows, and pages that slide in from the right. Uses mobile.css's safe areas
+   and two radii: --m-radius for the lists, --m-radius-sm for the controls in them. */
+
+:root[data-mobile] .ms {
+  /* Hairlines and the pressed row, from the theme's own text color, as iOS mixes its grays. */
+  /* Lists are a step lighter than the page, as on iOS. A theme's own raised color can be darker
+     than its background (many VS Code themes), so it's mixed from the page instead. */
+  --ms-surface: color-mix(in srgb, var(--canvas) 12%, #fff);
+  --ms-separator: color-mix(in srgb, var(--fg) 17%, var(--ms-surface));
+  --ms-pressed: color-mix(in srgb, var(--fg) 11%, var(--ms-surface));
+  --ms-fill: color-mix(in srgb, var(--fg) 9%, var(--canvas));
+  /* A control's fill on a list. */
+  --ms-control-fill: color-mix(in srgb, var(--fg) 8%, var(--ms-surface));
+  /* The accent as text (lib/themes.ts keeps it at 4.5:1); Writan's own theme has only --accent. */
+  --ms-accent-text: var(--accent-text, var(--accent));
+  /* iOS's red, for deleting: a theme's danger color can be anything. */
+  --ms-red: #ff3b30;
+  --ms-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  /* One content column width across every Settings page and the nav bar. */
+  --ms-col-max: min(600px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+  position: fixed;
+  inset: 0;
+  z-index: 92;
+  overflow: hidden;
+  background: var(--canvas);
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: 17px;
+  line-height: 22px;
+  -webkit-text-size-adjust: 100%;
+  animation: ms-enter 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-mobile] .ms[data-leaving] {
+  animation: ms-leave 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+:root[data-theme='dark'][data-mobile] .ms {
+  --ms-surface: color-mix(in srgb, var(--fg) 8%, var(--canvas));
+  --ms-red: #ff453a;
+}
+
+@keyframes ms-enter {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes ms-leave {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+:root[data-mobile] .ms button {
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-mobile] .ms label {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── Pages: the one on top, and the one it was pushed over, a little to the left and dimmed ── */
+:root[data-mobile] .ms-page {
+  position: absolute;
+  inset: 0;
+  background: var(--canvas);
+  transition: transform 0.42s var(--ms-ease);
+}
+
+:root[data-mobile] .ms-page[data-state='top'] {
+  box-shadow: -1px 0 0 color-mix(in srgb, var(--fg) 6%, transparent), -12px 0 32px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-mobile] .ms-page[data-enter] {
+  animation: ms-push 0.42s var(--ms-ease);
+}
+
+:root[data-mobile] .ms-page[data-state='under'],
+:root[data-mobile] .ms-page[data-state='hidden'] {
+  transform: translateX(-30%);
+}
+
+:root[data-mobile] .ms-page[data-state='hidden'] {
+  visibility: hidden;
+}
+
+:root[data-mobile] .ms-page[data-state='leaving'] {
+  z-index: 1;
+  animation: ms-pop 0.42s var(--ms-ease) forwards;
+}
+
+:root[data-mobile] .ms-page::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: rgba(0, 0, 0, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.42s var(--ms-ease);
+}
+
+:root[data-theme='dark'][data-mobile] .ms-page::after {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+:root[data-mobile] .ms-page[data-state='under']::after {
+  opacity: var(--ms-dim, 1);
+}
+
+@keyframes ms-push {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes ms-pop {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-mobile] .ms,
+  :root[data-mobile] .ms[data-leaving],
+  :root[data-mobile] .ms-page[data-enter],
+  :root[data-mobile] .ms-page[data-state='leaving'] {
+    animation: none;
+  }
+
+  :root[data-mobile] .ms-page {
+    transition: none;
+  }
+}
+
+/* ── The bar: back, the title and an action, under the status bar ── */
+:root[data-mobile] .ms-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: calc(var(--m-top) + 44px);
+  padding: var(--m-top) var(--m-safe-right) 0 var(--m-safe-left);
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+:root[data-mobile] .ms-bar-inner {
+  display: grid;
+  /* Two equal sides, so the title sits in the middle of the screen on every page. */
+  grid-template-columns: minmax(44px, 1fr) minmax(0, max-content) minmax(44px, 1fr);
+  /* 8 points between the title and a back button's name, so "‹ Appearance" fits beside
+     "Add a theme" upright, as it does sideways, rather than falling back to "Back". */
+  column-gap: 8px;
+  align-items: center;
+  height: 44px;
+  padding: 0 calc(var(--m-side) - 8px);
+}
+
+/* Once the list scrolls under it, the bar frosts over, with a hairline under it. */
+:root[data-mobile] .ms-bar[data-scrolled][data-collapsed] {
+  background: color-mix(in srgb, var(--canvas) 92%, transparent);
+  -webkit-backdrop-filter: saturate(1.8) blur(20px);
+  backdrop-filter: saturate(1.8) blur(20px);
+  box-shadow: 0 0.5px 0 var(--ms-separator);
+}
+
+:root[data-mobile] .ms-bar-title {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity 0.18s;
+}
+
+:root[data-mobile] .ms-bar[data-collapsed] .ms-bar-title {
+  opacity: 1;
+}
+
+:root[data-mobile] .ms-bar-side {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+:root[data-mobile] .ms-bar-right {
+  justify-content: flex-end;
+}
+
+:root[data-mobile] .ms .ms-bar-btn {
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--ms-accent-text);
+  font-size: 17px;
+  white-space: nowrap;
+  transition: opacity 0.15s;
+}
+
+:root[data-mobile] .ms .ms-bar-btn:active {
+  opacity: 0.35;
+  transition: none;
+}
+
+:root[data-mobile] .ms .ms-bar-strong {
+  justify-content: center;
+  font-weight: 600;
+}
+
+:root[data-mobile] .ms .ms-back {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+}
+
+:root[data-mobile] .ms-back svg {
+  flex: none;
+  margin: 0 -4px 0 -4px;
+}
+
+:root[data-mobile] .ms-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Too long to sit beside the centred title: Back, then the chevron alone (MobileSettings.tsx). */
+:root[data-mobile] .ms-back .ms-back-short,
+:root[data-mobile] .ms-bar-inner[data-short-back] .ms-back .ms-back-full,
+:root[data-mobile] .ms-bar-inner[data-bare-back] .ms-back span {
+  display: none;
+}
+
+:root[data-mobile] .ms-bar-inner[data-short-back]:not([data-bare-back]) .ms-back .ms-back-short {
+  display: inline;
+}
+
+/* ── The list, scrolling under the bar ── */
+:root[data-mobile] .ms-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(var(--m-top) + 44px) var(--m-safe-right) calc(var(--m-bottom) + 40px) var(--m-safe-left);
+}
+
+:root[data-mobile] .ms-large {
+  max-width: var(--ms-col-max);
+  margin: 0 auto;
+  padding: 2px var(--m-side) 0;
+  color: var(--fg);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 41px;
+  letter-spacing: 0.01em;
+}
+
+/* On a tablet or landscape phone, every Settings page keeps one column width. */
+:root[data-mobile] .ms-content {
+  max-width: var(--ms-col-max);
+  margin: 0 auto;
+  padding: 0 var(--m-side);
+}
+
+:root[data-mobile] .ms-col-group {
+  display: contents;
+}
+
+:root[data-mobile] .ms-group {
+  margin-top: 34px;
+}
+
+:root[data-mobile] .ms-content > .ms-group:first-child,
+:root[data-mobile] .ms-content > .ms-col-group:first-child > .ms-group:first-child,
+:root[data-mobile] .ms-content > .ms-search:first-child {
+  margin-top: 12px;
+}
+
+:root[data-mobile] .ms-large + .ms-content > .ms-group:first-child {
+  margin-top: 14px;
+}
+
+:root[data-mobile] .ms-group-head {
+  margin: 0 16px 7px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+:root[data-mobile] .ms-group-foot {
+  margin: 7px 16px 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+:root[data-mobile] .ms-list {
+  overflow: hidden;
+  border-radius: var(--m-radius);
+  background: var(--ms-surface);
+  transition: opacity 0.2s;
+}
+
+:root[data-mobile] .ms-list[data-busy] {
+  opacity: 0.55;
+}
+
+/* ── Rows: at least 48pt, with a hairline between them that starts at the text ── */
+:root[data-mobile] .ms-row {
+  --ms-sep: 16px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 17px;
+  line-height: 22px;
+  text-align: left;
+  transition: background-color 0.35s;
+}
+
+:root[data-mobile] .ms-row[data-icon] {
+  --ms-sep: 60px;
+}
+
+:root[data-mobile] .ms-list > :not(:first-child)::before,
+:root[data-mobile] .ms-rows > :not(:first-child)::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--ms-sep, 16px);
+  right: 0;
+  z-index: 1;
+  height: 1px;
+  background: var(--ms-separator);
+  transform: scaleY(0.5);
+  transform-origin: top;
+  pointer-events: none;
+}
+
+:root[data-mobile] .ms-tap:active:not(:disabled) {
+  background: var(--ms-pressed);
+  transition: none;
+}
+
+:root[data-mobile] .ms-row:disabled {
+  cursor: default;
+}
+
+:root[data-mobile] .ms-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:root[data-mobile] .ms-row-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 4px 0;
+}
+
+:root[data-mobile] .ms-row-text .ms-row-label {
+  flex: none;
+}
+
+:root[data-mobile] .ms-row-sub {
+  color: var(--fg-muted);
+  font-size: 15px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+:root[data-mobile] .ms-row-value {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-mobile] .ms-row-value + .ms-chevron {
+  margin-left: -8px;
+}
+
+:root[data-mobile] .ms-chevron {
+  flex: none;
+  color: var(--fg-faint);
+  opacity: 0.8;
+}
+
+:root[data-mobile] .ms-checkmark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  color: var(--m-row-check, var(--ms-accent-text));
+}
+
+/* A chosen radio or language row is marked by its checkmark alone, as iOS Settings marks it: no
+   fill, no bold, and its hairlines stay. */
+
+:root[data-mobile] .ms .ms-action .ms-row-label {
+  color: var(--ms-accent-text);
+}
+
+:root[data-mobile] .ms-lead-icon {
+  flex: none;
+  width: 30px;
+  color: var(--ms-accent-text);
+}
+
+:root[data-mobile] .ms-lead-quiet {
+  color: var(--fg-faint);
+}
+
+/* The icons in Root, on colored squares. */
+:root[data-mobile] .ms-tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: #fff;
+}
+
+/* Off, the track is a grey that shows on the list, as on iOS. */
+:root[data-mobile] .ms-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 51px;
+  height: 31px;
+  margin: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--fg) 16%, var(--ms-surface));
+  cursor: pointer;
+  transition: background 0.25s;
+}
+
+:root[data-mobile] .ms-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15), 0 1px 1px rgba(0, 0, 0, 0.16);
+  transition: transform 0.25s var(--ms-ease);
+}
+
+:root[data-mobile] .ms-switch:checked {
+  background: var(--success);
+}
+
+:root[data-mobile] .ms-switch:checked::after {
+  transform: translateX(20px);
+}
+
+:root[data-mobile] .ms-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── You: your initial and your name, at the top like an account ── */
+:root[data-mobile] .ms-profile {
+  min-height: 84px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  cursor: text;
+}
+
+:root[data-mobile] .ms-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 70%, #fff), var(--accent));
+  color: var(--accent-fg);
+  font-size: 23px;
+  font-weight: 600;
+}
+
+:root[data-mobile] .ms-profile-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin-bottom: 2px;
+  padding: 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.15s;
+}
+
+:root[data-mobile] .ms-profile-field:focus-within {
+  border-bottom-color: var(--accent);
+}
+
+:root[data-mobile] .ms-profile input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 19px !important;
+  font-weight: 600;
+  outline: none;
+}
+
+:root[data-mobile] .ms-profile input::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
+  font-weight: 500;
+}
+
+:root[data-mobile] .ms-profile-edit {
+  flex: none;
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+
+/* ── Appearance: pictures of light and dark, like iOS's Display page ── */
+:root[data-mobile] .ms-looks {
+  display: flex;
+  justify-content: center;
+  gap: 64px;
+  padding: 20px 16px 16px;
+}
+
+:root[data-mobile] .ms .ms-look {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+}
+
+:root[data-mobile] .ms-look-shot {
+  position: relative;
+  width: 74px;
+  height: 152px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--look-canvas);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 25%, transparent), 0 2px 6px rgba(0, 0, 0, 0.16);
+  transition: transform 0.15s;
+}
+
+:root[data-mobile] .ms-look:active .ms-look-shot {
+  transform: scale(0.96);
+}
+
+:root[data-mobile] .ms-look-crumb {
+  position: absolute;
+  top: 12px;
+  left: 6px;
+  right: 6px;
+  height: 11px;
+  border-radius: 5px;
+  background: var(--look-raised);
+}
+
+:root[data-mobile] .ms-look-page {
+  position: absolute;
+  top: 30px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  height: 86px;
+  padding: 9px 7px;
+  border-radius: 2px;
+  background: var(--look-raised);
+}
+
+:root[data-mobile] .ms-look-page i {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--look-muted);
+  opacity: 0.55;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(1) {
+  width: 60%;
+  opacity: 0.9;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(3) {
+  width: 85%;
+}
+
+:root[data-mobile] .ms-look-page i:nth-child(4) {
+  width: 45%;
+}
+
+:root[data-mobile] .ms-look-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  width: 38px;
+  height: 11px;
+  border-radius: 6px;
+  background: var(--look-accent);
+  transform: translateX(-50%);
+}
+
+:root[data-mobile] .ms-look-name {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+:root[data-mobile] .ms-radio {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 28%, transparent);
+  color: var(--accent-fg);
+}
+
+:root[data-mobile] .ms-look[aria-checked='true'] .ms-radio {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+:root[data-mobile] .ms-foot-alone {
+  margin-top: 7px;
+}
+
+/* A theme: its light look and its dark side by side in a circle. */
+:root[data-mobile] .ms-swatch {
+  flex: none;
+  display: flex;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 30%, transparent);
+}
+
+:root[data-mobile] .ms-swatch span {
+  flex: 1;
+}
+
+:root[data-mobile] .ms-theme-row {
+  --ms-sep: 60px;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+:root[data-mobile] .ms-theme-row[data-editing] {
+  --ms-sep: 98px;
+}
+
+:root[data-mobile] .ms .ms-delete {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ms-red);
+  color: #fff;
+}
+
+/* 44pt to tap around the 22pt circle. */
+:root[data-mobile] .ms-delete::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 54px;
+}
+
+:root[data-mobile] .ms .ms-delete:disabled {
+  visibility: hidden;
+}
+
+/* ── Add a theme: search the community's themes, or a file ── */
+:root[data-mobile] .ms-search {
+  position: relative;
+}
+
+:root[data-mobile] .ms-search input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: var(--m-control);
+  padding: 0 12px 0 38px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-fill);
+  color: var(--fg);
+  font: inherit;
+  font-size: 17px;
+  outline: none;
+}
+
+:root[data-mobile] .ms-search input::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
+:root[data-mobile] .ms-search-icon {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  color: var(--fg-muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+:root[data-mobile] .ms-search + .ms-group,
+:root[data-mobile] .ms-search + .ms-foot-alone {
+  margin-top: 22px;
+}
+
+:root[data-mobile] .ms-search + .ms-foot-alone + .ms-group {
+  margin-top: 14px;
+}
+
+:root[data-mobile] .ms-head-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* The order, as a menu over iOS's own picker. */
+:root[data-mobile] .ms-sort {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: -12px -4px -6px 0;
+  padding: 12px 4px 6px;
+  color: var(--ms-accent-text);
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+:root[data-mobile] .ms-sort select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+:root[data-mobile] .ms-status {
+  justify-content: flex-start;
+  gap: 10px;
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .ms-result {
+  --ms-sep: 74px;
+  align-items: center;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+:root[data-mobile] .ms-result-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  align-self: flex-start;
+  width: 44px;
+  height: 44px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  color: var(--fg-muted);
+}
+
+:root[data-mobile] .ms-result-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+:root[data-mobile] .ms-result .ms-row-label {
+  font-weight: 600;
+}
+
+:root[data-mobile] .ms-result .ms-row-sub {
+  font-size: 14px;
+  line-height: 19px;
+}
+
+:root[data-mobile] .ms-result-desc {
+  display: -webkit-box;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 19px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+:root[data-mobile] .ms .ms-inline-link {
+  align-self: flex-start;
+  margin: 0;
+  padding: 4px 0 0;
+  border: 0;
+  background: none;
+  color: var(--ms-accent-text);
+  font-size: 14px;
+  line-height: 19px;
+}
+
+/* Add, Adding and Added, like a store's Get button. */
+:root[data-mobile] .ms .ms-get {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 76px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  color: var(--ms-accent-text);
+  font-size: 15px;
+  font-weight: 600;
+  transition: opacity 0.15s;
+}
+
+:root[data-mobile] .ms-get::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+:root[data-mobile] .ms .ms-get:active:not(:disabled) {
+  opacity: 0.5;
+}
+
+:root[data-mobile] .ms .ms-get:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+:root[data-mobile] .ms .ms-get[data-state='adding'],
+:root[data-mobile] .ms .ms-get[data-state='added'] {
+  opacity: 1;
+}
+
+:root[data-mobile] .ms .ms-get[data-state='added'] {
+  background: none;
+  color: var(--fg-muted);
+  font-weight: 500;
+}
+
+:root[data-mobile] .ms-paste {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+:root[data-mobile] .ms-paste textarea {
+  min-height: 150px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--ms-control-fill);
+  color: var(--fg);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 15px;
+  line-height: 20px;
+  resize: vertical;
+  outline: none;
+}
+
+:root[data-mobile] .ms-paste .ms-get {
+  align-self: flex-end;
+}
+
+/* ── Text in scanned PDFs: trailing blue checkmark matching CheckRow, plus get or remove ── */
+:root[data-mobile] .ms .ms-lang {
+  --ms-sep: 16px;
+  gap: 4px;
+  padding: 0 8px 0 0;
+}
+
+:root[data-mobile] .ms .ms-lang-pick {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 60px;
+  padding: 6px 8px 6px 16px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  transition: background-color 0.35s;
+}
+
+:root[data-mobile] .ms .ms-lang:not(:has(> .ms-pack-btn)) {
+  padding-right: 0;
+}
+
+:root[data-mobile] .ms .ms-lang:not(:has(> .ms-pack-btn)) .ms-lang-pick {
+  padding-right: 16px;
+}
+
+:root[data-mobile] .ms-lang-pick:active:not([aria-disabled]) {
+  background: var(--ms-pressed);
+  transition: none;
+}
+
+:root[data-mobile] .ms-lang-pick[aria-disabled] {
+  cursor: default;
+}
+
+:root[data-mobile] .ms-progress {
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+
+:root[data-mobile] .ms .ms-pack-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--fg-muted);
+}
+
+/* Download is the one to notice: the accent, on a tile. */
+:root[data-mobile] .ms .ms-pack-btn[data-action='download'] {
+  background: var(--ms-control-fill);
+  color: var(--ms-accent-text);
+}
+
+:root[data-mobile] .ms .ms-pack-btn:active {
+  background: var(--ms-pressed);
+}
+
+:root[data-mobile] .ms .ms-pack-btn:disabled {
+  opacity: 0.5;
+}
+
+:root[data-mobile] .ms-more-chevron {
+  flex: none;
+  color: var(--accent);
+  transition: transform 0.2s;
+}
+
+:root[data-mobile] .ms-more-chevron[data-open] {
+  transform: rotate(180deg);
+}
+
+:root[data-mobile] .ms-error {
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: pre-line;
+}
+
+/* ── The licenses, from the desktop's page, in the phone's gutters ── */
+:root[data-mobile] .ms-licenses {
+  padding-top: 8px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+:root[data-mobile] .ms-licenses input {
+  font-size: 16px;
+}
+
+/* ── Add a theme: colour previews for Popular themes instead of magnifying glasses ── */
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap .ms-lead-icon {
+  display: none;
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap::after {
+  content: '';
+  order: -1;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--fg) 30%, transparent);
+}
+
+/* Matches POPULAR order in AddTheme.tsx: Dracula, Catppuccin, Nord, Tokyo Night, Solarized. */
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(1)::after {
+  background: linear-gradient(90deg, #bd93f9 50%, #282a36 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(2)::after {
+  background: linear-gradient(90deg, #eff1f5 50%, #1e1e2e 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(3)::after {
+  background: linear-gradient(90deg, #d8dee9 50%, #2e3440 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(4)::after {
+  background: linear-gradient(90deg, #7aa2f7 50%, #1a1b26 50%);
+}
+
+:root[data-mobile] .ms-page[data-page='add-theme'] .ms-search + .ms-group .ms-list > button.ms-row.ms-tap:nth-child(5)::after {
+  background: linear-gradient(90deg, #fdf6e3 50%, #002b36 50%);
+}
+
+/* ── Landscape Settings: one consistent column width across every page ── */
+@media (orientation: landscape) {
+  :root[data-mobile] .ms {
+    --ms-col-max: min(740px, calc(100vw - var(--m-safe-left) - var(--m-safe-right)));
+  }
+
+  :root[data-mobile] .ms-scroll {
+    padding-bottom: calc(var(--m-home-inset) + 20px);
+  }
+
+  :root[data-mobile] .ms-group {
+    margin-top: 16px;
+  }
+
+  /* Root: keep portrait's group order in one centred column; tighten slightly so all 3 groups fit. */
+  :root[data-mobile] .ms-page[data-page='root'] .ms-content > .ms-group:first-child {
+    margin-top: 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-group {
+    margin-top: 12px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-profile {
+    min-height: 62px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-avatar {
+    width: 44px;
+    height: 44px;
+    font-size: 19px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='root'] .ms-row:not(.ms-profile) {
+    min-height: 44px;
+  }
+
+  /* Appearance: Light/Dark + per-mode rows beside Theme list, both fitting above the home indicator. */
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(250px, 0.95fr) minmax(0, 1.05fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+    margin-top: 4px;
+  }
+
+  /* The per-mode rows under Automatic, as upright (MobileAppearance.tsx); the themes beside them. */
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(3) {
+    grid-column: 1;
+    grid-row: 3;
+    margin-top: 8px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(4) {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    margin-top: 4px;
+  }
+
+  /* The previews 16 points under the card's top, as upright. */
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-looks {
+    gap: 36px;
+    padding: 16px 12px 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look {
+    gap: 3px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-shot {
+    width: 44px;
+    height: 68px;
+    border-radius: 9px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-crumb {
+    top: 5px;
+    height: 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-page {
+    top: 15px;
+    height: 34px;
+    gap: 3px;
+    padding: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-pill {
+    bottom: 5px;
+    width: 22px;
+    height: 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-look-name {
+    font-size: 14px;
+    line-height: 18px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-radio {
+    width: 20px;
+    height: 20px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-group-head {
+    margin-bottom: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-group-foot {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 15px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-row {
+    min-height: 40px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    font-size: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-swatch {
+    width: 26px;
+    height: 26px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-theme-row {
+    --ms-sep: 56px;
+  }
+
+  /* Documents: Save automatically + delay in column 1, Version history in column 2. */
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group {
+    display: block;
+    min-width: 0;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group > .ms-group:first-child {
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-col-group > .ms-group + .ms-group {
+    margin-top: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='documents'] .ms-row {
+    min-height: 44px;
+  }
+
+  /* Add a theme: Search across the top, Popular/Results beside From a file. */
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search,
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-error {
+    grid-column: 1 / -1;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search:first-child {
+    margin-top: 6px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-search input {
+    height: 38px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group {
+    margin-top: 10px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group-head {
+    margin-bottom: 4px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-row:not(.ms-paste, .ms-result) {
+    min-height: 38px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    font-size: 16px;
+  }
+
+  :root[data-mobile] .ms-page[data-page='add-theme'] .ms-group-foot {
+    margin-top: 5px;
+  }
+}

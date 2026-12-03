@@ -105,6 +105,8 @@ impl WordView {
     }
 
     pub fn set_selection(&mut self, sel: Selection) {
+        self.unit_drag = None;
+        self.unit_start = None;
         self.sel = self.clamp(sel);
         self.pending = None;
         self.goal_x = None;
@@ -154,10 +156,14 @@ impl WordView {
                 }
                 let (a, b) = para::word_at(&flat.text, at.offset);
                 self.set_selection(Selection { anchor: Pos::new(at.path.clone(), a), focus: Pos::new(at.path, b) });
+                self.unit_drag = Some(false);
+                self.unit_start = Some(self.sel.ordered());
             }
             n if n >= 3 => {
                 let len = flat.text.len() as u32;
                 self.set_selection(Selection { anchor: Pos::new(at.path.clone(), 0), focus: Pos::new(at.path, len) });
+                self.unit_drag = Some(true);
+                self.unit_start = Some(self.sel.ordered());
             }
             _ => {
                 // A picture under the pointer is selected whole.
@@ -239,6 +245,24 @@ impl WordView {
             self.caret_near = None;
             self.pending = None;
         }
+    }
+
+    /// Extends a selection made by double-clicking (a word) or triple-clicking (a paragraph) to
+    /// the point, as a phone does when a double tap drags: from a word a character at a time, so
+    /// the end follows the finger, and from a paragraph a paragraph at a time. The word or
+    /// paragraph first selected stays selected. Any other selection extends as `drag` does.
+    pub fn drag_units(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) {
+        let (Some(whole), Some((start, end))) = (self.unit_drag, self.unit_start.clone()) else { return self.drag(host, page, x, y) };
+        let Some(at) = self.hit(host, page, x, y) else { return };
+        let Some(p) = pos::para(self.blocks(self.story), &at.path) else { return };
+        let text = text::flat(p).text;
+        let (a, b) = if whole { (0, text.len() as u32) } else { (at.offset, at.offset) };
+        // The word or paragraph first selected stays selected whichever way the drag goes.
+        let (unit_a, unit_b) = (Pos::new(at.path.clone(), a), Pos::new(at.path, b));
+        self.sel =
+            if unit_a < start { Selection { anchor: end, focus: unit_a } } else { Selection { anchor: start, focus: unit_b.max(end) } };
+        self.caret_near = None;
+        self.pending = None;
     }
 
     pub fn select_all(&mut self) {
@@ -1625,7 +1649,7 @@ impl WordView {
             .sections
             .iter()
             .find(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last)
-            .map(|s| s.section.text_width())
+            .map(|s| s.real.text_width())
             .unwrap_or(Emu::from_inches(6.27));
         let col = Emu(width.0 / cols as i64);
         let border = |side: &str| {
@@ -1865,7 +1889,7 @@ impl WordView {
     /// Inserts a picture (its bytes and media type), `width` by `height` pixels, shrunk to fit
     /// the text width.
     pub fn insert_image(&mut self, bytes: Vec<u8>, content_type: &str, width: f64, height: f64) {
-        let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
+        let max_w = self.sections.first().map(|s| emu_px(s.real.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
         let img = Image {
@@ -1962,7 +1986,7 @@ impl WordView {
         let Some((_, _, img)) = self.selected_image() else { return };
         let Ok(bytes) = self.doc.media_bytes(&img.media) else { return };
         let Some((w, h)) = image_size(&bytes) else { return };
-        let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
+        let max_w = self.sections.first().map(|s| emu_px(s.real.text_width())).unwrap_or(600.0);
         let k = if w as f64 > max_w { max_w / w as f64 } else { 1.0 };
         self.set_image_size(Emu::from_pixels(w as f64 * k).0, Emu::from_pixels(h as f64 * k).0);
     }
@@ -1978,7 +2002,7 @@ impl WordView {
             .sections
             .iter()
             .find(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last)
-            .map(|s| s.section.text_width())
+            .map(|s| s.real.text_width())
             .unwrap_or(Emu::from_inches(6.27));
         let table = build_linked_table(tag, rows, width);
         let sel = self.sel.clone();
@@ -2024,7 +2048,7 @@ impl WordView {
 
     /// Inserts a picture tagged with `tag` in its `description` (for linked Excel charts).
     pub fn insert_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) {
-        let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
+        let max_w = self.sections.first().map(|s| emu_px(s.real.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
         let img = Image {
@@ -2172,7 +2196,7 @@ impl WordView {
     /// The page setup of the caret's section.
     pub fn page_setup(&self) -> crate::sections::Section {
         let i = self.sections.iter().position(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last).unwrap_or(0);
-        self.sections.get(i).map(|s| s.section.clone()).unwrap_or_default()
+        self.sections.get(i).map(|s| s.real.clone()).unwrap_or_default()
     }
 
     /// Changes every section's page setup through `f`.
@@ -2212,6 +2236,10 @@ impl WordView {
 
     /// Starts editing the header or footer on `page`, making one if the page has none.
     pub fn edit_header_footer(&mut self, page: usize, kind: StoryKind) -> bool {
+        // Screen View shows no headers or footers, and must not add one to a page it made up.
+        if self.screen.is_some() {
+            return false;
+        }
         let Some(p) = self.pages.get(page).cloned() else { return false };
         let existing = if kind == StoryKind::Header { p.header } else { p.footer };
         let story = match existing {

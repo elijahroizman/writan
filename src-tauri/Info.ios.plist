@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the iPhone and iPad app's Info.plist. -->
+<plist version="1.0">
+<dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Writan's camera scans pages and, later, joins documents shared from a computer.</string>
+	<!-- Only standard encryption, such as TLS and QUIC for sharing, which
+	     is exempt from export documentation. Without this, every TestFlight build waits for the
+	     question to be answered in App Store Connect. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<!-- Documents Writan saves go to its Documents folder, which Files shows under On My iPhone ›
+	     Writan. Documents another app hands over arrive where they are; lib.rs asks for access to
+	     them (access_in_place), so they're read and saved in place. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- writan://scan opens the camera: Control Centre's and the Action button's Scan (ios/Controls). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.eliroizman.writan</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>writan</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

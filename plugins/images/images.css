@@ -219,3 +219,253 @@
   max-width: 100%;
   max-height: 100%;
 }
+
+/* ── On a phone or tablet (Writan sets data-mobile), as in Photos (viewer.ts): the picture on its
+   own, filling the safe area, on the theme's canvas while Writan's bars show and on black once a
+   tap puts them away. Markup brings out one bar of drawing tools and the colour where the pill
+   was (undo, redo and Done go to the top row, the shell's); the colours, and Crop and Cancel,
+   float just off it while they're needed. */
+.img-pop {
+  display: none;
+}
+
+:root[data-mobile] .img-viewer {
+  transition: background-color 0.2s;
+}
+
+:root[data-mobile] .img-viewer {
+  background: var(--canvas);
+}
+
+:root[data-mobile] .img-viewer[data-bare] {
+  background: #000;
+}
+
+:root[data-mobile] .img-viewer > .img-stage,
+:root[data-mobile] .img-viewer[data-bare] > .img-stage {
+  padding: 0 max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
+}
+
+/* Marking up, keep vertical padding symmetric so the picture stays centred at the exact same
+   vertical midpoint as normal and bare viewing while tall photos still clear both bars. */
+:root[data-mobile] .img-viewer[data-markup] > .img-stage {
+  padding: max(var(--m-crumb-space, 0px), var(--m-pill-space, 0px)) max(var(--m-safe-left, 0px), var(--m-safe-right, 0px));
+}
+
+/* The bar: the pill's place, surface and shadow (app.css --m-pill-bg / --m-pill-shadow). */
+:root[data-mobile] .img-viewer > .img-toolbar {
+  top: auto;
+  bottom: var(--m-pill-bottom);
+  left: var(--m-left);
+  right: var(--m-right);
+  z-index: 2;
+  width: fit-content;
+  max-width: calc(100% - var(--m-left) - var(--m-right));
+  height: 52px;
+  margin: 0 auto;
+  padding: 0 4px;
+  transform: none;
+  gap: 2px;
+  overflow: visible;
+  border-radius: var(--m-radius);
+  background: var(--m-pill-bg, var(--panel));
+  box-shadow: var(--m-pill-shadow, var(--shadow-pop));
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar[hidden] {
+  display: none;
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn {
+  flex: none;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  border-radius: var(--m-pill-inner, var(--m-radius-sm));
+  color: var(--fg);
+}
+
+/* Drawn at the editors' pill's size and weight: 20 points, a 2-point stroke. */
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn > svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
+}
+
+/* The tool in hand: the phone's shared active-tool tint (app.css --m-tool-on-bg / --m-tool-on-fg). */
+:root[data-mobile] .img-viewer > .img-toolbar .icon-btn.active {
+  background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  color: var(--m-tool-on-fg, var(--accent-text, var(--accent)));
+  box-shadow: none;
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar .img-divider {
+  height: 22px;
+  margin: 0 2px;
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
+}
+
+:root[data-mobile] .img-viewer > .img-toolbar .img-color {
+  width: auto;
+  min-width: 44px;
+  padding: 0 8px 0 10px;
+  gap: 4px;
+}
+
+/* Ringed colour well + chevron, matching the Format sheet's ColorPicker header. */
+:root[data-mobile] .img-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--swatch, transparent);
+  box-shadow:
+    inset 0 0 0 2px var(--m-pill-bg, var(--panel)),
+    0 0 0 1.5px color-mix(in srgb, var(--fg) 42%, transparent);
+}
+
+:root[data-mobile] .img-color-chevron {
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform 0.15s;
+}
+
+:root[data-mobile] .img-color[aria-expanded='true'] .img-color-chevron {
+  transform: rotate(180deg);
+}
+
+:root[data-mobile] .img-color:disabled .img-color-dot,
+:root[data-mobile] .img-color:disabled .img-color-chevron {
+  opacity: 0.3;
+}
+
+:root[data-mobile] .img-pop {
+  position: absolute;
+  left: var(--m-left);
+  right: var(--m-right);
+  bottom: calc(var(--m-pill-bottom) + 52px + 10px);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  height: 52px;
+  margin: 0 auto;
+  padding: 0 8px;
+  border-radius: var(--m-radius);
+  background: var(--m-pill-bg, var(--panel));
+  box-shadow: var(--m-pill-shadow, var(--shadow-pop));
+}
+
+:root[data-mobile] .img-pop[hidden] {
+  display: none;
+}
+
+:root[data-mobile] .img-pop .img-swatches,
+:root[data-mobile] .img-pop .img-crop-bar {
+  gap: 8px;
+  padding: 0;
+}
+
+:root[data-mobile] .img-pop .img-crop-bar .btn {
+  height: 36px;
+  white-space: nowrap;
+}
+
+:root[data-mobile] .img-swatch {
+  width: 32px;
+  height: 32px;
+  border-width: 3px;
+}
+
+/* On its side the bar is in the top row, where the pill goes, and the colours hang under it. */
+@media (orientation: landscape) {
+  /* The screen is short, so the picture keeps 8 points clear of the top row and of the home
+     indicator while they're showing, centred between them; a tap that puts them away gives it the
+     whole height. */
+  :root[data-mobile='phone'] .img-viewer:not([data-bare]) > .img-stage {
+    padding-top: calc(var(--m-crumb-space) + 8px);
+    padding-bottom: calc(max(var(--m-home-inset, 0px), 20px) + 8px);
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar {
+    top: var(--m-crumb-top);
+    bottom: auto;
+    height: var(--m-control);
+    gap: 0;
+    padding: 0 2px;
+    /* Up there it's on the band, like the pill: no shadow over the picture, same surface. */
+    background: var(--panel);
+    box-shadow: none;
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn {
+    height: var(--m-control);
+  }
+
+  /* Match landscape .m-pill button[data-on]: 4pt inset chip inside the 44pt bar. */
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active {
+    position: relative;
+    background: none;
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active::before {
+    content: '';
+    position: absolute;
+    inset: 4px 1px;
+    border-radius: var(--m-pill-inner, var(--m-radius-sm));
+    background: var(--m-tool-on-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  }
+
+  :root[data-mobile='phone'] .img-viewer > .img-toolbar .icon-btn.active > * {
+    position: relative;
+  }
+
+  :root[data-mobile='phone'] .img-color-dot {
+    box-shadow:
+      inset 0 0 0 2px var(--panel),
+      0 0 0 1.5px color-mix(in srgb, var(--fg) 42%, transparent);
+  }
+
+  :root[data-mobile='phone'] .img-pop {
+    top: calc(var(--m-crumb-top) + var(--m-control) + 8px);
+    bottom: auto;
+  }
+}
+
+/* More's menu, from the pill: over where it was tapped (viewer.ts phoneMenu). */
+/* The same raised surface, hairline and shadow as the shell's menus (mobile.css .m-menu), its
+   items full-width rows with hairlines between them. */
+:root[data-mobile] .img-menu {
+  transform: none;
+  min-width: 230px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 10px 32px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+:root[data-mobile][data-theme='dark'] .img-menu {
+  background: color-mix(in srgb, var(--fg) 10%, var(--panel));
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 12px 36px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+:root[data-mobile] .img-menu-item {
+  min-height: 46px;
+  white-space: nowrap;
+  padding: 0 16px;
+  border-radius: 0;
+  font-size: 17px;
+}
+
+:root[data-mobile] .img-menu-item + .img-menu-item {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
+:root[data-mobile] .img-menu-item:hover {
+  background: none;
+}
+
+:root[data-mobile] .img-menu-item:active {
+  background: var(--press, var(--hover));
+}

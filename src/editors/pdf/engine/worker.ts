@@ -389,7 +389,7 @@ function text(key: number): TextRun[] {
     const count = mod.FPDFText_CountChars(tp)
     const rect = scratch(16)
     const runs: TextRun[] = []
-    let run: { text: string; map: number[]; x0: number; y0: number; x1: number; y1: number; lastX: number; lastLeft: number; vertical: boolean; rtl: boolean } | null = null
+    let run: { text: string; map: number[]; x0: number; y0: number; x1: number; y1: number; lastX: number; lastLeft: number; vertical: boolean; rtl: boolean; words: { at: number; box: Box }[] } | null = null
     const flush = () => {
       if (run && run.text.trim()) {
         runs.push({
@@ -397,6 +397,7 @@ function text(key: number): TextRun[] {
           map: run.map.slice(0, run.text.trimEnd().length),
           box: { x: run.x0, y: run.y0, w: run.x1 - run.x0, h: run.y1 - run.y0 },
           vertical: run.vertical || undefined,
+          words: run.vertical || run.rtl || run.words.length < 2 ? undefined : run.words,
         })
       }
       run = null
@@ -464,7 +465,19 @@ function text(key: number): TextRun[] {
           run.map.push(i)
         }
       }
-      if (!run) run = { text: '', map: [], x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h, lastX: box.x, lastLeft: box.x, vertical: false, rtl: false }
+      if (!run) run = { text: '', map: [], x0: box.x, y0: box.y, x1: box.x + box.w, y1: box.y + box.h, lastX: box.x, lastLeft: box.x, vertical: false, rtl: false, words: [] }
+      const word = run.words[run.words.length - 1]
+      if (/\s/.test(ch)) {
+        // A space drawn as a glyph: it ends the word without widening it.
+      } else if (!word || /\s$/.test(run.text)) run.words.push({ at: run.text.length, box: { ...box } })
+      else {
+        const right = Math.max(word.box.x + word.box.w, box.x + box.w)
+        const bottom = Math.max(word.box.y + word.box.h, box.y + box.h)
+        word.box.x = Math.min(word.box.x, box.x)
+        word.box.y = Math.min(word.box.y, box.y)
+        word.box.w = right - word.box.x
+        word.box.h = bottom - word.box.y
+      }
       run.text += ch
       // One entry per UTF-16 unit, so characters outside the BMP take two.
       for (let u = 0; u < ch.length; u++) run.map.push(i)

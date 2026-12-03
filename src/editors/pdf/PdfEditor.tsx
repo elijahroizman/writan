@@ -30,7 +30,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, TextField, ToolButton } from '../../components/ui'
+import { Button, CenterState, Hint, IconButton, LinkButton, PopoverMenu, Section, Segmented, TextField, ToolButton } from '../../components/ui'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { usePdfToWord } from '../../state/pdfToWord'
@@ -47,8 +47,11 @@ import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
 import type { AnnotationActions, Stroke } from './viewer/layers'
 import { AnnotationLayer, clearTextSelection, DrawLayer, InkPreview, SearchLayer, selectedCharacters, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
+import type { ReaderHandle } from './viewer/Reader'
+import { PdfReader } from './viewer/Reader'
 import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
+import { setHistory } from '../../mobile/store'
 import './pdf.css'
 import { track } from '../../state/analytics'
 
@@ -67,6 +70,35 @@ const TOOLS: { id: ToolId; label: string; icon: React.ReactNode; hint: string }[
   { id: 'draw', label: 'Draw', icon: <PenLine size={15} />, hint: 'Draw freehand on a page, or sign your name' },
   { id: 'image', label: 'Image', icon: <ImagePlus size={15} />, hint: 'Place an image on a page' },
   { id: 'sign', label: 'Sign', icon: <Signature size={15} />, hint: 'Pick a signature, initials or mark, then click where it goes' },
+]
+
+/**
+ * A phone's Annotate tab: no Image stamp (signing keeps its pictures), touch wording, and presets
+ * in place of the sliders. Metadata, duplicating, inserting and extracting pages and the
+ * flattened copy stay on the computer.
+ */
+const phone = platform.isMobile
+const PHONE_HINTS: Partial<Record<ToolId, string>> = {
+  select: 'Tap an annotation to move or delete it. Touch and hold text to select it',
+  highlight: 'Drag a finger across text to highlight it. Scroll with two fingers',
+  text: 'Tap on a page to add text',
+  draw: 'Draw on a page with your finger',
+  image: 'Pick an image to place on the current page',
+  sign: 'Pick a signature, initials or mark, then tap where it goes',
+}
+// A phone leaves out the picture stamp (the owner's call); the other five sit in one row.
+const SHOWN_TOOLS = phone ? TOOLS.filter((t) => t.id !== 'image') : TOOLS
+const THICKNESSES = [
+  { value: '1', label: 'Thin' },
+  { value: '2', label: 'Medium' },
+  { value: '4', label: 'Thick' },
+  { value: '8', label: 'Heavy' },
+]
+const TEXT_SIZES = [
+  { value: '10', label: 'Small' },
+  { value: '12', label: 'Medium' },
+  { value: '18', label: 'Large' },
+  { value: '24', label: 'Huge' },
 ]
 
 /** Default widths, in points, of a placed signature and initials. */
@@ -102,6 +134,8 @@ interface PdfPageOverlayProps {
   selectedId: string | null
   inkColor: string
   inkThickness: number
+  /** On a phone with the Highlight tool on: its color, for marking text with a finger. */
+  touchHighlight?: string
   fontSize: number
   draftAt: { x: number; y: number } | null
   actions: AnnotationActions
@@ -123,6 +157,7 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   selectedId,
   inkColor,
   inkThickness,
+  touchHighlight,
   fontSize,
   draftAt,
   actions,
@@ -134,7 +169,7 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   return (
     <>
       {hits && <SearchLayer boxes={hits} current={currentHit} />}
-      <TextLayer store={store} index={index} page={p} />
+      <TextLayer store={store} index={index} page={p} highlight={touchHighlight} />
       <AnnotationLayer
         store={store}
         index={index}
@@ -180,10 +215,32 @@ const union = (boxes: Box[]): Box => {
 }
 const isEditable = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 
+type PhonePdfView = 'read' | 'fit'
+function loadPdfView(key: string): PhonePdfView {
+  try {
+    return localStorage.getItem(key) === 'fit' ? 'fit' : 'read'
+  } catch {
+    return 'read'
+  }
+}
+function storePdfView(key: string, mode: PhonePdfView) {
+  try {
+    localStorage.setItem(key, mode)
+  } catch {}
+}
+
 export default function PdfEditor({ tab, active, visible = false }: EditorProps) {
   const wordJob = usePdfToWord((s) => s.jobs[tab.id])
   const viewer = useRef<ViewerHandle>(null)
+  const reader = useRef<ReaderHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
+  const viewKey = `writan:pdf-view:${tab.path ?? tab.title}`
+  const [pdfView, setPdfView] = useState<PhonePdfView>(() => loadPdfView(viewKey))
+  const [hasTextLayer, setHasTextLayer] = useState<boolean | null>(null)
+  useEffect(() => {
+    setPdfView(loadPdfView(viewKey))
+    setHasTextLayer(null)
+  }, [viewKey])
   const [store, setStore] = useState<DocStore | null>(null)
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
@@ -385,6 +442,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const undo = useCallback(() => run(async () => void (await history.current.undo(), refreshDirty())), [run, refreshDirty])
   const redo = useCallback(() => run(async () => void (await history.current.redo(), refreshDirty())), [run, refreshDirty])
+  // For the shell's undo and redo buttons (the phone's pill), which outlive these callbacks.
+  const historyRef = useRef({ undo, redo })
+  historyRef.current = { undo, redo }
 
   // ── Page operations: in place in PDFium, so they're instant even on big files.
   const keyAt = (index: number) => storeRef.current!.pages[index].key
@@ -1151,6 +1211,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           refreshDirty()
         },
         find: () => setFindOpen(true),
+        viewMode: (mode) => {
+          if (!phone) return
+          const next: PhonePdfView = mode === 'read' ? 'read' : mode === 'cycle' ? (pdfViewRef.current === 'read' ? 'fit' : 'read') : 'fit'
+          setPhonePdfViewRef.current(next)
+        },
         zoom: (dir) => {
           if (dir === 'in') viewer.current?.step(1)
           else if (dir === 'out') viewer.current?.step(-1)
@@ -1159,6 +1224,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         print: async () => {
           const s = storeRef.current
           if (s) await printPdf(s)
+        },
+        actions: {
+          undo: () => void historyRef.current.undo(),
+          redo: () => void historyRef.current.redo(),
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1210,10 +1279,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, visible])
 
-  // Arrow keys and Page Down scroll the pages as soon as the tab is shown.
+  // Arrow keys and Page Down scroll the pages as soon as the tab is shown. Not on a phone: it has
+  // no such keys, and the shell takes what has the focus for what a sheet must keep in sight, so
+  // it would scroll the whole document up whenever a sheet opened.
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (active && store) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
+    if (active && store && !phone) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
   }, [active, store])
 
   const onPageChange = useCallback((i: number) => setPage(i), [])
@@ -1247,6 +1318,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}
           inkThickness={inkThickness}
+          touchHighlight={phone && tool === 'highlight' ? highlightColor : undefined}
           fontSize={fontSize}
           draftAt={draft?.key === p.key ? { x: draft.x, y: draft.y } : null}
           actions={actions}
@@ -1257,22 +1329,39 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         />
       )
     },
-    [find, currentMatch, ink, tool, selected, inkColor, inkThickness, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
+    [find, currentMatch, ink, tool, selected, inkColor, inkThickness, highlightColor, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
   )
 
   const numPages = pages.length
   const currentTool = TOOLS.find((t) => t.id === tool)!
   const currentPage = pages[page]
   const hist = history.current
+  // For the phone's pill: Undo and Redo show whether there's anything to undo or redo.
+  useEffect(() => {
+    if (platform.isMobile) setHistory(tab.id, { canUndo: hist.canUndo && !busy, canRedo: hist.canRedo && !busy })
+  })
+  useEffect(() => () => setHistory(tab.id, null), [tab.id])
+  const showReader = phone && pdfView === 'read' && tool === 'select' && !hasForm && hasTextLayer !== false
+  const setPhonePdfView = (next: PhonePdfView) => {
+    if (next === 'read' && tool !== 'select') selectTool('select')
+    setPdfView(next)
+    storePdfView(viewKey, next)
+    if (hasTextLayer === false) viewer.current?.setZoom(next === 'read' ? 'reading' : 'page-width')
+  }
+  const pdfViewRef = useRef(pdfView)
+  pdfViewRef.current = pdfView
+  const setPhonePdfViewRef = useRef(setPhonePdfView)
+  setPhonePdfViewRef.current = setPhonePdfView
 
   const left = (
     <>
-      <div className="sidebar-tabs">
+      <div className="sidebar-tabs pdf-sidebar-tabs">
         <Segmented
           value={sideTab}
           onChange={setSideTab}
           options={[
-            { value: 'pages', label: 'Pages' },
+            // On a phone the sheet is titled Pages, so its first tab names what it shows.
+            { value: 'pages', label: phone ? 'Thumbnails' : 'Pages' },
             { value: 'outline', label: 'Outline' },
           ]}
         />
@@ -1284,7 +1373,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             store={store}
             pages={pages}
             current={page}
-            onSelect={(n) => viewer.current?.goTo(n)}
+            onSelect={(n) => (showReader ? reader.current?.goTo(n) : viewer.current?.goTo(n))}
             onMenu={(index, x, y) => setMenu({ index, x, y })}
             onMove={movePage}
           />
@@ -1292,42 +1381,48 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <Outline
             store={store}
             onNavigate={(item: OutlineItem) => {
-              if (item.page !== undefined) viewer.current?.goTo(item.page, item.y)
-              else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)
+              if (item.page !== undefined) {
+                if (showReader) reader.current?.goTo(item.page)
+                else viewer.current?.goTo(item.page, item.y)
+              } else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)
             }}
           />
         ))}
     </>
   )
 
+  const editText = (
+    <Section title="Edit text">
+      <Button
+        block
+        variant="primary"
+        disabled={!store || !!wordJob}
+        title="Open an editable Word copy of this PDF, with its text, pictures and tables"
+        onClick={() => void usePdfToWord.getState().start(tab.id)}
+      >
+        <FilePen size={14} /> {wordJob ? 'Converting…' : 'Edit as Word document'}
+      </Button>
+      {wordJob ? (
+        <p className="tool-hint faint" role="status">
+          {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
+        </p>
+      ) : (
+        <p className="tool-hint faint">Opens a copy in a new tab. The PDF stays as it is, and the copy may not look exactly like it.</p>
+      )}
+    </Section>
+  )
+
   const right = (
     <>
-      <InspectorHeader kind="pdf">PDF</InspectorHeader>
-      <Section title="Edit text">
-        <Button
-          block
-          variant="primary"
-          disabled={!store || !!wordJob}
-          title="Open an editable Word copy of this PDF, with its text, pictures and tables"
-          onClick={() => void usePdfToWord.getState().start(tab.id)}
-        >
-          <FilePen size={14} /> {wordJob ? 'Converting…' : 'Edit as Word document'}
-        </Button>
-        {wordJob ? (
-          <p className="tool-hint faint" role="status">
-            {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
-          </p>
-        ) : (
-          <p className="tool-hint faint">Opens a copy in a new tab. The PDF stays as it is, and the copy may not look exactly like it.</p>
-        )}
-      </Section>
+      <InspectorHeader kind="pdf">{phone ? 'Tools' : 'PDF'}</InspectorHeader>
+      {!phone && editText}
       <Section title="Annotate">
-        <div className="tool-grid">
-          {TOOLS.map((t) => (
+        <div className={`tool-grid${phone ? ' pdf-tool-grid' : ''}`}>
+          {SHOWN_TOOLS.map((t) => (
             <ToolButton key={t.id} icon={t.icon} label={t.label} active={tool === t.id} title={t.hint} onClick={() => selectTool(t.id)} disabled={!store} />
           ))}
         </div>
-        <p className="tool-hint faint">{currentTool.hint}.</p>
+        <p className="tool-hint faint">{(phone && PHONE_HINTS[currentTool.id]) || currentTool.hint}.</p>
         {tool === 'highlight' && (
           <div className="swatches">
             {HIGHLIGHT_COLORS.map((c) => (
@@ -1343,7 +1438,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
                 <button key={c} type="button" aria-label={`Color ${c}`} className={`swatch ${inkColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setInkColor(c)} />
               ))}
             </div>
-            {tool === 'draw' ? (
+            {phone ? (
+              tool === 'draw' ? (
+                <Segmented value={String(inkThickness)} options={THICKNESSES} onChange={(v) => setInkThickness(Number(v))} />
+              ) : (
+                <Segmented value={String(fontSize)} options={TEXT_SIZES} onChange={(v) => setFontSize(Number(v))} />
+              )
+            ) : tool === 'draw' ? (
               <label className="slider-row">
                 <span className="muted">Thickness</span>
                 <input type="range" min={1} max={20} value={inkThickness} onChange={(e) => setInkThickness(Number(e.currentTarget.value))} />
@@ -1379,12 +1480,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               <SquareDashed size={14} /> Show fields
             </Button>
           </div>
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
+          {!phone && (
+            <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed">
+              <Stamp size={14} /> Save flattened copy…
+            </Button>
+          )}
         </Section>
       )}
-      <Section title={numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
+      <Section title={phone ? 'Page' : numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
+        {phone && numPages > 0 && <span className="field-caption">Page {page + 1} of {numPages}</span>}
         <div className="grid-2">
           <Button disabled={!store} title="Turn the page a quarter turn counterclockwise" onClick={() => rotatePage(page, -1)}>
             <RotateCcw size={14} /> Rotate left
@@ -1398,25 +1502,39 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <Button disabled={!store || page >= numPages - 1} onClick={() => movePage(page, page + 1)}>
             <ArrowDownToLine size={14} /> Move down
           </Button>
-          <Button disabled={!store} onClick={() => duplicatePage(page)}>
-            <Copy size={14} /> Duplicate
-          </Button>
-          <Button variant="danger" disabled={!store || numPages <= 1} onClick={() => deletePage(page)}>
+          {!phone && (
+            <Button disabled={!store} onClick={() => duplicatePage(page)}>
+              <Copy size={14} /> Duplicate
+            </Button>
+          )}
+          <Button variant="danger" className={phone ? 'pdf-span' : undefined} disabled={!store || numPages <= 1} onClick={() => deletePage(page)}>
             <Trash2 size={14} /> Delete
           </Button>
         </div>
-        <Button block disabled={!store} onClick={() => void insertFromFile(page)}>
-          <FilePlus2 size={14} /> Insert pages from file…
-        </Button>
-        <Button block disabled={!store} onClick={() => void extract([page])}>
-          <FileOutput size={14} /> Extract page as PDF…
-        </Button>
-        {!hasForm && (
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
+        {phone && numPages <= 1 && (
+          <Hint tone="faint" as="p" className="m-disabled-hint">
+            This PDF has only one page.
+          </Hint>
+        )}
+        {!phone && (
+          <>
+            <Button block disabled={!store} onClick={() => void insertFromFile(page)}>
+              <FilePlus2 size={14} /> Insert pages from file…
+            </Button>
+            <Button block disabled={!store} onClick={() => void extract([page])}>
+              <FileOutput size={14} /> Extract page as PDF…
+            </Button>
+            {!hasForm && (
+              <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed">
+                <Stamp size={14} /> Save flattened copy…
+              </Button>
+            )}
+          </>
         )}
       </Section>
+      {/* The phone's tools open on Annotate; converting to Word comes after the page. */}
+      {phone && editText}
+      {!phone && (
       <Section title="Document" collapsible>
         <dl className="stats">
           {meta.title && (
@@ -1457,21 +1575,56 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           )}
         </dl>
       </Section>
+      )}
     </>
   )
 
+  const pageCountLabel = (
+    <span>
+      {numPages === 1 ? '1 page' : `${numPages} pages`}
+      {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
+    </span>
+  )
+  // On a phone, Read or Fit is chosen from the pill's More menu (MobileShell.tsx), not here among
+  // the pages: the foot of the Pages panel only counts them.
+  const leftFooter = numPages ? pageCountLabel : undefined
+
   return (
     // A file that didn't open has no pages to show or tools to use.
-    <Workbench tab={tab} left={error ? undefined : left} right={error ? undefined : right} leftFooter={numPages ? (
-      <span>
-        {numPages === 1 ? '1 page' : `${numPages} pages`}
-        {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
-      </span>
-    ) : undefined}>
-      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
-        {store && (
-          <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
-        )}
+    <Workbench tab={tab} left={error ? undefined : left} right={error ? undefined : right} leftFooter={leftFooter}>
+      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} data-pdf-view={phone ? (showReader ? 'read' : 'fit') : undefined} data-pdf-choice={phone && !hasForm ? pdfView : undefined}>
+        {store &&
+          (showReader ? (
+            <PdfReader
+              ref={reader}
+              store={store}
+              pages={pages}
+              awake={awake}
+              currentPage={page}
+              positionKey={tab.id}
+              findQuery={find?.query ?? ''}
+              currentMatch={currentMatch}
+              onPageChange={onPageChange}
+              onOpenLink={(url) => {
+                if (/^(https?:|mailto:)/i.test(url)) void platform.openExternal(url)
+              }}
+              onTextLayer={setHasTextLayer}
+              onShowPages={() => setPhonePdfView('fit')}
+            />
+          ) : (
+            <Viewer
+              ref={viewer}
+              store={store}
+              pages={pages}
+              awake={awake}
+              onPageChange={onPageChange}
+              onZoomChange={onZoomChange}
+              renderPage={renderPage}
+              positionKey={tab.id}
+              initialPage={page}
+              initialMode={phone ? (pdfView === 'fit' ? 'page-width' : 'reading') : undefined}
+            />
+          ))}
       </div>
       {!store && !error && !password && <CenterState spinner />}
       {error && (

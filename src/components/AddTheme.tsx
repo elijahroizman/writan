@@ -12,8 +12,8 @@ import { parseThemeFile } from '../lib/themes'
 import { useAppearance } from '../state/appearance'
 import { Button, IconButton, Modal, SelectField, Spinner, TextField } from './ui'
 
-const POPULAR = ['Dracula', 'Catppuccin', 'Nord', 'Tokyo Night', 'Solarized']
-const SORTS: { value: OpenVsxSort; label: string }[] = [
+export const POPULAR = ['Dracula', 'Catppuccin', 'Nord', 'Tokyo Night', 'Solarized']
+export const SORTS: { value: OpenVsxSort; label: string }[] = [
   { value: 'downloadCount', label: 'Most downloaded' },
   { value: 'rating', label: 'Best rated' },
   { value: 'timestamp', label: 'Newest' },
@@ -35,7 +35,11 @@ function addThemes(themes: ThemeDef[]): string {
   return `${updated === themes.length ? 'Updated' : 'Added'} ${names}${themes.length > 1 ? `. Using ${themes[0].name}.` : ', and using it.'}`
 }
 
-export function AddTheme({ onClose }: { onClose: () => void }) {
+/**
+ * Everything Add a theme does, for the desktop's dialog and the phone's page: the Open VSX search,
+ * adding a result, and reading theme files or pasted JSON.
+ */
+export function useAddTheme() {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<OpenVsxSort>('downloadCount')
   const [results, setResults] = useState<OpenVsxTheme[] | null>(null)
@@ -43,9 +47,8 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [adding, setAdding] = useState<string | null>(null)
-  const [paste, setPaste] = useState(false)
-  const [json, setJson] = useState('')
-  const file = useRef<HTMLInputElement>(null)
+  /** The results added while this is open, by id. */
+  const [added, setAdded] = useState<ReadonlySet<string>>(new Set())
 
   // Searches a moment after typing stops.
   useEffect(() => {
@@ -77,6 +80,7 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
     setNote(null)
     try {
       setNote(addThemes(await importExtension(ext)))
+      setAdded((state) => new Set(state).add(ext.id))
     } catch (err) {
       setError(`${ext.name}: ${(err as Error).message}`)
     } finally {
@@ -100,6 +104,37 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
     if (problems.length) setError(problems.join('\n'))
     return themes.length > 0
   }
+
+  /** Theme files a file input picked. Files over 1 MB are read as empty, which says they aren't themes. */
+  const fromFiles = async (files: File[]) => fromText(await Promise.all(files.map(async (f) => ({ name: f.name, text: f.size > 1024 * 1024 ? '' : await f.text() }))))
+
+  return { query, setQuery, sort, setSort, results, searching, error, note, adding, added, install, fromText, fromFiles }
+}
+
+/** A result's icon, as a blob URL while it's shown. */
+export function useThemeIcon(theme: OpenVsxTheme) {
+  const [icon, setIcon] = useState<string | null>(null)
+  useEffect(() => {
+    let url: string | null = null
+    let live = true
+    void iconUrl(theme).then((u) => {
+      url = u
+      if (live) setIcon(u)
+      else if (u) URL.revokeObjectURL(u)
+    })
+    return () => {
+      live = false
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [theme])
+  return icon
+}
+
+export function AddTheme({ onClose }: { onClose: () => void }) {
+  const { query, setQuery, sort, setSort, results, searching, error, note, adding, install, fromText, fromFiles } = useAddTheme()
+  const [paste, setPaste] = useState(false)
+  const [json, setJson] = useState('')
+  const file = useRef<HTMLInputElement>(null)
 
   // Over Settings, not inside its scrolling page.
   return createPortal(
@@ -176,10 +211,10 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
               accept=".json,.jsonc,application/json"
               multiple
               hidden
-              onChange={async (e) => {
+              onChange={(e) => {
                 const files = [...(e.currentTarget.files ?? [])]
                 e.currentTarget.value = ''
-                fromText(await Promise.all(files.map(async (f) => ({ name: f.name, text: f.size > 1024 * 1024 ? '' : await f.text() }))))
+                void fromFiles(files)
               }}
             />
             {paste && (
@@ -201,20 +236,7 @@ export function AddTheme({ onClose }: { onClose: () => void }) {
 }
 
 function ThemeResult({ theme, adding, disabled, onAdd }: { theme: OpenVsxTheme; adding: boolean; disabled: boolean; onAdd: () => void }) {
-  const [icon, setIcon] = useState<string | null>(null)
-  useEffect(() => {
-    let url: string | null = null
-    let live = true
-    void iconUrl(theme).then((u) => {
-      url = u
-      if (live) setIcon(u)
-      else if (u) URL.revokeObjectURL(u)
-    })
-    return () => {
-      live = false
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [theme])
+  const icon = useThemeIcon(theme)
   const downloads = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(theme.downloads)
   return (
     <li className="add-theme-result">
