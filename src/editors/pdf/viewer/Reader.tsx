@@ -2,6 +2,7 @@
 // layout fragments into clean, readable headings and paragraphs at comfortable phone type size,
 // with inline Find highlights and page navigation.
 
+import { BookOpenText } from 'lucide-react'
 import { forwardRef, memo, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { Priority } from '../engine/client'
 import type { LayoutFragment, LayoutSpan, PageInfo, PageLayout } from '../engine/protocol'
@@ -25,6 +26,8 @@ interface ReaderProps {
   onOpenLink?(url: string): void
   /** Called once the first page's layout is inspected: reports whether visible text exists. */
   onTextLayer?(hasText: boolean): void
+  /** Shows the PDF's pages as printed instead: offered on the line that names this view. */
+  onShowPages?(): void
 }
 
 const readerPositions = new Map<string, { page: number; frac: number }>()
@@ -335,7 +338,7 @@ const ReaderPage = memo(function ReaderPage({
       {blocks === null ? (
         <div className="pdf-reader-loading" aria-hidden="true" />
       ) : blocks.length === 0 ? (
-        <p className="pdf-reader-empty">Page {index + 1} has no selectable text. Switch to Fit to view the original page.</p>
+        <p className="pdf-reader-empty">Page {index + 1} has no selectable text. Switch to Page View to see the original page.</p>
       ) : (
         rendered
       )}
@@ -344,7 +347,7 @@ const ReaderPage = memo(function ReaderPage({
 })
 
 export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReader(
-  { store, pages, awake, currentPage, positionKey, findQuery, currentMatch, onPageChange, onOpenLink, onTextLayer },
+  { store, pages, awake, currentPage, positionKey, findQuery, currentMatch, onPageChange, onOpenLink, onTextLayer, onShowPages },
   ref,
 ) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -467,6 +470,18 @@ export const PdfReader = forwardRef<ReaderHandle, ReaderProps>(function PdfReade
   return (
     <div ref={scrollRef} className="pdf-container pdf-reader" tabIndex={-1}>
       <article className="pdf-reader-body">
+        {/* The text is reflowed, not the page as printed: this says so, and how to see the page. */}
+        {onShowPages && (
+          <div className="pdf-reader-mode">
+            <span>
+              <BookOpenText size={14} aria-hidden="true" />
+              Reading View · {pages.length === 1 ? '1 page' : `${pages.length} pages`}
+            </span>
+            <button type="button" onClick={onShowPages}>
+              Page View
+            </button>
+          </div>
+        )}
         {awake &&
           pages.map((p, i) => (
             <ReaderPage

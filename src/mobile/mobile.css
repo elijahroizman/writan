@@ -694,14 +694,19 @@
   padding: 4px 0 16px;
 }
 
-/* The toolbar under the lists: Settings on the lists' edge, its last point 8 above the home
-   indicator's strip. It's the side tabs' own surface; a hairline draws its top only while rows
-   scroll on under it, as iOS's bars do. */
+/* The toolbar under the lists, the same 44-point bar upright and sideways: Settings at its start
+   and Open at its end, each an icon with its name, on the lists' 16-point edges. It's the side
+   tabs' own surface; a hairline across the panel's full width draws its top only while rows run on
+   under it, as iOS's bars do. */
 .m-side-bar {
   flex: none;
   display: flex;
+  /* At the foot whatever the list's height: at rest the list can end above it on a row's edge. */
+  margin-top: auto;
   align-items: center;
-  padding: 0 16px var(--m-home-space) 10px;
+  justify-content: space-between;
+  height: calc(44px + var(--m-home-space));
+  padding: 0 10px var(--m-home-space);
   background: var(--m-side-bg);
   box-shadow: inset 0 0.5px 0 transparent;
   transition: box-shadow 0.2s;
@@ -711,8 +716,8 @@
   box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--fg) 22%, var(--m-side-bg));
 }
 
-.m-shell .m-side-settings {
-  height: var(--m-control);
+.m-shell .m-side-tool {
+  height: 44px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -725,9 +730,66 @@
   font-size: 17px;
 }
 
-.m-shell .m-side-settings:active {
+.m-shell .m-side-tool:active {
   background: none;
   opacity: 0.35;
+}
+
+/* Done, as an iOS sheet's: the way back to the document, in words, at the title row's end. */
+.m-shell .m-side-done {
+  flex: none;
+  height: var(--m-control);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--m-radius-sm);
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.m-shell .m-side-done:active {
+  background: none;
+  opacity: 0.35;
+}
+
+/* Recent's last row when there are more than ten: Show All, and how many. */
+.m-shell .m-side-more {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px 0 53px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 16px;
+}
+
+.m-side .m-doc + .m-side-more::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 53px;
+  right: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--fg) 16%, var(--m-group-fill));
+  transform: scaleY(0.5);
+  transform-origin: top;
+}
+
+.m-side-more-count {
+  color: var(--fg-muted);
+  font-size: 15px;
+}
+
+.m-shell .m-side-more:active {
+  background: color-mix(in srgb, var(--fg) 10%, var(--m-group-fill));
 }
 
 .m-large-title {
@@ -1042,24 +1104,34 @@
   background: var(--accent);
 }
 
-/* A row's menu, from a long press or its More. */
+/* A row's menu, from a long press or its More. As iOS's menus, it barely dims what's behind it:
+   the menu stands off it by its own lighter surface, a hairline and a soft shadow. */
 .m-menu-layer {
   position: fixed;
   inset: 0;
   z-index: 300;
-  background: rgba(0, 0, 0, 0.18);
+  background: rgba(0, 0, 0, 0.05);
   animation: m-fade 0.18s ease-out;
 }
 
 .m-menu {
+  /* Light: white. Dark: iOS's elevated grey, a step lighter than any sheet or card it opens over. */
+  --m-menu-bg: var(--raised);
+  --m-menu-band: color-mix(in srgb, #000 7%, var(--m-menu-bg));
   position: fixed;
   min-width: 230px;
   overflow: hidden;
   border-radius: 14px;
-  background: var(--raised);
-  box-shadow: 0 0 0 0.5px var(--line), 0 12px 40px rgba(0, 0, 0, 0.35);
+  background: var(--m-menu-bg);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 10px 32px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(0, 0, 0, 0.08);
   animation: m-pop 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
   transform-origin: bottom right;
+}
+
+:root[data-theme='dark'] .m-menu {
+  --m-menu-bg: color-mix(in srgb, var(--fg) 10%, var(--panel));
+  --m-menu-band: color-mix(in srgb, #000 32%, var(--m-menu-bg));
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 12px 36px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 .m-menu[data-below] {
@@ -1132,10 +1204,16 @@
   line-height: 18px;
 }
 
+/* With no ticks in the menu, the name sits on the items' edge. */
+.m-menu:not([data-ticks]) .m-menu-head {
+  padding-left: 16px;
+}
+
+/* Between groups, iOS's separator: an 8-point band a step darker than the menu, its full width. */
 .m-menu-gap {
   display: block;
   height: 8px;
-  background: color-mix(in srgb, var(--fg) 8%, var(--canvas));
+  background: var(--m-menu-band);
 }
 
 .m-menu-head + button,
@@ -1268,15 +1346,44 @@
   margin: 0 16px 8px;
 }
 
-/* First run: sits right under the action tiles inside a grouped Recent card, instead of floating
-   low in a blank void. */
+/* First run: under Recent's heading, the empty state iOS draws (ContentUnavailableView), centred
+   in the room the screen leaves rather than in a small card over a blank half, with the one thing
+   to do first: open a document from Files. */
+.m-start[data-empty] .m-start-empty {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
 .m-group.m-empty {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 36px 24px;
+  padding: 36px 24px 72px;
+  background: none;
   text-align: center;
+}
+
+.m-shell .m-empty-action,
+.m-start .m-empty-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  margin-top: 18px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent-text, var(--accent));
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.m-start .m-empty-action:active {
+  opacity: 0.6;
 }
 
 .m-empty-icon {
@@ -1725,21 +1832,10 @@
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* A tight strip (SectionTabs.tsx) keeps every tab by name: smaller type, less padding. */
-:root[data-mobile] .m-tabs[data-fit='tight'] button {
-  padding: 0 3px;
-  font-size: 13px;
-}
-
-:root[data-mobile] .m-tabs[data-fit='short'] button {
-  padding: 0 2px;
-  font-size: 12px;
 }
 
 :root[data-mobile] .m-tabs button > span {
@@ -2106,6 +2202,11 @@
   border-top: 0;
 }
 
+/* The same 16 points from the name field to the button as from the words to the field. */
+:root[data-mobile] .share-panel .share-body {
+  padding-bottom: 4px;
+}
+
 :root[data-mobile] .share-foot .share-link {
   justify-content: center;
   min-height: var(--m-control);
@@ -2419,8 +2520,9 @@
 
   /* Landscape side panels: start cleanly inside the Dynamic Island safe area on the island's side
      (zero collision, zero dead gutter, 16pt corners on all 4 sides), and sit --m-edge from the
-     non-island screen edge with a 28pt outer radius that echoes the bezel without crowding swatches.
-     Both stay well clear of the centered home indicator. */
+     non-island screen edge, where their outer corners follow the screen's own curve (its radius
+     less the gap, --m-edge-radius), as the floating sheets' do. Both stay well clear of the
+     centered home indicator. */
   :root[data-mobile='phone'] {
     --m-panel-width: min(300px, calc(100vw - var(--m-safe-left) - var(--m-edge) - 180px));
     --m-nav-width: min(248px, var(--m-panel-width));
@@ -2434,13 +2536,13 @@
     --m-left-start: var(--m-safe-left);
     --m-right-end: var(--m-edge);
     --m-left-outer-r: var(--m-radius);
-    --m-right-outer-r: 28px;
+    --m-right-outer-r: var(--m-edge-radius);
   }
 
   :root[data-mobile='phone'][data-island='right'] {
     --m-left-start: var(--m-edge);
     --m-right-end: var(--m-safe-right);
-    --m-left-outer-r: 28px;
+    --m-left-outer-r: var(--m-edge-radius);
     --m-right-outer-r: var(--m-radius);
   }
 
@@ -2616,6 +2718,12 @@
     max-height: calc(100vh - var(--m-crumb-top) - var(--m-edge)) !important;
   }
 
+  /* Join's words wrap to two lines rather than three, so its top stays clear of Home's headings
+     instead of cutting one in half above the grabber. */
+  :root[data-mobile='phone'] .modal-backdrop > .share-join {
+    max-width: 500px;
+  }
+
   /* In dark the floating card needs an edge against the dimmed screen, as a menu has. */
   :root[data-mobile='phone'][data-theme='dark'] .modal-backdrop > :is(.new-file, .share-join),
   :root[data-mobile='phone'][data-theme='dark'] .share-panel {
@@ -2638,12 +2746,11 @@
     min-height: 46px;
   }
 
-  /* The side tabs, sideways: the same drawer, the same single column, 320 points past the
-     island's inset (about 44% of the screen), so the document stays in sight beside it. The rows
-     are 44 points, so Recent shows under what's open in the first view, and the lists end at the
-     toolbar, which sits on the home indicator's line rather than over it. */
+  /* The side tabs, sideways: the same drawer, 560 points past the island's inset, with Open now
+     and Recent in two columns, so a strip of the document stays in sight beside it. The rows are
+     44 points, and the lists end at the toolbar, which sits low, beside the home indicator. */
   :root[data-mobile='phone'] .m-side {
-    --m-side-width: calc(var(--m-safe-left) + 320px);
+    --m-side-width: calc(var(--m-safe-left) + 560px);
     padding-left: var(--m-safe-left);
     padding-top: var(--m-crumb-top);
   }
@@ -2665,6 +2772,26 @@
     margin-top: 6px;
   }
 
+  /* Open now and Recent side by side, as landscape Settings puts its groups, so both lists show
+     whole rows at first open on a short screen. */
+  :root[data-mobile='phone'] .m-side-lists {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  :root[data-mobile='phone'] .m-side-lists > .m-section:first-child:not(:last-child) .m-group {
+    margin-right: 6px;
+  }
+
+  :root[data-mobile='phone'] .m-side-lists > .m-section:last-child:not(:first-child) .m-group {
+    margin-left: 6px;
+  }
+
+  :root[data-mobile='phone'] .m-side-lists > .m-section:last-child:not(:first-child) .m-section-head {
+    margin-left: 10px;
+  }
+
   :root[data-mobile='phone'] .m-side .m-section-head {
     margin-top: 0;
     margin-bottom: 2px;
@@ -2681,12 +2808,16 @@
     left: 52px;
   }
 
+  /* The bar's edge runs the panel's full width, past the island's inset. */
   :root[data-mobile='phone'] .m-side-bar {
-    padding-bottom: max(0px, calc(var(--m-home-inset) - 4px));
+    margin-left: calc(-1 * var(--m-safe-left));
+    padding-left: calc(var(--m-safe-left) + 10px);
   }
 
-  :root[data-mobile='phone'] .m-shell .m-side-settings {
-    height: 36px;
+  /* Sideways the home indicator is beside the drawer, not under it: the bar sits low. */
+  :root[data-mobile='phone'] .m-side-bar {
+    height: calc(44px + max(4px, calc(var(--m-home-inset) - 8px)));
+    padding-bottom: max(4px, calc(var(--m-home-inset) - 8px));
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by
@@ -2790,7 +2921,7 @@
   }
 
   :root[data-mobile='phone'] .m-start .m-group.m-empty {
-    padding: 28px 20px;
+    padding: 20px 20px 28px;
   }
 }
 
@@ -2935,15 +3066,16 @@
   filter: brightness(0.88);
 }
 
-/* Sideways, the logo and name on the left, the fields and Start on the right. */
+/* Sideways, the logo and name on the left, the fields and Start on the right, both columns
+   centred on the same line, and Start 16 points clear of the home indicator. */
 @media (orientation: landscape) {
   :root[data-mobile='phone'] .m-welcome {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: 1fr auto;
+    grid-template-rows: 1fr auto auto 1fr;
     column-gap: 32px;
     align-items: center;
-    padding: calc(var(--m-top) + 12px) var(--m-right) max(var(--m-home-inset), 16px) var(--m-left);
+    padding: calc(var(--m-top) + 16px) var(--m-right) calc(var(--m-home-inset) + 16px) var(--m-left);
   }
 
   :root[data-mobile='phone'] .m-welcome > * {
@@ -2951,7 +3083,7 @@
   }
 
   :root[data-mobile='phone'] .m-welcome-hero {
-    grid-row: 1 / span 2;
+    grid-row: 1 / span 4;
     padding: 0;
   }
 
@@ -2965,11 +3097,13 @@
   }
 
   :root[data-mobile='phone'] .m-welcome-fields {
-    align-self: end;
+    grid-column: 2;
+    grid-row: 2;
   }
 
   :root[data-mobile='phone'] .m-welcome-start {
     grid-column: 2;
+    grid-row: 3;
     margin-top: 16px;
   }
 }
@@ -3029,6 +3163,11 @@
   color: var(--fg);
   font: 600 17px/1 var(--font-ui);
   pointer-events: none;
+}
+
+/* A picture on its own: the status bar's time and icons go, the island stays. */
+.m-preview-status[data-hidden] > :not(.m-preview-island) {
+  visibility: hidden;
 }
 
 .m-preview-island {

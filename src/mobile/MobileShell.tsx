@@ -17,7 +17,7 @@ import { DocBadge, Logo } from '../components/ui'
 import { useViewerState } from '../plugins/viewerState'
 import type { ViewerState } from '../plugins/api'
 import { hasNative, shareFile } from './native'
-import { isSoloSection, useHistory, useMobile } from './store'
+import { isSoloSection, useHistory, useLightTheme, useMobile } from './store'
 import './mobile.css'
 
 const MobileCamera = lazy(() => import('./MobileCamera'))
@@ -771,9 +771,14 @@ interface Tool {
   menu?: boolean
   /** In the menu, the choice that's made: a tick before it. */
   checked?: boolean
-  /** In the menu, the group it heads (View). */
-  section?: string
+  /** In the menu, the group it's in: View (named over it), Find or Share. Groups go in that order. */
+  section?: MenuSection
 }
+
+/** The pill's More menu, in the same order in every editor: how it shows, tools moved in from a
+ *  narrowed pill, finding, then editing together. Only View is named over its items. */
+type MenuSection = 'View' | 'Find' | 'Share'
+const SECTION_ORDER: (MenuSection | undefined)[] = ['View', undefined, 'Find', 'Share']
 
 /**
  * Something an editor shows on its page, read off an attribute and kept up to date: Markdown's
@@ -837,8 +842,8 @@ function viewChoices(tab: DocTab, view: string | null): Tool[] {
     if ((view === reflowed) !== want) getEditor(tab.id)?.viewMode?.('cycle')
   }
   return [
-    { label: tab.kind === 'docx' ? 'Screen view' : 'Reading view', icon: tab.kind === 'docx' ? <Smartphone size={18} /> : <BookOpenText size={18} />, menu: true, section: 'View', checked: view === reflowed, onClick: pick(true) },
-    { label: 'Page view', icon: <FileText size={18} />, menu: true, section: 'View', checked: view !== reflowed, onClick: pick(false) },
+    { label: tab.kind === 'docx' ? 'Screen View' : 'Reading View', icon: tab.kind === 'docx' ? <Smartphone size={18} /> : <BookOpenText size={18} />, menu: true, section: 'View', checked: view === reflowed, onClick: pick(true) },
+    { label: 'Page View', icon: <FileText size={18} />, menu: true, section: 'View', checked: view !== reflowed, onClick: pick(false) },
   ]
 }
 
@@ -854,18 +859,21 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
     case 'docx':
       // Insert is a sheet of its own on +, as PowerPoint's is, so Format's tabs are close in height;
       // Find moves into More beside Find and Replace to make room.
-      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, { ...find, menu: true }, ...viewChoices(tab, docView)]
+      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, { ...find, menu: true, section: 'Find' }, ...viewChoices(tab, docView)]
     case 'pptx': {
       // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
-      // The filmstrip is how to move between slides (and add one), so there's no Slides tool;
-      // Zoom, and sideways the speaker notes, are in More, so the slide keeps the room.
+      // The filmstrip is how to move between slides (and add one), so there's no Slides tool.
+      // Zoom is also on the slide's corner; More's View group has it too, and sideways the speaker
+      // notes, since upright they sit under the filmstrip.
       const zoomed = !!document.querySelector('.view[data-active="true"] .deck-stage[data-zoomed]')
       return [
         format,
         insert,
         { label: 'Play', icon: <Play size={19} />, secondary: true, onClick: () => run(tab.id, 'present') },
-        { label: zoomed ? 'Fit Slide' : 'Zoom In', icon: zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />, menu: true, onClick: () => run(tab.id, 'pptx.edit-zoom') },
-        ...(landscape ? [{ label: 'Speaker Notes', icon: <StickyNote size={18} />, menu: true, onClick: () => run(tab.id, 'pptx.notes') }] : []),
+        { label: zoomed ? 'Fit Slide' : 'Zoom In', icon: zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />, menu: true, section: 'View', onClick: () => run(tab.id, 'pptx.edit-zoom') },
+        ...(landscape ? [{ label: 'Speaker Notes', icon: <StickyNote size={18} />, menu: true, section: 'View' as const, onClick: () => run(tab.id, 'pptx.notes') }] : []),
+        // Find, as in Word's More, beside Find and Replace.
+        { ...find, menu: true, section: 'Find' },
       ]
     }
     case 'xlsx':
@@ -883,10 +891,10 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
         find,
         // The same two in More's View, named, as Word's and a PDF's are.
         ...(mdView
-          ? [
-              { label: 'Reading view', icon: <BookOpenText size={18} />, menu: true, section: 'View', checked: !editing, onClick: view(false) },
-              { label: 'Source view', icon: <SquarePen size={18} />, menu: true, section: 'View', checked: editing, onClick: view(true) },
-            ]
+          ? ([
+              { label: 'Reading View', icon: <BookOpenText size={18} />, menu: true, section: 'View', checked: !editing, onClick: view(false) },
+              { label: 'Source View', icon: <SquarePen size={18} />, menu: true, section: 'View', checked: editing, onClick: view(true) },
+            ] satisfies Tool[])
           : []),
       ]
     }
@@ -914,7 +922,7 @@ const REPLACES = new Set(['docx', 'pptx', 'xlsx', 'csv'])
 /**
  * The desktop's floating bar, for a thumb, the same skeleton in every editor: undo and redo, the
  * document's own tools, and More (…) at the end, which holds how the document shows (View), Find
- * and Replace, and Edit together. Scan is in the side tabs and on Home. A picture's More is its own.
+ * and Replace, and Edit Together. Scan is in the side tabs and on Home. A picture's More is its own.
  */
 function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof useOpenSheet>; onUntuck: () => void }) {
   const viewer = useViewerState((s) => s[tab.id])
@@ -929,11 +937,17 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
   const live = useCollab((s) => s[tab.id]?.status === 'live' || s[tab.id]?.status === 'connecting')
   const [moreAt, setMoreAt] = useState<DOMRect | null>(null)
   const moreBtn = useRef<HTMLButtonElement>(null)
-  if (REPLACES.has(tab.kind)) tools.push({ label: 'Find and Replace', icon: <Replace size={18} />, menu: true, onClick: () => getEditor(tab.id)?.replace?.() })
-  if (shareable) tools.push({ label: 'Edit together', icon: <Users size={18} />, on: sheet === 'share' || live, menu: true, onClick: (e) => toggleShare(tab, e.currentTarget) })
-  // Sideways beside a panel the top row is short: secondary tools go into More too, which shows
-  // as on while the one that's on is in it.
-  const secondary = tools.filter((t) => t.menu || (compact && t.secondary))
+  if (REPLACES.has(tab.kind)) tools.push({ label: 'Find and Replace', icon: <Replace size={18} />, menu: true, section: 'Find', onClick: () => getEditor(tab.id)?.replace?.() })
+  if (shareable) tools.push({ label: 'Edit Together', icon: <Users size={18} />, on: sheet === 'share' || live, menu: true, section: 'Share', onClick: (e) => toggleShare(tab, e.currentTarget) })
+  // Sideways beside a panel the top row is short: secondary tools go into More too, but never the
+  // one whose panel is open, which stays in the pill, lit, so the pill says what the panel is for.
+  const secondary = tools.filter((t) => t.menu || (compact && t.secondary && !t.on))
+  // The pill keeps its width: a lit tool that stayed takes the place of the last of the others
+  // (Word's Outline while Insert or Comments is open), which goes into More.
+  if (compact && tools.some((t) => t.secondary && t.on)) {
+    const spare = tools.filter((t) => !secondary.includes(t) && !t.on && !t.secondary && t !== tools[0]).pop()
+    if (spare) secondary.push(spare)
+  }
   const collapse = secondary.length > 0
   const shown = tools.filter((t) => !secondary.includes(t))
   useEffect(() => {
@@ -980,11 +994,12 @@ function Pill({ tab, sheet, onUntuck }: { tab: DocTab; sheet: ReturnType<typeof 
       {moreAt && (
         <RowMenu
           at={moreAt}
-          items={[...secondary.filter((t) => t.section), ...secondary.filter((t) => !t.section)].map((t) => ({
+          items={SECTION_ORDER.flatMap((group) => secondary.filter((t) => t.section === group)).map((t) => ({
             label: t.label,
             icon: t.icon,
             checked: t.checked,
-            section: t.section,
+            section: t.section ?? 'Tools',
+            heading: t.section === 'View',
             run: () => t.onClick({ currentTarget: moreBtn.current! } as React.MouseEvent<HTMLButtonElement>),
           }))}
           onClose={() => setMoreAt(null)}
@@ -1302,8 +1317,10 @@ interface MenuItem {
   destructive?: boolean
   /** One of a choice (Word's Screen and Page views): a tick before the one that's made. */
   checked?: boolean
-  /** The group it's in, named over its first item; a wider gap parts groups, as in iOS's menus. */
+  /** The group it's in; a separator band parts groups, as in iOS's menus. */
   section?: string
+  /** Its group's name shows over the group's first item. */
+  heading?: boolean
 }
 
 /** The safe area's insets (status bar, notch or island, home indicator), read off the shell's own variables. */
@@ -1365,7 +1382,7 @@ function RowMenu({ at, items, onClose, align = 'end', within }: { at: DOMRect; i
           return (
             <Fragment key={item.label}>
               {starts && i > 0 && <i className="m-menu-gap" role="separator" />}
-              {starts && item.section && <div className="m-menu-head">{item.section}</div>}
+              {starts && item.heading && <div className="m-menu-head">{item.section}</div>}
               <button
                 type="button"
                 role={item.checked !== undefined ? 'menuitemradio' : 'menuitem'}
@@ -1454,10 +1471,11 @@ const matches = (query: string, name: string) => !query.trim() || name.toLocaleL
 
 /**
  * The document switcher, one design upright and sideways: a title row (Writan's mark and Documents,
- * then one +), search, the files (what's open, then what was), and a toolbar pinned above the home
- * indicator with Settings, as Notes keeps its folder list's tools at the bottom. Adding a document
- * (New, Open from Files, Join, Scan) is the + and its menu, as Files keeps its actions in the bar.
- * It hides by a tap on the dimmed document, a swipe back, or the breadcrumb's toggle.
+ * then + and Done), search, the files (what's open, then what was), and a 44-point toolbar pinned
+ * above the home indicator with Settings and Open, as Notes keeps its folder list's tools at the
+ * bottom. + is for making one (New, Join, Scan); Open says what it does in the bar. Done, a tap on
+ * the dimmed document or a swipe back returns to the document. At rest the list ends on a whole
+ * row above the bar, never through one; scrolled, rows pass under the bar.
  */
 function SideTabs({ open }: { open: boolean }) {
   const tabs = useWorkspace((s) => s.tabs)
@@ -1466,6 +1484,8 @@ function SideTabs({ open }: { open: boolean }) {
   const [query, setQuery] = useState('')
   const [addAt, setAddAt] = useState<DOMRect | null>(null)
   const [under, setUnder] = useState(false)
+  const [allRecent, setAllRecent] = useState(false)
+  const light = useLightTheme()
   const scroll = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLElement>(null)
   // The toolbar draws its edge only while rows run on under it, as iOS's bars do.
@@ -1473,12 +1493,35 @@ function SideTabs({ open }: { open: boolean }) {
     const el = scroll.current
     if (el) setUnder(el.scrollTop + el.clientHeight < el.scrollHeight - 1)
   }
+  // At rest the list ends on a row's edge: where the room runs out partway through a row (or a
+  // list's heading), the list stops above it, so no row shows sliced by the bar. The rest scrolls.
+  const fit = () => {
+    const el = scroll.current
+    if (!el) return
+    el.style.removeProperty('max-height')
+    const room = el.clientHeight
+    if (el.scrollHeight <= room + 1) return measure()
+    const top = el.getBoundingClientRect().top - el.scrollTop
+    // Rows and headings, in either column (sideways the lists sit side by side): the list may end
+    // at the foot of one, or in the room between, never through one.
+    const parts = [...el.querySelectorAll<HTMLElement>('.m-doc, .m-section-head, .m-quiet, .m-side-more')].map((part) => {
+      const box = part.getBoundingClientRect()
+      return { top: box.top - top, bottom: box.bottom - top, head: part.classList.contains('m-section-head') }
+    })
+    const cuts = (y: number) => parts.some((p) => p.top < y - 0.5 && p.bottom > y + 0.5)
+    let end = [room, ...parts.map((p) => p.bottom)].filter((y) => y <= room && !cuts(y)).reduce((a, b) => Math.max(a, b), 0)
+    // A list's heading alone at the end says nothing: end above it too.
+    const head = parts.find((p) => p.head && Math.abs(p.bottom - end) < 1)
+    if (head) end = head.top - 6
+    if (end > 0) el.style.maxHeight = `${Math.ceil(end)}px`
+    measure()
+  }
   useEffect(() => {
     const el = scroll.current
     if (!el) return
-    measure()
-    const resize = new ResizeObserver(measure)
-    resize.observe(el)
+    fit()
+    const resize = new ResizeObserver(fit)
+    resize.observe(panel.current ?? el)
     if (el.firstElementChild) resize.observe(el.firstElementChild)
     return () => resize.disconnect()
   }, [])
@@ -1488,16 +1531,23 @@ function SideTabs({ open }: { open: boolean }) {
     swiped?.()
     setQuery('')
     setAddAt(null)
+    setAllRecent(false)
     scroll.current?.scrollTo({ top: 0 })
   }, [open])
   const openPaths = new Set(tabs.map((t) => t.path))
   const shown = tabs.filter((t) => matches(query, t.title))
-  const recent = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path))).slice(0, 12)
+  const found = recents.filter((r) => !openPaths.has(r.path) && matches(query, prettyName(r.path)))
+  // Ten, then Show All, as Files' Recents does: the list fills the drawer without running on.
+  const cut = !allRecent && !query.trim() && found.length > RECENT_SHOWN + 1
+  const recent = cut ? found.slice(0, RECENT_SHOWN) : found
   const settings = fromSide(() => useSettings.getState().setOpen(true))
   // Where a file is helps only to tell files apart: when they're all in one folder it says nothing.
   const folders = new Set([...shown.map((t) => folderOf(t.path)), ...recent.map((r) => folderOf(r.path))].filter(Boolean))
   const showFolder = folders.size > 1
-  const adds: MenuItem[] = createActions().map((a) => ({
+  const actions = createActions()
+  const openFile = fromSide(actions.find((a) => a.label === 'Open')!.run)
+  // + makes a document; Open has its own place in the toolbar.
+  const adds: MenuItem[] = actions.filter((a) => a.label !== 'Open').map((a) => ({
     label: MENU_LABELS[a.label] ?? a.label,
     icon: a.icon,
     // Scan puts the side tabs away itself, as the camera comes up.
@@ -1508,7 +1558,7 @@ function SideTabs({ open }: { open: boolean }) {
       <div className="m-side-head">
         <div className="m-side-nav">
           <h2 className="m-side-title">
-            <Logo size={28} />
+            <Logo size={28} variant={light ? 'light' : 'dark'} />
             <span>Documents</span>
           </h2>
           <button
@@ -1524,10 +1574,22 @@ function SideTabs({ open }: { open: boolean }) {
           >
             <Plus size={25} strokeWidth={2.1} />
           </button>
+          <button type="button" className="m-side-done" onClick={() => setSide(false)}>
+            Done
+          </button>
         </div>
         <SearchField value={query} onChange={setQuery} />
       </div>
-      <div ref={scroll} className="m-side-scroll" onScroll={measure}>
+      <div
+        ref={scroll}
+        className="m-side-scroll"
+        onScroll={(e) => {
+          // Scrolled, the list runs on to the bar and under its edge; back at the top it ends on a row again.
+          if (e.currentTarget.scrollTop > 0) e.currentTarget.style.removeProperty('max-height')
+          else fit()
+          measure()
+        }}
+      >
         <div className="m-side-lists">
         {shown.length > 0 && (
           <section className="m-section" aria-label="Open now">
@@ -1546,6 +1608,12 @@ function SideTabs({ open }: { open: boolean }) {
               {recent.map((r) => (
                 <RecentRow key={r.path} recent={r} more showFolder={showFolder} />
               ))}
+              {cut && (
+                <button type="button" className="m-side-more" onClick={() => setAllRecent(true)}>
+                  <span>Show All</span>
+                  <span className="m-side-more-count">{found.length}</span>
+                </button>
+              )}
             </div>
           )}
           {!recent.length && (
@@ -1555,9 +1623,13 @@ function SideTabs({ open }: { open: boolean }) {
         </div>
       </div>
       <div className="m-side-bar" data-under={under || undefined}>
-        <button type="button" className="m-side-settings" onClick={settings}>
+        <button type="button" className="m-side-tool" onClick={settings}>
           <Settings size={21} />
           <span>Settings</span>
+        </button>
+        <button type="button" className="m-side-tool" onClick={openFile}>
+          <FolderOpen size={21} />
+          <span>Open</span>
         </button>
       </div>
       {addAt && <RowMenu at={addAt} items={adds} within={sideList(panel.current)} onClose={() => setAddAt(null)} />}
@@ -1573,7 +1645,10 @@ function sideList(panel: HTMLElement | null) {
   return new DOMRect(list.left - 8, box.top, list.width + 16, box.height)
 }
 
-/** In the side tabs' + menu the four say what they do in full, as a menu's items do. */
+/** How many recent documents the side tabs list before Show All. */
+const RECENT_SHOWN = 10
+
+/** In the side tabs' + menu each says what it does in full, as a menu's items do. */
 const MENU_LABELS: Record<string, string> = {
   New: 'New Document',
   Open: 'Open from Files',
@@ -1602,12 +1677,13 @@ function CreateButtons({ className, onRun }: { className: string; onRun: (a: Ret
 function MobileStart() {
   const recents = useWorkspace((s) => s.recents)
   const [query, setQuery] = useState('')
+  const light = useLightTheme()
   const shown = recents.filter((r) => matches(query, prettyName(r.path))).slice(0, 30)
   return (
     <div className="m-start" data-empty={recents.length ? undefined : ''}>
       <div className="m-start-scroll">
         <div className="m-start-head">
-          <Logo size={34} />
+          <Logo size={34} variant={light ? 'light' : 'dark'} />
           <h1 className="m-large-title">Writan</h1>
           <button type="button" className="m-nav-btn" aria-label="Settings" onClick={() => useSettings.getState().setOpen(true)}>
             <Settings size={22} />
@@ -1636,6 +1712,10 @@ function MobileStart() {
               </span>
               <h2>No recent documents</h2>
               <p>Word, Excel, PowerPoint and PDF files you open, create or scan show up here.</p>
+              <button type="button" className="m-empty-action" onClick={() => void useWorkspace.getState().openDialog()}>
+                <FolderOpen size={18} />
+                Open from Files
+              </button>
             </div>
           </section>
         )}

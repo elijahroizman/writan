@@ -3,7 +3,8 @@
 // the desktop's (components/ui.tsx `Section`); a section that appears for the selection (an
 // image, a table) becomes a tab of its own. The tabs never scroll and are all one width, as iOS's
 // segmented controls are. Up to five always show by name, the same name in both orientations: where
-// they don't fit, the type gets a little smaller and the padding less before anything is hidden. Only a sixth and later go under More, and then at least three show.
+// they don't fit, each tab takes its name's width and shares out the rest, then the type gets a
+// little smaller and the padding less, before anything is hidden. A name is never cut short. Only a sixth and later go under More, and then at least three show.
 // A section with its own button in the pill (Word's Comments, PowerPoint's Insert) is no tab:
 // asked for, it's the sheet.
 import { ChevronDown } from 'lucide-react'
@@ -13,7 +14,7 @@ import { isSoloSection, useMobile } from './store'
 /** How many tabs always show side by side on a phone, however tight. */
 const SLOTS = 5
 
-/** How the strip fits: names whole at 14 points, then at 13, then at 12 with the least padding. */
+/** How the strip fits: one width each at 13 points, then each as wide as its name, then at 12 with less padding. */
 type Fit = 'normal' | 'tight' | 'short'
 
 /** Whether a section's title names tab `want`: titles can carry a count ("Comments · 2"). */
@@ -231,8 +232,8 @@ export function SectionTabs({ kind, children }: { kind?: string; children: React
     setMore(false)
   }
 
-  // Every tab (up to five) at one width with its name whole: at 14 points, then 13 with less
-  // padding, then 12, measured as drawn. More only for a sixth and later.
+  // Every tab (up to five) with its name whole: one width each, then as wide as its name, then at
+  // 12 points with less padding, measured as drawn. More only for a sixth and later.
   const key = `${tabs.join('\n')}|${current}|${solo ?? ''}`
   const [width, setWidth] = useState(0)
   useEffect(() => {

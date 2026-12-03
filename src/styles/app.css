@@ -2006,20 +2006,33 @@ button.section-title:hover {
   color: var(--fg);
 }
 
+/* iOS's segmented control: 13-point names, regular, the chosen one semibold. Every tab one width
+   while the names fit that way; where one doesn't (SectionTabs.tsx sets data-fit), each tab is as
+   wide as its name and the room left is shared out, then the type and padding get a little
+   smaller. A name is never cut short. */
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
   flex: 1 1 0;
   min-width: 0;
   height: 36px;
-  padding: 0 2px;
+  padding: 0 6px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: -0.01em;
   border-radius: calc(var(--m-radius-sm) - 3px);
 }
 
-/* One width for every tab in both orientations (SectionTabs.tsx keeps only as many as fit whole). */
-:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button {
-  padding: 0 6px;
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button[aria-selected='true'] {
+  font-weight: 600;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs[data-fit] button {
+  flex: 1 1 auto;
+}
+
+:root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs[data-fit='short'] button {
+  padding: 0 3px;
+  font-size: 12px;
+  letter-spacing: -0.02em;
 }
 
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button {
@@ -2080,6 +2093,18 @@ button.section-title:hover {
   background: var(--m-on-bg);
   color: var(--m-on-fg);
   box-shadow: var(--m-on-shadow);
+}
+
+/* A panel's own segments (Thumbnails | Outline) read as the inspector's tabs do: 13 points,
+   regular, the chosen one semibold. */
+:root[data-mobile] .pane .sidebar-tabs .segmented button {
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+:root[data-mobile] .pane .sidebar-tabs .segmented button.on {
+  font-weight: 600;
 }
 
 /* Inspector tabs: iOS's elevated neutral thumb. */
@@ -2161,7 +2186,7 @@ button.section-title:hover {
 }
 
 /* Truncated single-line labels keep symmetric vertical padding so overflow: hidden never clips descenders. */
-:root[data-mobile] :is(.m-crumb-title, .formula-sheet-chip > span, .formula-chart-name, .ms-back > span) {
+:root[data-mobile] :is(.m-crumb-title, .formula-sheet-chip > span, .ms-back > span) {
   line-height: 1;
   padding-block: 4px;
   text-box-trim: trim-both;
@@ -2279,6 +2304,12 @@ button.section-title:hover {
   gap: 6px;
 }
 
+/* A sheet without tabs (Insert, Comments) starts its first row as far under the title's hairline
+   as a tabbed sheet starts its tabs, so nothing looks scrolled under the title. */
+:root[data-mobile] .sidebar-scroll[data-tabbed]:not(:has(> .m-tabs)) > section.section > .section-body {
+  padding-top: 10px;
+}
+
 :root[data-mobile] .sidebar-scroll[data-tabbed] .text-style-block {
   gap: 6px;
 }
@@ -2366,10 +2397,6 @@ button.section-title:hover {
 :root[data-mobile] .insert-grid {
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
-}
-
-:root[data-mobile] .insert-grid > .insert-span {
-  grid-column: 1 / -1;
 }
 
 :root[data-mobile] .tool-grid {

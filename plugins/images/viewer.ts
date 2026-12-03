@@ -942,8 +942,9 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     menuItem('Copy', () => void copy())
   }
   if (context.saveFile) {
-    menuItem('Save a copy as PNG…', () => void saveCopy('png'))
-    menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
+    // A phone's menus name their items in Title Case, as iOS's do.
+    menuItem(onPhone ? 'Save a Copy as PNG…' : 'Save a copy as PNG…', () => void saveCopy('png'))
+    menuItem(onPhone ? 'Save a Copy as JPEG…' : 'Save a copy as JPEG…', () => void saveCopy('jpeg'))
   }
   if (context.imageOcr) {
     menuItem('Show Recognized Text', () => void runOcr())

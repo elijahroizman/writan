@@ -171,7 +171,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             <Button onClick={() => stop(tabId)}>Close</Button>
           ) : (
             <Button variant="primary" disabled={busy} onClick={() => void start()}>
-              {busy ? <Spinner size={14} /> : null} {unsaved ? 'Save and Share' : 'Share'}
+              {busy ? <Spinner size={14} /> : null} {isMobile ? (unsaved ? 'Save and Start Sharing' : 'Start Sharing') : unsaved ? 'Save and Share' : 'Share'}
             </Button>
           )}
         </footer>

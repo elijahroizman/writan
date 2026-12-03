@@ -107,12 +107,56 @@
   height: 160px;
 }
 
-/* Landscape phone: the PDF runs to the bottom edge and under the home indicator, cut clean there
-   as every editor's is (no fade: a white page fading to black reads as a smudge in dark mode), and
-   its end scrolls clear of the indicator (--m-bottom-exclusion). */
+/* Landscape phone: the PDF's viewport ends above the home indicator, as Excel's grid does, so no
+   line ever sits under it; the canvas shows below, cut clean (no fade). Its end scrolls 16 points
+   clear of that edge (pdf.css). */
 @media (orientation: landscape) {
   :root[data-mobile] .pdf-reader-body {
     max-width: 720px;
-    padding: 16px 24px calc(var(--m-bottom-exclusion, 32px) + 8px);
+    padding: 16px 24px 24px;
   }
+}
+
+/* What the reflowed view is, over its first line: it isn't the page as printed. A quiet line,
+   as Safari's Reader names itself, with the way to the page itself beside it. */
+.pdf-reader-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px 0 14px;
+  padding-bottom: 10px;
+  border-bottom: 0.5px solid rgba(0, 0, 0, 0.14);
+  color: #6b6b70;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-reader-mode > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pdf-reader-mode > span > svg {
+  flex: none;
+}
+
+.pdf-reader-mode button {
+  flex: none;
+  /* A 44-point target around a 13-point word. */
+  margin: -13px -10px -13px 0;
+  padding: 13px 10px;
+  border: 0;
+  background: none;
+  color: var(--accent-text, var(--accent, #0a84ff));
+  font: inherit;
+  font-weight: 600;
+}
+
+.pdf-reader-mode button:active {
+  opacity: 0.4;
 }
