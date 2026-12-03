@@ -1864,6 +1864,23 @@ button.section-title:hover {
   }
 }
 
+/* What a finger can hit is more than the dot: each swatch's target runs to halfway to its
+   neighbours and 44 points tall, so the row is one strip of targets with no dead gaps, also in the
+   300-point landscape inspector where the dots sit 33 points apart. */
+:root[data-mobile] .swatch-row .swatch {
+  position: relative;
+}
+
+:root[data-mobile] .swatch-row .swatch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(100% + 16px);
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
 /* The picked colour: a ring in the text's colour, set off from the swatch by the card's fill. */
 :root[data-mobile] .swatch-row .swatch.on {
   box-shadow: inset 0 0 0 2px var(--fg), inset 0 0 0 4.5px var(--field);
