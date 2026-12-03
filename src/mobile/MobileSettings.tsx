@@ -267,15 +267,20 @@ function Screen({ page, state, enter, title, large, back, onBack, right, childre
   }, [large])
   const top = state === 'top'
   // The title is always centred, as iOS centres it. When the back button's name doesn't fit beside
-  // it, the button keeps only its chevron rather than pushing the title aside.
+  // it, the button says Back, as iOS's does, and only when that doesn't fit either keeps only its
+  // chevron, rather than pushing the title aside.
   const inner = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = inner.current
     if (!el || !back) return
     const fit = () => {
       el.removeAttribute('data-bare-back')
-      const label = el.querySelector<HTMLElement>('.ms-back > span')
-      if (label && label.scrollWidth > label.clientWidth + 1) el.setAttribute('data-bare-back', '')
+      el.removeAttribute('data-short-back')
+      const label = el.querySelector<HTMLElement>('.ms-back-full')
+      if (!label || label.scrollWidth <= label.clientWidth + 1) return
+      el.setAttribute('data-short-back', '')
+      const short = el.querySelector<HTMLElement>('.ms-back-short')
+      if (short && short.scrollWidth > short.clientWidth + 1) el.setAttribute('data-bare-back', '')
     }
     fit()
     const watch = new ResizeObserver(fit)
@@ -290,7 +295,8 @@ function Screen({ page, state, enter, title, large, back, onBack, right, childre
             {back && (
               <button type="button" className="ms-bar-btn ms-back" aria-label={back} onClick={onBack}>
                 <ChevronLeft size={28} strokeWidth={2.25} aria-hidden="true" />
-                <span>{back}</span>
+                <span className="ms-back-full">{back}</span>
+                <span className="ms-back-short">Back</span>
               </button>
             )}
           </div>

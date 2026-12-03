@@ -240,9 +240,15 @@
   text-overflow: ellipsis;
 }
 
-/* Too long to sit beside the centred title: the chevron alone (MobileSettings.tsx). */
+/* Too long to sit beside the centred title: Back, then the chevron alone (MobileSettings.tsx). */
+:root[data-mobile] .ms-back .ms-back-short,
+:root[data-mobile] .ms-bar-inner[data-short-back] .ms-back .ms-back-full,
 :root[data-mobile] .ms-bar-inner[data-bare-back] .ms-back span {
   display: none;
+}
+
+:root[data-mobile] .ms-bar-inner[data-short-back]:not([data-bare-back]) .ms-back .ms-back-short {
+  display: inline;
 }
 
 /* ── The list, scrolling under the bar ── */

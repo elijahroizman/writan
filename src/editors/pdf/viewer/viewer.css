@@ -11,7 +11,7 @@
 .pdf-reader-body {
   max-width: 680px;
   margin: 0 auto;
-  padding: 16px 20px calc(var(--m-pill-space, 112px) + 24px);
+  padding: 16px 20px calc(var(--m-bottom-exclusion, 112px) + 8px);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   font-size: 15.5px;
   line-height: 1.48;
@@ -107,14 +107,11 @@
   height: 160px;
 }
 
-/* Landscape phone: keep the PDF viewport clear of the home indicator strip. */
+/* Landscape phone: the PDF runs under the home indicator, as every document does, and its end
+   scrolls clear of it (--m-bottom-exclusion). */
 @media (orientation: landscape) {
-  :root[data-mobile] .pdf-container {
-    bottom: var(--m-home-inset, 0px);
-  }
-
   :root[data-mobile] .pdf-reader-body {
     max-width: 720px;
-    padding: 16px 24px 32px;
+    padding: 16px 24px calc(var(--m-bottom-exclusion, 32px) + 8px);
   }
 }

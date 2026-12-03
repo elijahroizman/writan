@@ -8,6 +8,7 @@ import { withKeys } from '../state/shortcuts'
 import { isMobile, shortcut } from '../lib/platform'
 import { revealFindMatch } from '../mobile/findReveal'
 import { SectionTabs } from '../mobile/SectionTabs'
+import { isSoloSection, useMobile } from '../mobile/store'
 import { Button, DocBadge, IconButton } from './ui'
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
@@ -144,7 +145,7 @@ export function Workbench({
       {rightOpen && (
         <aside className="pane right" aria-label="Inspector">
           {/* A phone's inspector is a sheet: its sections are tabs rather than a long scroll. */}
-          {isMobile ? <SectionTabs>{right}</SectionTabs> : <div className="sidebar-scroll">{right}</div>}
+          {isMobile ? <SectionTabs kind={tab.kind}>{right}</SectionTabs> : <div className="sidebar-scroll">{right}</div>}
           <Resizer side="right" />
         </aside>
       )}
@@ -160,9 +161,11 @@ const NAVIGATOR_TITLES: Partial<Record<DocKind, string>> = { xlsx: 'Sheets', ppt
 /** Inspector header row with the panel toggle, mirroring the left sidebar header. */
 export function InspectorHeader({ kind, children }: { kind: DocKind; children?: ReactNode }) {
   const toggleRight = useWorkspace((s) => s.toggleRight)
+  // On a phone, a section that's a sheet of its own (Word's Comments) titles the sheet.
+  const solo = useMobile((s) => (isMobile && isSoloSection(kind, s.inspectorTab) ? s.inspectorTab : null))
   return (
     <div className="sidebar-header inspector-header">
-      <div className="title">{children}</div>
+      <div className="title">{solo ?? children}</div>
       <IconButton label={isMobile ? 'Close' : 'Hide inspector (⌥⌘\\)'} onClick={() => toggleRight(kind)}>
         {isMobile ? <X size={18} /> : <PanelRight size={16} />}
       </IconButton>

@@ -1578,28 +1578,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
     </span>
   )
-  const leftFooter = numPages ? (
-    phone && !hasForm ? (
-      <div className="pdf-view-footer">
-        <Segmented
-          value={pdfView}
-          options={[
-            { value: 'read', label: 'Read', title: 'Reflowed text sized for the screen' },
-            { value: 'fit', label: 'Fit', title: 'Original page layout' },
-          ]}
-          onChange={(v) => setPhonePdfView(v as PhonePdfView)}
-        />
-        {pageCountLabel}
-      </div>
-    ) : (
-      pageCountLabel
-    )
-  ) : undefined
+  // On a phone, Read or Fit is chosen from the pill's More menu (MobileShell.tsx), not here among
+  // the pages: the foot of the Pages panel only counts them.
+  const leftFooter = numPages ? pageCountLabel : undefined
 
   return (
     // A file that didn't open has no pages to show or tools to use.
     <Workbench tab={tab} left={error ? undefined : left} right={error ? undefined : right} leftFooter={leftFooter}>
-      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} data-pdf-view={phone ? (showReader ? 'read' : 'fit') : undefined}>
+      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} data-pdf-view={phone ? (showReader ? 'read' : 'fit') : undefined} data-pdf-choice={phone && !hasForm ? pdfView : undefined}>
         {store &&
           (showReader ? (
             <PdfReader

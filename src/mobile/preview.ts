@@ -7,6 +7,7 @@ import { getEditor, HOME_TAB_ID, useWorkspace } from '../state/workspace'
 import { useNewFile, useSharePanel, showJoinDialog } from '../state/modals'
 import { useSettings } from '../state/settings'
 import { useSetup } from '../state/setup'
+import { isSoloSection } from './store'
 
 const STATUS = `<span class="m-preview-time">9:41</span><i class="m-preview-island"></i><span class="m-preview-icons"><svg viewBox="0 0 18 12" width="18" height="12"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="6" width="3" height="6" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg><svg viewBox="0 0 26 12" width="26" height="12"><rect x="0.5" y="0.5" width="22" height="11" rx="3.5" fill="none" stroke="currentColor" opacity=".5"/><rect x="2" y="2" width="19" height="8" rx="2"/><rect x="23.5" y="4" width="2" height="4" rx="1" opacity=".5"/></svg></span>`
 
@@ -119,6 +120,8 @@ export async function startPreview() {
   const { useMobile, openCamera } = await import('./MobileShell')
   switch (screen) {
     case 'format':
+      // A section that's a sheet of its own (Word's Comments) opens as the pill's button opens it.
+      if (tab && isSoloSection(tab.kind, q.get('tab'))) useMobile.setState({ inspectorTab: q.get('tab') })
       if (tab) ws.toggleRight(tab.kind, tab.id)
       break
     case 'outline':
@@ -175,7 +178,7 @@ export async function startPreview() {
   }
   // A tab of the inspector sheet, by its name.
   const tabName = q.get('tab')
-  if (tabName) {
+  if (tabName && !isSoloSection(now?.kind, tabName)) {
     await element('.m-tabs button')
     const button = [...document.querySelectorAll<HTMLButtonElement>('.m-tabs button')].find((b) => b.textContent?.trim() === tabName)
     button?.click()

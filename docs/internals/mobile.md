@@ -11,7 +11,8 @@ The editors, the engine, sharing, version history, autosave and the dialogs are 
 - `App.tsx` puts `mobile/MobileShell.tsx` around the editors in place of the title bar, tabs and Home. The shell is the breadcrumb that opens the side tabs, the side tabs, the floating pill and the start screen.
 - `mobile/mobile.css` lays out the editors' sidebar and inspector as sheets, hides the desktop's floating bar and panel buttons, and turns dialogs into sheets.
 - First launch shows `mobile/MobileWelcome.tsx`, which asks only for a name and usage data, in place of the desktop's onboarding.
-- Editors expose `undo` and `redo` in their `actions`, which the pill calls.
+- Editors expose `undo` and `redo` in their `actions`, which the pill calls. An editor with a phone view of its own (Word's Screen view, a PDF's Reading view) answers `viewMode('cycle')` and marks the view it shows on its stage (`data-docx-view`, `data-pdf-choice`), which the pill's More menu reads.
+- Documents run under the pill to the bottom of the screen. What scrolls ends with `var(--m-bottom-exclusion)` of padding so its end can clear the pill; the shell shrinks it while the pill is gone (Find, the keyboard, a picture with its bars hidden).
 
 The desktop-only Rust is behind `#[cfg(desktop)]` in `src-tauri/src/lib.rs`: menus, the command line, default apps, updates, window state, TeX, agents and the system spell checker. The capabilities are split the same way (`capabilities/default.json` for computers, `capabilities/mobile.json` for phones and tablets).
 
@@ -37,6 +38,6 @@ The simulator app also runs on Linux in [agent-sim](https://github.com/Developin
 
 - Open picks files through the web view, so a file opened this way saves as a copy. On iOS, saving it, or a new document, writes to the app's own Documents folder, named after the document (`pickSavePath` in lib/platform.ts): iOS has no save dialog that returns a path the app may write. A native picker (security-scoped on iOS, the Storage Access Framework on Android) will save back in place and open folders.
 - The camera shows a viewfinder. Reading the handoff dots, and the native camera, come later.
-- Word opens in Screen View on a phone: the engine lays the document out to the screen's width at a readable size (crates/office-word/src/view/screen.rs, src/engine/word/phone.ts). It's a view; the saved file keeps its pages. Screen | Pages at the foot of the Outline sheet switches.
+- Word opens in Screen View on a phone: the engine lays the document out to the screen's width at a readable size (crates/office-word/src/view/screen.rs, src/engine/word/phone.ts). It's a view; the saved file keeps its pages. The pill's More menu (…) switches between Screen view and Page view, as it switches a PDF between Reading view and Page view.
 - Native iOS code lives in src-tauri/ios: Native/WritanNative.m removes the bar above the keyboard and colours the views behind it, and Controls/ is a widget extension with Scan for Control Centre and the Action button (iOS 18), which opens writan://scan. scripts/ios-project.py adds both to the generated Xcode project.
 - The share sheet extension and the iPhone Duo's vertical bars aren't built yet.

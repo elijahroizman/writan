@@ -1,11 +1,13 @@
 // On a phone or tablet the inspector is a sheet, too short to scroll through Text, Paragraph,
 // Insert and the rest. This shows its sections as tabs instead, one at a time. The sections are
 // the desktop's (components/ui.tsx `Section`); a section that appears for the selection (an
-// image, a table) becomes a tab of its own. The tabs never scroll: up to four show, and with more
-// the last place is More, which lists the rest.
+// image, a table) becomes a tab of its own. The tabs never scroll and are all one width, as iOS's
+// segmented controls are: as many show as fit at that width with their names whole (four, or five
+// short ones), and with more the last place is More, which lists the rest. A section with its own
+// button in the pill (Word's Comments, PowerPoint's Insert) is no tab: asked for, it's the sheet.
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useMobile } from './store'
+import { isSoloSection, useMobile } from './store'
 
 /** How many tabs fit side by side on a phone. */
 const SLOTS = 4
@@ -18,8 +20,20 @@ function sectionsIn(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>('section.section')].filter((s) => !s.parentElement?.closest('section.section'))
 }
 
-export function SectionTabs({ children }: { children: ReactNode }) {
+/** How wide `text` is in the font `el` draws its own text in. */
+let ruler: CanvasRenderingContext2D | null = null
+function textWidth(el: Element, text: string): number {
+  ruler ??= document.createElement('canvas').getContext('2d')
+  if (!ruler) return 0
+  const cs = getComputedStyle(el)
+  ruler.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+  return ruler.measureText(text).width
+}
+
+export function SectionTabs({ kind, children }: { kind?: string; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
+  const strip = useRef<HTMLDivElement>(null)
+  const [slots, setSlots] = useState(SLOTS)
   const [titles, setTitles] = useState<string[]>([])
   // The pill's + opens this sheet on Insert.
   const [active, setActive] = useState(() => useMobile.getState().inspectorTab)
@@ -28,7 +42,9 @@ export function SectionTabs({ children }: { children: ReactNode }) {
   const requested = useMobile((s) => s.inspectorTab)
   useEffect(() => {
     if (requested) setActive(requested)
-  }, [requested])
+    // Format asked for while a section of its own shows (Comments): back to the tabs.
+    else if (isSoloSection(kind, activeRef.current)) setActive(null)
+  }, [requested, kind])
   const activeRef = useRef(active)
   const titlesRef = useRef<string[]>([])
   const targetHeight = useRef<number | null>(null)
@@ -159,7 +175,9 @@ export function SectionTabs({ children }: { children: ReactNode }) {
       }
       titlesRef.current = next
       setTitles((prev) => (prev.length === next.length && prev.every((t, i) => t === next[i]) ? prev : next))
-      const shown = Math.max(0, next.findIndex((t) => named(t, activeRef.current)))
+      // A section of its own shows alone when asked for; otherwise the tab asked for, or the first tab.
+      const want = next.findIndex((t) => named(t, activeRef.current))
+      const shown = want >= 0 ? want : Math.max(0, next.findIndex((t) => !isSoloSection(kind, t)))
       sections.forEach((s, i) => {
         const hide = i !== shown
         if (s.hidden !== hide) s.hidden = hide
@@ -177,20 +195,46 @@ export function SectionTabs({ children }: { children: ReactNode }) {
     return () => observer.disconnect()
   }, [active])
 
-  const current = titles.find((t) => named(t, active)) ?? titles[0]
-  // A fifth tab fits when the names are short (Image, Text, Paragraph, Insert, Comments).
-  const slots = titles.length === SLOTS + 1 && titles.join('').length <= 34 ? SLOTS + 1 : SLOTS
-  const overflow = titles.length > slots
-  const visible = overflow ? titles.slice(0, slots - 1) : titles
-  const rest = overflow ? titles.slice(slots - 1) : []
+  const solo = titles.find((t) => named(t, active) && isSoloSection(kind, t))
+  const tabs = titles.filter((t) => !isSoloSection(kind, t))
+  const current = tabs.find((t) => named(t, active)) ?? tabs[0]
+  const overflow = tabs.length > slots
+  const visible = overflow ? tabs.slice(0, slots - 1) : tabs
+  const rest = overflow ? tabs.slice(slots - 1) : []
   const pick = (t: string) => {
     setActive(t)
     setMore(false)
   }
+
+  // As many tabs as fit at one width with their names whole: four (five if short), or fewer with More.
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = strip.current
+      const button = el?.querySelector('button')
+      if (!el || !button) return
+      const cs = getComputedStyle(el)
+      const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+      const gap = parseFloat(cs.columnGap) || 0
+      const pad = 12
+      const fits = (n: number) => {
+        const over = tabs.length > n
+        const names = over ? [...tabs.slice(0, n - 1), tabs.slice(n - 1).includes(current) ? current : 'More'] : tabs
+        const each = (inner - gap * (names.length - 1)) / names.length
+        return names.every((t, i) => textWidth(button, t) + pad + (over && i === names.length - 1 ? 16 : 0) <= each)
+      }
+      let n = Math.min(tabs.length, SLOTS + 1)
+      while (n > 2 && !fits(n)) n--
+      setSlots(n)
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [tabs.join('\n'), current, solo])
+
   return (
-    <div className="sidebar-scroll" data-tabbed="" data-more={more || undefined} ref={box}>
-      {titles.length > 1 && (
-        <div className="m-tabs" role="tablist">
+    <div className="sidebar-scroll" data-tabbed="" data-more={more || undefined} data-solo={solo ? '' : undefined} ref={box}>
+      {!solo && tabs.length > 1 && (
+        <div className="m-tabs" role="tablist" ref={strip}>
           {visible.map((t) => (
             <button key={t} type="button" role="tab" aria-selected={t === current} onClick={() => pick(t)}>
               <span>{t}</span>
@@ -205,7 +249,7 @@ export function SectionTabs({ children }: { children: ReactNode }) {
         </div>
       )}
       {/* In the sheet's flow, not over it: the sheet grows to fit the list. */}
-      {more && (
+      {more && !solo && (
         <div className="m-tabs-more" role="menu">
           {rest.map((t) => (
             <button key={t} type="button" role="menuitem" aria-selected={t === current} onClick={() => pick(t)}>
