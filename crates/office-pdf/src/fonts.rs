@@ -278,9 +278,26 @@ impl<'a> Fonts<'a> {
         shaped.ascent = f64::from(primary.ascender()) * unit;
         shaped.descent = f64::from(-i32::from(primary.descender())) * unit;
 
+        let mut clusters = Vec::new();
+        // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
+        // grapheme clustering and per-character font probing.
+        if !small_caps && rtl != Some(true) && text.is_ascii() && text.bytes().all(|b| primary.glyph_index(b as char).is_some()) {
+            let script = if text.bytes().any(|b| b.is_ascii_alphabetic()) { Script::Latin } else { Script::Common };
+            self.shape_run(
+                text,
+                Run { range: 0..text.len(), style: RunStyle { font: candidates[0], script, caps: Caps::Normal } },
+                spec.size,
+                false,
+                spacing,
+                &mut shaped.width,
+                &mut clusters,
+            );
+            shaped.clusters = clusters;
+            return Ok(shaped);
+        }
+
         let bidi = ParagraphBidiInfo::new(text, rtl.map(|rtl| if rtl { Level::rtl() } else { Level::ltr() }));
         let (levels, visual_runs) = bidi.visual_runs(0..text.len());
-        let mut clusters = Vec::new();
         for bidi_run in visual_runs {
             let rtl = levels[bidi_run.start].is_rtl();
             let first_strong = text[bidi_run.clone()]

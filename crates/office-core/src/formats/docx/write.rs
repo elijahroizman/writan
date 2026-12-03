@@ -1,5 +1,5 @@
 use super::props::{patch_para_props, patch_run_props, read_run_props, val, PPR};
-use super::read::single_run;
+use super::read::run_matches_origin;
 use crate::drawing::Theme;
 use crate::formats::common::{names_parts, origin_as, put_if_changed, Out, PartCtx};
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
@@ -292,7 +292,7 @@ fn write_run(run: &Run, ctx: &mut Ctx, parent: &mut Element) {
     let origin = run.origin.get().filter(|o| o.is(ns::W, "r"));
     // A run nobody touched goes back exactly as it was.
     if let Some(o) = origin {
-        if single_run(o).is_some_and(|(text, props)| text == run.text && props == run.props) {
+        if run_matches_origin(o, run) {
             parent.push(o.clone());
             return;
         }
