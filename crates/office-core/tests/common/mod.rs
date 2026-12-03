@@ -28,7 +28,7 @@ pub fn rich_paragraph() -> Paragraph {
     p.content.push(Inline::Text(Run::new(" and\tthemed\nnext line").with_props(themed)));
     p.content.push(Inline::Text(Run {
         text: " a link".into(),
-        link: Some(Link { url: Some("https://example.com/a?b=1&c=2".into()), ..Default::default() }),
+        link: Some(Box::new(Link { url: Some("https://example.com/a?b=1&c=2".into()), ..Default::default() })),
         ..Default::default()
     }));
     p.props = ParaProps {

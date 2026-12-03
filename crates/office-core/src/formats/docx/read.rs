@@ -166,7 +166,7 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
     Paragraph {
         props: ppr.map(read_para_props).unwrap_or_default(),
         content,
-        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(read_run_props),
+        mark: ppr.and_then(|p| p.child(ns::W, "rPr")).map(|e| Box::new(read_run_props(e))),
         origin: shell(p, |c| !c.is(ns::W, "pPr")),
     }
 }
@@ -275,7 +275,7 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
             out.push(Inline::Text(Run {
                 text: std::mem::take(text),
                 props: props.clone(),
-                link: link.cloned(),
+                link: link.cloned().map(Box::new),
                 tracked: Default::default(),
                 origin: origin.clone(),
             }));
@@ -309,7 +309,7 @@ fn read_text_run(r: &Element, link: Option<&Link>, out: &mut Vec<Inline>) {
     }
     if !text.is_empty() || !any {
         // An empty run still carries formatting someone put there; keep it.
-        out.push(Inline::Text(Run { text, props, link: link.cloned(), tracked: Default::default(), origin }));
+        out.push(Inline::Text(Run { text, props, link: link.cloned().map(Box::new), tracked: Default::default(), origin }));
     }
 }
 
@@ -330,8 +330,8 @@ fn collect_tracked(el: &Element, mut tracked: Tracked, out: &mut Vec<(Element, T
         date: el.attr_ns(ns::W, "date").map(str::to_string),
     };
     match el.local.as_str() {
-        "ins" if tracked.is_empty() => tracked.inserted = Some(change),
-        "del" if tracked.deleted.is_none() => tracked.deleted = Some(change),
+        "ins" if tracked.is_empty() => tracked.inserted = Some(Box::new(change)),
+        "del" if tracked.deleted.is_none() => tracked.deleted = Some(Box::new(change)),
         _ => return None,
     }
     for child in el.elements() {

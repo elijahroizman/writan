@@ -464,66 +464,38 @@ mod tests {
         Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap()
     }
 
+    impl collab::TestPeer for WordView {
+        fn collab_start(&mut self, client: &str) {
+            WordView::collab_start(self, client);
+        }
+        fn collab_take(&mut self) -> Option<Value> {
+            WordView::collab_take(self)
+        }
+        fn collab_receive(&mut self, op: &Value) -> bool {
+            WordView::collab_receive(self, op)
+        }
+    }
+
     /// Copies of one document, and a relay that orders what they send.
-    struct Room {
-        views: Vec<WordView>,
-        seq: u64,
-        /// Sent and not yet delivered, in order.
-        queue: Vec<Value>,
+    struct Room(collab::TestRoom<WordView>);
+
+    impl std::ops::Deref for Room {
+        type Target = collab::TestRoom<WordView>;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Room {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
     }
 
     impl Room {
         fn new(paras: &[&str], n: usize) -> Room {
             let b = bytes(paras);
-            let views = (0..n)
-                .map(|i| {
-                    let mut v = WordView::open(&b).unwrap();
-                    v.collab_start(&format!("c{i}"));
-                    v
-                })
-                .collect();
-            Room { views, seq: 0, queue: Vec::new() }
-        }
-
-        /// Sends what copy `i` has to send now: its next change, unless one is still out.
-        fn send(&mut self, i: usize) {
-            while let Some(op) = self.views[i].collab_take() {
-                self.seq += 1;
-                self.queue
-                    .push(json!({ "seq": self.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));
-            }
-        }
-
-        fn deliver(&mut self) {
-            for op in std::mem::take(&mut self.queue) {
-                for v in &mut self.views {
-                    v.collab_receive(&op);
-                }
-            }
-        }
-
-        /// Puts the last change sent first, as the relay would if it had arrived first.
-        fn reorder(&mut self) {
-            if let Some(last) = self.queue.pop() {
-                self.queue.insert(0, last);
-            }
-            let first = self.seq + 1 - self.queue.len() as u64;
-            for (n, op) in self.queue.iter_mut().enumerate() {
-                op["seq"] = json!(first + n as u64);
-            }
-        }
-
-        /// Delivers what's queued, then sends and delivers until no copy has anything left.
-        fn sync(&mut self) {
-            loop {
-                self.deliver();
-                for i in 0..self.views.len() {
-                    self.send(i);
-                }
-                if self.queue.is_empty() {
-                    break;
-                }
-            }
+            Room(collab::TestRoom::from_views((0..n).map(|_| WordView::open(&b).unwrap()).collect()))
         }
 
         fn texts(&self, i: usize) -> Vec<String> {
@@ -1001,14 +973,7 @@ mod tests {
         let text = text.replacen("<w:body>", &format!("<w:body>{body}"), 1);
         pkg.replace("word/document.xml", text.into_bytes()).unwrap();
         let b = pkg.to_bytes().unwrap();
-        let views = (0..2)
-            .map(|i| {
-                let mut v = WordView::open(&b).unwrap();
-                v.collab_start(&format!("c{i}"));
-                v
-            })
-            .collect();
-        Room { views, seq: 0, queue: Vec::new() }
+        Room(collab::TestRoom::from_views((0..2).map(|_| WordView::open(&b).unwrap()).collect()))
     }
 
     #[test]

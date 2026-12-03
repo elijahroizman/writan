@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
 use office_core::formats::{common::names_parts, dml::PPR, pptx, xlsx::chart::CHART_TYPE};
 use office_core::model::{
-    Align, Block, Cell, Frame, FrameContent, Image, Inline, Origin, ParaProps, Paragraph, Row, Run, RunProps, Slide, Strike, Table,
-    TextBody,
+    Align, Block, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
@@ -77,7 +76,7 @@ pub struct RangeBoxes {
 
 /// A change to a frame's text formatting, from the inspector.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct TextPatch {
     pub font_family: Option<String>,
     /// Points.
@@ -1050,7 +1049,7 @@ impl SlidesView {
                     for r in q.runs_mut() {
                         patch.apply(&mut r.props);
                     }
-                    let mark = q.mark.get_or_insert_with(RunProps::default);
+                    let mark = q.mark.get_or_insert_with(Default::default);
                     patch.apply(mark);
                     if let Some(a) = patch.align() {
                         q.props.align = Some(a);
@@ -1151,23 +1150,7 @@ impl SlidesView {
             }
             let mut origin = f.origin.get().cloned().unwrap_or_else(|| Element::new(ns::P, "pic"));
             let fill = origin.child_or_insert(ns::P, "blipFill");
-            if fill.child(ns::A, "srcRect").is_none() {
-                let at = fill
-                    .children
-                    .iter()
-                    .position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::A, "stretch") || e.is(ns::A, "tile")))
-                    .unwrap_or(fill.children.len());
-                fill.children.insert(at, office_core::xml::Node::Element(Element::new(ns::A, "srcRect")));
-            }
-            let rect = fill.child_mut(ns::A, "srcRect").expect("srcRect was just made");
-            for (k, v) in ["l", "t", "r", "b"].iter().zip(crop) {
-                let v = (v.clamp(0.0, 1.0) * 100_000.0).round() as i64;
-                if v == 0 {
-                    rect.remove_attr("", k);
-                } else {
-                    rect.set_attr("", k, v.to_string());
-                }
-            }
+            office_core::formats::dml::write_src_rect(fill, crop);
             f.origin = Origin::new(origin);
             let mut x = f.shape.xfrm.clone().unwrap_or_default();
             x.x = px_emu(to.x);
@@ -2352,8 +2335,8 @@ fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
     let mut e = edit::delete(blocks, sel);
     if let (Some(style), Some(caret)) = (style, &e.selection) {
         let path = &caret.focus.path;
-        if pos::para(blocks, path).is_some_and(|p| p.content.is_empty() && p.mark.as_ref() != Some(&style)) {
-            if let Some(splice) = edit::change_para(blocks, path, |p| p.mark = Some(style)) {
+        if pos::para(blocks, path).is_some_and(|p| p.content.is_empty() && p.mark.as_deref() != Some(&style)) {
+            if let Some(splice) = edit::change_para(blocks, path, |p| p.mark = Some(Box::new(style))) {
                 edit::push(&mut e.splices, splice);
             }
         }
@@ -2592,29 +2575,7 @@ pub(super) fn set_bullet(p: &mut Paragraph, numbered: Option<bool>) {
     p.origin = Origin::new(origin);
 }
 
-/// `text` with every `query` (any case) replaced by `by`.
-/// `text` with every `query` replaced by `by`, ignoring case, and whether there was any.
-fn replace_ci_counted(text: &str, query: &str, by: &str) -> (String, bool) {
-    if query.is_empty() {
-        return (text.to_string(), false);
-    }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
-    if lower.len() != text.len() {
-        return (text.replace(query, by), text.contains(query));
-    }
-    let mut out = String::new();
-    let mut from = 0;
-    let mut any = false;
-    while let Some(at) = lower[from..].find(&q) {
-        out.push_str(&text[from..from + at]);
-        out.push_str(by);
-        from += at + q.len();
-        any = true;
-    }
-    out.push_str(&text[from..]);
-    (out, any)
-}
+use office_engine::text::replace_ci as replace_ci_counted;
 
 /// Text in an editing table's cells, as it's drawn (see `draw::CellText`).
 struct TableText<'a> {
@@ -2678,32 +2639,7 @@ pub const EXCEL_LINK_PREFIX: &str = "writan:excel-link:";
 /// Prefix stored in `frame.description` (`p:cNvPr/@descr`) for editable inline LaTeX math equations.
 pub const LATEX_MATH_PREFIX: &str = "writan:latex:";
 
-/// One cell of a linked Excel range, deserialized from `SheetsDoc::rangeSnapshot`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LinkedCell {
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub bold: bool,
-    #[serde(default)]
-    pub italic: bool,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub fill: Option<String>,
-    #[serde(default)]
-    pub align: Option<String>,
-}
-
-fn parse_align(a: Option<&str>) -> Option<Align> {
-    match a {
-        Some("center") => Some(Align::Center),
-        Some("right") => Some(Align::Right),
-        Some("left") => Some(Align::Left),
-        _ => None,
-    }
-}
+pub use office_engine::text::LinkedCell;
 
 fn build_linked_slide_table(
     rows: &[Vec<LinkedCell>],
@@ -2722,29 +2658,7 @@ fn build_linked_slide_table(
         .iter()
         .take(row_count)
         .map(|r| Row {
-            cells: (0..col_count)
-                .map(|ci| {
-                    let c = r.get(ci);
-                    let text = c.map(|x| x.text.as_str()).unwrap_or("");
-                    let props = RunProps {
-                        bold: c.is_some_and(|x| x.bold).then_some(true),
-                        italic: c.is_some_and(|x| x.italic).then_some(true),
-                        color: c.and_then(|x| x.color.as_deref()).and_then(Rgb::parse).map(Color::rgb),
-                        ..Default::default()
-                    };
-                    let p = Paragraph {
-                        props: ParaProps { align: parse_align(c.and_then(|x| x.align.as_deref())), ..Default::default() },
-                        content: if text.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![Inline::Text(Run { text: text.into(), props, ..Default::default() })]
-                        },
-                        ..Default::default()
-                    };
-                    let fill = c.and_then(|x| x.fill.as_deref()).and_then(Rgb::parse).map(Color::rgb);
-                    Cell { blocks: vec![Block::Paragraph(p)], fill, ..Default::default() }
-                })
-                .collect(),
+            cells: (0..col_count).map(|ci| office_engine::text::linked_cell_to_cell(r.get(ci))).collect(),
             height: Some(px_emu(row_h_px)),
             header: false,
             origin: Origin::default(),

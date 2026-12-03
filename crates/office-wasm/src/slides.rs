@@ -38,8 +38,8 @@ enum Cmd {
     Distribute { horizontal: bool },
     Group,
     Ungroup,
-    TextStyle { patch: TextPatchIn },
-    TableTextStyle { patch: TextPatchIn },
+    TextStyle { patch: TextPatch },
+    TableTextStyle { patch: TextPatch },
     Link { id: u32, url: Option<String> },
     Bullets { kind: String },
     Fill { hex: Option<String> },
@@ -78,19 +78,6 @@ enum Cmd {
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct TextPatchIn {
-    font_family: Option<String>,
-    font_size: Option<f64>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<bool>,
-    strikethrough: Option<bool>,
-    color: Option<String>,
-    align: Option<String>,
 }
 
 fn open_view(bytes: std::sync::Arc<[u8]>) -> office_core::Result<SlidesView> {
@@ -320,207 +307,62 @@ impl SlidesDoc {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         let mut m = JsMeasurer(&self.host);
         let v = &mut self.view;
-        let null = serde_json::Value::Null;
-        let out = match cmd {
-            Cmd::SetActive { index } => {
-                v.set_active(index);
-                null
-            }
-            Cmd::Press { x, y, additive } => serde_json::json!(v.press(&mut m, x, y, additive).map(|id| id.to_string())),
-            Cmd::SelectFrames { ids } => {
-                v.select_frames(ids);
-                null
-            }
-            Cmd::SelectIn { x0, y0, x1, y1, additive } => {
-                v.select_in(&mut m, x0, y0, x1, y1, additive);
-                null
-            }
-            Cmd::MoveFrames { ids, dx, dy } => {
-                v.move_frames(&mut m, &ids, dx, dy);
-                null
-            }
-            Cmd::SetBox { id, x, y, w, h, rot } => {
-                v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() });
-                null
-            }
+        let mut out = serde_json::Value::Null;
+        match cmd {
+            Cmd::SetActive { index } => v.set_active(index),
+            Cmd::Press { x, y, additive } => out = serde_json::json!(v.press(&mut m, x, y, additive).map(|id| id.to_string())),
+            Cmd::SelectFrames { ids } => v.select_frames(ids),
+            Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
+            Cmd::MoveFrames { ids, dx, dy } => v.move_frames(&mut m, &ids, dx, dy),
+            Cmd::SetBox { id, x, y, w, h, rot } => v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() }),
             Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {
-                v.crop_picture(id, [left, top, right, bottom], Boxed { x, y, w, h, ..Default::default() });
-                null
+                v.crop_picture(id, [left, top, right, bottom], Boxed { x, y, w, h, ..Default::default() })
             }
-            Cmd::Flip { horizontal } => {
-                v.flip(&mut m, horizontal);
-                null
-            }
-            Cmd::Delete => {
-                v.delete_frames();
-                null
-            }
-            Cmd::Duplicate => {
-                v.duplicate_frames();
-                null
-            }
-            Cmd::PasteFrames { json: j } => serde_json::json!(v.paste_frames(&j)),
-            Cmd::Restack { how } => {
-                v.restack(&how);
-                null
-            }
-            Cmd::Align { how } => {
-                v.align_frames(&mut m, &how);
-                null
-            }
-            Cmd::Distribute { horizontal } => {
-                v.distribute(&mut m, horizontal);
-                null
-            }
-            Cmd::Group => {
-                v.group(&mut m);
-                null
-            }
-            Cmd::Ungroup => {
-                v.ungroup();
-                null
-            }
-            Cmd::TextStyle { patch: p } => {
-                v.text_style(&TextPatch {
-                    font_family: p.font_family,
-                    font_size: p.font_size,
-                    bold: p.bold,
-                    italic: p.italic,
-                    underline: p.underline,
-                    strikethrough: p.strikethrough,
-                    color: p.color,
-                    align: p.align,
-                });
-                null
-            }
-            Cmd::TableTextStyle { patch: p } => {
-                v.table_text_style(&TextPatch {
-                    font_family: p.font_family,
-                    font_size: p.font_size,
-                    bold: p.bold,
-                    italic: p.italic,
-                    underline: p.underline,
-                    strikethrough: p.strikethrough,
-                    color: p.color,
-                    align: p.align,
-                });
-                null
-            }
-            Cmd::Link { id, url } => {
-                v.set_link(id, url.as_deref());
-                null
-            }
-            Cmd::Bullets { kind } => {
-                v.toggle_bullets(&kind);
-                null
-            }
-            Cmd::Fill { hex } => {
-                v.set_fill(hex.as_deref());
-                null
-            }
-            Cmd::Line { hex, width } => {
-                v.set_line(hex.as_deref(), width);
-                null
-            }
-            Cmd::InsertTextBox => serde_json::json!(v.insert_text_box().to_string()),
-            Cmd::InsertShape { preset } => serde_json::json!(v.insert_shape(&preset).to_string()),
-            Cmd::InsertTable { rows, cols } => serde_json::json!(v.insert_table(rows, cols).to_string()),
-            Cmd::Table { op, value } => {
-                v.table_op(&op, value.as_deref());
-                null
-            }
-            Cmd::AddSlide { after, layout } => {
-                v.add_slide(after, layout.as_deref());
-                null
-            }
-            Cmd::AddTemplate { after, template } => {
-                v.add_template(after, &template);
-                null
-            }
-            Cmd::DuplicateSlides { indexes } => {
-                v.duplicate_slides(&indexes);
-                null
-            }
-            Cmd::DeleteSlides { indexes } => {
-                v.delete_slides(&indexes);
-                null
-            }
-            Cmd::MoveSlide { from, to } => {
-                v.move_slide(from, to);
-                null
-            }
-            Cmd::ToggleHidden { indexes } => {
-                v.toggle_hidden(&indexes);
-                null
-            }
-            Cmd::ApplyLayout { layout } => {
-                v.apply_layout(&layout);
-                null
-            }
-            Cmd::ApplyTheme { name } => serde_json::json!(v.apply_theme(&name).map_err(err)?),
-            Cmd::Notes { index, text } => {
-                v.set_notes(index, &text);
-                null
-            }
-            Cmd::Transition { indexes, transition } => {
-                v.set_transition(&indexes, transition);
-                null
-            }
-            Cmd::BeginEdit { id, x, y } => serde_json::json!(v.begin_edit(&mut m, id, x.zip(y))),
-            Cmd::EndEdit => {
-                v.end_edit();
-                null
-            }
-            Cmd::TextClick { x, y, extend, count } => {
-                v.text_click(&mut m, x, y, extend, count);
-                null
-            }
-            Cmd::InsertText { text } => {
-                v.insert_text(&text);
-                null
-            }
-            Cmd::Backspace { word } => {
-                v.backspace(word);
-                null
-            }
-            Cmd::DeleteText { word } => {
-                v.delete_forward(word);
-                null
-            }
-            Cmd::Enter => {
-                v.enter();
-                null
-            }
-            Cmd::LineBreak => {
-                v.line_break();
-                null
-            }
-            Cmd::Tab { shift } => {
-                v.tab(shift);
-                null
-            }
-            Cmd::SelectAllText => {
-                v.select_all_text();
-                null
-            }
-            Cmd::MoveCaret { to, extend } => {
-                v.move_caret(&mut m, &to, extend);
-                null
-            }
-            Cmd::Undo => serde_json::json!(v.undo()),
-            Cmd::Redo => serde_json::json!(v.redo()),
-            Cmd::BeginGroup => {
-                v.begin_group();
-                null
-            }
-            Cmd::EndGroup => {
-                v.end_group();
-                null
-            }
-            Cmd::MarkSaved => {
-                v.mark_saved();
-                null
-            }
+            Cmd::Flip { horizontal } => v.flip(&mut m, horizontal),
+            Cmd::Delete => v.delete_frames(),
+            Cmd::Duplicate => v.duplicate_frames(),
+            Cmd::PasteFrames { json: j } => out = serde_json::json!(v.paste_frames(&j)),
+            Cmd::Restack { how } => v.restack(&how),
+            Cmd::Align { how } => v.align_frames(&mut m, &how),
+            Cmd::Distribute { horizontal } => v.distribute(&mut m, horizontal),
+            Cmd::Group => v.group(&mut m),
+            Cmd::Ungroup => v.ungroup(),
+            Cmd::TextStyle { patch } => v.text_style(&patch),
+            Cmd::TableTextStyle { patch } => v.table_text_style(&patch),
+            Cmd::Link { id, url } => v.set_link(id, url.as_deref()),
+            Cmd::Bullets { kind } => v.toggle_bullets(&kind),
+            Cmd::Fill { hex } => v.set_fill(hex.as_deref()),
+            Cmd::Line { hex, width } => v.set_line(hex.as_deref(), width),
+            Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
+            Cmd::InsertShape { preset } => out = serde_json::json!(v.insert_shape(&preset).to_string()),
+            Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
+            Cmd::Table { op, value } => v.table_op(&op, value.as_deref()),
+            Cmd::AddSlide { after, layout } => v.add_slide(after, layout.as_deref()),
+            Cmd::AddTemplate { after, template } => v.add_template(after, &template),
+            Cmd::DuplicateSlides { indexes } => v.duplicate_slides(&indexes),
+            Cmd::DeleteSlides { indexes } => v.delete_slides(&indexes),
+            Cmd::MoveSlide { from, to } => v.move_slide(from, to),
+            Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
+            Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
+            Cmd::ApplyTheme { name } => out = serde_json::json!(v.apply_theme(&name).map_err(err)?),
+            Cmd::Notes { index, text } => v.set_notes(index, &text),
+            Cmd::Transition { indexes, transition } => v.set_transition(&indexes, transition),
+            Cmd::BeginEdit { id, x, y } => out = serde_json::json!(v.begin_edit(&mut m, id, x.zip(y))),
+            Cmd::EndEdit => v.end_edit(),
+            Cmd::TextClick { x, y, extend, count } => v.text_click(&mut m, x, y, extend, count),
+            Cmd::InsertText { text } => v.insert_text(&text),
+            Cmd::Backspace { word } => v.backspace(word),
+            Cmd::DeleteText { word } => v.delete_forward(word),
+            Cmd::Enter => v.enter(),
+            Cmd::LineBreak => v.line_break(),
+            Cmd::Tab { shift } => v.tab(shift),
+            Cmd::SelectAllText => v.select_all_text(),
+            Cmd::MoveCaret { to, extend } => v.move_caret(&mut m, &to, extend),
+            Cmd::Undo => out = serde_json::json!(v.undo()),
+            Cmd::Redo => out = serde_json::json!(v.redo()),
+            Cmd::BeginGroup => v.begin_group(),
+            Cmd::EndGroup => v.end_group(),
+            Cmd::MarkSaved => v.mark_saved(),
             // Edits frame `id` with a range selected: (paragraph path, UTF-16 offset) at each
             // end, as `slideText` gives the paragraphs.
             Cmd::SelectText { id, anchor, focus } => {
@@ -529,77 +371,29 @@ impl SlidesDoc {
                     let text = texts.iter().find(|(f, p, _)| *f == id && p.0 == path).map(|(_, _, t)| t.as_str()).unwrap_or("");
                     Pos::new(Path(path), byte_offset(text, units))
                 };
-                serde_json::json!(v.select_text(id, Selection { anchor: conv(anchor), focus: conv(focus) }))
+                out = serde_json::json!(v.select_text(id, Selection { anchor: conv(anchor), focus: conv(focus) }));
             }
             Cmd::Find { query } => {
                 self.matches = v.find(&query);
                 self.query = query;
-                serde_json::json!(self
+                out = serde_json::json!(self
                     .matches
                     .iter()
                     .map(|(s, f)| serde_json::json!({ "slide": s, "id": f.to_string() }))
-                    .collect::<Vec<_>>())
+                    .collect::<Vec<_>>());
             }
             Cmd::ReplaceMatch { index, text } => {
                 if let Some(mt) = self.matches.get(index).copied() {
                     v.replace(&[mt], &self.query, &text);
                 }
-                null
             }
             Cmd::ReplaceAll { text } => {
                 let all = self.matches.clone();
-                serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) })
+                out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
-        };
+        }
         v.sync_caret();
         Ok(json(&out))
-    }
-
-    /// Starts sharing the document as copy `client` (see `office_engine::collab`).
-    #[wasm_bindgen(js_name = collabStart)]
-    pub fn collab_start(&mut self, client: &str) {
-        self.view.collab_start(client);
-    }
-
-    #[wasm_bindgen(js_name = collabStop)]
-    pub fn collab_stop(&mut self) {
-        self.view.collab_stop();
-    }
-
-    /// The changes made here since the last call, as JSON for the relay, if there are any.
-    #[wasm_bindgen(js_name = collabTake)]
-    pub fn collab_take(&mut self) -> Option<String> {
-        self.view.collab_take().map(|v| v.to_string())
-    }
-
-    /// Applies a change from the relay (JSON); returns whether the document changed.
-    #[wasm_bindgen(js_name = collabReceive)]
-    pub fn collab_receive(&mut self, op: &str) -> bool {
-        serde_json::from_str(op).is_ok_and(|op| self.view.collab_receive(&op))
-    }
-
-    /// Whether changes made here haven't come back from the relay yet.
-    #[wasm_bindgen(js_name = collabPending)]
-    pub fn collab_pending(&self) -> bool {
-        self.view.collab_pending()
-    }
-
-    /// Where this copy's caret is, for the others (see the view's `collab_presence`).
-    #[wasm_bindgen(js_name = collabPresence)]
-    pub fn collab_presence(&self) -> String {
-        self.view.collab_presence().to_string()
-    }
-
-    /// Where another copy's caret and selection show here, from what its `collabPresence` gave.
-    #[wasm_bindgen(js_name = remoteOverlay)]
-    pub fn remote_overlay(&mut self, presence: &str) -> String {
-        let Ok(presence) = serde_json::from_str(presence) else { return "null".into() };
-        let mut m = JsMeasurer(&self.host);
-        json(&self.view.remote_overlay(&mut m, &presence))
-    }
-
-    pub fn save(&mut self) -> Result<Vec<u8>, JsError> {
-        self.view.save().map_err(err)
     }
 
     pub fn media(&self, id: &str) -> Option<js_sys::Uint8Array> {
@@ -611,6 +405,8 @@ impl SlidesDoc {
         self.view.media_type(id)
     }
 }
+
+crate::impl_wasm_doc_common!(SlidesDoc, presence);
 
 #[cfg(test)]
 mod tests {

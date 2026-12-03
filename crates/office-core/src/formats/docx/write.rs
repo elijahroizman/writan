@@ -134,7 +134,7 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
     let mut ppr = had.clone().unwrap_or_else(|| Element::new(ns::W, "pPr"));
     patch_para_props(&p.props, &mut ppr);
     let mark_now = ppr.child(ns::W, "rPr").map(read_run_props);
-    if mark_now != p.mark {
+    if mark_now.as_ref() != p.mark.as_deref() {
         match &p.mark {
             Some(m) => {
                 let mut rpr = ppr.child(ns::W, "rPr").cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
@@ -149,7 +149,7 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
     }
 
     // Runs that share a link go in one w:hyperlink.
-    let mut link: Option<(Link, Element)> = None;
+    let mut link: Option<(Box<Link>, Element)> = None;
     let mut link_origin: Option<&Element> = None;
     let doc = ctx.out.doc;
     for inline in &p.content {
@@ -215,8 +215,10 @@ fn push_tracked(parent: &mut Element, mut r: Element, tracked: &Tracked) {
             }
         }
     }
-    let levels: Vec<(&str, &Change)> =
-        [("ins", tracked.inserted.as_ref()), ("del", tracked.deleted.as_ref())].into_iter().filter_map(|(n, c)| Some((n, c?))).collect();
+    let levels: Vec<(&str, &Change)> = [("ins", tracked.inserted.as_deref()), ("del", tracked.deleted.as_deref())]
+        .into_iter()
+        .filter_map(|(n, c)| Some((n, c?)))
+        .collect();
     push_into(parent, r, &levels);
 }
 

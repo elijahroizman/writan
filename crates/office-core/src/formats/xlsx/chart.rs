@@ -59,10 +59,7 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
             let Some(pic) = anchor.child(ns::XDR, "pic") else { continue };
             let Some(blip) = pic.descendant(ns::A, "blip") else { continue };
             let Some(media) = rel_attr(blip, "embed").and_then(|id| rels.part(id)).filter(|p| pkg.has(p)) else { continue };
-            let crop = pic.descendant(ns::A, "srcRect").map(|r| {
-                let f = |k: &str| r.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [f("l"), f("t"), f("r"), f("b")]
-            });
+            let crop = crate::formats::dml::read_src_rect(pic);
             let props = pic.child(ns::XDR, "nvPicPr").and_then(|n| n.child(ns::XDR, "cNvPr"));
             let text = |k: &str| props.and_then(|p| p.attr(k)).filter(|v| !v.is_empty()).map(str::to_string);
             out.push(SheetPicture {
