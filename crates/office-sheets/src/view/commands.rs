@@ -89,6 +89,9 @@ impl SheetsView {
 
     fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
         let recalculate = steps.iter().any(step_changes_values);
+        for s in &steps {
+            self.note_step_formulas(s);
+        }
         let after = self.sel;
         self.shared_made(&steps);
         self.history.record(steps, before, after, None);
@@ -265,6 +268,7 @@ impl SheetsView {
     }
 
     pub(crate) fn apply(&mut self, step: &CStep, undo: bool) {
+        self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
                 for (at, old, new) in cells {

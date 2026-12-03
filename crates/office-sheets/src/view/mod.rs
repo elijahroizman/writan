@@ -132,6 +132,9 @@ pub struct SheetsView {
     pending_cut: Option<commands::PendingCut>,
     /// The formulas in a circular reference, as of the last recalculation.
     pub(crate) circular: Vec<(usize, CellRef)>,
+    /// Whether the workbook may currently contain any formulas. When false, editing plain values
+    /// skips scanning all cells in [`Self::recalculate`].
+    pub(crate) has_formulas: bool,
     /// Set while the workbook is shared with other copies (see `collab`).
     /// While shared: style indexes below this were in the workbook when sharing started, so every
     /// copy has them (see `collab`).
@@ -222,19 +225,8 @@ impl SheetsView {
 
     pub fn from_document_with_now(mut doc: Document, kind: Kind, now: Option<f64>) -> SheetsView {
         // With the clock known at open (see set_now), the circular check and the formulas with no
-        // stored result are one pass, not one now and another when the clock arrives.
-        let circular = crate::circular_references(&doc, now);
-        if now.is_some() {
-            if let Body::Workbook { sheets } = &mut doc.body {
-                for &(s, c) in &circular {
-                    let cell = sheets[s].cell_mut(c);
-                    if cell.value != Value::Number(0.0) {
-                        cell.value = Value::Number(0.0);
-                    }
-                }
-            }
-            crate::calculate_uncached(&mut doc, now);
-        }
+        // stored result are one pass, and formula-free workbooks skip evaluation altogether.
+        let (has_formulas, circular) = crate::open_evaluate(&mut doc, now);
         SheetsView {
             doc,
             kind,
@@ -252,6 +244,7 @@ impl SheetsView {
             pending_cut: None,
             now,
             circular,
+            has_formulas,
             shared_styles: 0,
             others_changed: false,
             replica: None,
@@ -301,6 +294,9 @@ impl SheetsView {
                 }
             }
         }
+        if !self.has_formulas {
+            return;
+        }
         let worked_out = crate::calculate_uncached(&mut self.doc, self.now) > 0;
         if worked_out || zeroed {
             self.changed(None);
@@ -312,9 +308,34 @@ impl SheetsView {
         &self.circular
     }
 
+    /// Marks `has_formulas` if a step could have introduced or modified a formula.
+    pub(crate) fn note_step_formulas(&mut self, step: &CStep) {
+        if self.has_formulas {
+            return;
+        }
+        match step {
+            CStep::Cells { cells, .. } => {
+                if cells.iter().any(|(_, old, new)| {
+                    old.as_ref().is_some_and(crate::cell_has_formula) || new.as_ref().is_some_and(crate::cell_has_formula)
+                }) {
+                    self.has_formulas = true;
+                }
+            }
+            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+                self.has_formulas = true;
+            }
+            CStep::Charts { .. } => {}
+        }
+    }
+
     /// Works the formulas out again after a change.
     pub(crate) fn recalculate(&mut self) {
-        self.circular = crate::recalculate_with_report(&mut self.doc, self.now).circular;
+        if !self.has_formulas {
+            return;
+        }
+        let report = crate::recalculate_with_report(&mut self.doc, self.now);
+        self.has_formulas = report.formulas > 0;
+        self.circular = report.circular;
     }
 
     pub fn sheets(&self) -> &[Sheet] {
@@ -509,18 +530,27 @@ impl SheetsView {
             .map(|m| m.start)
             .collect();
         extra.sort();
-        let mut cells: Vec<CellRef> = extra;
+        // Carry borrowed row/cell references directly from the viewport scan so the paint loop
+        // avoids doing two binary searches per visible cell.
+        let mut cells: Vec<(CellRef, Option<&office_core::model::SheetRow>, Option<&office_core::model::SheetCell>)> = extra
+            .into_iter()
+            .map(|at| {
+                let row_ref = s.rows.binary_search_by_key(&at.row, |row| row.index).ok().map(|i| &s.rows[i]);
+                let cell_ref = row_ref.and_then(|row| row.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &row.cells[i]));
+                (at, row_ref, cell_ref)
+            })
+            .collect();
         for row in s.rows[start..].iter().take_while(|row| row.index < r1) {
             // Text running into the block from the cell to its left: start a column early.
             let lo = row.cells.partition_point(|c| c.col < c0);
             let from = lo.saturating_sub(1);
             for c in row.cells[from..].iter().take_while(|c| c.col < c1) {
-                cells.push(CellRef::new(row.index, c.col));
+                cells.push((CellRef::new(row.index, c.col), Some(row), Some(c)));
             }
         }
         // Rules can format cells that hold nothing, which the rows don't list.
         if !rules.is_empty() {
-            let have: std::collections::HashSet<CellRef> = cells.iter().copied().collect();
+            let have: std::collections::HashSet<CellRef> = cells.iter().map(|(at, _, _)| *at).collect();
             let mut blank = Vec::new();
             for range in rules.blank_ranges() {
                 for row in range.start.row.max(r0)..=range.end.row.min(r1.saturating_sub(1)) {
@@ -534,11 +564,17 @@ impl SheetsView {
             }
             blank.sort();
             blank.dedup();
-            cells.extend(blank);
+            cells.extend(blank.into_iter().map(|at| (at, None, None)));
         }
-        let mut style_cache: HashMap<u32, para::StyleId> = HashMap::new();
-        let date_system = crate::excel(doc).map(|x| x.date_system).unwrap_or_default();
-        for at in cells {
+        struct CachedStyle {
+            fmt: CellFormat,
+            fill: Option<String>,
+            style_id: para::StyleId,
+        }
+        let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
+        let excel_opt = crate::excel(doc);
+        let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
+        for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
                 continue;
@@ -551,18 +587,28 @@ impl SheetsView {
             if cw <= 0.0 || ch <= 0.0 {
                 continue;
             }
-            let row_ref = s.rows.binary_search_by_key(&at.row, |row| row.index).ok().map(|i| &s.rows[i]);
-            let cell_ref = row_ref.and_then(|row| row.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &row.cells[i]));
             let raw_style_idx = cell_ref.and_then(|c| c.style).unwrap_or(0);
-            let mut f = crate::excel(doc).map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
+            let cached = style_cache.entry(raw_style_idx).or_insert_with(|| {
+                let fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
+                let fill = fill_css(doc, &fmt);
+                let style_id = style_of(doc, styles, measure, &fmt);
+                CachedStyle { fmt, fill, style_id }
+            });
             let look = if rules.is_empty() { None } else { rules.look(doc, at) };
-            if let Some(look) = &look {
-                look.dxf.apply(&mut f);
-            }
-            if let Some(fill) = fill_css(doc, &f) {
+            let has_dxf = look.is_some();
+            let mut dxf_fmt: Option<CellFormat> = None;
+            let f: &CellFormat = if let Some(look) = &look {
+                let mut cloned = cached.fmt.clone();
+                look.dxf.apply(&mut cloned);
+                dxf_fmt.insert(cloned)
+            } else {
+                &cached.fmt
+            };
+            let fill = if has_dxf { fill_css(doc, f) } else { cached.fill.clone() };
+            if let Some(fill) = fill {
                 items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
             }
-            borders_of(doc, &f, cx, cy, cw, ch, &mut borders);
+            borders_of(doc, f, cx, cy, cw, ch, &mut borders);
             static EMPTY_VAL: Value = Value::Empty;
             let value = cell_ref.map(|c| &c.value).unwrap_or(&EMPTY_VAL);
             if value.is_empty() {
@@ -600,24 +646,14 @@ impl SheetsView {
                 }
             }
             let formatted = crate::numfmt::format(value, &f.number_format, date_system);
-            let mut shown = formatted.text.clone();
+            let mut shown = formatted.text;
             let is_number = matches!(value, Value::Number(_));
-            let align = f.alignment.horizontal.clone().unwrap_or_else(|| match value {
-                Value::Number(_) => "right".into(),
-                Value::Bool(_) | Value::Error(_) => "center".into(),
-                _ => "left".into(),
+            let align = f.alignment.horizontal.as_deref().unwrap_or(match value {
+                Value::Number(_) => "right",
+                Value::Bool(_) | Value::Error(_) => "center",
+                _ => "left",
             });
-            let mut style = if look.is_none() {
-                if let Some(&cached) = style_cache.get(&raw_style_idx) {
-                    cached
-                } else {
-                    let id = style_of(doc, styles, measure, &f);
-                    style_cache.insert(raw_style_idx, id);
-                    id
-                }
-            } else {
-                style_of(doc, styles, measure, &f)
-            };
+            let mut style = if has_dxf { style_of(doc, styles, measure, f) } else { cached.style_id };
             if let Some(color) = formatted.color.as_deref().and_then(numfmt_color) {
                 let mut ts = styles.get(style).clone();
                 ts.color = color;
@@ -643,6 +679,7 @@ impl SheetsView {
             let mut ctx = Ctx { host, measure, styles };
             // A number too wide for its cell shows as ###, as in Excel. In General it first
             // loses decimal places until it fits.
+            let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap {
                 let mut w = ctx.text_width(style, &shown);
                 if let (Value::Number(n), true) =
@@ -662,21 +699,87 @@ impl SheetsView {
                 if w > cw - 4.0 {
                     let hash = ctx.text_width(style, "#").max(1.0);
                     shown = "#".repeat(((cw - 4.0) / hash).floor().max(1.0) as usize);
+                    w = ctx.text_width(style, &shown);
                 }
+                measured_w = Some(w);
+            }
+            let indent_start = 3.0 + f.alignment.indent as f64 * 9.0 + icon_room;
+            let indent_end = 3.0;
+            // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
+            // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
+            let plain_single_line = !f.alignment.wrap
+                && !shown.is_empty()
+                && shown.is_ascii()
+                && !shown.bytes().any(|b| matches!(b, b'\n' | b'\t' | b'\r' | 0x0c))
+                && !matches!(align, "justify" | "distributed")
+                && !ctx.styles.get(style).caps
+                && !ctx.styles.get(style).small_caps;
+            if plain_single_line {
+                let text_w = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown));
+                let natural = text_w + indent_start + indent_end + 1.0;
+                let (m, _) = ctx.metrics(style);
+                let line_h = m.ascent + m.descent;
+                let dy = match f.alignment.vertical.as_deref() {
+                    Some("top") => 1.0,
+                    Some("center") => (ch - line_h) / 2.0,
+                    _ => ch - line_h - 2.0,
+                };
+                let (dx, fx, is_left) = match align {
+                    "center" | "centerContinuous" => {
+                        let w = natural.max(cw);
+                        let avail = (w - indent_start - indent_end).max(0.0);
+                        ((cw - w) / 2.0, indent_start + (avail - text_w).max(0.0) / 2.0, false)
+                    }
+                    "right" => {
+                        let w = natural.max(cw);
+                        let avail = (w - indent_start - indent_end).max(0.0);
+                        (cw - w, indent_start + (avail - text_w).max(0.0), false)
+                    }
+                    _ => (0.0, indent_start, true),
+                };
+                let (clip_x, clip_w) = if is_number {
+                    (0.0, cw)
+                } else if is_left {
+                    (0.0, room)
+                } else {
+                    (dx.min(0.0), cw - 2.0 * dx.min(0.0))
+                };
+                texts.push(Item::Group {
+                    x: r(cx + clip_x),
+                    y: r(cy),
+                    w: r(clip_w),
+                    h: r(ch),
+                    rot: 0.0,
+                    fh: false,
+                    fv: false,
+                    clip: true,
+                    id: None,
+                    items: vec![Item::Text {
+                        x: r(dx + fx - clip_x),
+                        y: r(dy + m.ascent),
+                        w: r(text_w),
+                        s: style.0,
+                        text: shown,
+                        ws: 0.0,
+                        link: None,
+                        rtl: false,
+                    }],
+                });
+                continue;
             }
             let mut spec = ParaSpec::plain(&shown, style);
-            spec.align = match align.as_str() {
+            spec.align = match align {
                 "center" | "centerContinuous" => para::Align::Center,
                 "right" => para::Align::Right,
                 "justify" | "distributed" => para::Align::Justify,
                 _ => para::Align::Left,
             };
-            spec.indent_start = 3.0 + f.alignment.indent as f64 * 9.0 + icon_room;
-            spec.indent_end = 3.0;
+            spec.indent_start = indent_start;
+            spec.indent_end = indent_end;
             spec.line_gap = false;
             // Unwrapped text is one line at its own width: centered or right-aligned text wider
             // than its cell runs out on both sides or to the left, as in Excel.
-            let natural = ctx.text_width(style, &shown) + spec.indent_start + spec.indent_end + 1.0;
+            let natural = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown)) + spec.indent_start + spec.indent_end + 1.0;
             let (layout_w, dx) = if f.alignment.wrap {
                 (cw, 0.0)
             } else if spec.align == para::Align::Left {

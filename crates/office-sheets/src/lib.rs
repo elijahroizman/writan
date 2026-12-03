@@ -122,6 +122,26 @@ impl Layer for Sheets {
         Ok(())
     }
 
+    fn needs_before_write(&self, doc: &Document, to: Kind) -> bool {
+        if to != Kind::Sheets {
+            return false;
+        }
+        let Body::Workbook { sheets } = &doc.body else { return false };
+        for sheet in sheets {
+            for row in &sheet.rows {
+                for cell in &row.cells {
+                    if let Some(f) = &cell.formula {
+                        let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
+                        if original.is_none_or(|old| old.text() != *f) && formula::file_text(f) != *f {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn before_write(&self, doc: &mut Document, to: Kind) -> Result<()> {
         if to == Kind::Sheets {
             if let Body::Workbook { sheets } = &mut doc.body {
@@ -442,6 +462,51 @@ struct LookupIndex {
     deps: Vec<CellKey>,
 }
 
+/// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
+pub(crate) fn cell_has_formula(c: &SheetCell) -> bool {
+    c.formula.is_some() || c.origin.get().is_some_and(|o| o.child(ns::X, "f").is_some())
+}
+
+/// Whether any cell in the workbook holds a formula.
+pub fn has_any_formula(doc: &Document) -> bool {
+    let Body::Workbook { sheets } = &doc.body else { return false };
+    sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(cell_has_formula)))
+}
+
+/// Single-pass open evaluation: detects circular references and, when `now` is known, fills
+/// uncached formula values without scanning or evaluating the workbook twice. Returns
+/// `(has_formulas, circular)`.
+pub(crate) fn open_evaluate(doc: &mut Document, now: Option<f64>) -> (bool, Vec<(usize, CellRef)>) {
+    if !has_any_formula(doc) {
+        return (false, Vec::new());
+    }
+    let (results, circular) = evaluate(doc, now, |_| true);
+    if now.is_some() {
+        let mut changed_circular = false;
+        if let Body::Workbook { sheets } = &mut doc.body {
+            for &(s, c) in &circular {
+                let cell = sheets[s].cell_mut(c);
+                if cell.value != Value::Number(0.0) {
+                    cell.value = Value::Number(0.0);
+                    changed_circular = true;
+                }
+            }
+            if !changed_circular {
+                for ((s, r, c), value) in results {
+                    let cell = sheets[s].cell_mut(CellRef::new(r, c));
+                    if cell.value.is_empty() && !value.is_empty() {
+                        cell.value = value;
+                    }
+                }
+            }
+        }
+        if changed_circular {
+            calculate_uncached(doc, now);
+        }
+    }
+    (true, circular)
+}
+
 /// Works out the formulas of the cells `include` picks; the rest keep their stored results.
 fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bool) -> Evaluated {
     let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
@@ -456,6 +521,9 @@ fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bo
                 }
             }
         }
+    }
+    if formulas.is_empty() {
+        return (Vec::new(), Vec::new());
     }
     let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
     let x = excel(doc);

@@ -35,6 +35,13 @@ pub trait Layer: Send + Sync {
         true
     }
 
+    /// Whether [`Layer::before_write`] needs to modify `doc` when written as `to`. Defaults to
+    /// [`Layer::edits_before_write`], allowing layers to avoid cloning large documents when none
+    /// of their rewrite conditions apply.
+    fn needs_before_write(&self, _doc: &Document, to: Kind) -> bool {
+        self.edits_before_write(to)
+    }
+
     /// Runs after the core has written the package for a document of kind `to`: add or update
     /// the layer's own parts (styles, numbering, notes slides).
     fn write_parts(&self, _doc: &Document, _package: &mut Package, _to: Kind) -> Result<()> {

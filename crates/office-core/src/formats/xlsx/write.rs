@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use super::props::escape;
 use crate::drawing::Theme;
@@ -218,12 +219,9 @@ pub fn write(doc: &Document) -> Result<Package> {
             ctx.rels.remove(&rel.id);
         }
     }
-    // Loaded even when every sheet's cells are untouched: a sheet that gains or loses a chart is
-    // still written, and a table rebuilt from it alone would lose the other sheets' strings.
-    let mut strings = match &sst_part {
-        Some(p) if same => Strings::from_table(super::read::shared_strings(&out.pkg, p)?),
-        _ => Strings::default(),
-    };
+    // Loaded lazily only if a sheet actually gets written: when every sheet is untouched, the
+    // existing string table stays as it is without parsing it.
+    let mut strings: Option<Strings> = None;
 
     // Sheets that are gone.
     let kept: Vec<&str> = sheets.iter().filter_map(|s| s.part.as_deref()).filter(|_| same).collect();
@@ -275,7 +273,17 @@ pub fn write(doc: &Document) -> Result<Package> {
             super::chart::DrawingLink::Gone => shown.is_some().then_some(None),
         };
         if !untouched || drawing.is_some() {
-            write_sheet(sheet, &part, &mut strings, same, drawing, &mut out)?;
+            let table = match &mut strings {
+                Some(s) => s,
+                None => {
+                    let loaded = match &sst_part {
+                        Some(p) if same => Strings::from_table(super::read::shared_strings(&out.pkg, p)?),
+                        _ => Strings::default(),
+                    };
+                    strings.insert(loaded)
+                }
+            };
+            write_sheet(sheet, &part, table, same, drawing, &mut out)?;
         }
         written.insert(part.clone());
         let rid = ctx.relate(kind::WORKSHEET, &part);
@@ -354,17 +362,19 @@ pub fn write(doc: &Document) -> Result<Package> {
     // The shared strings, if anything uses them or the workbook had a table.
     // Strings are only ever added (the table keeps unused ones, as Excel's does), so a table
     // with nothing new is left alone.
-    let had_table = sst_part.is_some();
-    let sst_part = sst_part.or_else(|| (!strings.items.is_empty()).then(|| "xl/sharedStrings.xml".to_string()));
-    if let Some(part) = sst_part.filter(|_| !(had_table && strings.items.len() == strings.original) || !same) {
-        let mut sst = Element::new(ns::X, "sst");
-        sst.declare(None, ns::X);
-        sst.set_attr("", "count", strings.uses.max(strings.items.len()).to_string());
-        sst.set_attr("", "uniqueCount", strings.items.len().to_string());
-        let scope = sst.attrs.clone();
-        let body: String = strings.items.iter().map(|si| si.to_xml_string_in(&scope)).collect();
-        out.pkg.put(&part, splice(sst, &body), types::XLSX_SHARED_STRINGS);
-        ctx.relate(kind::SHARED_STRINGS, &part);
+    if let Some(strings) = strings {
+        let had_table = sst_part.is_some();
+        let sst_part = sst_part.or_else(|| (!strings.items.is_empty()).then(|| "xl/sharedStrings.xml".to_string()));
+        if let Some(part) = sst_part.filter(|_| !(had_table && strings.items.len() == strings.original) || !same) {
+            let mut sst = Element::new(ns::X, "sst");
+            sst.declare(None, ns::X);
+            sst.set_attr("", "count", strings.uses.max(strings.items.len()).to_string());
+            sst.set_attr("", "uniqueCount", strings.items.len().to_string());
+            let scope = sst.attrs.clone();
+            let body: String = strings.items.iter().map(|si| si.to_xml_string_in(&scope)).collect();
+            out.pkg.put(&part, splice(sst, &body), types::XLSX_SHARED_STRINGS);
+            ctx.relate(kind::SHARED_STRINGS, &part);
+        }
     }
     // A same-package save of a macro-enabled workbook (.xlsm) must keep that main-part type.
     // Replacing it with the plain xlsx type makes Excel drop the macros. A new workbook is xlsx.
@@ -529,7 +539,102 @@ fn splice(mut root: Element, content: &str) -> Vec<u8> {
         root.children = vec![Node::Comment(ROWS.into())];
     }
     let text = String::from_utf8(XmlDoc::new(root).to_bytes()).expect("the writer writes UTF-8");
-    text.replacen(&format!("<!--{ROWS}-->"), content, 1).into_bytes()
+    const MARKER: &str = "<!--office-core:rows-->";
+    if let Some(at) = text.find(MARKER) {
+        let mut out = Vec::with_capacity(text.len() - MARKER.len() + content.len());
+        out.extend_from_slice(&text.as_bytes()[..at]);
+        out.extend_from_slice(content.as_bytes());
+        out.extend_from_slice(&text.as_bytes()[at + MARKER.len()..]);
+        out
+    } else {
+        text.into_bytes()
+    }
+}
+
+/// Streams a plain cell (no origin, not rich text) straight to XML without building an `Element` tree.
+fn write_plain_cell(cell: &SheetCell, row_1: u32, strings: &mut Strings, out: &mut String) {
+    out.push_str("<c r=\"");
+    CellRef::write_column_name(cell.col, out);
+    let _ = write!(out, "{row_1}\"");
+    if let Some(s) = cell.style {
+        let _ = write!(out, " s=\"{s}\"");
+    }
+    let has_formula = cell.formula.is_some();
+    match &cell.value {
+        Value::Empty => {
+            if let Some(f) = &cell.formula {
+                out.push_str("><f>");
+                crate::xml::write::escape_text(f, out);
+                out.push_str("</f></c>");
+            } else {
+                out.push_str("/>");
+            }
+        }
+        Value::Number(n) => {
+            out.push('>');
+            if let Some(f) = &cell.formula {
+                out.push_str("<f>");
+                crate::xml::write::escape_text(f, out);
+                out.push_str("</f>");
+            }
+            out.push_str("<v>");
+            write_xlsx_number(*n, out);
+            out.push_str("</v></c>");
+        }
+        Value::Bool(b) => {
+            out.push_str(" t=\"b\">");
+            if let Some(f) = &cell.formula {
+                out.push_str("<f>");
+                crate::xml::write::escape_text(f, out);
+                out.push_str("</f>");
+            }
+            out.push_str(if *b { "<v>1</v></c>" } else { "<v>0</v></c>" });
+        }
+        Value::Error(e) => {
+            out.push_str(" t=\"e\">");
+            if let Some(f) = &cell.formula {
+                out.push_str("<f>");
+                crate::xml::write::escape_text(f, out);
+                out.push_str("</f>");
+            }
+            out.push_str("<v>");
+            crate::xml::write::escape_text(e, out);
+            out.push_str("</v></c>");
+        }
+        Value::Text(s) if has_formula => {
+            out.push_str(" t=\"str\"><f>");
+            crate::xml::write::escape_text(cell.formula.as_deref().unwrap(), out);
+            out.push_str("</f><v>");
+            let esc = escape(s);
+            crate::xml::write::escape_text(&esc, out);
+            out.push_str("</v></c>");
+        }
+        Value::Text(s) if cell.inline_str.0 => {
+            out.push_str(" t=\"inlineStr\"><is><t");
+            if s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace) {
+                out.push_str(" xml:space=\"preserve\"");
+            }
+            out.push('>');
+            let esc = escape(s);
+            crate::xml::write::escape_text(&esc, out);
+            out.push_str("</t></is></c>");
+        }
+        value @ Value::Text(_) => {
+            let idx = strings.add(value);
+            let _ = write!(out, " t=\"s\"><v>{idx}</v></c>");
+        }
+        Value::Rich(_) => unreachable!("rich text uses write_cell"),
+    }
+}
+
+fn write_xlsx_number(n: f64, out: &mut String) {
+    if n != 0.0 && (n.abs() >= 1e15 || n.abs() < 1e-6) {
+        let _ = write!(out, "{n:E}");
+    } else if n.is_finite() && n == n.trunc() && n.abs() < 1e15 {
+        let _ = write!(out, "{}", n as i64);
+    } else {
+        let _ = write!(out, "{n}");
+    }
 }
 
 /// `drawing`: the sheet's drawing changed, to this relationship id or to none.
@@ -546,10 +651,29 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
     data.children = vec![Node::Comment(ROWS.into())];
     let mut scope: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
     scope.extend(data.attrs.iter().filter(|a| a.is_ns_decl()).cloned());
+    let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == ns::X);
     root.place(data, WORKSHEET);
 
-    let mut rows = String::new();
+    let est: usize = sheet.rows.iter().map(|r| 24 + r.cells.len() * 32).sum();
+    let mut rows = String::with_capacity(est);
     for row in &sheet.rows {
+        if default_x && row.origin.get().is_none() {
+            let row_1 = row.index + 1;
+            if row.cells.is_empty() {
+                let _ = write!(rows, "<row r=\"{row_1}\"/>");
+            } else {
+                let _ = write!(rows, "<row r=\"{row_1}\">");
+                for cell in &row.cells {
+                    if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
+                        write_plain_cell(cell, row_1, strings, &mut rows);
+                    } else {
+                        rows.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(&scope));
+                    }
+                }
+                rows.push_str("</row>");
+            }
+            continue;
+        }
         let mut r = origin_as(&row.origin, ns::X, "row").unwrap_or_else(|| Element::new(ns::X, "row"));
         r.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c")));
         r.set_attr("", "r", (row.index + 1).to_string());
@@ -603,7 +727,7 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
 fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     let origin = origin_as(&cell.origin, ns::X, "c");
     let old_formula = origin.as_ref().and_then(|o| o.child(ns::X, "f").cloned());
-    let inline = origin.as_ref().and_then(|o| o.attr("t")) == Some("inlineStr");
+    let inline = cell.inline_str.0 || origin.as_ref().and_then(|o| o.attr("t")) == Some("inlineStr");
     // Strict files' ISO dates, which the model holds as their text.
     let iso_date = origin.as_ref().and_then(|o| o.attr("t")) == Some("d");
     let old_inline = origin.as_ref().and_then(|o| o.child(ns::X, "is")).filter(|is| super::props::read_string(is) == cell.value).cloned();

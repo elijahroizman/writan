@@ -242,7 +242,7 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
-        SheetCell { col: c.col, value: c.value, formula: c.formula, style, origin: c.origin }
+        SheetCell { col: c.col, value: c.value, formula: c.formula, style, origin: c.origin, inline_str: Default::default() }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {
@@ -460,7 +460,8 @@ impl Shared for SheetsView {
             "part" => self.take_part(step),
             _ => None,
         };
-        if s.is_some() {
+        if let Some(step) = &s {
+            self.note_step_formulas(step);
             self.changed(None);
         }
         s

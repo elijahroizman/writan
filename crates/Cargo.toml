@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 quick-xml = "0.42"
+fast-float2 = "0.2"
 # Same major version and backend as src-tauri, so the app builds one copy.
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 serde = { version = "1", features = ["derive"] }

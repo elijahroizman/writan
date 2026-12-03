@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use office_core::model::Value;
 
@@ -57,22 +58,30 @@ pub struct Formatted {
     pub color: Option<String>,
 }
 
-thread_local! {
-    static SECTION_CACHE: RefCell<HashMap<String, Vec<Vec<Token>>>> = RefCell::new(HashMap::new());
+struct CachedSections {
+    sections: Vec<Vec<Token>>,
+    single_has_at: bool,
 }
 
-fn cached_sections(code: &str) -> Vec<Vec<Token>> {
+thread_local! {
+    static SECTION_CACHE: RefCell<HashMap<String, Rc<CachedSections>>> = RefCell::new(HashMap::new());
+}
+
+fn cached_sections(code: &str) -> Rc<CachedSections> {
     SECTION_CACHE.with(|cache| {
         if let Some(hit) = cache.borrow().get(code) {
             return hit.clone();
         }
-        let parsed: Vec<Vec<Token>> = split_sections(code).into_iter().map(|s| tokenize(&s)).collect();
+        let raw = split_sections(code);
+        let single_has_at = raw.len() == 1 && raw[0].contains('@');
+        let sections: Vec<Vec<Token>> = raw.into_iter().map(|s| tokenize(&s)).collect();
+        let entry = Rc::new(CachedSections { sections, single_has_at });
         let mut map = cache.borrow_mut();
         if map.len() >= 512 {
             map.clear();
         }
-        map.insert(code.to_string(), parsed.clone());
-        parsed
+        map.insert(code.to_string(), entry.clone());
+        entry
     })
 }
 
@@ -87,10 +96,10 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
             let text = value.display();
             let parsed = cached_sections(code);
             // The fourth section is for text, or a single section that has a place for it.
-            let section = match parsed.len() {
-                4.. => Some(&parsed[3]),
+            let section = match parsed.sections.len() {
+                4.. => Some(&parsed.sections[3]),
                 // An `@` anywhere in the section, as before the cache (quoted ones included).
-                1 if split_sections(code)[0].contains('@') => Some(&parsed[0]),
+                1 if parsed.single_has_at => Some(&parsed.sections[0]),
                 _ => None,
             };
             match section {
@@ -104,15 +113,15 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
 
 /// Whether a format shows numbers as dates or times.
 pub fn is_date_format(code: &str) -> bool {
-    cached_sections(code).first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))
+    cached_sections(code).sections.first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))
 }
 
 pub(crate) fn has_calendar_date(code: &str, n: f64) -> bool {
-    let sections = cached_sections(code);
-    if sections.is_empty() {
+    let cached = cached_sections(code);
+    if cached.sections.is_empty() {
         return false;
     }
-    let (tokens, _) = number_section(&sections, n);
+    let (tokens, _) = number_section(&cached.sections, n);
     !tokens.iter().any(|t| matches!(t, Token::General))
         && tokens.iter().enumerate().any(|(i, t)| match date_field(t) {
             Some('d' | 'y') => true,
@@ -129,10 +138,10 @@ fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
         return Formatted { text: general(n), color: None };
     }
     let parsed = cached_sections(code);
-    if parsed.is_empty() {
+    if parsed.sections.is_empty() {
         return Formatted { text: general(n), color: None };
     }
-    let (tokens, value) = number_section(&parsed, n);
+    let (tokens, value) = number_section(&parsed.sections, n);
     let mut out = if tokens.iter().any(|t| matches!(t, Token::General)) {
         Formatted { text: general(value), color: None }
     } else if tokens.iter().any(|t| matches!(t, Token::Text)) && !tokens.iter().any(|t| matches!(t, Token::Digit(_))) {
