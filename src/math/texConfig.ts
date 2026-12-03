@@ -14,9 +14,11 @@ export function getMathJaxAdaptor() {
   return sharedAdaptor
 }
 
+const TEX_PACKAGES = AllPackages.filter((pkg: string) => pkg !== 'bussproofs')
+
 export function createTeXInput() {
   return new TeX({
-    packages: AllPackages,
+    packages: TEX_PACKAGES,
     formatError: (_jax: unknown, err: Error) => {
       throw err
     },
