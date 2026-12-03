@@ -1,5 +1,6 @@
 // State the phone shell shares with the desktop components it hosts (Workbench's inspector tabs),
 // kept apart from MobileShell.tsx so those components don't load the shell.
+import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 
 export const useMobile = create<{
@@ -46,4 +47,17 @@ export function setHistory(tabId: string, state: HistoryState | null) {
     else delete next[tabId]
     return next
   })
+}
+
+/** Whether the light theme shows: the app icon's light tile goes with it, as the brand board has it. */
+export function useLightTheme() {
+  const read = () => document.documentElement.dataset.theme === 'light'
+  const [light, setLight] = useState(read)
+  useEffect(() => {
+    const seen = new MutationObserver(() => setLight(read()))
+    seen.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    setLight(read())
+    return () => seen.disconnect()
+  }, [])
+  return light
 }

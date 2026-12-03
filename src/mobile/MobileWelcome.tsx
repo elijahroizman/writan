@@ -7,10 +7,12 @@ import { displayName, setDisplayName } from '../collab/session'
 import { Logo } from '../components/ui'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import { useSetup } from '../state/setup'
+import { useLightTheme } from './store'
 
 export default function MobileWelcome() {
   const [name, setName] = useState(displayName)
   const choice = useAnalytics((s) => s.choice)
+  const light = useLightTheme()
   const [usage, setUsage] = useState(() => analyticsShownOn(choice))
   const start = () => {
     ;(document.activeElement as HTMLElement | null)?.blur?.()
@@ -30,7 +32,7 @@ export default function MobileWelcome() {
       }}
     >
       <div className="m-welcome-hero">
-        <Logo size={92} />
+        <Logo size={92} variant={light ? 'light' : 'dark'} />
         <h1>Writan</h1>
         <p>Word, PowerPoint, Excel, PDF and Markdown. On your phone, offline, with no account.</p>
       </div>

@@ -3,6 +3,7 @@
 // bar and a home indicator, and gives the page an iPhone's safe areas. Development and test builds
 // only; see lib/platform.ts `isMobilePreview`.
 import { askSaveChanges } from '../lib/platform'
+import { useViewerState } from '../plugins/viewerState'
 import { getEditor, HOME_TAB_ID, useWorkspace } from '../state/workspace'
 import { useNewFile, useSharePanel, showJoinDialog } from '../state/modals'
 import { useSettings } from '../state/settings'
@@ -79,6 +80,14 @@ export async function startPreview() {
   const island = document.createElement('i')
   island.className = 'm-preview-island-side'
   document.body.append(status, home, island)
+  // A picture in front with its bars put away hides the status bar's time and icons, as iOS does
+  // (native.ts); the island stays.
+  const bare = () => {
+    const next = !!useViewerState.getState()[useWorkspace.getState().activeId]?.chromeHidden
+    status.toggleAttribute('data-hidden', next)
+  }
+  useWorkspace.subscribe(bare)
+  useViewerState.subscribe(bare)
 
   const ws = useWorkspace.getState()
   ws.setThemeMode(q.get('theme') === 'light' ? 'light' : 'dark')

@@ -1609,6 +1609,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
                 if (/^(https?:|mailto:)/i.test(url)) void platform.openExternal(url)
               }}
               onTextLayer={setHasTextLayer}
+              onShowPages={() => setPhonePdfView('fit')}
             />
           ) : (
             <Viewer

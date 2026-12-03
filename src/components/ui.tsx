@@ -672,8 +672,9 @@ export function TextStyleBlock({
   italicDisabled?: boolean
   underlineDisabled?: boolean
   strikeDisabled?: boolean
-  align: TextAlign | null
-  onAlign: (a: TextAlign) => void
+  /** Alignment, shown only when `onAlign` is given (Word's phone inspector has it under Paragraph). */
+  align?: TextAlign | null
+  onAlign?: (a: TextAlign) => void
   justify?: boolean
   alignDisabled?: boolean
   color: string | null
@@ -730,7 +731,7 @@ export function TextStyleBlock({
           </IconButton>
         )}
       </div>
-      <Segmented value={align} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />
+      {onAlign && <Segmented value={align ?? null} onChange={onAlign} disabled={alignDisabled} options={alignOptions} />}
       <ColorPicker name="Text color" value={textHex} choices={textChoices} disabled={colorDisabled} onPick={onColor} onCustom={onColor} />
       {highlight && (
         <ColorPicker

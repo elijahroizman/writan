@@ -697,6 +697,12 @@ textarea.form-field {
   :root[data-mobile='phone'] .m-shell[data-sheet] .workbench:has(> .pane) .pdf-container {
     padding-bottom: 0;
   }
+
+  /* Sideways the view ends above the home indicator (no text is ever under it), with the canvas
+     below, as Excel's grid does. */
+  :root[data-mobile='phone']:not([data-keyboard]) .pdf-stage > .pdf-container {
+    bottom: var(--m-home-inset, 0px);
+  }
 }
 
 /* A new signature on a phone: the title above its three ways, which take the dialog's width. */
