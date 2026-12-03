@@ -1670,7 +1670,7 @@ fn screen_view_wraps_to_the_screen_and_leaves_the_document_alone() {
     assert!(first_lines(&mut v, &mut host) > page_lines);
     let p = v.paint(&mut host, 0);
     let xs: Vec<f64> = p.items.iter().filter_map(|i| if let Item::Text { x, .. } = i { Some(*x) } else { None }).collect();
-    assert!(xs.iter().all(|&x| x >= 15.5 && x < 360.0), "{xs:?}");
+    assert!(xs.iter().all(|&x| (15.5..360.0).contains(&x)), "{xs:?}");
     // Every paragraph is still drawn exactly once, and the stretches abut.
     let mut seen = 0;
     for i in 0..v.page_count() {
