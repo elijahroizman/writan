@@ -53,6 +53,11 @@ impl Metrics {
 pub trait Measurer {
     /// The advance width of `text` in `font`, in pixels.
     fn width(&mut self, font: &Font, text: &str) -> f64;
+    /// Like [`Measurer::width`], called with a 100px `font` and its pre-formatted CSS string so
+    /// the WebAssembly host avoids reformatting CSS on every cache miss.
+    fn width_100(&mut self, font_100: &Font, _css_100: &str, text: &str) -> f64 {
+        self.width(font_100, text)
+    }
     fn metrics(&mut self, font: &Font) -> Metrics;
 }
 
@@ -60,12 +65,24 @@ pub trait Measurer {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(pub u32);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FaceKey {
+    family: String,
+    bold: bool,
+    italic: bool,
+}
+
 /// The engine's side of measuring: fonts by number, and a cache of widths in front of the host.
+/// Widths are measured once per `(family, bold, italic)` face at 100px and scaled linearly by
+/// font size, so headings, body text and footnotes share one cache entry per word.
 pub struct Measure {
     fonts: Vec<Font>,
     ids: HashMap<Font, FontId>,
+    font_face: Vec<u32>,
+    faces: Vec<(Font, String)>,
+    face_ids: HashMap<FaceKey, u32>,
     metrics: Vec<Option<Metrics>>,
-    widths: HashMap<(FontId, u64), f64>,
+    widths: HashMap<(u32, u64), f64>,
 }
 
 impl Default for Measure {
@@ -79,15 +96,32 @@ const MAX_CACHED: usize = 200_000;
 
 impl Measure {
     pub fn new() -> Measure {
-        Measure { fonts: Vec::new(), ids: HashMap::new(), metrics: Vec::new(), widths: HashMap::new() }
+        Measure {
+            fonts: Vec::new(),
+            ids: HashMap::new(),
+            font_face: Vec::new(),
+            faces: Vec::new(),
+            face_ids: HashMap::new(),
+            metrics: Vec::new(),
+            widths: HashMap::new(),
+        }
     }
 
     pub fn font_id(&mut self, font: &Font) -> FontId {
         if let Some(id) = self.ids.get(font) {
             return *id;
         }
+        let face_key = FaceKey { family: font.family.clone(), bold: font.bold, italic: font.italic };
+        let face_id = *self.face_ids.entry(face_key).or_insert_with(|| {
+            let fid = self.faces.len() as u32;
+            let f100 = Font { family: font.family.clone(), bold: font.bold, italic: font.italic, size: 10_000 };
+            let css = f100.css();
+            self.faces.push((f100, css));
+            fid
+        });
         let id = FontId(self.fonts.len() as u32);
         self.fonts.push(font.clone());
+        self.font_face.push(face_id);
         self.metrics.push(None);
         self.ids.insert(font.clone(), id);
         id
@@ -116,16 +150,20 @@ impl Measure {
         if text.is_empty() {
             return 0.0;
         }
-        let key = (id, hash_str(text));
-        if let Some(w) = self.widths.get(&key) {
-            return *w;
+        let idx = id.0 as usize;
+        let face_id = self.font_face[idx];
+        let scale = self.fonts[idx].px() / 100.0;
+        let key = (face_id, hash_str(text));
+        if let Some(&w100) = self.widths.get(&key) {
+            return w100 * scale;
         }
         if self.widths.len() >= MAX_CACHED {
             self.widths.clear();
         }
-        let w = host.width(&self.fonts[id.0 as usize], text);
-        self.widths.insert(key, w);
-        w
+        let (ref f100, ref css100) = self.faces[face_id as usize];
+        let w100 = host.width_100(f100, css100, text);
+        self.widths.insert(key, w100);
+        w100 * scale
     }
 }
 

@@ -90,7 +90,13 @@ impl SheetsDoc {
 
     /// The sheets: `[{ name, hidden }]`.
     pub fn sheets(&self) -> String {
-        json(&self.view.sheets().iter().map(|s| serde_json::json!({ "name": s.name, "hidden": s.hidden })).collect::<Vec<_>>())
+        #[derive(serde::Serialize)]
+        struct SheetMeta<'a> {
+            name: &'a str,
+            hidden: bool,
+        }
+        let out: Vec<_> = self.view.sheets().iter().map(|s| SheetMeta { name: &s.name, hidden: s.hidden }).collect();
+        json(&out)
     }
 
     /// A sheet's columns and rows: counts, default sizes and the ones with their own.
@@ -100,10 +106,15 @@ impl SheetsDoc {
 
     /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels.
     pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> String {
+        #[derive(serde::Serialize)]
+        struct PaintOut<'a> {
+            items: &'a [office_engine::display::Item],
+            styles: &'a [office_engine::style::PaintStyle],
+        }
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, sheet, r0, r1, c0, c1);
         let styles = self.view.new_styles();
-        json(&serde_json::json!({ "items": p.items, "styles": styles }))
+        json(&PaintOut { items: &p.items, styles: &styles })
     }
 
     /// A sheet's charts as the app draws them (see `ChartView`).

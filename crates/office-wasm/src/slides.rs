@@ -149,10 +149,17 @@ impl SlidesDoc {
 
     /// Draws a slide: `{ width, height, items, styles }` (styles: paint styles not sent before).
     pub fn paint(&mut self, index: usize) -> String {
+        #[derive(serde::Serialize)]
+        struct SlidePaintOut<'a> {
+            width: f64,
+            height: f64,
+            items: &'a [office_engine::display::Item],
+            styles: &'a [office_engine::style::PaintStyle],
+        }
         let mut m = JsMeasurer(&self.host);
         let p = self.view.paint(&mut m, index);
         let styles = self.view.new_styles();
-        json(&serde_json::json!({ "width": p.width, "height": p.height, "items": p.items, "styles": styles }))
+        json(&SlidePaintOut { width: p.width, height: p.height, items: &p.items, styles: &styles })
     }
 
     /// The frames on a slide, as the inspector reads them.
