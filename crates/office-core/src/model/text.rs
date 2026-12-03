@@ -116,7 +116,7 @@ pub struct Link {
 
 /// Direct formatting on a run: only what the run itself says. What a style or placeholder
 /// would add is the layers' business.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProps {
     /// Latin font. Theme fonts are written DrawingML's way: `+mj-lt`, `+mn-lt`.
@@ -202,7 +202,7 @@ impl RunProps {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Strike {
     None,
@@ -210,7 +210,7 @@ pub enum Strike {
     Double,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Baseline {
     Superscript,

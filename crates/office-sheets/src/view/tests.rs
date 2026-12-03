@@ -509,7 +509,7 @@ fn fit_columns_truncates_on_character_boundaries() {
 fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&str>, si: &str, range: Option<&str>) {
     let cell = v.sheets_mut()[0].cell_mut(at);
     cell.value = value;
-    cell.formula = formula.map(str::to_string);
+    cell.formula = formula.map(|s| Box::new(s.to_string()));
     let mut f = Element::new(ns::X, "f").with_attr("", "t", "shared").with_attr("", "si", si);
     if let Some(range) = range {
         f.set_attr("", "ref", range);
@@ -523,12 +523,12 @@ fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&st
 
 fn put_formula(v: &mut SheetsView, at: CellRef, formula: &str) {
     let cell = v.sheets_mut()[0].cell_mut(at);
-    cell.formula = Some(formula.to_string());
+    cell.formula = Some(Box::new(formula.to_string()));
     cell.value = Value::Number(0.0);
 }
 
 fn formula_text(v: &SheetsView, at: CellRef) -> Option<String> {
-    v.sheets()[0].cell(at).and_then(|c| c.formula.clone())
+    v.sheets()[0].cell(at).and_then(|c| c.formula.as_deref().cloned())
 }
 
 fn sheet_xml(bytes: &[u8], part: &str) -> String {
@@ -684,7 +684,7 @@ fn shared_follower_range_expands_when_the_leader_does_not() {
 }
 
 fn other_formula(v: &SheetsView, sheet: usize, at: &str) -> Option<String> {
-    v.sheets()[sheet].cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.clone())
+    v.sheets()[sheet].cell(CellRef::parse(at).unwrap()).and_then(|c| c.formula.as_deref().cloned())
 }
 
 fn name_formulas(v: &SheetsView) -> Vec<String> {
@@ -715,7 +715,7 @@ fn shifting_rows_and_columns_moves_references_on_other_sheets_and_in_names() {
     // A shared group on Summary whose references to Data move.
     for (row, text, range) in [(0, Some("Data!A1*100"), Some("C1:C2")), (1, None, None)] {
         let cell = v.sheets_mut()[1].cell_mut(CellRef::new(row, 2));
-        cell.formula = text.map(str::to_string);
+        cell.formula = text.map(|s| Box::new(s.to_string()));
         let mut f = Element::new(ns::X, "f").with_attr("", "t", "shared").with_attr("", "si", "0");
         if let Some(range) = range {
             f.set_attr("", "ref", range);
@@ -810,12 +810,12 @@ fn shifting_rows_keeps_other_sheets_array_shared_and_external_formulas() {
     };
     let s = &mut v.sheets_mut()[1];
     let cell = s.cell_mut(CellRef::parse("D1").unwrap());
-    cell.formula = Some("Data!A1:A3*2".into());
+    cell.formula = Some(Box::new("Data!A1:A3*2".into()));
     cell.origin = markup("array", Some("D1:D3"), None, Some("Data!A1:A3*2"));
     let cell = s.cell_mut(CellRef::parse("E1").unwrap());
-    cell.formula = Some("[1]Data!A1".into());
+    cell.formula = Some(Box::new("[1]Data!A1".into()));
     let cell = s.cell_mut(CellRef::parse("F1").unwrap());
-    cell.formula = Some("Data!A2+Table1[Col]".into());
+    cell.formula = Some(Box::new("Data!A2+Table1[Col]".into()));
     cell.origin = markup("shared", Some("F1:F2"), Some("0"), Some("Data!A2+Table1[Col]"));
     s.cell_mut(CellRef::parse("F2").unwrap()).origin = markup("shared", None, Some("0"), None);
 

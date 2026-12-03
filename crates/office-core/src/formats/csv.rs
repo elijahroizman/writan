@@ -185,7 +185,7 @@ fn infer(field: String) -> Value {
             }
         }
     }
-    Value::Text(field)
+    Value::Text(field.into())
 }
 
 /// Splits CSV text into records. Lenient where files are commonly wrong: a quote inside an

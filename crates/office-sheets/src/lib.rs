@@ -132,7 +132,7 @@ impl Layer for Sheets {
                 for cell in &row.cells {
                     if let Some(f) = &cell.formula {
                         let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
-                        if original.is_none_or(|old| old.text() != *f) && formula::file_text(f) != *f {
+                        if original.is_none_or(|old| old.text() != **f) && formula::file_text(f) != **f {
                             return true;
                         }
                     }
@@ -151,8 +151,8 @@ impl Layer for Sheets {
                             if let Some(f) = &mut cell.formula {
                                 // Keep imported shared leaders and their markup intact.
                                 let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
-                                if original.is_none_or(|old| old.text() != *f) {
-                                    *f = formula::file_text(f);
+                                if original.is_none_or(|old| old.text() != **f) {
+                                    **f = formula::file_text(f);
                                 }
                             }
                         }
@@ -327,7 +327,7 @@ pub fn formula(doc: &Document, sheet_index: usize, at: CellRef) -> Option<String
     let s = sheet(doc, sheet_index)?;
     let cell = s.cell(at)?;
     if let Some(f) = &cell.formula {
-        return Some(f.clone());
+        return Some((**f).clone());
     }
     let (group, _) = shared(&cell.origin)?;
     // The group's first cell has the text; this one is that text copied here.
@@ -355,7 +355,7 @@ impl<'a> SheetFormulas<'a> {
 
     pub(crate) fn read(&mut self, at: CellRef, cell: &SheetCell) -> Option<String> {
         if let Some(text) = &cell.formula {
-            return Some(text.clone());
+            return Some((**text).clone());
         }
         let (group, _) = shared(&cell.origin)?;
         let leaders = self.leaders.get_or_insert_with(|| {
@@ -364,7 +364,7 @@ impl<'a> SheetFormulas<'a> {
                 .iter()
                 .flat_map(|row| {
                     row.cells.iter().filter_map(|c| {
-                        let text = c.formula.as_deref()?;
+                        let text = c.formula.as_deref().map(String::as_str)?;
                         let (group, _) = shared(&c.origin).filter(|(_, range)| range.is_some())?;
                         Some((group, (CellRef::new(row.index, c.col), text)))
                     })

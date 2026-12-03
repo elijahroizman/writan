@@ -91,7 +91,7 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
     match value {
         Value::Empty => plain(String::new()),
         Value::Bool(b) => plain(if *b { "TRUE" } else { "FALSE" }.into()),
-        Value::Error(e) => plain(e.clone()),
+        Value::Error(e) => plain(e.to_string()),
         Value::Text(_) | Value::Rich(_) => {
             let text = value.display();
             let parsed = cached_sections(code);
