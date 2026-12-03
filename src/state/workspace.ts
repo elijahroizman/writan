@@ -788,7 +788,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     releaseTabBytes: (id, loadId) => {
       const tab = get().tabs.find((t) => t.id === id)
-      if (!tab || tab.loadId !== loadId || tab.bytes === null) return
+      // Keep the JS buffer for unsaved in-memory tabs (no path on disk) so callers that inspect
+      // or save them before editing still have the bytes.
+      if (!tab || tab.loadId !== loadId || tab.bytes === null || !tab.path) return
       set({ tabs: get().tabs.map((t) => (t.id === id && t.loadId === loadId ? { ...t, bytes: null } : t)) })
     },
 
