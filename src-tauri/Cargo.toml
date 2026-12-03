@@ -41,7 +41,7 @@ iroh = "1.5"
 # iroh's runtime, which Tauri's async commands already run on.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # Session ids, invite tokens and host keys for shared documents (collab/).
-getrandom = "0.3"
+getrandom = "0.4"
 # Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.
 httparse = "1"
 
