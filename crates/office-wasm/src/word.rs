@@ -345,9 +345,13 @@ impl WordDoc {
 
     /// The toolbar and inspector state.
     pub fn state(&mut self) -> String {
-        let mut s = serde_json::to_value(self.view.state()).unwrap_or_default();
-        s["pages"] = serde_json::json!(self.view.page_count());
-        json(&s)
+        let mut s = json(&self.view.state());
+        if s.ends_with('}') {
+            use std::fmt::Write as _;
+            s.pop();
+            let _ = write!(s, ",\"pages\":{}}}", self.view.page_count());
+        }
+        s
     }
 
     #[wasm_bindgen(js_name = wordCount)]

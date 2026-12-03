@@ -54,6 +54,10 @@ impl Measurer for JsMeasurer<'_> {
         self.0.width(&font.css(), text)
     }
 
+    fn width_100(&mut self, _font_100: &Font, css_100: &str, text: &str) -> f64 {
+        self.0.width(css_100, text)
+    }
+
     fn metrics(&mut self, font: &Font) -> Metrics {
         let m = self.0.metrics(&font.css());
         Metrics {
