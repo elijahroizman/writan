@@ -185,7 +185,7 @@ fn element(d: &Drawer, slide: &office_core::model::Slide, f: &Frame, map: Map) -
         FrameContent::Shape { text: Some(body), .. } => {
             let first = resolved.paragraphs.first();
             let run =
-                first.and_then(|(_, runs)| runs.first()).or_else(|| body.paragraphs.first()?.mark.as_ref()).cloned().unwrap_or_default();
+                first.and_then(|(_, runs)| runs.first()).or_else(|| body.paragraphs.first()?.mark.as_deref()).cloned().unwrap_or_default();
             let look = d.look(slide, f);
             let paint = super::text::Paint::new(d.doc, slide);
             let color = run.color.as_ref().or(look.text_color.as_ref()).map(|c| paint.color(c).css());
@@ -240,7 +240,7 @@ fn element(d: &Drawer, slide: &office_core::model::Slide, f: &Frame, map: Map) -
                         })
                     })
                     .map(|p| {
-                        let props = p.runs().next().map(|r| &r.props).or(p.mark.as_ref());
+                        let props = p.runs().next().map(|r| &r.props).or(p.mark.as_deref());
                         let paint = super::text::Paint::new(d.doc, slide);
                         TextLook {
                             font_family: props.and_then(|r| r.font.clone()).or_else(|| Some(paint.body_font())),
@@ -270,13 +270,7 @@ fn element(d: &Drawer, slide: &office_core::model::Slide, f: &Frame, map: Map) -
         _ => Vec::new(),
     };
     let (media, crop) = match &f.content {
-        FrameContent::Picture { image } => (
-            Some(image.media.clone()),
-            f.origin.get().and_then(|o| o.descendant(ns::A, "srcRect")).map(|rect| {
-                let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [v("l"), v("t"), v("r"), v("b")]
-            }),
-        ),
+        FrameContent::Picture { image } => (Some(image.media.clone()), f.origin.get().and_then(office_core::formats::dml::read_src_rect)),
         _ => (None, None),
     };
     let r2 = |v: f64| (v * 100.0).round() / 100.0;

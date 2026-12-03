@@ -248,10 +248,7 @@ impl Drawer<'_, '_, '_> {
                 }
             }
             FrameContent::Picture { image } => {
-                let crop = f.origin.get().and_then(|o| o.descendant(ns::A, "srcRect")).map(|rect| {
-                    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                    [v("l"), v("t"), v("r"), v("b")]
-                });
+                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect);
                 items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
                 let look = self.look(slide, f);
                 if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {

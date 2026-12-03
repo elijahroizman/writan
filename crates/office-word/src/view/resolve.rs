@@ -400,9 +400,9 @@ fn raw_change(el: &Element, deleted: bool) -> office_core::model::Tracked {
         date: el.attr_ns(ns::W, "date").map(str::to_string),
     };
     if deleted {
-        office_core::model::Tracked { deleted: Some(change), ..Default::default() }
+        office_core::model::Tracked { deleted: Some(Box::new(change)), ..Default::default() }
     } else {
-        office_core::model::Tracked { inserted: Some(change), ..Default::default() }
+        office_core::model::Tracked { inserted: Some(Box::new(change)), ..Default::default() }
     }
 }
 

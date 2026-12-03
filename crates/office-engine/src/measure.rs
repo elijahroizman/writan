@@ -2,7 +2,7 @@
 //! with), and the engine caches what it asks, since a document repeats most of its words.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 /// A font as the host's text engine names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -173,20 +173,7 @@ fn hash_str(s: &str) -> u64 {
     h.0
 }
 
-/// FNV-1a: quick on the short strings measured here, and the same on every platform.
-pub(crate) struct Fnv(pub u64);
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
-        }
-    }
-}
+pub(crate) use crate::Fnv;
 
 /// A stand-in measurer for tests and headless use: every character is `advance` ems wide (spaces
 /// half that), with fixed ascent and descent.

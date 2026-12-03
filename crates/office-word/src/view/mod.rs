@@ -1401,10 +1401,7 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
 
 /// A picture's crop (`a:srcRect`), as shares of its size cut from each side.
 pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
-    let rect = img.origin.get()?.descendant(ns::A, "srcRect")?;
-    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-    let c = [v("l"), v("t"), v("r"), v("b")];
-    c.iter().any(|x| *x != 0.0).then_some(c)
+    office_core::formats::dml::read_src_rect(img.origin.get()?).filter(|c| c.iter().any(|x| *x != 0.0))
 }
 
 /// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
@@ -1470,10 +1467,7 @@ fn paint_floating(ctx: &mut Ctx, doc: &Document, page: &Page, blocks: &[Block], 
                 continue;
             }
             let Some(media) = media else { continue };
-            let crop = anchor.descendant(ns::A, "srcRect").map(|rect| {
-                let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [v("l"), v("t"), v("r"), v("b")]
-            });
+            let crop = office_core::formats::dml::read_src_rect(anchor);
             out.push(Item::Image { x, y, w: display::r(w), h: display::r(h), media, crop, id: None });
         }
     }

@@ -352,15 +352,15 @@ fn for_each_para(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
 fn resolve_runs(p: &mut Paragraph, accept: bool, only: Option<(bool, &Change)>) -> usize {
     let hit = |r: &office_core::model::Run| match only {
         None => !r.tracked.is_empty(),
-        Some((true, c)) => r.tracked.deleted.as_ref() == Some(c),
-        Some((false, c)) => r.tracked.inserted.as_ref() == Some(c),
+        Some((true, c)) => r.tracked.deleted.as_deref() == Some(c),
+        Some((false, c)) => r.tracked.inserted.as_deref() == Some(c),
     };
     if !p.runs().any(hit) {
         return 0;
     }
     let mut count = 0;
     let mut matched = false;
-    let mut last: (Option<Change>, Option<Change>) = (None, None);
+    let mut last: (Option<Box<Change>>, Option<Box<Change>>) = (None, None);
     let mut out = Vec::with_capacity(p.content.len());
     for inline in std::mem::take(&mut p.content) {
         let Inline::Text(mut run) = inline else {
@@ -375,11 +375,11 @@ fn resolve_runs(p: &mut Paragraph, accept: bool, only: Option<(bool, &Change)>) 
         last = now;
         let ins = match only {
             None => run.tracked.inserted.is_some(),
-            Some((deleted, c)) => !deleted && run.tracked.inserted.as_ref() == Some(c),
+            Some((deleted, c)) => !deleted && run.tracked.inserted.as_deref() == Some(c),
         };
         let del = match only {
             None => run.tracked.deleted.is_some(),
-            Some((deleted, c)) => deleted && run.tracked.deleted.as_ref() == Some(c),
+            Some((deleted, c)) => deleted && run.tracked.deleted.as_deref() == Some(c),
         };
         matched |= ins || del;
         // Inserted text rejected, or deleted text accepted, goes; the rest loses the mark.
@@ -676,7 +676,7 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
                 .collect();
             children.extend(change.child(ns::W, "rPr").map(|r| r.children.clone()).unwrap_or_default());
             rpr.children = children;
-            p.mark = Some(read_run_props(rpr));
+            p.mark = Some(Box::new(read_run_props(rpr)));
         }
         p.origin = Origin::new(o);
     }

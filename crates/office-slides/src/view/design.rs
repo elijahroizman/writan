@@ -403,7 +403,7 @@ fn restore_plain_frame(frame: &mut Frame, plain: &Frame, moved: bool) {
             if let Some(mark) = &mut p.mark {
                 let mut restored = props.clone();
                 restored.overlay(mark);
-                *mark = restored;
+                **mark = restored;
             }
         }
     }

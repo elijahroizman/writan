@@ -2093,23 +2093,7 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
 }
 
 fn replace_ci(text: &str, query: &str, by: &str) -> String {
-    if query.is_empty() {
-        return text.to_string();
-    }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
-    if lower.len() != text.len() {
-        return text.replace(query, by);
-    }
-    let mut out = String::new();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(&q) {
-        out.push_str(&text[from..from + at]);
-        out.push_str(by);
-        from += at + q.len();
-    }
-    out.push_str(&text[from..]);
-    out
+    office_engine::text::replace_ci(text, query, by).0
 }
 
 #[cfg(test)]

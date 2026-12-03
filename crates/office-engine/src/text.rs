@@ -97,12 +97,12 @@ pub fn props_at(p: &Paragraph, offset: u32) -> RunProps {
         }
         at += n;
     }
-    before.or(after).map(|r| r.props.clone()).or_else(|| p.mark.clone()).unwrap_or_default()
+    before.or(after).map(|r| r.props.clone()).or_else(|| p.mark.as_deref().cloned()).unwrap_or_default()
 }
 
 /// The link on the text before `offset`, if text typed there should join it: only inside a
 /// link, not at its end (typing after a link isn't part of it).
-fn link_inside(p: &Paragraph, offset: u32) -> Option<office_core::model::Link> {
+fn link_inside(p: &Paragraph, offset: u32) -> Option<Box<office_core::model::Link>> {
     let mut at = 0;
     for inline in &p.content {
         let n = inline_len(inline);
@@ -250,7 +250,7 @@ pub fn split(p: &Paragraph, offset: u32) -> (Paragraph, Paragraph) {
     let second = Paragraph {
         props: p.props.clone(),
         content: tail,
-        mark: (!at_cut.is_empty()).then_some(at_cut).or(p.mark.clone()),
+        mark: (!at_cut.is_empty()).then(|| Box::new(at_cut)).or_else(|| p.mark.clone()),
         ..Default::default()
     };
     (first, second)
@@ -295,6 +295,7 @@ pub fn format(p: &mut Paragraph, from: u32, to: u32, f: &dyn Fn(&mut RunProps)) 
 
 /// Sets or removes the link on the text between two offsets.
 pub fn set_link(p: &mut Paragraph, from: u32, to: u32, link: Option<office_core::model::Link>) {
+    let link = link.map(Box::new);
     let a = boundary(p, from);
     let b = boundary(p, to);
     for inline in &mut p.content[a..b] {
@@ -317,6 +318,74 @@ pub fn inline_at(p: &Paragraph, offset: u32) -> Option<(usize, u32)> {
         at += n;
     }
     None
+}
+
+/// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning
+/// `(result, any_replaced)`.
+pub fn replace_ci(text: &str, query: &str, by: &str) -> (String, bool) {
+    if query.is_empty() {
+        return (text.to_string(), false);
+    }
+    let lower = text.to_lowercase();
+    let q = query.to_lowercase();
+    if lower.len() != text.len() {
+        return (text.replace(query, by), text.contains(query));
+    }
+    let mut out = String::new();
+    let mut from = 0;
+    let mut any = false;
+    while let Some(at) = lower[from..].find(&q) {
+        out.push_str(&text[from..from + at]);
+        out.push_str(by);
+        from += at + q.len();
+        any = true;
+    }
+    out.push_str(&text[from..]);
+    (out, any)
+}
+
+/// One cell of a linked Excel range, deserialized from `SheetsDoc::rangeSnapshot`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedCell {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub align: Option<String>,
+}
+
+/// Builds a table [`office_core::model::Cell`] from an optional [`LinkedCell`].
+pub fn linked_cell_to_cell(c: Option<&LinkedCell>) -> office_core::model::Cell {
+    use office_core::drawing::{Color, Rgb};
+    use office_core::model::{Align, Block, Cell, ParaProps};
+    let text = c.map(|x| x.text.as_str()).unwrap_or("");
+    let props = RunProps {
+        bold: c.is_some_and(|x| x.bold).then_some(true),
+        italic: c.is_some_and(|x| x.italic).then_some(true),
+        color: c.and_then(|x| x.color.as_deref()).and_then(Rgb::parse).map(Color::rgb),
+        ..Default::default()
+    };
+    let align = match c.and_then(|x| x.align.as_deref()) {
+        Some("center") => Some(Align::Center),
+        Some("right") => Some(Align::Right),
+        Some("left") => Some(Align::Left),
+        _ => None,
+    };
+    let p = Paragraph {
+        props: ParaProps { align, ..Default::default() },
+        content: if text.is_empty() { Vec::new() } else { vec![Inline::Text(Run { text: text.into(), props, ..Default::default() })] },
+        ..Default::default()
+    };
+    let fill = c.and_then(|x| x.fill.as_deref()).and_then(Rgb::parse).map(Color::rgb);
+    Cell { blocks: vec![Block::Paragraph(p)], fill, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -409,7 +478,7 @@ mod tests {
         let mut p = para(&[("see ", false)]);
         p.content.push(Inline::Text(Run {
             text: "here".into(),
-            link: Some(office_core::model::Link { url: Some("https://x".into()), ..Default::default() }),
+            link: Some(Box::new(office_core::model::Link { url: Some("https://x".into()), ..Default::default() })),
             ..Default::default()
         }));
         if let Some(Inline::Text(r)) = p.content.last_mut() {

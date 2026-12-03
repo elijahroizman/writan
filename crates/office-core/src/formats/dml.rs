@@ -34,7 +34,7 @@ pub fn read_paragraph(p: &Element, rels: Option<&PartRels>) -> Paragraph {
                 content.push(Inline::Text(Run {
                     text,
                     props: rpr.map(read_run_props).unwrap_or_default(),
-                    link: rpr.and_then(|r| read_link(r, rels)),
+                    link: rpr.and_then(|r| read_link(r, rels)).map(Box::new),
                     tracked: Default::default(),
                     // The whole run, so an untouched one can be written back as it was.
                     origin: crate::model::Origin::new(child.clone()),
@@ -47,7 +47,7 @@ pub fn read_paragraph(p: &Element, rels: Option<&PartRels>) -> Paragraph {
     Paragraph {
         props: p.child(ns::A, "pPr").map(read_para_props).unwrap_or_default(),
         content,
-        mark: p.child(ns::A, "endParaRPr").map(read_run_props),
+        mark: p.child(ns::A, "endParaRPr").map(|e| Box::new(read_run_props(e))),
         origin: shell(p, |c| !(c.is(ns::A, "pPr") || c.is(ns::A, "endParaRPr"))),
     }
 }
@@ -242,7 +242,7 @@ fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
     if let Some(o) = origin {
         let text = if o.local == "br" { "\n".to_string() } else { o.child(ns::A, "t").map(Element::text).unwrap_or_default() };
         let rpr = o.child(ns::A, "rPr");
-        let same_link = run.link == rpr.and_then(|r| current_link(r, ctx));
+        let same_link = run.link.as_deref() == rpr.and_then(|r| current_link(r, ctx)).as_ref();
         if text == run.text && rpr.map(read_run_props).unwrap_or_default() == run.props && same_link {
             para.push(o.clone());
             return;
@@ -251,7 +251,7 @@ fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
     let had_rpr = origin.and_then(|o| o.child(ns::A, "rPr")).is_some();
     let mut rpr = origin.and_then(|o| o.child(ns::A, "rPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "rPr"));
     patch_run_props(&run.props, &mut rpr);
-    patch_link(run.link.as_ref(), &mut rpr, ctx);
+    patch_link(run.link.as_deref(), &mut rpr, ctx);
     let keep_rpr = had_rpr || !rpr.attrs.is_empty() || rpr.elements().next().is_some();
     let attrs = origin.filter(|o| o.local == "r").map(|o| o.attrs.clone()).unwrap_or_default();
 
@@ -426,6 +426,36 @@ pub fn patch_para_props(props: &ParaProps, el: &mut Element) {
             Some(LineSpacing::Exactly(e) | LineSpacing::AtLeast(e)) => el.place(Element::new(ns::A, "lnSpc").with_child(points(e)), PPR),
             None => el.clear(ns::A, &["lnSpc"]),
         }
+    }
+}
+
+/// Reads a picture crop (`a:srcRect`) from an element's descendants, as 0..1 fractions `[l, t, r, b]`.
+pub fn read_src_rect(el: &Element) -> Option<[f64; 4]> {
+    let rect = el.descendant(ns::A, "srcRect")?;
+    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
+    Some([v("l"), v("t"), v("r"), v("b")])
+}
+
+/// Writes a picture crop (`a:srcRect`) into a `blipFill` element, keeping `a:srcRect` before `a:stretch`/`a:tile`.
+/// `crop` is `[left, top, right, bottom]` as 0..1 fractions.
+pub fn write_src_rect(fill: &mut Element, crop: [f64; 4]) {
+    let rect = fill.child_or_insert(ns::A, "srcRect");
+    for (k, v) in ["l", "t", "r", "b"].iter().zip(crop) {
+        let v = (v.clamp(0.0, 1.0) * 100_000.0).round() as i64;
+        if v == 0 {
+            rect.remove_attr("", k);
+        } else {
+            rect.set_attr("", k, v.to_string());
+        }
+    }
+    if let Some(i) = fill.children.iter().position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::A, "srcRect"))) {
+        let node = fill.children.remove(i);
+        let at = fill
+            .children
+            .iter()
+            .position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::A, "stretch") || e.is(ns::A, "tile")))
+            .unwrap_or(fill.children.len());
+        fill.children.insert(at, node);
     }
 }
 
