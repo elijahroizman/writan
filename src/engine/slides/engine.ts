@@ -192,7 +192,11 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
 
-  private constructor(doc: SlidesDoc, release: () => void) {
+  private constructor(
+    doc: SlidesDoc,
+    release: () => void,
+    meta: { size: { width: number; height: number }; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
+  ) {
     super(doc, release, 'p', {
       resolveMedia: (id, late) => (id.startsWith(LATEX_MATH_PREFIX) ? renderLazyLatexTag(id, late) : undefined),
       onLateMedia: () => {
@@ -204,24 +208,28 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         this.refresh()
       },
     })
-    const size = JSON.parse(doc.size()) as { width: number; height: number }
-    this.width = size.width
-    this.height = size.height
-    this.themeJson = doc.theme()
-    this.theme = JSON.parse(this.themeJson)
-    this.themes = JSON.parse(doc.themes())
+    this.width = meta.size.width
+    this.height = meta.size.height
+    this.themeJson = meta.themeJson
+    this.theme = meta.theme
+    this.themes = meta.themes
   }
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static open(bytes: Uint8Array | null): Promise<SlidesEngine> {
-    return openHeldEngine<SlidesEngine>(async (release, track) => {
+    return openHeldEngine<SlidesEngine>(async (release, track, trackDoc) => {
       const engineReady = loadEngine()
       expectKind(bytes, 'slides')
       if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
       const engine = await engineReady
       await preloadFonts(BASE_FONTS)
-      const doc = new engine.SlidesDoc(bytes ?? new Uint8Array(), host)
-      const e = track(new SlidesEngine(doc, release))
+      const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
+      // Read initial metadata before super() registers font listeners and a stylesheet.
+      const size = JSON.parse(doc.size()) as { width: number; height: number }
+      const themeJson = doc.theme()
+      const theme = JSON.parse(themeJson) as SlidesEngine['theme']
+      const themes = JSON.parse(doc.themes()) as string[]
+      const e = track(new SlidesEngine(doc, release, { size, themeJson, theme, themes }))
       e.refresh()
       return e
     })
