@@ -41,6 +41,7 @@ export const PhoneSlides = memo(function PhoneSlides({
   slides,
   activeIndex,
   editing,
+  expanded = false,
   onSelect,
   onMenu,
   onMove,
@@ -51,6 +52,7 @@ export const PhoneSlides = memo(function PhoneSlides({
   activeIndex: number
   /** Text is being typed on the current slide. */
   editing: boolean
+  expanded?: boolean
   onSelect: (index: number) => void
   onMenu: (index: number, x: number, y: number) => void
   onMove: (from: number, to: number) => void
@@ -58,25 +60,34 @@ export const PhoneSlides = memo(function PhoneSlides({
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const landscape = useLandscape()
-  const [portraitThumbWidth, setPortraitThumbWidth] = useState(96)
-  const thumbWidth = landscape ? 84 : portraitThumbWidth
+  const [thumbWidth, setThumbWidth] = useState(96)
   useLayoutEffect(() => {
     const list = listRef.current
-    if (landscape || !list) return
+    if (!list) return
     const measure = () => {
       const width = list.clientWidth
       if (!width) return
       const style = getComputedStyle(list)
-      const columns = width >= 320 ? 3 : 2
       const inner = width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
       const gap = parseFloat(style.columnGap)
-      setPortraitThumbWidth(Math.max(44, Math.min(132, Math.floor((inner - (columns - 1) * gap) / columns))))
+      if (landscape) {
+        // In the open panel, keep the first three thumbnails whole. Short decks also fit Add.
+        const rows = Math.min(3, slides.length)
+        const add = slides.length <= rows ? 44 + gap : 0
+        const height = list.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        const fullRows = ((height - add - (rows - 1) * gap) / Math.max(1, rows)) * (engine.width / engine.height)
+        const target = expanded ? Math.min(inner - 32, Math.max(80, fullRows)) : inner - 32
+        setThumbWidth(Math.max(44, Math.floor(target)))
+        return
+      }
+      const columns = width >= 320 ? 3 : 2
+      setThumbWidth(Math.max(44, Math.min(132, Math.floor((inner - (columns - 1) * gap) / columns))))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(list)
     return () => observer.disconnect()
-  }, [landscape])
+  }, [landscape, expanded, slides.length, engine.height, engine.width])
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
   const [lift, setLift] = useState<{ from: number; target: number } | null>(null)
@@ -101,6 +112,7 @@ export const PhoneSlides = memo(function PhoneSlides({
 
   const press = (e: React.PointerEvent, index: number) => {
     if (e.button !== 0) return
+    skipClick.current = false
     const list = listRef.current!
     const x0 = e.clientX
     const y0 = e.clientY
@@ -181,15 +193,14 @@ export const PhoneSlides = memo(function PhoneSlides({
   )
 
   return (
-    <div className="phone-slides-wrap">
-      <div className="phone-slides" ref={listRef} role="listbox" aria-label="Slides" aria-orientation={landscape ? 'vertical' : 'horizontal'}>
+    <div className="phone-slides-wrap" data-expanded={expanded || undefined}>
+      <div className="phone-slides" ref={listRef} role="group" aria-label="Slide thumbnails">
         {slides.map((slide, i) => (
           <button
             type="button"
             key={slide.id}
-            role="option"
-            aria-selected={i === activeIndex}
-            aria-label={`Slide ${i + 1}${slide.hidden ? ', hidden' : ''}`}
+            aria-current={i === activeIndex || undefined}
+            aria-label={`Slide ${i + 1} of ${slides.length}${slide.hidden ? ', hidden' : ''}`}
             className="phone-slide"
             data-index={i}
             data-active={i === activeIndex || undefined}
@@ -206,14 +217,16 @@ export const PhoneSlides = memo(function PhoneSlides({
               onSelect(i)
             }}
           >
+            {landscape && <span className="phone-slide-number">{i + 1}</span>}
             <span className="phone-slide-thumb">
               <SlideImage engine={engine} index={i} revision={i === activeIndex ? activeRevision : slide.revision} width={thumbWidth} />
             </span>
-            <span className="phone-slide-number">{i + 1}</span>
+            {!landscape && <span className="phone-slide-number">{i + 1}</span>}
           </button>
         ))}
+        {landscape && addButton}
       </div>
-      <div className="phone-slides-foot">{addButton}</div>
+      {!landscape && <div className="phone-slides-foot">{addButton}</div>}
     </div>
   )
 })

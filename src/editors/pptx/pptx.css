@@ -343,7 +343,7 @@
   margin-top: 5px;
 }
 
-/* Mobile deck. The toolbar stays above the canvas while its workspace adapts to the sheet. */
+/* A fitted portrait slide and its filmstrip stay together at the top of the workspace. */
 :root[data-mobile] .deck-stage.deck-phone {
   padding-bottom: var(--m-bottom-exclusion);
   container-type: inline-size;
@@ -376,7 +376,7 @@
 }
 
 /* Keep the toolbar reachable above the tap-to-dismiss layer under an inspector. */
-:root[data-mobile] .m-shell:not([data-side]):is([data-sheet='left'], [data-sheet='right']) .deck-phone-toolbar,
+:root[data-mobile] .m-shell:not([data-side]):is([data-sheet='left'], [data-sheet='right']) .deck-phone-controls,
 :root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-phone[data-zoomed] .deck-slide {
   position: relative;
   z-index: 56;
@@ -387,14 +387,12 @@
 }
 
 @media (orientation: portrait) {
-  :root[data-mobile] .deck-stage.deck-phone[data-zoomed] .phone-slides-wrap {
-    display: none;
+  :root[data-mobile] .deck-phone .deck-slide {
+    flex-basis: calc((100cqw - 32px) / var(--deck-aspect) * var(--deck-zoom) + 32px);
+    flex-grow: 0;
   }
 
-  /* No second bar under the top row while the filmstrip and notes are showing: they already
-     move between slides and hold the notes, and pinching or editing text zooms. The bar comes
-     back when a sheet hides the filmstrip, or to give a zoomed slide its way back to Fit. */
-  :root[data-mobile] .deck-stage.deck-phone:not([data-sheet]):not([data-zoomed]) > .deck-phone-toolbar {
+  :root[data-mobile] .deck-phone[data-zoomed] .phone-slides-wrap {
     display: none;
   }
 }
@@ -429,37 +427,30 @@
   padding: 4px 16px 0 0;
 }
 
-.deck-stage > .deck-phone-toolbar {
+.deck-phone-controls {
   flex: none;
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 8px;
+  align-items: center;
+  gap: 6px;
   margin: 0 16px;
 }
 
-.phone-slide-pager,
-.deck-phone-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
+:root[data-mobile][data-keyboard] .deck-phone-controls {
+  justify-content: flex-end;
 }
 
-.phone-slide-pager {
-  border-radius: var(--m-radius-sm, 10px);
-  background: var(--m-group);
+:root[data-mobile][data-keyboard] .deck-phone-controls > :not(.deck-phone-zoom) {
+  display: none;
 }
 
-.phone-pager-btn,
-.phone-pager-count,
 .deck-phone-action {
   min-width: 44px;
   min-height: 44px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 0 8px;
+  gap: 6px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
   background: none;
@@ -468,39 +459,25 @@
   white-space: nowrap;
 }
 
-.phone-pager-btn:disabled {
-  opacity: 0.42;
-}
-
-.phone-pager-btn:active:not(:disabled),
-.phone-pager-count:active,
 .deck-phone-action:active {
   background: var(--m-row-press);
 }
 
-.phone-pager-count {
+.phone-slide-count {
+  margin-inline-end: auto;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .deck-phone-action[aria-expanded='true'],
-.phone-pager-count[aria-expanded='true'] {
+.deck-phone-action[data-on] {
+  background: var(--m-tool-on-bg);
   color: var(--accent-text, var(--accent));
 }
 
-.deck-phone-action.deck-phone-zoom {
+.deck-phone-zoom {
   min-width: 76px;
   color: var(--accent-text, var(--accent));
-}
-
-@container (max-width: 340px) {
-  .deck-stage > .deck-phone-toolbar {
-    margin-inline: 12px;
-  }
-
-  .phone-pager-count > svg {
-    display: none;
-  }
 }
 
 .phone-slides::-webkit-scrollbar {
@@ -606,11 +583,26 @@
   }
 
   :root[data-mobile] .deck-phone-workspace {
-    flex-direction: row-reverse;
+    flex-direction: row;
   }
 
-  :root[data-mobile] .workbench:has(> .pane) .deck-phone .phone-slides-wrap {
+  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap {
+    order: -1;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane) .deck-phone-workspace > .phone-slides-wrap {
     display: none;
+  }
+
+  :root[data-mobile] .deck-phone-controls {
+    align-self: center;
+    flex-direction: column;
+    align-items: stretch;
+    margin: 0 0 0 4px;
+  }
+
+  :root[data-mobile] .deck-phone-controls .phone-slide-count {
+    margin: 0;
   }
 
   /* With the keyboard up, the breadcrumb makes way for the slide editor. */
@@ -619,12 +611,16 @@
   }
 
   :root[data-mobile] .phone-slides-wrap {
-    width: auto;
+    width: 156px;
     height: 100%;
     min-height: 0;
     flex-direction: column;
-    align-items: center;
-    padding: 4px 6px 0 max(6px, 16px - var(--m-safe-left, 0px));
+    padding-block-start: 4px;
+  }
+
+  :root[data-mobile] .phone-slides-wrap[data-expanded] {
+    width: min(100%, 234px);
+    margin-inline: auto;
   }
 
   :root[data-mobile] .phone-slides {
@@ -632,8 +628,8 @@
     min-height: 0;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    padding: 4px 4px 6px;
+    gap: 9px;
+    padding: 5px 6px 8px;
     overflow-x: hidden;
     overflow-y: auto;
     touch-action: pan-y;
@@ -641,13 +637,12 @@
 
   :root[data-mobile] .phone-slide {
     flex-direction: row;
+    align-items: flex-start;
+    gap: 10px;
   }
 
-  :root[data-mobile] .phone-slides-foot {
-    padding: 8px 0 0;
-  }
-
-  :root[data-mobile] .phone-slides-foot .phone-slide-new {
+  :root[data-mobile] .phone-slide-new {
+    margin-inline-start: 32px;
     height: 44px;
   }
 
@@ -816,7 +811,6 @@
   display: none;
 }
 
-/* Notes take a smaller share of the portrait workspace than the slide. */
 :root[data-mobile] .notes-pane.notes-phone {
   display: flex;
   flex-direction: column;
@@ -829,17 +823,6 @@
   overflow: hidden;
 }
 
-:root[data-mobile] .deck-phone-workspace > .notes-phone {
-  flex: 0 1 clamp(80px, 22dvh, 176px);
-  margin: 8px 16px 4px;
-}
-
-:root[data-mobile] .notes-phone .notes-label {
-  color: var(--fg-muted);
-  padding: 12px 14px 0;
-  font: 600 13px/1.2 var(--font-ui);
-}
-
 :root[data-mobile] .notes-pane.notes-phone textarea {
   flex: 1;
   min-height: 0;
@@ -847,18 +830,6 @@
   padding: 8px 14px 12px;
   font-size: 16px;
   line-height: 1.45;
-}
-
-:root[data-mobile][data-keyboard] .deck-phone-workspace > .notes-phone:not(:focus-within) {
-  display: none;
-}
-
-:root[data-mobile][data-keyboard] .deck-phone-workspace:has(> .notes-phone:focus-within) > .deck-slide {
-  display: none;
-}
-
-:root[data-mobile][data-keyboard] .deck-phone-workspace > .notes-phone:focus-within {
-  flex: 1 1 0;
 }
 
 :root[data-mobile] .deck-notes-dialog {

@@ -10,13 +10,11 @@ export function NotesPane({
   onChange,
   placeholder = 'Click to add speaker notes',
   mobile = false,
-  heading = mobile,
 }: {
   slide: SlideInfo
   onChange: (notes: string) => void
   placeholder?: string
   mobile?: boolean
-  heading?: boolean
 }) {
   const [text, setText] = useState(slide.notes ?? '')
   const pending = useRef<string | null>(null)
@@ -48,7 +46,6 @@ export function NotesPane({
 
   return (
     <div className={`notes-pane${mobile ? ' notes-phone' : ''}`}>
-      {heading && <strong className="notes-label">Speaker notes</strong>}
       <textarea
         aria-label="Speaker notes"
         placeholder={mobile ? 'Add speaker notes' : placeholder}
@@ -94,7 +91,7 @@ export function NotesDialog({ slide, onChange, onClose }: { slide: SlideInfo; on
         <h2 id={titleId}>Speaker notes</h2>
         <button type="button" onClick={onClose}>Done</button>
       </header>
-      <NotesPane slide={slide} onChange={onChange} mobile heading={false} />
+      <NotesPane slide={slide} onChange={onChange} mobile />
     </dialog>
   )
 }

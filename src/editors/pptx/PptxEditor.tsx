@@ -394,7 +394,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const remembered = previousZoom.current
     const next = remembered?.scale ?? 1.7
     const box = st.boxes[0]
-    let center = remembered ?? { x: 0.5, y: 0.5 }
+    // With nothing selected, start at the slide's leading edge, where the text often begins.
+    const leading = viewport && slide?.width ? Math.min(0.5, viewport.width / (slide.width * next * 2)) : 0.5
+    let center = remembered ?? { x: leading, y: 0.5 }
     if (box && selection !== remembered?.selection) {
       center = { x: (box.x + box.w / 2) / engine.width, y: (box.y + box.h / 2) / engine.height }
       // A text box can span the slide even if its writing is short and left-aligned.
@@ -648,7 +650,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   // ── Speaker notes
   const [notesOpen, setNotesOpen] = useState(true)
   const [notesDialogOpen, setNotesDialogOpen] = useState(false)
-  const inlineNotes = portrait && !zoomed && !formatOpen && !slidesOpen && !shareOpen
   const activeSlide = slides[activeIndex]
   const saveNotes = (text: string) => {
     const index = engine.slides.findIndex((slide) => slide.id === activeSlideId)
@@ -758,7 +759,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [engine],
   )
-  const left = (
+  const phoneSlides = {
+    engine,
+    slides,
+    activeIndex,
+    editing: !!st.editing,
+    onSelect: strip.go,
+    onMenu: strip.onMenu,
+    onMove: strip.onMove,
+    onNew: strip.onNew,
+  }
+  const left = platform.isMobile && landscape ? (
+    <PhoneSlides {...phoneSlides} expanded />
+  ) : (
     <SlideStrip
       engine={engine}
       slides={slides}
@@ -772,7 +785,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     />
   )
   const canvas = (
-    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} active={active}
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40}
+      alignLeft={platform.isMobile && landscape && !slidesOpen && !formatOpen} active={active}
       onContextMenu={objectMenu} frameActions={platform.isMobile ? frameActions : undefined} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
       onOpenFrame={openFrame}
       frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
@@ -811,52 +825,32 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
           ref={stageRef}
           data-zoomed={zoomed || undefined}
+          style={{ '--deck-aspect': engine.width / engine.height, '--deck-zoom': scale } as React.CSSProperties}
         >
-          {activeSlide && (
-            <div className="deck-phone-toolbar">
-              <div className="phone-slide-pager" role="navigation" aria-label="Slide navigation">
-                <button type="button" className="phone-pager-btn" aria-label="Previous slide" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}>
-                  <ChevronLeft size={18} />
-                </button>
-                <button type="button" className="phone-pager-count" aria-label={`Slides. Slide ${activeIndex + 1} of ${slides.length}`} aria-expanded={slidesOpen} onClick={toggleSlides}>
-                  <LayoutGrid size={15} aria-hidden="true" />
-                  {activeIndex + 1} / {slides.length}
-                </button>
-                <button type="button" className="phone-pager-btn" aria-label="Next slide" disabled={activeIndex >= slides.length - 1} onClick={() => go(activeIndex + 1)}>
-                  <ChevronRight size={18} />
-                </button>
-              </div>
-              <div className="deck-phone-actions">
-                <button
-                  type="button"
-                  className="deck-phone-action"
-                  aria-expanded={inlineNotes ? notesOpen : notesDialogOpen}
-                  onClick={() => inlineNotes ? setNotesOpen((open) => !open) : setNotesDialogOpen(true)}
-                >
-                  <StickyNote size={15} aria-hidden="true" /> Notes
-                </button>
-                <button type="button" className="deck-phone-action deck-phone-zoom" aria-label={zoomed ? 'Fit slide' : 'Zoom in'} onClick={toggleEditZoom}>
-                  {zoomed ? <><Minimize size={16} aria-hidden="true" /> Fit</> : <><ZoomIn size={16} aria-hidden="true" /> Zoom</>}
-                </button>
-              </div>
-            </div>
-          )}
           <div className="deck-phone-workspace">
             <div className="deck-slide">{canvas}</div>
             {activeSlide && (
-              <PhoneSlides
-                engine={engine}
-                slides={slides}
-                activeIndex={activeIndex}
-                editing={!!st.editing}
-                onSelect={strip.go}
-                onMenu={strip.onMenu}
-                onMove={strip.onMove}
-                onNew={strip.onNew}
-              />
-            )}
-            {activeSlide && inlineNotes && notesOpen && !notesDialogOpen && (
-              <NotesPane key={activeSlideId} slide={activeSlide} mobile onChange={saveNotes} />
+              <>
+                <PhoneSlides {...phoneSlides} />
+                <div className="deck-phone-controls">
+                  <button type="button" className="deck-phone-action phone-slide-count" aria-label={`Slides. Slide ${activeIndex + 1} of ${slides.length}`} aria-expanded={slidesOpen} onClick={toggleSlides}>
+                    <LayoutGrid size={15} aria-hidden="true" />
+                    {activeIndex + 1} / {slides.length}
+                  </button>
+                  <button
+                    type="button"
+                    className="deck-phone-action"
+                    aria-haspopup="dialog"
+                    aria-expanded={notesDialogOpen}
+                    onClick={() => setNotesDialogOpen(true)}
+                  >
+                    <StickyNote size={15} aria-hidden="true" /> Notes
+                  </button>
+                  <button type="button" className="deck-phone-action deck-phone-zoom" aria-label={zoomed ? 'Fit slide' : 'Zoom in'} data-on={zoomed || undefined} onClick={toggleEditZoom}>
+                    {zoomed ? <><Minimize size={16} aria-hidden="true" /> Fit</> : <><ZoomIn size={16} aria-hidden="true" /> Zoom</>}
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </div>
