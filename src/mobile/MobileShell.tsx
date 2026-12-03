@@ -852,8 +852,9 @@ function toolsFor(tab: DocTab, mdView: string | null, docView: string | null, vi
   const find: Tool = { label: 'Find', icon: <Search size={19} />, secondary: true, onClick: () => getEditor(tab.id)?.find?.() }
   switch (tab.kind) {
     case 'docx':
-      // No room for + as well: Insert is a tab under Aa.
-      return [format, outline('Outline'), find, { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, ...viewChoices(tab, docView)]
+      // Insert is a sheet of its own on +, as PowerPoint's is, so Format's tabs are close in height;
+      // Find moves into More beside Find and Replace to make room.
+      return [format, insert, outline('Outline'), { label: 'Comment', icon: <MessageSquare size={19} />, on: sheet === 'right' && inspectorTab === 'Comments', secondary: true, onClick: () => comment(tab) }, { ...find, menu: true }, ...viewChoices(tab, docView)]
     case 'pptx': {
       // Playing the deck matters more on a phone than finding text in it: Play takes Find's place.
       // The filmstrip is how to move between slides (and add one), so there's no Slides tool;

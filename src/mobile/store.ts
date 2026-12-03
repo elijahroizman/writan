@@ -13,11 +13,11 @@ export const useMobile = create<{
 
 /**
  * Inspector sections that are sheets of their own, not tabs: each has its own button in the pill
- * (Word's Comment, PowerPoint's +), so the sheet opens on it alone, titled with its name, and the
+ * (Word's Comment, Word's and PowerPoint's +), so the sheet opens on it alone, titled with its name, and the
  * Format sheet keeps three tabs that fit. Keyed by kind; a section title can carry a count
  * ("Comments · 2").
  */
-const SOLO: Record<string, string[]> = { docx: ['Comments'], pptx: ['Insert'] }
+const SOLO: Record<string, string[]> = { docx: ['Comments', 'Insert'], pptx: ['Insert'] }
 
 export function isSoloSection(kind: string | undefined, title: string | null | undefined): boolean {
   if (!kind || !title) return false
