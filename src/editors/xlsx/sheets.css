@@ -165,7 +165,8 @@
 
 /* ── A phone or tablet ── */
 
-/* Turned sideways, the sheet keeps clear of the notch and the rounded corners. */
+/* Turned sideways on a tablet, the sheet keeps clear of the rounded corners (a phone's runs to
+   the edges, below). */
 :root[data-mobile] .sheet-stage {
   box-sizing: border-box;
   container-type: inline-size;
@@ -177,11 +178,32 @@
   padding-bottom: calc(var(--m-keyboard, 0px) + 64px);
 }
 
-/* The canvas continues behind the gesture area. Keep the interactive grid above it. */
+/* Sideways a phone's sheet is paper to every edge of the screen, as Word's Screen View and
+   Markdown are: the formula bar's band and the row numbers' column run out beside the island
+   (their contents stay inside the safe area), cells run on to the far edge, and rows scroll on
+   under the home indicator, the last one clearing it. Nothing stops in a frame of black. */
 @media (orientation: landscape) {
+  :root[data-mobile='phone'] .sheet-stage {
+    padding-left: 0;
+    padding-right: 0;
+  }
+
+  :root[data-mobile='phone'] .formula-bar:not(.docked) {
+    padding-left: calc(var(--m-side, 16px) + var(--m-safe-left, 0px));
+    padding-right: calc(var(--m-side, 16px) + var(--m-safe-right, 0px));
+  }
+
+  /* The band beside the island is the row numbers' colour; the numbers stay in view beside it. */
+  :root[data-mobile='phone'] .sheet-grid {
+    background: linear-gradient(to right, var(--raised) var(--m-safe-left, 0px), var(--canvas) 0);
+  }
+
+  :root[data-mobile='phone'] .sheet-grid .sg-scroller {
+    left: var(--m-safe-left, 0px);
+  }
+
   :root[data-mobile='phone']:not([data-keyboard]) .sheet-grid .sg-scroller {
-    bottom: var(--m-home-inset, 0px);
-    padding-bottom: 8px;
+    padding-bottom: calc(var(--m-home-inset, 0px) + 8px);
   }
 }
 
@@ -258,18 +280,22 @@
   background: var(--press);
 }
 
-/* The same five in both orientations: the sheet, the kind, the source, Expand and More. A phone
-   narrower than the iPhone 17's 402 points drops the sheet, which the Sheets tool still shows. */
+/* The same four in both orientations: the kind, the source, Expand and More. */
 :root[data-mobile] .formula-bar.is-chart .chart-control.icon-only {
   flex: none;
   width: 40px;
   padding: 0;
 }
 
-@container (max-width: 380px) {
-  :root[data-mobile] .formula-bar.is-chart .formula-sheet-chip {
-    display: none;
-  }
+:root[data-mobile] .chart-source b {
+  font-weight: 600;
+}
+
+/* Showing the source: tinted, as a tool that's on, and it goes back to the chart. */
+:root[data-mobile] .formula-bar.is-chart .chart-source[aria-pressed='true'] {
+  background: var(--m-tool-on-bg);
+  color: var(--m-tool-on-fg, var(--accent));
+  font-weight: 600;
 }
 
 @container (max-width: 350px) {

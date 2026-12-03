@@ -460,6 +460,15 @@
   border-left: 1px solid var(--line, #dadada);
 }
 
+/* › to the menu's second page and ‹ back, as PowerPoint's (and the system's) edit menu has. */
+.wp-edit-menu button.wp-edit-more {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  padding: 0 8px;
+  color: var(--fg-muted, #6e6e73);
+}
+
 .wp-edit-menu button:active {
   background: var(--press, rgb(0 0 0 / 0.09));
 }

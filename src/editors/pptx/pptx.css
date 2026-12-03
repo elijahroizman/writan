@@ -344,8 +344,10 @@
 }
 
 /* The phone's deck: the slide, then its filmstrip (down the leading edge sideways), and upright
-   the speaker notes in what's left. The slide and the filmstrip keep their size and place as
-   sheets open and the slide zooms; only the notes give way. */
+   the speaker notes under them, as tall as what they hold. Upright the three sit together in the
+   middle of the room between the top row and the pill, so the slide leads and nothing below it
+   is an empty box; a sheet over the foot (Format) moves them up under the top row. The slide and
+   the filmstrip keep their size as sheets open and the slide zooms; only the notes give way. */
 :root[data-mobile] .deck-stage.deck-phone {
   padding-bottom: var(--m-bottom-exclusion);
 }
@@ -387,6 +389,30 @@
      with the slide pinned 12 points down. A sheet that leaves less room shrinks it. */
   :root[data-mobile]:not([data-keyboard]) .deck-slide {
     flex: 0 1 calc((100cqw - 32px) * var(--deck-ratio) + 32px);
+  }
+
+  /* The room left over goes above and below the three, a little more below (the optical middle). */
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::before,
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::after {
+    content: '';
+    flex: 1 1 0;
+    transition: flex-grow 0.3s ease;
+  }
+
+  :root[data-mobile]:not([data-keyboard]) .deck-phone-workspace::after {
+    flex-grow: 1.4;
+  }
+
+  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .deck-phone-workspace::before,
+  :root[data-mobile] .deck-stage.deck-phone[data-sheet] .deck-phone-workspace::after {
+    flex-grow: 0;
+  }
+}
+
+@media (orientation: portrait) and (prefers-reduced-motion: reduce) {
+  :root[data-mobile] .deck-phone-workspace::before,
+  :root[data-mobile] .deck-phone-workspace::after {
+    transition: none;
   }
 }
 
@@ -443,21 +469,46 @@
   background: rgb(58 58 60 / 82%);
 }
 
-/* The speaker notes fill the room under the filmstrip, read at a glance and edited in place. */
+/* The speaker notes under the filmstrip, read at a glance and edited in place: as tall as their
+   text, three lines at least (one, saying Add speaker notes, while there are none), and never
+   taller than the slide; longer notes scroll inside. */
 :root[data-mobile] .deck-phone-notes {
-  flex: 1 1 0;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
-  min-height: 88px;
+  min-height: 0;
+  max-height: calc((100cqw - 32px) * var(--deck-ratio));
   margin: 12px 16px 0;
   border-radius: var(--m-radius-sm);
   background: var(--m-group);
   overflow: hidden;
 }
 
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone {
+  flex: 0 1 auto;
+}
+
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone textarea {
+  flex: 0 1 auto;
+  height: max(var(--notes-text, 0px), calc(3lh + 20px));
+  overflow-y: auto;
+}
+
+:root[data-mobile] .deck-phone-notes .notes-pane.notes-phone[data-empty] textarea {
+  height: calc(1lh + 20px);
+}
+
 /* With the keyboard up, the slide and filmstrip step aside for the notes being typed. */
 :root[data-mobile][data-keyboard] .deck-phone-notes {
+  flex: 1 1 0;
+  max-height: none;
   margin-top: 8px;
+}
+
+:root[data-mobile][data-keyboard] .deck-phone-notes .notes-pane.notes-phone,
+:root[data-mobile][data-keyboard] .deck-phone-notes .notes-pane.notes-phone textarea {
+  flex: 1 1 0;
+  height: auto;
 }
 
 :root[data-mobile] .deck-phone-notes > header {
@@ -649,6 +700,34 @@
     margin-inline-start: 26px;
   }
 
+  /* With Format open beside the slide, the filmstrip narrows to small thumbnails with their
+     numbers under them: the slide keeps most of its width and every slide is still one tap away.
+     PhoneSlides sizes the thumbnails to the narrower strip. */
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides-wrap {
+    width: 64px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides {
+    gap: 8px;
+    padding-inline: 0;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slide {
+    flex-direction: column-reverse;
+    gap: 3px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slide-number {
+    min-width: 0;
+    padding: 0;
+    font-size: 11px;
+  }
+
+  :root[data-mobile] .workbench:has(> .pane.right) .phone-slides-wrap .phone-slide-new {
+    min-height: 0;
+    margin-inline-start: 0;
+  }
+
   :root[data-mobile] .phone-slide[data-drop]::before {
     left: 0;
     width: 100%;
@@ -787,4 +866,16 @@
 
 :root[data-mobile] .deck-notes-dialog .notes-phone {
   height: min(200px, max(60px, calc(100dvh - var(--m-keyboard, 0px) - var(--m-top, 0px) - var(--m-home-inset, 0px) - 92px)));
+}
+
+/* A phone's Text tab: alignment, then Bullets and Numbered, on one row. */
+:root[data-mobile] .pptx-para-row {
+  display: grid;
+  grid-template-columns: 1fr 56px 56px;
+  gap: 8px;
+}
+
+:root[data-mobile] .pptx-para-row > .btn {
+  min-width: 0;
+  padding-inline: 0;
 }

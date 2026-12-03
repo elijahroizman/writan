@@ -621,8 +621,8 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
         !store.threads.length &&
         (isMobile ? (
           <div className="m-empty-comments">
-            <MessageSquare size={28} aria-hidden="true" />
-            <strong>No comments</strong>
+            <MessageSquare size={24} aria-hidden="true" />
+            <strong>No Comments</strong>
             {!canAdd && <span>Select text in the document to add a comment.</span>}
           </div>
         ) : (

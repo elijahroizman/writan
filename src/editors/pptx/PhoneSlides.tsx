@@ -69,7 +69,8 @@ export const PhoneSlides = memo(function PhoneSlides({
       if (!width) return
       if (vertical) {
         // Leave room for the number and the current thumbnail's outline inside the scrollport.
-        setThumbWidth(width - 38)
+        // Beside Format the strip is narrow and the numbers go under the thumbnails (pptx.css).
+        setThumbWidth(width < 100 ? width - 14 : width - 38)
         return
       }
       // Three thumbnails and the pinned Add tile fit on a phone. Longer decks scroll the list.
