@@ -752,6 +752,10 @@ textarea.form-field {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* The button sets its label at line-height 1, which ends at the baseline: room for the tails of
+     g, p and y inside the clip, taken back outside it so the label stays centred. */
+  padding-block: 0.25em;
+  margin-block: -0.25em;
 }
 
 :root[data-mobile] .tool-hint {

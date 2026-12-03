@@ -1919,11 +1919,12 @@ button.section-title:hover {
   text-decoration-thickness: 1.5px;
 }
 
-/* ── A phone's controls: shared tokens for segments, active tools, selected rows, pills and Done ──
-   Segmented controls & inspector tabs keep the neutral elevated thumb (--m-on-bg / --m-on-fg /
-   --m-on-shadow). Active tools (pill toggles, Markup tools, PDF Tools, B/I/U/S) share one soft
-   accent tint (--m-tool-on-bg / --m-tool-on-fg). Selected rows (Documents, Outline, Sheets,
-   Settings) share one full-width neutral tint (--m-row-selected) + accent checkmark (--m-row-check).
+/* ── A phone's controls: shared tokens for tabs, "on" controls, chosen rows, pills and Done ──
+   One "on" language for anything that sets a value: toggles (pill tools, Markup, PDF Tools,
+   B/I/U/S) and segmented choices (alignment) share one soft accent tint (--m-tool-on-bg /
+   --m-tool-on-fg). Tabs, which only say which page of a panel shows, keep iOS's own neutral thumb
+   (--m-on-bg / --m-on-fg / --m-on-shadow). A chosen row in a list (Outline, Sheets, Settings) is
+   marked as iOS marks it: an accent checkmark (--m-row-check) and nothing else, no fill, no bold.
    Floating pills share --m-pill-bg / --m-pill-shadow. Desktop keeps its own look. */
 :root[data-mobile] {
   --m-group-inset: 4px;
@@ -1939,7 +1940,6 @@ button.section-title:hover {
   --m-on-bg: color-mix(in srgb, var(--fg) 18%, var(--field));
   --m-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   --m-tool-on-bg: color-mix(in srgb, var(--accent) 24%, transparent);
-  --m-row-selected: color-mix(in srgb, var(--fg) 15%, var(--panel));
   --m-pill-bg: color-mix(in srgb, var(--fg) 7%, var(--panel));
   --m-pill-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.16), 0 2px 6px rgba(0, 0, 0, 0.4), 0 8px 18px rgba(0, 0, 0, 0.35);
   --tab-active: var(--m-on-bg) !important;
@@ -1951,7 +1951,6 @@ button.section-title:hover {
   --m-on-bg: var(--raised);
   --m-on-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
   --m-tool-on-bg: color-mix(in srgb, var(--accent) 16%, transparent);
-  --m-row-selected: color-mix(in srgb, var(--fg) 7%, var(--raised));
   --m-pill-bg: var(--panel);
   --m-pill-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.1), 0 6px 16px rgba(0, 0, 0, 0.1);
   --tab-active: var(--m-on-bg) !important;
@@ -2068,8 +2067,7 @@ button.section-title:hover {
   background: var(--field-hover);
 }
 
-/* Segmented controls and inspector tabs: elevated neutral thumb. */
-:root[data-mobile] .pane .segmented button.on,
+/* Inspector tabs: iOS's elevated neutral thumb. */
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs button[aria-selected='true'],
 :root[data-mobile] .sidebar-scroll[data-tabbed] .m-tabs-more button[aria-selected='true'] {
   border-color: transparent;
@@ -2078,9 +2076,11 @@ button.section-title:hover {
   box-shadow: var(--m-on-shadow);
 }
 
-/* Active tools (B/I/U/S, PDF Tools, pill toggles, Markup tools): one soft accent-tinted style. */
+/* Anything that's on (B/I/U/S, alignment and other segmented choices, PDF Tools, pill toggles,
+   Markup tools): one soft accent-tinted style. */
 :root[data-mobile] .icon-btn.active,
 :root[data-mobile] .pane .toggle-row .icon-btn.active,
+:root[data-mobile] .pane .segmented button.on,
 :root[data-mobile] .tool-btn.on,
 :root[data-mobile] .pane .tool-btn.on,
 :root[data-mobile] .pane .btn:not(.primary):is(.on, .active-chip, [aria-pressed='true']) {
@@ -2098,12 +2098,19 @@ button.section-title:hover {
   }
 }
 
-/* Selected list rows (Outline, Sheets, matching Documents): full-width neutral tint + checkmark. */
+/* Where you are in an outline (Word, Markdown): the heading in the accent colour, nothing more.
+   It's a place, not a choice, so it takes no checkmark. */
+:root[data-mobile] .pane .outline-item[aria-current='location'] {
+  color: var(--m-row-check);
+}
+
+/* The chosen row in a list (Sheets): the checkmark alone, at the row's own weight. */
 :root[data-mobile] .pane .list-item.active,
-:root[data-mobile] .pane .sheet-list-row.active {
-  background: var(--m-row-selected);
+:root[data-mobile] .pane .sheet-list-row.active,
+:root[data-mobile] .pane .sheet-list-row > .list-item.active {
+  background: transparent;
   color: var(--fg);
-  font-weight: 600;
+  font-weight: inherit;
   box-shadow: none;
 }
 
@@ -2299,27 +2306,23 @@ button.section-title:hover {
 }
 
 @media (orientation: landscape) {
-  /* Keep scrollable inspector content clear of the 47pt outer corner curve, tighten rows slightly
-     so the next card (e.g. Highlight) peeks cleanly into view, and mark overflow with a crisp
-     0.5pt hairline instead of a washout gradient. */
+  /* Sideways the screen is short. The controls scroll to 10 points above the panel's rounded
+     bottom (where mobile.css draws a hairline when more is below), and the rows are a little
+     tighter, so a whole tab fits in one view: Word's Text tab down to Highlight's swatches. */
   :root[data-mobile] .pane > .sidebar-scroll[data-tabbed] {
-    margin-bottom: 14px;
-    padding-bottom: 16px;
-  }
-
-  :root[data-mobile] .pane > .sidebar-scroll[data-tabbed][data-more-below] {
-    box-shadow: inset 0 -0.5px 0 color-mix(in srgb, var(--fg) 20%, transparent);
+    margin-bottom: 10px;
+    padding-bottom: 0;
   }
 
   :root[data-mobile] .sidebar-scroll[data-tabbed] section.section > .section-body,
   :root[data-mobile] .sidebar-scroll[data-tabbed] .text-style-block {
-    gap: 6px;
+    gap: 5px;
   }
 
   :root[data-mobile] .sidebar-scroll[data-tabbed] .field,
   :root[data-mobile] .sidebar-scroll[data-tabbed] .stepper {
-    min-height: 36px;
-    height: 36px;
+    min-height: 34px;
+    height: 34px;
   }
 
   :root[data-mobile] .sidebar-scroll[data-tabbed] .stepper .icon-btn.sm {
@@ -2335,8 +2338,8 @@ button.section-title:hover {
   }
 
   :root[data-mobile] .sidebar-scroll[data-tabbed] .color-picker {
-    padding: 5px 12px 7px;
-    gap: 5px;
+    padding: 4px 12px 6px;
+    gap: 4px;
   }
 
   :root[data-mobile] .sidebar-scroll[data-tabbed] .color-row {
