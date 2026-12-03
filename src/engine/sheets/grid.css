@@ -353,6 +353,10 @@
   display: none;
 }
 
+:root[data-mobile] .sg-sel.one {
+  background: none;
+}
+
 /* The selected cell, for a finger to drag a range out of. */
 .sg-grab {
   position: absolute;
@@ -463,6 +467,16 @@
   touch-action: none;
 }
 
+:root[data-mobile] .sg-chart-handles .sg-handle.nw,
+:root[data-mobile] .sg-chart-handles .sg-handle.sw {
+  margin-left: calc(-8px + var(--in-l, 0px));
+}
+
+:root[data-mobile] .sg-chart-handles .sg-handle.nw,
+:root[data-mobile] .sg-chart-handles .sg-handle.ne {
+  margin-top: calc(-8px + var(--in-t, 0px));
+}
+
 :root[data-mobile] .sg-handle::after {
   content: '';
   position: absolute;
@@ -472,7 +486,7 @@
 :root[data-mobile] .sg-chart-move {
   position: absolute;
   left: 50%;
-  top: 0;
+  top: var(--in-t, 0px);
   transform: translate(-50%, -50%);
   display: inline-flex;
   align-items: center;

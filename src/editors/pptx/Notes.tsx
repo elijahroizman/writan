@@ -42,11 +42,38 @@ export function NotesPane({
   // Save before switching slides; the pending text belongs to this one.
   useEffect(() => () => flush(), [slide.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A phone's notes under the filmstrip are as tall as what they hold (pptx.css caps them), so a
+  // line of notes doesn't take more room than the slide. --notes-text is that height.
+  const area = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!mobile || !el) return
+    const measure = () => {
+      // Its scroll height while it's shorter than its text is the text's height, padding included.
+      el.style.height = '0px'
+      const height = el.scrollHeight
+      el.style.removeProperty('height')
+      el.closest<HTMLElement>('.notes-phone')?.style.setProperty('--notes-text', `${height}px`)
+    }
+    measure()
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      measure()
+    })
+    observer.observe(el)
+    // The font arrives after the first measure in a fresh web view.
+    void document.fonts?.ready.then(measure)
+    return () => observer.disconnect()
+  }, [mobile, text])
+
   return (
-    <div className={`notes-pane${mobile ? ' notes-phone' : ''}`}>
+    <div className={`notes-pane${mobile ? ' notes-phone' : ''}`} data-empty={!text.trim() || undefined}>
       <textarea
+        ref={area}
         aria-label="Speaker notes"
-        placeholder={mobile ? 'Tap to add speaker notes' : 'Click to add speaker notes'}
+        placeholder={mobile ? 'Add speaker notes' : 'Click to add speaker notes'}
         value={text}
         spellCheck
         onChange={(e) => {

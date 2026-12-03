@@ -281,8 +281,15 @@ interface Ctx {
   zoom: ZoomStore
   search: SearchStore
   link: LinkStore
-  popups: { hyperlink?: () => ReactNode }
+  popups: Popups
   viewport: React.MutableRefObject<HTMLDivElement | null>
+}
+
+/** What the app adds to the Word view: the link popover, and a phone's edit menu's second page
+ * for a selection (Comment, Link, Format), after its ›. */
+export interface Popups {
+  hyperlink?: () => ReactNode
+  selectionMore?: () => { label: string; run: () => void }[]
 }
 
 const WordCtx = createContext<Ctx | null>(null)
@@ -307,7 +314,7 @@ function Root({
   children,
 }: {
   document: Uint8Array | null
-  popups?: { hyperlink?: () => ReactNode }
+  popups?: Popups
   onReady?: (engine: WordEngine) => void
   onChange?: (change: ChangeEvent) => void
   onError?: (error: unknown) => void
@@ -436,7 +443,7 @@ function Content() {
     <>
       {/* While Screen View is turned on or off, the page view follows the engine's pages, which
           Root's layout effect has just laid out again. */}
-      <Pages engine={engine} zoom={z} screen={screen && !!engine.screen} scroller={() => viewport.current} />
+      <Pages engine={engine} zoom={z} screen={screen && !!engine.screen} scroller={() => viewport.current} selectionMore={popups.selectionMore} />
       {popups.hyperlink?.()}
     </>
   )

@@ -841,7 +841,8 @@ export function Grid({
         <div className="sg-body" style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
           {/* A phone draws the outlines on the gridlines, never over a cell's text, and only one selection at a time: a selected chart's. */}
-          {!chartPicked && <div className="sg-sel" style={isMobile ? { left: selX - 0.5, top: selY - 0.5, width: selW + 1, height: selH + 1 } : { left: selX, top: selY, width: selW, height: selH }} />}
+          {/* One cell on a phone is outlined, not tinted, so its own fill shows, as in Numbers; a range is tinted. */}
+          {!chartPicked && <div className={`sg-sel${isMobile && selX === curX && selY === curY && selW === curW && selH === curH ? ' one' : ''}`} style={isMobile ? { left: selX - 0.5, top: selY - 0.5, width: selW + 1, height: selH + 1 } : { left: selX, top: selY, width: selW, height: selH }} />}
           {!chartPicked && <div className="sg-cur" style={isMobile ? { left: curX - 1, top: curY - 1, width: curW + 2, height: curH + 2, margin: 0 } : { left: curX, top: curY, width: curW, height: curH }} />}
           {/* A finger dragging from the selected cell selects from it, rather than scrolling. A tap goes through to the cell. */}
           {handles && <div className="sg-grab" style={{ left: curX, top: curY, width: curW, height: curH }} {...touchHandlers('cells', () => [fr, fc])} />}
@@ -973,10 +974,12 @@ export function Grid({
           const i = selectedChart
           const box = chartDrag?.index === i ? chartDrag.box : charts[i]
           const over = box.x * z >= view.left && box.y * z >= view.top
+          // A chart's corner at the letters or numbers keeps its handles inside the grid, clear of them.
+          const inset = (edge: number) => (edge >= 0 && edge < 8 ? 8 - edge : 0)
           return (
             <div
               className={over ? 'sg-chart-handles over' : 'sg-chart-handles'}
-              style={{ left: HEAD_W + box.x * z, top: HEAD_H + box.y * z, width: box.w * z, height: box.h * z }}
+              style={{ left: HEAD_W + box.x * z, top: HEAD_H + box.y * z, width: box.w * z, height: box.h * z, '--in-l': `${inset(box.x * z - view.left)}px`, '--in-t': `${inset(box.y * z - view.top)}px` } as React.CSSProperties}
             >
               <span
                 className="sg-chart-move"

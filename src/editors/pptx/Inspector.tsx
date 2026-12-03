@@ -150,7 +150,6 @@ export function Inspector({
   const slide = slides[activeIndex]
 
   // On a phone the selection's own tabs (Text, Shape, Image, Table) come first; Insert follows.
-  const selected = count > 1 || !!el
   const insert = (
     <Section title="Insert">
       <div className="insert-grid">
@@ -333,8 +332,8 @@ export function Inspector({
 
       {phone && insert}
 
-      {/* With something selected, a phone's four tabs are the selection's and Insert. */}
-      {!(phone && selected) && (
+      {/* A phone presents from the pill's Play and More's Play from Start: presenting isn't formatting. */}
+      {!phone && (
       <Section title="Present">
         <Button variant="primary" block disabled={!slides.length} onClick={() => onPresent(false)}>
           <Play size={14} /> Play from this slide
@@ -504,17 +503,26 @@ function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: Tex
           onItalic={() => set({ italic: !style.italic })}
           onUnderline={() => set({ underline: !style.underline })}
           onStrike={() => set({ strikethrough: !style.strikethrough })}
-          align={align === 'justify' ? 'left' : align}
-          onAlign={(a) => set({ align: a })}
           color={normalizeHex(style.color)}
           onColor={(hex) => set({ color: `#${hex}` })}
         />
-        <div className="grid-2">
-          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
-            <List size={15} /> Bullets
+        {/* The paragraph's alignment and lists share a row, after the letters' own styles, so the
+            tab, the sheet's tallest, leaves the slide more room. */}
+        <div className="pptx-para-row">
+          <Segmented
+            value={align === 'justify' ? 'left' : align}
+            onChange={(a) => set({ align: a })}
+            options={[
+              { value: 'left', icon: <AlignLeft size={16} />, title: 'Align left' },
+              { value: 'center', icon: <AlignCenter size={16} />, title: 'Center' },
+              { value: 'right', icon: <AlignRight size={16} />, title: 'Align right' },
+            ]}
+          />
+          <Button aria-label="Bullets" title="Bullets" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+            <List size={17} />
           </Button>
-          <Button onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
-            <ListOrdered size={15} /> Numbered
+          <Button aria-label="Numbered" title="Numbered" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+            <ListOrdered size={17} />
           </Button>
         </div>
       </Section>

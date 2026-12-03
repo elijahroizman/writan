@@ -77,11 +77,12 @@ import {
   useWordSelector,
   useZoom,
 } from '../../engine/word/react'
+import type { Popups } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
 import { isMac, isMobile, openExternal, shortcut } from '../../lib/platform'
-import { setHistory } from '../../mobile/store'
+import { setHistory, useMobile } from '../../mobile/store'
 import { withKeys } from '../../state/shortcuts'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
@@ -104,10 +105,51 @@ export default function DocxTab({ tab, active }: EditorProps) {
     return store
   }, [tab.id, markDirty])
 
+  // A phone's edit menu over a selection has these after its ›, as the system's does: Comment, Link
+  // and Format, through the same commands as the tools.
+  const popups = useMemo<Popups>(
+    () =>
+      isMobile
+        ? {
+            ...POPUPS,
+            selectionMore: () => {
+              const actions = getEditor(tab.id)?.actions
+              // The inspector on a given tab, as the pill opens it: through null, so asking for the
+              // tab it's on still shows it.
+              const inspector = (section: string | null) => {
+                const ws = useWorkspace.getState()
+                if (ws.leftOpen.docx) ws.toggleLeft('docx', tab.id)
+                useMobile.setState({ inspectorTab: null })
+                useMobile.setState({ inspectorTab: section })
+                return ws
+              }
+              return [
+                {
+                  label: 'Comment',
+                  run: () => {
+                    inspector('Comments')
+                    void actions?.['docx.comment']?.()
+                  },
+                },
+                { label: 'Link', run: () => void actions?.['docx.link']?.() },
+                {
+                  label: 'Format',
+                  run: () => {
+                    const ws = inspector('Text')
+                    if (!ws.rightOpen.docx) ws.toggleRight('docx', tab.id)
+                  },
+                },
+              ]
+            },
+          }
+        : POPUPS,
+    [tab.id],
+  )
+
   return (
     <DocxEditor.Root
       document={tab.bytes}
-      popups={POPUPS}
+      popups={popups}
       onReady={(editor) => {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __docxEditor: editor })
         commentsChanged.current = false
@@ -838,25 +880,23 @@ function Inspector({
       <Section title="Paragraph">
         {isMobile ? (
           <>
-            {/* Alignment is the paragraph's, and here it evens out the two tabs' heights. */}
+            {/* Alignment is the paragraph's. */}
             <span className="field-caption">Alignment</span>
             <Segmented value={alignment} onChange={(v) => alignCommands[v].execute()} options={ALIGNMENTS} />
-            <span className="field-caption">Lists</span>
-            <div className="grid-2">
+            {/* Lists and their indent on one row, as Pages has them, so the tab is no taller than Text. */}
+            <span className="field-caption">Lists and indent</span>
+            <div className="docx-list-row">
               <Button className={bullet.isActive ? 'active-chip' : ''} aria-pressed={bullet.isActive} disabled={!bullet.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => bullet.execute()}>
                 <List size={15} /> Bullets
               </Button>
               <Button className={numbered.isActive ? 'active-chip' : ''} aria-pressed={numbered.isActive} disabled={!numbered.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => numbered.execute()}>
                 <ListOrdered size={15} /> Numbered
               </Button>
-            </div>
-            <span className="field-caption">Indent</span>
-            <div className="grid-2">
-              <Button disabled={!outdent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => outdent.execute()}>
-                <IndentDecrease size={15} /> Decrease
+              <Button aria-label="Decrease Indent" title="Decrease Indent" disabled={!outdent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => outdent.execute()}>
+                <IndentDecrease size={17} />
               </Button>
-              <Button disabled={!indent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => indent.execute()}>
-                <IndentIncrease size={15} /> Increase
+              <Button aria-label="Increase Indent" title="Increase Indent" disabled={!indent.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => indent.execute()}>
+                <IndentIncrease size={17} />
               </Button>
             </div>
             <span className="field-caption">Line spacing</span>

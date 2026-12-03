@@ -385,13 +385,14 @@
 }
 
 /* A phone's empty Comments tab: centred in the sheet, like an iOS empty list. */
+/* Compact, so an empty Comments sheet opens low and keeps the document in view. */
 .m-empty-comments {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 28px 24px 20px;
+  gap: 4px;
+  padding: 10px 16px 6px;
   text-align: center;
   color: var(--fg-muted);
 }
@@ -403,7 +404,7 @@
 }
 
 .m-empty-comments span {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.35;
 }
 
@@ -443,9 +444,23 @@
   }
 }
 
+/* Sideways the text scrolls on under the home indicator, as Excel's, a PDF's and Markdown's do,
+   and its end clears it. */
 @media (orientation: landscape) {
   :root[data-mobile='phone']:not([data-keyboard]) .docx-stage .docx-viewport {
-    margin-block-end: var(--m-home-inset, 0px);
+    padding-bottom: calc(var(--m-home-inset, 0px) + 16px);
   }
 }
 
+
+/* A phone's Paragraph tab: Bullets and Numbered, then the two indent buttons, on one row. */
+:root[data-mobile] .docx-list-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 52px 52px;
+  gap: 8px;
+}
+
+:root[data-mobile] .docx-list-row > .btn {
+  min-width: 0;
+  padding-inline: 0;
+}

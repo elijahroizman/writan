@@ -808,32 +808,33 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       </div>
     </>
   )
+  // Each on one row, as Numbers has them: two inserts and Delete, so the tab is no taller than Text.
   const phoneRowsAndColumns = (
     <>
       <span className="field-caption">Rows</span>
-      <div className="grid-2">
-        <Button onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
-          <ArrowUpToLine size={14} /> Insert above
+      <div className="grid-3">
+        <Button aria-label="Add Row Above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
+          <ArrowUpToLine size={14} /> Add Above
         </Button>
-        <Button onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
-          <ArrowDownToLine size={14} /> Insert below
+        <Button aria-label="Add Row Below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={14} /> Add Below
+        </Button>
+        <Button variant="danger" aria-label={size > 1 ? `Delete ${size} Rows` : 'Delete Row'} onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
+          <Trash2 size={14} /> Delete
         </Button>
       </div>
-      <Button variant="danger" block onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
-        <Trash2 size={14} /> {size > 1 ? `Delete ${size} rows` : 'Delete row'}
-      </Button>
       <span className="field-caption">Columns</span>
-      <div className="grid-2">
-        <Button onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
-          <ArrowLeftToLine size={14} /> Insert left
+      <div className="grid-3">
+        <Button aria-label="Add Column Left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
+          <ArrowLeftToLine size={14} /> Add Left
         </Button>
-        <Button onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
-          <ArrowRightToLine size={14} /> Insert right
+        <Button aria-label="Add Column Right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={14} /> Add Right
+        </Button>
+        <Button variant="danger" aria-label={width > 1 ? `Delete ${width} Columns` : 'Delete Column'} onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
+          <Trash2 size={14} /> Delete
         </Button>
       </div>
-      <Button variant="danger" block onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
-        <Trash2 size={14} /> {width > 1 ? `Delete ${width} columns` : 'Delete column'}
-      </Button>
     </>
   )
   const sheetSection = !st.csv && (
@@ -893,14 +894,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <Eraser size={14} /> {multiCell ? 'Clear cells' : 'Clear cell'}
           </Button>
         </div>
-        {!st.csv && !multiCell && (
-          <Button block onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            chartTypeMenu(r.left, r.bottom + 4)
-          }}>
-            <ChartColumn size={14} /> Insert chart
-          </Button>
-        )}
+        {/* A chart comes from a picked range's Chart button (or a cell's menu), not from formatting. */}
         {chartNote && <Hint tone="faint" as="p">{chartNote}</Hint>}
       </Section>
       <Section title="Text">
@@ -923,7 +917,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           onStrike={() => format({ strike: !cell?.strike })}
           align={cellAlign}
           onAlign={(a) => format({ align: a })}
-          color={normalizeHex(cell?.color)}
+          // Automatic text is black on a sheet: the chip shows it, as Word's and PowerPoint's show theirs.
+          color={normalizeHex(cell?.color) ?? '000000'}
           onColor={(hex) => format({ color: hex })}
         />
       </Section>
@@ -1064,18 +1059,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     >
       <div className="sheet-stage">
         {phone && !docked && chart ? (
+          // A picked chart's own controls: its kind, the cells it charts, Expand and More. The sheet
+          // it's on stays in the Sheets tool, so the source has room for its label.
           <div className="formula-bar is-chart">
-            {!st.csv && (
-              <button
-                type="button"
-                className="formula-sheet-chip chart-control"
-                aria-label={`Sheet: ${engine.sheets[sheet]?.name ?? 'Sheet'}. Open sheets`}
-                onClick={() => useWorkspace.getState().toggleLeft(tab.kind, tab.id)}
-              >
-                <span>{engine.sheets[sheet]?.name ?? 'Sheet'}</span>
-                <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
-              </button>
-            )}
             <button type="button" className="chart-control" aria-label={`Chart type: ${chartType}`} aria-haspopup="menu" onClick={(event) => changeChartType(event.currentTarget)}>
               <span>{chartKind?.label ?? 'Chart type'}</span>
               <ChevronDown size={13} aria-hidden="true" />
@@ -1083,19 +1069,20 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             {chartSourceRange ? (
               <button
                 type="button"
-                className="chart-control"
+                className="chart-control chart-source"
                 title={chart.range ?? undefined}
-                aria-label={sourceShown ? 'Back to chart' : `Show source ${chart.range}`}
+                aria-pressed={sourceShown}
+                aria-label={sourceShown ? 'Back to Chart' : `Show Source, ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                {/* The cells it charts, or back to the chart: an icon says which, so all five fit a phone upright. */}
+                {/* Scrolls to the cells it charts, and then, tinted, back to the chart. */}
                 {sourceShown ? chartKind?.icon ?? <ChartColumn size={15} /> : <Table2 size={15} aria-hidden="true" />}
-                <span>{sourceShown ? 'Chart' : chart.range}</span>
+                <span>{sourceShown ? 'Back to Chart' : <>Source <b>{chart.range}</b></>}</span>
               </button>
             ) : chart.range && (
-              <div className="chart-control" title={`Source ${chart.range}`}>
+              <div className="chart-control chart-source" title={`Source ${chart.range}`}>
                 <Table2 size={15} aria-hidden="true" />
-                <span>{chart.range}</span>
+                <span>Source <b>{chart.range}</b></span>
               </div>
             )}
             <button type="button" className="chart-control icon-only" aria-label="Expand chart" onClick={() => setInspectChart(true)}>
@@ -1127,7 +1114,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               <ChevronDown size={13} strokeWidth={2.25} aria-hidden="true" />
             </button>
           )}
-          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : rangeAddress}</span>
+          {/* With a range picked on a phone the bar shows the active cell, whose contents it holds;
+              the range shows in its tint and highlighted headers. */}
+          <span className="formula-address">{docked && draft.current ? `${columnName(draft.current.col)}${draft.current.row + 1}` : phone && multiCell && cell?.address ? cell.address : rangeAddress}</span>
           <span className="formula-fx">fx</span>
           <div className="formula-input-wrap">
             <input

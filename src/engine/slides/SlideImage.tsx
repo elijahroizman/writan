@@ -3,6 +3,7 @@
 // only when near the screen.
 
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { isMobile } from '../../lib/platform'
 import type { SlidesEngine } from './engine'
 import './slides.css'
 
@@ -35,6 +36,10 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
     }
   }, [lazy])
   const scale = width / engine.width
+  // zoom lays the slide out in 1/64 px steps, rounding down: a phone's thumbnail then ends a hair
+  // short of its frame and the frame's white shows as a sliver down the right edge. Half a pixel
+  // over, clipped by the frame, covers it.
+  const zoom = isMobile ? (width + 0.5) / engine.width : scale
   return (
     <div ref={ref} className="slide-preview" style={{ width, height: engine.height * scale }}>
       {visible && (
@@ -43,7 +48,7 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
           // zoom scales like a transform without making a layer of its own. Inside a rounded
           // overflow clip, WebKitGTK cuts a transformed layer a hair tighter and the preview's
           // white background shows as a bright crescent at the corners.
-          style={{ width: engine.width, height: engine.height, zoom: scale }}
+          style={{ width: engine.width, height: engine.height, zoom }}
           // Drawn per revision, so this changes only when the slide does.
           dangerouslySetInnerHTML={{ __html: engine.html(index) }}
           data-revision={revision}

@@ -4,6 +4,7 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
@@ -87,9 +88,11 @@ interface Props {
   screen?: boolean
   /** The scrolling element (the viewport). */
   scroller: () => HTMLElement | null
+  /** A phone's edit menu over a selection: the app's commands on its second page, after ›. */
+  selectionMore?: () => { label: string; run: () => void }[]
 }
 
-export function Pages({ engine, zoom, screen = false, scroller }: Props) {
+export function Pages({ engine, zoom, screen = false, scroller, selectionMore }: Props) {
   const TOP = screen ? SCREEN_TOP : PAGE_TOP
   const GAP = screen ? 0 : PAGE_GAP
   const SIDE = screen ? 0 : PAGE_SIDE
@@ -520,6 +523,9 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
   const [editMenu, setEditMenu] = useState<EditMenu | null>(null)
   const editMenuRef = useRef(editMenu)
   editMenuRef.current = editMenu
+  /** The edit menu's page: a selection's Cut, Copy and Paste, then › to Select All and the app's commands. */
+  const [menuPage, setMenuPage] = useState<0 | 1>(0)
+  useEffect(() => setMenuPage(0), [editMenu])
   const menuRef = useRef<HTMLDivElement>(null)
   /** Shows the edit menu for what's selected, the caret or the picture. */
   const showMenuRef = useRef(() => {})
@@ -1270,11 +1276,42 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
                     {g.label}
                   </button>
                 ))
-              : MENUS[editMenu.kind].map(([what, label]) => (
-                  <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
-                    {label}
-                  </button>
-                ))}
+              : editMenu.kind === 'selection' && selectionMore && menuPage === 1
+                ? [
+                    <button key="back" type="button" role="menuitem" className="wp-edit-more" aria-label="Back" onClick={() => setMenuPage(0)}>
+                      <ChevronLeft size={16} aria-hidden="true" />
+                    </button>,
+                    <button key="selectAll" type="button" role="menuitem" onClick={() => void menuCommand('selectAll')}>
+                      Select All
+                    </button>,
+                    ...selectionMore().map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setEditMenu(null)
+                          item.run()
+                        }}
+                      >
+                        {item.label}
+                      </button>
+                    )),
+                  ]
+                : [
+                    ...MENUS[editMenu.kind].map(([what, label]) => (
+                      <button key={what} type="button" role="menuitem" onClick={() => void menuCommand(what)}>
+                        {label}
+                      </button>
+                    )),
+                    ...(editMenu.kind === 'selection' && selectionMore
+                      ? [
+                          <button key="more" type="button" role="menuitem" className="wp-edit-more" aria-label="More" onClick={() => setMenuPage(1)}>
+                            <ChevronRight size={16} aria-hidden="true" />
+                          </button>,
+                        ]
+                      : []),
+                  ]}
           </div>
         </div>
       )}
