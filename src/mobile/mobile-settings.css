@@ -156,7 +156,9 @@
   display: grid;
   /* Two equal sides, so the title sits in the middle of the screen on every page. */
   grid-template-columns: minmax(44px, 1fr) minmax(0, max-content) minmax(44px, 1fr);
-  column-gap: 12px;
+  /* 8 points between the title and a back button's name, so "‹ Appearance" fits beside
+     "Add a theme" upright, as it does sideways, rather than falling back to "Back". */
+  column-gap: 8px;
   align-items: center;
   height: 44px;
   padding: 0 calc(var(--m-side) - 8px);
@@ -172,7 +174,7 @@
 
 :root[data-mobile] .ms-bar-title {
   margin: 0;
-  padding: 0 4px;
+  padding: 0;
   overflow: hidden;
   color: var(--fg);
   font-size: 17px;
@@ -227,12 +229,12 @@
 :root[data-mobile] .ms .ms-back {
   min-width: 0;
   max-width: 100%;
-  padding: 0 4px 0 0;
+  padding: 0;
 }
 
 :root[data-mobile] .ms-back svg {
   flex: none;
-  margin: 0 -2px 0 -4px;
+  margin: 0 -4px 0 -4px;
 }
 
 :root[data-mobile] .ms-back span {
@@ -1128,21 +1130,23 @@
     margin-top: 4px;
   }
 
+  /* The per-mode rows under Automatic, as upright (MobileAppearance.tsx); the themes beside them. */
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(3) {
-    grid-column: 2;
-    grid-row: 1 / span 4;
-    margin-top: 4px;
-  }
-
-  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(4) {
     grid-column: 1;
     grid-row: 3;
     margin-top: 8px;
   }
 
+  :root[data-mobile] .ms-page[data-page='appearance'] .ms-content > :nth-child(4) {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    margin-top: 4px;
+  }
+
+  /* The previews 16 points under the card's top, as upright. */
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-looks {
     gap: 36px;
-    padding: 8px 12px 6px;
+    padding: 16px 12px 6px;
   }
 
   :root[data-mobile] .ms-page[data-page='appearance'] .ms-look {

@@ -698,10 +698,14 @@ textarea.form-field {
     padding-bottom: 0;
   }
 
-  /* Sideways the view ends above the home indicator (no text is ever under it), with the canvas
-     below, as Excel's grid does. */
-  :root[data-mobile='phone']:not([data-keyboard]) .pdf-stage > .pdf-container {
-    bottom: var(--m-home-inset, 0px);
+  /* Sideways a PDF runs to the screen's bottom edge and scrolls on under the home indicator, as
+     Markdown and iOS's own lists do, rather than stopping hard above it; its end scrolls clear of it
+     (layout.ts leaves room after the last page, viewer.css after the last line). Reading View is
+     paper, as Word's Screen View and Markdown are: white to every edge of the screen, beside the
+     island too, with its text inside the safe area (viewer.css). */
+  :root[data-mobile='phone'] .pdf-stage > .pdf-container.pdf-reader {
+    left: 0;
+    right: 0;
   }
 }
 

@@ -10,6 +10,15 @@
   --md-paper: #ffffff;
 }
 
+/* The source's syntax colours are drawn for a dark page; on a phone's white one they're the same
+   hues, deep enough for 4.5:1, so a task's [x] and a link's brackets read as clearly as the text. */
+:root[data-mobile][data-theme='light'] {
+  --md-syn-keyword: #a626a4;
+  --md-syn-string: #3a7d34;
+  --md-syn-atom: #8a5a00;
+  --md-syn-function: #2a62c9;
+}
+
 .md-split {
   flex: 1;
   min-height: 0;

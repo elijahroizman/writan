@@ -378,11 +378,12 @@
 
 /* On its side the bar is in the top row, where the pill goes, and the colours hang under it. */
 @media (orientation: landscape) {
-  /* The screen is short, so the picture keeps clear of the top row and the home indicator while
-     they're showing; a tap that puts them away gives it the whole height. */
+  /* The screen is short, so the picture keeps 8 points clear of the top row and of the home
+     indicator while they're showing, centred between them; a tap that puts them away gives it the
+     whole height. */
   :root[data-mobile='phone'] .img-viewer:not([data-bare]) > .img-stage {
-    padding-top: var(--m-crumb-space);
-    padding-bottom: max(var(--m-home-inset, 0px), 20px);
+    padding-top: calc(var(--m-crumb-space) + 8px);
+    padding-bottom: calc(max(var(--m-home-inset, 0px), 20px) + 8px);
   }
 
   :root[data-mobile='phone'] .img-viewer > .img-toolbar {

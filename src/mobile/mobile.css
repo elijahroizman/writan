@@ -522,13 +522,13 @@
 
 /* The document switcher: a drawer attached to the screen's left edge, top to bottom, one design
    upright and sideways. Upright it's 300 points wide, so its edge falls between the Dynamic Island
-   and the status bar's icons; sideways 320 past the island's inset, so most of the document stays
-   in sight beside it. Only its left side meets the screen's curve; its right corners are square,
-   so no sliver of the document shows past them, and a hairline and a shadow draw that edge in both
-   themes. Inside, as Files' and Notes' lists: a title row (Writan's mark, Documents, then +), a
-   search field, Open now and Recent as inset grouped lists that scroll, and a toolbar with Settings
-   pinned above the home indicator, where the lists end. Every row ends in what it does (Close, or
-   More for its menu). */
+   and the status bar's icons; sideways 340 past the island's inset, one column as upright, so more
+   than half the document stays in sight beside it. Only its left side meets the screen's curve;
+   its right corners are square, so no sliver of the document shows past them, and a hairline and a
+   shadow draw that edge in both themes. Inside, as Files' and Notes' lists: a title row (Writan's
+   mark, Documents, then Done), a search field, Open now and Recent as inset grouped lists that
+   scroll, and a toolbar (New, Open, More) pinned above the home indicator, where the lists end.
+   Every row ends in More (…) for its menu. */
 .m-side {
   --m-side-width: min(300px, calc(100vw - 56px));
   /* Light: white lists on the grey that Home and Settings put behind theirs. */
@@ -603,7 +603,7 @@
 }
 
 /* Its title row, in the breadcrumb's: Writan's mark and the title on the lists' 16-point edge, and
-   the + at the end, its glyph's edge on the lists' other 16-point edge. */
+   Done at the end, its word's edge on the lists' other 16-point edge. */
 .m-side-nav {
   flex: none;
   display: flex;
@@ -611,24 +611,6 @@
   gap: 0;
   height: var(--m-control);
   padding: 0 6px 0 16px;
-}
-
-/* The + while its menu is out: a tinted circle, so what the menu came from stays plain to see. */
-.m-shell .m-side-add[aria-expanded='true'] {
-  position: relative;
-  z-index: 301;
-}
-
-.m-shell .m-side-add[aria-expanded='true']::before {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-
-.m-shell .m-side-add > svg {
-  position: relative;
 }
 
 .m-side-title {
@@ -694,45 +676,64 @@
   padding: 4px 0 16px;
 }
 
-/* The toolbar under the lists, the same 44-point bar upright and sideways: Settings at its start
-   and Open at its end, each an icon with its name, on the lists' 16-point edges. It's the side
-   tabs' own surface; a hairline across the panel's full width draws its top only while rows run on
-   under it, as iOS's bars do. */
+/* The toolbar under the lists, the same bar upright and sideways, on its own band with a hairline
+   across the panel's full width: New and Open as two named, filled buttons in the grouped rows'
+   colour (filled, so it can't read as a tab bar), then More (…) as a round one, on the lists'
+   16-point edges. */
 .m-side-bar {
+  --m-tool-fill: var(--raised);
   flex: none;
   display: flex;
   /* At the foot whatever the list's height: at rest the list can end above it on a row's edge. */
   margin-top: auto;
   align-items: center;
-  justify-content: space-between;
-  height: calc(44px + var(--m-home-space));
-  padding: 0 10px var(--m-home-space);
+  gap: 8px;
+  /* Its buttons sit right on the home indicator's safe area, as an iOS toolbar's do. */
+  padding: 8px 16px max(8px, var(--m-home-inset));
   background: var(--m-side-bg);
-  box-shadow: inset 0 0.5px 0 transparent;
-  transition: box-shadow 0.2s;
-}
-
-.m-side-bar[data-under] {
   box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--fg) 22%, var(--m-side-bg));
 }
 
+:root[data-theme='dark'] .m-side-bar {
+  --m-tool-fill: color-mix(in srgb, var(--fg) 7%, var(--panel));
+}
+
 .m-shell .m-side-tool {
+  flex: 1 1 0;
+  min-width: 0;
   height: 44px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 6px;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--m-radius-sm);
-  background: none;
+  border-radius: 22px;
+  background: var(--m-tool-fill);
   color: var(--accent-text, var(--accent));
   font: inherit;
-  font-size: 17px;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.m-shell .m-side-tool > svg {
+  flex: none;
+}
+
+.m-shell .m-side-more-btn {
+  flex: none;
+  width: 44px;
+  padding: 0;
 }
 
 .m-shell .m-side-tool:active {
-  background: none;
-  opacity: 0.35;
+  background: color-mix(in srgb, var(--fg) 10%, var(--m-tool-fill));
+}
+
+/* More while its menu is out: tinted, so what the menu came from stays plain to see. */
+.m-shell .m-side-more-btn[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--accent) 22%, var(--m-tool-fill));
 }
 
 /* Done, as an iOS sheet's: the way back to the document, in words, at the title row's end. */
@@ -990,13 +991,19 @@
   background: color-mix(in srgb, var(--accent) 24%, var(--m-group-fill));
 }
 
+/* And a tick at its end, before More, as a list marks its choice. */
+.m-doc-check {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent-text, var(--accent));
+}
+
 .m-doc[data-current]::before,
 .m-doc[data-current] + .m-doc::before {
   display: none;
 }
 
-/* What ends a side-tabs row: Close (a plain x, as light as More's …) or More, each a 44-point
-   target on the row's right edge. */
+/* What ends a side-tabs row: More (…), a 44-point target on the row's right edge. */
 .m-shell .m-doc-end {
   flex: none;
   width: 44px;
@@ -1009,14 +1016,6 @@
   border-radius: 0;
   background: none;
   color: var(--fg-muted);
-}
-
-.m-doc-end[data-end='close'] > span {
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
 }
 
 .m-shell .m-doc-end:active {
@@ -1602,6 +1601,12 @@
 
 :root[data-mobile] .md-source .cm-content {
   padding: 16px calc(20px + var(--m-safe-right)) var(--m-bottom-exclusion) calc(20px + var(--m-safe-left));
+}
+
+/* CodeMirror insets each line 6 points of its own: none here, so the text starts on the page's edge. */
+:root[data-mobile] .md-source .cm-line {
+  padding-left: 0;
+  padding-right: 0;
 }
 
 /* ── Sheets ── */
@@ -2634,9 +2639,10 @@
     display: none;
   }
 
-  /* Beside a panel (or behind Share), the top row keeps its center pill intact; beside left/right
-     panels, secondary tools move into More, so the save state keeps its word and the document's
-     name stays readable. */
+  /* Beside a panel the top row keeps every tool of the pill, in the same order as without one
+     (MobileShell.tsx, Pill): the document's name and the quiet Saved or Edited make way instead,
+     so the breadcrumb is its sidebar icon and the right end is Share (and Save, when there's
+     something to save), as Pages shortens its title before it drops a tool. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumbs {
     z-index: 56;
   }
@@ -2645,13 +2651,16 @@
     display: flex;
   }
 
-  /* The breadcrumb hugs its name ("Lease" leaves no empty glass after it), up to 220 points. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 220px;
-    gap: 6px;
-    padding: 0 12px 0 10px;
+    flex: none;
+    width: var(--m-control);
+    padding: 0;
+    justify-content: center;
+  }
+
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-title,
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save-word {
+    display: none;
   }
 
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-pill button {
@@ -2659,18 +2668,17 @@
     min-width: 36px;
   }
 
-  /* The save state stays a word beside a panel too (a bare tick at the top right reads as Done),
-     with less room around it. */
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save {
     min-width: 54px;
   }
 
-  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > :is(.m-save-word, .m-save-text) {
+  :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-save-text {
     padding: 0 2px 0 10px;
   }
 
   :root[data-mobile='phone'] .m-shell:is([data-sheet='left'], [data-sheet='right']) .m-crumb-end > .m-share {
-    padding: 0 10px;
+    width: var(--m-control);
+    padding: 0;
   }
 
   :root[data-mobile='phone'] .m-shell[data-sheet='left'] .m-crumbs {
@@ -2700,11 +2708,19 @@
 
   /* New, Join and Edit together, sideways: the same sheets, but floating, as iOS 26's do. A sheet
      here is a card in the middle of the bottom edge, far from the screen's corners, so nothing
-     rounds it there: it stops 8 points above the edge with every corner rounded, the bottom two
-     as the docked panels' outer ones, and its content ends clear of the home indicator. The close
-     question alone is a centred alert. */
+     rounds it there: one rule for all three, its whole card above the home indicator's safe area
+     (4 points over it), every corner rounded, the bottom two as the docked panels' outer ones. Over
+     the keyboard it sits 8 points above that instead. The close question alone is a centred alert. */
+  :root[data-mobile='phone'] {
+    --m-float-bottom: max(var(--m-edge), calc(var(--m-home-inset) + 4px));
+  }
+
+  :root[data-mobile='phone'][data-keyboard] {
+    --m-float-bottom: var(--m-edge);
+  }
+
   :root[data-mobile='phone'] .modal-backdrop:has(> .new-file, > .share-join) {
-    padding: var(--m-crumb-top) 0 calc(var(--m-edge) + var(--m-keyboard));
+    padding: var(--m-crumb-top) 0 calc(var(--m-float-bottom) + var(--m-keyboard));
   }
 
   :root[data-mobile='phone'] .modal-backdrop > :is(.new-file, .share-join),
@@ -2714,14 +2730,26 @@
   }
 
   :root[data-mobile='phone'] .share-panel {
-    bottom: var(--m-edge);
-    max-height: calc(100vh - var(--m-crumb-top) - var(--m-edge)) !important;
+    bottom: var(--m-float-bottom);
+    max-height: calc(100vh - var(--m-crumb-top) - var(--m-float-bottom)) !important;
   }
 
-  /* Join's words wrap to two lines rather than three, so its top stays clear of Home's headings
-     instead of cutting one in half above the grabber. */
+  /* Join's code and name side by side, as over the keyboard, so the card is short enough that its
+     top stays clear of Home's headings instead of cutting one in half above the grabber, with the
+     whole card above the home indicator. */
   :root[data-mobile='phone'] .modal-backdrop > .share-join {
-    max-width: 500px;
+    max-width: 640px;
+  }
+
+  /* The name's placeholder is the longer: its column is too. */
+  :root[data-mobile='phone'] .share-join .share-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    align-items: start;
+  }
+
+  :root[data-mobile='phone'] .share-join .share-body > :not(.join-code-row, label.field) {
+    grid-column: 1 / -1;
   }
 
   /* In dark the floating card needs an edge against the dimmed screen, as a menu has. */
@@ -2746,11 +2774,12 @@
     min-height: 46px;
   }
 
-  /* The side tabs, sideways: the same drawer, 560 points past the island's inset, with Open now
-     and Recent in two columns, so a strip of the document stays in sight beside it. The rows are
-     44 points, and the lists end at the toolbar, which sits low, beside the home indicator. */
+  /* The side tabs, sideways: the same drawer and the same one column as upright, 340 points past
+     the island's inset, so more than half the document stays in sight beside it, as Files' and
+     Notes' sidebars do. The rows are 44 points; at rest the list ends on a whole row above the
+     toolbar (MobileShell.tsx, SideTabs) and the rest scrolls. */
   :root[data-mobile='phone'] .m-side {
-    --m-side-width: calc(var(--m-safe-left) + 560px);
+    --m-side-width: calc(var(--m-safe-left) + 340px);
     padding-left: var(--m-safe-left);
     padding-top: var(--m-crumb-top);
   }
@@ -2772,26 +2801,6 @@
     margin-top: 6px;
   }
 
-  /* Open now and Recent side by side, as landscape Settings puts its groups, so both lists show
-     whole rows at first open on a short screen. */
-  :root[data-mobile='phone'] .m-side-lists {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: start;
-  }
-
-  :root[data-mobile='phone'] .m-side-lists > .m-section:first-child:not(:last-child) .m-group {
-    margin-right: 6px;
-  }
-
-  :root[data-mobile='phone'] .m-side-lists > .m-section:last-child:not(:first-child) .m-group {
-    margin-left: 6px;
-  }
-
-  :root[data-mobile='phone'] .m-side-lists > .m-section:last-child:not(:first-child) .m-section-head {
-    margin-left: 10px;
-  }
-
   :root[data-mobile='phone'] .m-side .m-section-head {
     margin-top: 0;
     margin-bottom: 2px;
@@ -2811,33 +2820,23 @@
   /* The bar's edge runs the panel's full width, past the island's inset. */
   :root[data-mobile='phone'] .m-side-bar {
     margin-left: calc(-1 * var(--m-safe-left));
-    padding-left: calc(var(--m-safe-left) + 10px);
+    padding-left: calc(var(--m-safe-left) + 16px);
   }
 
   /* Sideways the home indicator is beside the drawer, not under it: the bar sits low. */
   :root[data-mobile='phone'] .m-side-bar {
-    height: calc(44px + max(4px, calc(var(--m-home-inset) - 8px)));
-    padding-bottom: max(4px, calc(var(--m-home-inset) - 8px));
+    padding-top: 6px;
+    padding-bottom: max(6px, calc(var(--m-home-inset) - 8px));
   }
 
   /* Over the keyboard there's room for little: Join keeps its title, its two fields side by
-     side, and its buttons. */
+     side (as always sideways, above), and its buttons. */
   :root[data-mobile='phone'][data-keyboard] .modal-backdrop > .share-join {
-    max-width: 560px;
     gap: 12px;
   }
 
   :root[data-mobile='phone'][data-keyboard] .share-join .dialog-text p {
     display: none;
-  }
-
-  :root[data-mobile='phone'][data-keyboard] .share-join .share-body {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  :root[data-mobile='phone'][data-keyboard] .share-join .share-body > :not(label.field) {
-    grid-column: 1 / -1;
   }
 
   /* Home: consistent top inset for non-document screens, and actions + Recent side by side. */
@@ -3318,15 +3317,4 @@
 .m-shell:has(.view[data-active='true'] .img-viewer[data-bare]) :is(.m-crumbs, .m-pill-wrap) {
   opacity: 0;
   pointer-events: none;
-}
-
-/* Actual Size, as Photos and Preview write it. */
-.m-one-to-one {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.02em;
 }

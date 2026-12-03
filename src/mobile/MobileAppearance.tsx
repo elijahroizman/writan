@@ -91,6 +91,12 @@ export function AppearancePage({ editing, setEditing }: { editing: boolean; setE
       </Group>
       <p className="ms-group-foot ms-foot-alone">Automatic follows your device’s light and dark setting.</p>
 
+      {/* Which theme each mode uses, under the choice of mode it belongs to, upright and sideways. */}
+      <Group footer="To use one theme in light mode and another in dark, choose each here.">
+        <NavRow icon={<Swatch theme={lightTheme} mode="light" />} label="Light appearance" value={lightTheme.name} onClick={() => push('theme-light')} />
+        <NavRow icon={<Swatch theme={darkTheme} mode="dark" />} label="Dark appearance" value={darkTheme.name} onClick={() => push('theme-dark')} />
+      </Group>
+
       <Group header="Theme">
         {themes.map((t) => {
           const inLight = light === t.id
@@ -117,10 +123,6 @@ export function AppearancePage({ editing, setEditing }: { editing: boolean; setE
         {!editing && <ActionRow icon={<Plus size={22} strokeWidth={2.25} className="ms-lead-icon" />} label="Add a theme" onClick={() => push('add-theme')} />}
       </Group>
 
-      <Group footer="To use one theme in light mode and another in dark, choose each here.">
-        <NavRow icon={<Swatch theme={lightTheme} mode="light" />} label="Light appearance" value={lightTheme.name} onClick={() => push('theme-light')} />
-        <NavRow icon={<Swatch theme={darkTheme} mode="dark" />} label="Dark appearance" value={darkTheme.name} onClick={() => push('theme-dark')} />
-      </Group>
     </>
   )
 }
@@ -154,6 +156,9 @@ export function AddThemePage() {
   const [json, setJson] = useState('')
   const file = useRef<HTMLInputElement>(null)
   const q = query.trim()
+  const custom = useAppearance((s) => s.custom)
+  const published = useAppearance((s) => s.published)
+  const have = allThemes(custom, published).map((t) => t.name.toLowerCase())
 
   let found: ReactNode = null
   if (searching && !results)
@@ -216,11 +221,15 @@ export function AddThemePage() {
         </Group>
       ) : (
         <Group header="Popular" footer="Free themes shared by the community. They change Writan’s colors, not your documents.">
+          {/* Each shows its versions to add, so it goes somewhere, with a chevron; one that's added says so. */}
           {POPULAR.map((p) => (
-            <button key={p} type="button" className="ms-row ms-tap" data-icon="" onClick={() => setQuery(p)}>
-              <Search size={19} className="ms-lead-icon ms-lead-quiet" aria-hidden="true" />
-              <span className="ms-row-label">{p}</span>
-            </button>
+            <NavRow
+              key={p}
+              icon={<Search size={19} className="ms-lead-icon ms-lead-quiet" />}
+              label={p}
+              value={have.some((name) => name.includes(p.toLowerCase())) ? 'Added' : undefined}
+              onClick={() => setQuery(p)}
+            />
           ))}
         </Group>
       )}

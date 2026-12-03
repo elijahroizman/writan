@@ -107,13 +107,14 @@
   height: 160px;
 }
 
-/* Landscape phone: the PDF's viewport ends above the home indicator, as Excel's grid does, so no
-   line ever sits under it; the canvas shows below, cut clean (no fade). Its end scrolls 16 points
-   clear of that edge (pdf.css). */
+/* Landscape phone: the paper runs to the screen's edges (pdf.css) and the text keeps to a column as
+   wide as Word's Screen View and Markdown's, about 75 characters, centred, so lines stay easy to
+   read. Its end scrolls clear of the home indicator. */
 @media (orientation: landscape) {
   :root[data-mobile] .pdf-reader-body {
-    max-width: 720px;
-    padding: 16px 24px 24px;
+    box-sizing: content-box;
+    max-width: 540px;
+    padding: 16px max(24px, var(--m-safe-right, 0px)) calc(var(--m-home-inset, 0px) + 24px) max(24px, var(--m-safe-left, 0px));
   }
 }
 
@@ -152,7 +153,9 @@
   padding: 13px 10px;
   border: 0;
   background: none;
-  color: var(--accent-text, var(--accent, #0a84ff));
+  /* On the white paper in both themes: the paper's link blue, 5.6:1, not the theme's accent, which
+     is drawn for the app's own surfaces. */
+  color: #0066cc;
   font: inherit;
   font-weight: 600;
 }
