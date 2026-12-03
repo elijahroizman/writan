@@ -30,6 +30,18 @@ const KEEP = 3
 
 export const WORD_CLIPBOARD = 'application/x-workspace-word'
 
+/** The open-licensed faces the page draws Office's fonts with (css_family in
+ * crates/office-engine/src/style.rs), for the empty page's cue. */
+const FACES: Record<string, string> = { calibri: 'Carlito', cambria: 'Caladea', arial: 'Liberation Sans', 'times new roman': 'Liberation Serif' }
+
+/** The empty page's "Start typing…" in the font typing will use, so it reads as the text to come. */
+function cueFont(font: string | null) {
+  if (!font) return undefined
+  const face = FACES[font.toLowerCase()]
+  const serif = !/sans/i.test(font) && /serif|times|cambria|georgia|garamond|book/i.test(font)
+  return [`"${font.replace(/"/g, '')}"`, face && `"${face}"`, serif ? 'serif' : 'sans-serif'].filter(Boolean).join(', ')
+}
+
 /** First page index whose bottom reaches past `y` (O(log P)). */
 function firstPageAtOrAfter(tops: readonly number[], sizes: readonly [number, number][], zoom: number, y: number): number {
   let lo = 0
@@ -1212,6 +1224,7 @@ export function Pages({ engine, zoom, screen = false, scroller }: Props) {
               top: tops[overlay.caret[0]] + overlay.caret[2] * zoom,
               lineHeight: `${overlay.caret[3] * zoom}px`,
               fontSize: `${Math.max(15, Math.min(18, overlay.caret[3] * zoom * 0.78))}px`,
+              fontFamily: cueFont(engine.state.font),
             }}
           >
             Start typing…

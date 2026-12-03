@@ -659,6 +659,13 @@ const PHONE_HIGHLIGHTS = [
   { value: 'lightGray', name: 'Gray', color: '#c0c0c0' },
 ].map((h) => ({ value: h.value, name: `${h.name} highlight`, color: `color-mix(in srgb, ${h.color} 58%, #fff)` }))
 
+const ALIGNMENTS = [
+  { value: 'left' as const, icon: <AlignLeft size={15} />, title: 'Align left' },
+  { value: 'center' as const, icon: <AlignCenter size={15} />, title: 'Center' },
+  { value: 'right' as const, icon: <AlignRight size={15} />, title: 'Align right' },
+  { value: 'justify' as const, icon: <AlignJustify size={15} />, title: 'Justify' },
+]
+
 function Inspector({
   tab,
   comments,
@@ -754,9 +761,6 @@ function Inspector({
               onItalic={() => italic.execute()}
               onUnderline={() => underline.execute()}
               onStrike={() => strike.execute()}
-              align={alignment}
-              justify
-              onAlign={(v) => alignCommands[v].execute()}
               color={normalizeHex(color.value)}
               colorDisabled={!color.isEnabled}
               onColor={(hex) => color.execute(hex)}
@@ -834,6 +838,9 @@ function Inspector({
       <Section title="Paragraph">
         {isMobile ? (
           <>
+            {/* Alignment is the paragraph's, and here it evens out the two tabs' heights. */}
+            <span className="field-caption">Alignment</span>
+            <Segmented value={alignment} onChange={(v) => alignCommands[v].execute()} options={ALIGNMENTS} />
             <span className="field-caption">Lists</span>
             <div className="grid-2">
               <Button className={bullet.isActive ? 'active-chip' : ''} aria-pressed={bullet.isActive} disabled={!bullet.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => bullet.execute()}>
@@ -862,16 +869,7 @@ function Inspector({
           </>
         ) : (
           <>
-            <Segmented
-              value={alignment}
-              onChange={(v) => alignCommands[v].execute()}
-              options={[
-                { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-                { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-                { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-                { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-              ]}
-            />
+            <Segmented value={alignment} onChange={(v) => alignCommands[v].execute()} options={ALIGNMENTS} />
             <div className="toggle-row">
               <CommandButton slot="list.bullet" label="Bulleted list">
                 <List size={15} />

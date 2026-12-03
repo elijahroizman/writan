@@ -8,12 +8,10 @@ import type { SlideInfo } from './types'
 export function NotesPane({
   slide,
   onChange,
-  placeholder = 'Click to add speaker notes',
   mobile = false,
 }: {
   slide: SlideInfo
   onChange: (notes: string) => void
-  placeholder?: string
   mobile?: boolean
 }) {
   const [text, setText] = useState(slide.notes ?? '')
@@ -48,7 +46,7 @@ export function NotesPane({
     <div className={`notes-pane${mobile ? ' notes-phone' : ''}`}>
       <textarea
         aria-label="Speaker notes"
-        placeholder={mobile ? 'Add speaker notes' : placeholder}
+        placeholder={mobile ? 'Tap to add speaker notes' : 'Click to add speaker notes'}
         value={text}
         spellCheck
         onChange={(e) => {

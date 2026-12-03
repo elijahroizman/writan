@@ -426,19 +426,26 @@
   padding-bottom: calc(var(--m-keyboard) + 24px);
 }
 
-/* The paper continues under the floating tools. Text scrolls in the area above them. */
+/* The paper continues under the floating tools upright, and under the home indicator sideways
+   (as Excel's grid and a PDF do). Text scrolls in the area above them. */
+:root[data-mobile='phone']:not([data-keyboard]) .docx-stage {
+  background: var(--canvas);
+}
+
+:root[data-mobile='phone']:not([data-keyboard]) .docx-stage:has(.docx-viewport[data-screen-view]) {
+  background: #fff;
+}
+
 @media (orientation: portrait) {
-  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage {
-    background: var(--canvas);
-  }
-
-  :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage:has(.docx-viewport[data-screen-view]) {
-    background: #fff;
-  }
-
   :root[data-mobile='phone']:not([data-keyboard]) .m-shell:not([data-sheet]) .docx-stage .docx-viewport {
     margin-block-end: var(--m-bottom-exclusion);
     padding-bottom: 16px;
+  }
+}
+
+@media (orientation: landscape) {
+  :root[data-mobile='phone']:not([data-keyboard]) .docx-stage .docx-viewport {
+    margin-block-end: var(--m-home-inset, 0px);
   }
 }
 

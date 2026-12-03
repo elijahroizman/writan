@@ -33,7 +33,8 @@ interface Props {
   scale: number
   /** Space around the slide when it fits. */
   padding?: number
-  /** Place the slide next to its navigator when there is spare width. */
+  /** Where the slide's top sits while it fits the view. Otherwise it sits in the middle. */
+  topInset?: number
   /** Whether keyboard and pointer go to the slide (the tab is active). */
   active: boolean
   onContextMenu?: (x: number, y: number) => void
@@ -93,12 +94,11 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
+export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, topInset, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, caption, frameActions }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [view, setView] = useState({ w: 800, h: 600 })
-  const [scroll, setScroll] = useState({ left: 0, top: 0 })
   const [, setTick] = useState(0)
   const [drag, setDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)
@@ -142,7 +142,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   const stageW = Math.max(view.w, sw + padding * 2)
   const stageH = Math.max(view.h, sh + padding * 2)
   const left = (stageW - sw) / 2
-  const top = (stageH - sh) / 2
+  const top = topInset !== undefined && stageH === view.h ? topInset : (stageH - sh) / 2
   useEffect(() => {
     onPixelScale?.(px)
   }, [px, onPixelScale])
@@ -796,7 +796,9 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   const splitOverflow = secondaryActions.length > 0 && primaryActions.length + secondaryActions.length > 4
   const shownActions = splitOverflow ? (menuPage === 0 ? primaryActions : secondaryActions) : [...primaryActions, ...secondaryActions]
 
-  useLayoutEffect(() => {
+  // Placed after every render, and as a zoomed slide scrolls under it (without a render).
+  const placeEditMenu = useRef(() => {})
+  placeEditMenu.current = () => {
     const m = editMenuRef.current
     const vp = viewport.current
     if (!m || !vp || !st.boxes.length) return
@@ -941,7 +943,8 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
     m.style.setProperty('--arrow-x', `${arrowX}px`)
     m.dataset.side = side
     m.style.visibility = 'visible'
-  })
+  }
+  useLayoutEffect(() => placeEditMenu.current())
 
   // The input sits at the caret, so an input method's window opens there.
   const inputStyle: React.CSSProperties = caret && text ? { left: left + (text.x + caret[0]) * px, top: top + (text.y + caret[1]) * px, height: caret[2] * px, fontSize: Math.max(10, caret[2] * px * 0.7) } : {}
@@ -949,10 +952,7 @@ export function SlideCanvas({ engine, scale, padding = isMobile ? 10 : 40, activ
   return (
     <div
       className="sc-viewport"
-      onScroll={isMobile ? (e) => {
-        const { scrollLeft: left, scrollTop: top } = e.currentTarget
-        if (left !== scroll.left || top !== scroll.top) setScroll({ left, top })
-      } : undefined}
+      onScroll={editMenu ? () => placeEditMenu.current() : undefined}
       ref={(el) => {
         viewport.current = el
         if (viewportRef) viewportRef.current = el

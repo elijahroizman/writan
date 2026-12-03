@@ -25,6 +25,7 @@ import {
   Plus,
   Redo2,
   Strikethrough,
+  Table2,
   Trash2,
   Underline,
   Undo2,
@@ -48,6 +49,7 @@ import { ChartSvg } from '../../engine/sheets/Chart'
 import { showDialog } from '../../lib/dialogs'
 import { usePinchZoom } from '../../lib/pinch'
 import { setHistory } from '../../mobile/store'
+import { phoneMenu } from '../phoneMenu'
 import { FormulaHelp } from './FormulaHelp'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -1086,10 +1088,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
                 aria-label={sourceShown ? 'Back to chart' : `Show source ${chart.range}`}
                 onClick={toggleChartSource}
               >
-                <span>{sourceShown ? 'Back to chart' : `Source ${chart.range}`}</span>
+                {/* The cells it charts, or back to the chart: an icon says which, so all five fit a phone upright. */}
+                {sourceShown ? chartKind?.icon ?? <ChartColumn size={15} /> : <Table2 size={15} aria-hidden="true" />}
+                <span>{sourceShown ? 'Chart' : chart.range}</span>
               </button>
             ) : chart.range && (
-              <div className="chart-control" title={chart.range}><span>Source {chart.range}</span></div>
+              <div className="chart-control" title={`Source ${chart.range}`}>
+                <Table2 size={15} aria-hidden="true" />
+                <span>{chart.range}</span>
+              </div>
             )}
             <button type="button" className="chart-control icon-only" aria-label="Expand chart" onClick={() => setInspectChart(true)}>
               <Maximize2 size={17} aria-hidden="true" />
@@ -1282,7 +1289,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           <Plus size={14} />
         </IconButton>
       </div>
-      {menu && <PopoverMenu anchor={menu} items={menu.items} opener={menu.opener} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} items={phoneMenu(menu.items)} opener={menu.opener} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
           anchor={editorEl.current}
@@ -1318,7 +1325,7 @@ function parseA1Range(text: string): { r0: number; c0: number; r1: number; c1: n
   return { r0: Math.min(r0, r1), c0: Math.min(c0, c1), r1: Math.max(r0, r1), c1: Math.max(c0, c1) }
 }
 
-/** The inspector for a selected chart: its kind, title, cells, colors and legend. */
+/** A phone's chart at the size of the screen, from the chart bar's Expand. */
 function ChartPreview({ chart, title, onClose }: { chart: ChartView; title: string; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const plotRef = useRef<HTMLDivElement>(null)
@@ -1362,6 +1369,7 @@ function ChartPreview({ chart, title, onClose }: { chart: ChartView; title: stri
   )
 }
 
+/** The inspector for a selected chart: its kind, title, cells, colors and legend. */
 function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kind: string; onChange: (patch: Record<string, unknown>) => void; onDelete: () => void }) {
   const stackable = ['column', 'bar', 'line', 'area'].includes(chart.kind)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'

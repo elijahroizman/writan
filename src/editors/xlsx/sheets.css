@@ -163,11 +163,6 @@
   font-size: 12px;
 }
 
-/* A phone's Text tab: the size stepper beside bold, italic and underline. */
-.cell-text-row > .toggle-row {
-  flex: 1;
-}
-
 /* ── A phone or tablet ── */
 
 /* Turned sideways, the sheet keeps clear of the notch and the rounded corners. */
@@ -218,7 +213,7 @@
   color: var(--fg);
   font-family: var(--font-ui);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
 }
@@ -241,12 +236,12 @@
   gap: 5px;
   min-width: 0;
   height: 34px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--m-radius-sm, 10px);
   background: var(--field);
   color: var(--fg);
-  font: 600 13px/1 var(--font-ui);
+  font: 500 13px/1 var(--font-ui);
   white-space: nowrap;
 }
 
@@ -263,13 +258,15 @@
   background: var(--press);
 }
 
+/* The same five in both orientations: the sheet, the kind, the source, Expand and More. A phone
+   narrower than the iPhone 17's 402 points drops the sheet, which the Sheets tool still shows. */
 :root[data-mobile] .formula-bar.is-chart .chart-control.icon-only {
   flex: none;
-  width: 44px;
+  width: 40px;
   padding: 0;
 }
 
-@container (max-width: 440px) {
+@container (max-width: 380px) {
   :root[data-mobile] .formula-bar.is-chart .formula-sheet-chip {
     display: none;
   }
