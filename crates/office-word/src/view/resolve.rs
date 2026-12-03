@@ -14,7 +14,7 @@ use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, R
 use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId, Tab};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::TextStyle;
-use office_engine::text;
+use office_engine::{text, FxHashMap};
 
 use super::extras::{Border, Borders, Extras, TableLookStyle};
 use crate::{list_of, word, StyleKind};
@@ -77,9 +77,12 @@ pub(super) fn list_label<'a>(labels: &'a HashMap<Path, String>, prefix: &[u32], 
 /// with the pass that last used it.
 #[derive(Default)]
 pub struct SpecCache {
-    map: HashMap<u64, (Arc<ParaSpec>, Keep, u32)>,
-    tables: HashMap<u64, (TableLook, u32)>,
+    map: FxHashMap<u64, (Arc<ParaSpec>, Keep, u32)>,
+    tables: FxHashMap<u64, (TableLook, u32)>,
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
+    /// Per-pass cache of the default run style (no direct props, outside table cells) for each
+    /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
+    base_styles: HashMap<Option<String>, (StyleId, Option<StyleId>, bool)>,
     pass: u32,
     /// Tracked changes show as the text would be with them all accepted, without their marks
     /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
@@ -92,6 +95,7 @@ impl SpecCache {
     /// Starts a layout pass; specs no pass has used for a while are dropped.
     pub fn next_pass(&mut self) {
         self.pass += 1;
+        self.base_styles.clear();
         if self.pass.is_multiple_of(16) {
             let keep = self.pass.saturating_sub(16);
             self.map.retain(|_, (_, _, p)| *p >= keep);
@@ -116,6 +120,7 @@ impl SpecCache {
         self.map.clear();
         self.tables.clear();
         self.table_styles.clear();
+        self.base_styles.clear();
     }
 }
 
@@ -542,12 +547,44 @@ impl WordResolver<'_> {
             extras.overlay(&super::extras::ParaExtras { tabs: l.tabs.clone(), ..Default::default() });
         }
 
-        let mark_props = {
-            let mut m = p.mark.clone().unwrap_or_default();
-            m.style = None;
-            self.run_props(p, &m, path)
+        let in_table_cell = path.cell().is_some();
+        // Fast path for the default run style of a non-cell paragraph: cached once per style id per pass.
+        let base_default = if !in_table_cell {
+            if let Some(&cached) = self.specs.base_styles.get(&p.props.style) {
+                Some(cached)
+            } else {
+                let empty = RunProps::default();
+                let props = self.run_props(p, &empty, path);
+                let style = self.style(ctx, &props, false);
+                let cs = has_complex_override(&props)
+                    .then(|| {
+                        let complex = complex_props(&props);
+                        if complex == props {
+                            None
+                        } else {
+                            Some(self.style(ctx, &complex, false))
+                        }
+                    })
+                    .flatten();
+                let entry = (style, cs, props.rtl == Some(true));
+                self.specs.base_styles.insert(p.props.style.clone(), entry);
+                Some(entry)
+            }
+        } else {
+            None
         };
-        let mark = self.style(ctx, &mark_props, false);
+
+        let mark = if let Some(m) = p.mark.as_deref() {
+            let mut m = m.clone();
+            m.style = None;
+            let mark_props = self.run_props(p, &m, path);
+            self.style(ctx, &mark_props, false)
+        } else if let Some((style, _, _)) = base_default {
+            style
+        } else {
+            let mark_props = self.run_props(p, &RunProps::default(), path);
+            self.style(ctx, &mark_props, false)
+        };
 
         // Items: each inline's stretch of the flat text.
         let flat = text::flat(p);
@@ -580,20 +617,37 @@ impl WordResolver<'_> {
                         items.push(Item { start, end, kind: ItemKind::Hidden });
                         continue;
                     }
+                    if let (Some((style, cs, is_rtl)), true) =
+                        (base_default, r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
+                    {
+                        match cs {
+                            None => split_text(&r.text, start, style, &mut items),
+                            Some(cs) => {
+                                for (a, b, is_cs) in script_runs(&r.text, is_rtl) {
+                                    split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let mut props = self.run_props(p, &r.props, path);
                     if !self.specs.hide_markup {
                         self.mark_tracked(&mut props, &r.tracked);
                     }
                     let style = self.style(ctx, &props, r.link.is_some());
-                    let complex = complex_props(&props);
-                    if complex == props {
+                    if !has_complex_override(&props) {
                         split_text(&r.text, start, style, &mut items);
                     } else {
-                        // Word shows complex-script text (and all of a right-to-left run) in
-                        // its own font, size, bold and italic.
-                        let cs = self.style(ctx, &complex, r.link.is_some());
-                        for (a, b, is_cs) in script_runs(&r.text, props.rtl == Some(true)) {
-                            split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                        let complex = complex_props(&props);
+                        if complex == props {
+                            split_text(&r.text, start, style, &mut items);
+                        } else {
+                            // Word shows complex-script text (and all of a right-to-left run) in
+                            // its own font, size, bold and italic.
+                            let cs = self.style(ctx, &complex, r.link.is_some());
+                            for (a, b, is_cs) in script_runs(&r.text, props.rtl == Some(true)) {
+                                split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                            }
                         }
                     }
                 }
@@ -733,12 +787,15 @@ impl WordResolver<'_> {
             None => Spacing::Multiple(1.0),
         };
         let label = list.as_ref().and_then(|_| list_label(self.labels, self.label_prefix, path)).filter(|l| !l.is_empty()).map(|text| {
-            let mut props = mark_props.clone();
+            let mut m = p.mark.as_deref().cloned().unwrap_or_default();
+            m.style = None;
+            let base_props = self.run_props(p, &m, path);
+            let mut props = base_props.clone();
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
                 if props.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings" | "Courier New")) {
-                    props.font = mark_props.font.clone();
+                    props.font = base_props.font;
                 }
             }
             props.underline = None;
@@ -905,6 +962,15 @@ impl WordResolver<'_> {
         let indent = if rtl { (width - indent - columns.iter().sum::<f64>()).max(0.0) } else { indent };
         TableLook { columns, indent, cells, heights, rtl }
     }
+}
+
+/// Whether `r` carries any complex-script override that could differ from its Latin properties.
+#[inline]
+fn has_complex_override(r: &RunProps) -> bool {
+    r.font_complex.as_ref().is_some_and(|f| !f.is_empty() && !f.starts_with('+'))
+        || r.size_complex.is_some()
+        || r.bold_complex.is_some()
+        || r.italic_complex.is_some()
 }
 
 /// How complex-script text in a run formatted `r` looks: Word's `w:cs` font, `w:szCs`,

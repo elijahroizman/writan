@@ -2,7 +2,9 @@
 //! with), and the engine caches what it asks, since a document repeats most of its words.
 
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::Hasher;
+
+use crate::{FxHashMap, FxHasher};
 
 /// A font as the host's text engine names it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -82,7 +84,7 @@ pub struct Measure {
     faces: Vec<(Font, String)>,
     face_ids: HashMap<FaceKey, u32>,
     metrics: Vec<Option<Metrics>>,
-    widths: HashMap<(u32, u64), f64>,
+    widths: FxHashMap<(u32, u64), f64>,
 }
 
 impl Default for Measure {
@@ -103,7 +105,7 @@ impl Measure {
             faces: Vec::new(),
             face_ids: HashMap::new(),
             metrics: Vec::new(),
-            widths: HashMap::new(),
+            widths: FxHashMap::default(),
         }
     }
 
@@ -167,10 +169,12 @@ impl Measure {
     }
 }
 
+#[inline]
 fn hash_str(s: &str) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    s.hash(&mut h);
-    h.0
+    let mut h = FxHasher::default();
+    h.write_usize(s.len());
+    h.write(s.as_bytes());
+    h.finish()
 }
 
 pub(crate) use crate::Fnv;
