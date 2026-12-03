@@ -22,8 +22,10 @@ import {
   Trash2,
   Undo2,
   Ungroup,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -53,6 +55,7 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
+import { phoneMenu } from '../phoneMenu'
 import { NotesDialog, NotesPane } from './Notes'
 import { PhoneSlides, useLandscape } from './PhoneSlides'
 import { PresentMode } from './PresentMode'
@@ -503,11 +506,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   const addSlideFromStrip = (button: HTMLButtonElement) => {
     const { left, right, top, bottom } = button.getBoundingClientRect()
-    const vertical = landscape && !formatOpen
     newSlideMenu({
-      x: vertical ? left : right,
-      y: vertical ? bottom + 4 : top - 4,
-      align: vertical ? undefined : 'end',
+      x: landscape ? left : right,
+      y: landscape ? bottom + 4 : top - 4,
+      align: landscape ? undefined : 'end',
       opener: button,
     })
   }
@@ -629,8 +631,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       layer('Send to Back', 'back', <SendToBack size={14} />),
       { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => engine.run({ cmd: 'delete' }) },
     )
-    // A phone has no keyboard to press them on.
-    setMenu({ x, y, items: platform.isMobile ? items.map((item) => (item.shortcut ? { ...item, shortcut: undefined } : item)) : items })
+    setMenu({ x, y, items })
   }
 
   /** A phone's edit menu over picked frames (SlideCanvas adds Edit Text), as Keynote's. */
@@ -795,7 +796,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     />
   )
   const canvas = (
-    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40}
+    <SlideCanvas engine={engine} scale={scale} padding={platform.isMobile ? (landscape ? 8 : 16) : 40} topInset={portrait ? 12 : undefined}
       active={active}
       onContextMenu={objectMenu} frameActions={platform.isMobile ? frameActions : undefined} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
       onOpenFrame={openFrame}
@@ -835,20 +836,36 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           className={`deck-stage deck-phone ${crop ? 'cropping' : ''}`}
           ref={stageRef}
           data-zoomed={zoomed || undefined}
-          data-notes-in-menu={landscape || undefined}
         >
-          <div className="deck-phone-workspace">
-            <div className="deck-slide">{canvas}</div>
+          <div className="deck-phone-workspace" style={{ '--deck-ratio': engine.height / engine.width } as CSSProperties}>
+            <div className="deck-slide">
+              {canvas}
+              {activeSlide && !crop && (
+                // Keeps the caret in the slide's text, so Fit works while typing.
+                <button type="button" className="deck-slide-zoom" aria-label={zoomed ? 'Fit Slide' : 'Zoom In'} onMouseDown={(event) => event.preventDefault()} onClick={toggleEditZoom}>
+                  <span>{zoomed ? <ZoomOut size={18} aria-hidden="true" /> : <ZoomIn size={18} aria-hidden="true" />}</span>
+                </button>
+              )}
+            </div>
+            <PhoneSlides {...phoneSlides} addOpen={!!menu?.opener} />
             {portrait && activeSlide && !formatOpen && (
-              <button type="button" className="deck-notes-preview" aria-haspopup="dialog" onClick={() => setNotesDialogOpen(true)}>
-                <StickyNote size={16} aria-hidden="true" />
-                <span>
-                  {activeSlide.notes?.trim() ? 'Speaker notes' : 'Add speaker notes'}
-                  {activeSlide.notes?.trim() && <span className="deck-notes-excerpt">{activeSlide.notes}</span>}
-                </span>
-              </button>
+              <section className="deck-phone-notes" aria-label="Speaker notes">
+                <header>
+                  <StickyNote size={15} aria-hidden="true" />
+                  <span>Speaker notes</span>
+                  <button
+                    type="button"
+                    className="deck-notes-done"
+                    // The textarea keeps focus until the tap lands, so the button is still there for it.
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={(event) => event.currentTarget.closest('.deck-phone-notes')?.querySelector('textarea')?.blur()}
+                  >
+                    Done
+                  </button>
+                </header>
+                <NotesPane key={activeSlide.id} slide={activeSlide} onChange={saveNotes} mobile />
+              </section>
             )}
-            <PhoneSlides {...phoneSlides} compact={formatOpen} addOpen={!!menu?.opener} />
           </div>
         </div>
       ) : (
@@ -910,7 +927,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           </IconButton>
         </div>
       )}
-      {menu && <PopoverMenu anchor={menu} opener={menu.opener} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <PopoverMenu anchor={menu} opener={menu.opener} items={phoneMenu(menu.items)} onClose={() => setMenu(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Slides" />
       {mathModal && (

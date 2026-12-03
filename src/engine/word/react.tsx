@@ -26,6 +26,9 @@ const SCREEN_ZOOM_MIN = 0.8
 const SCREEN_ZOOM_MAX = 2.25
 /** The margin beside the text in Screen View, in screen pixels. */
 const SCREEN_MARGIN = 18
+/** The widest Screen View's text runs, in the document's pixels: about 70 characters of 11-point
+ * body text, a comfortable line. A phone on its side centres a column this wide. */
+const SCREEN_COLUMN = 440
 
 /** Phones open documents in Screen View; tablets and computers show pages. */
 const screenByDefault = () => isMobile && document.documentElement.dataset.mobile === 'phone'
@@ -86,7 +89,9 @@ class ZoomStore {
   screenView(): ScreenView | null {
     if (!this.screen || !this.viewWidth) return null
     // Rounded down, so the page drawn at this zoom is never a fraction wider than the view.
-    return { width: Math.floor((this.viewWidth / this.zoom) * 100) / 100, margin: Math.round((SCREEN_MARGIN / this.zoom) * 100) / 100 }
+    const width = Math.floor((this.viewWidth / this.zoom) * 100) / 100
+    const margin = Math.max(SCREEN_MARGIN / this.zoom, (width - SCREEN_COLUMN) / 2)
+    return { width, margin: Math.round(margin * 100) / 100 }
   }
   resize(viewWidth: number, pageWidth: number) {
     const widened = Math.abs(viewWidth - this.viewWidth) > 0.5

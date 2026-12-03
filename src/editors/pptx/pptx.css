@@ -343,8 +343,9 @@
   margin-top: 5px;
 }
 
-/* The slide fits in the stage above Notes and the filmstrip. The same filmstrip moves to the
-   leading edge sideways and stays available next to Format. */
+/* The phone's deck: the slide, then its filmstrip (down the leading edge sideways), and upright
+   the speaker notes in what's left. The slide and the filmstrip keep their size and place as
+   sheets open and the slide zooms; only the notes give way. */
 :root[data-mobile] .deck-stage.deck-phone {
   padding-bottom: var(--m-bottom-exclusion);
 }
@@ -353,41 +354,141 @@
   padding-bottom: max(var(--deck-cover, 0px), var(--m-bottom-exclusion));
 }
 
+:root[data-mobile][data-keyboard] .deck-stage.deck-phone {
+  padding-bottom: max(var(--deck-cover, 0px), calc(var(--m-keyboard, 0px) + 8px));
+}
+
 :root[data-mobile] .deck-phone-workspace {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  container-type: inline-size;
 }
 
 :root[data-mobile] .deck-slide {
+  --deck-pad: 8px;
   position: relative;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
+  container-type: size;
 }
 
 :root[data-mobile] .deck-phone .sc-caret {
   background: var(--pptx-selection-outline-color);
 }
 
-:root[data-mobile] .m-shell[data-sheet='share'] .deck-notes-preview,
-:root[data-mobile][data-keyboard] .deck-notes-preview,
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-slide {
+    --deck-pad: 16px;
+  }
+
+  /* Under the top row, as tall as the slide at full width needs: SlideCanvas's padding each side,
+     with the slide pinned 12 points down. A sheet that leaves less room shrinks it. */
+  :root[data-mobile]:not([data-keyboard]) .deck-slide {
+    flex: 0 1 calc((100cqw - 32px) * var(--deck-ratio) + 32px);
+  }
+}
+
+:root[data-mobile] .m-shell[data-sheet='share'] .deck-phone-notes,
+:root[data-mobile][data-keyboard] .deck-phone-notes:not(:focus-within),
+:root[data-mobile][data-keyboard] .deck-phone-workspace:has(.deck-phone-notes:focus-within) .deck-slide,
 :root[data-mobile][data-keyboard] .deck-phone .phone-slides-wrap {
   display: none;
 }
 
-/* Format's scrim still closes on a tap elsewhere in the workspace. */
+/* Over Format's scrim, which still closes the sheet on a tap anywhere else. */
 :root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .phone-slides-wrap,
+:root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-slide-zoom,
 :root[data-mobile] .m-shell:not([data-side])[data-sheet='right'] .deck-phone[data-zoomed] .deck-slide {
-  position: relative;
   z-index: 56;
 }
 
-:root[data-mobile][data-keyboard] .deck-stage.deck-phone {
-  padding-bottom: max(var(--deck-cover, 0px), calc(var(--m-keyboard, 0px) + 8px));
+/* Zoom In and Fit Slide, a round button in the corner of the slide as it fits (the corner of the
+   view while zoomed): --fit-w is SlideCanvas's fitted width, from the view's size. */
+:root[data-mobile] .deck-slide-zoom {
+  --fit-w: min(100cqw - 2 * var(--deck-pad), (100cqh - 2 * var(--deck-pad)) / var(--deck-ratio));
+  position: absolute;
+  right: calc((100cqw - var(--fit-w)) / 2);
+  bottom: calc((100cqh - var(--fit-w) * var(--deck-ratio)) / 2);
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff;
+}
+
+@media (orientation: portrait) {
+  :root[data-mobile] .deck-slide-zoom {
+    bottom: calc(100cqh - 12px - var(--fit-w) * var(--deck-ratio));
+  }
+}
+
+:root[data-mobile] .deck-slide-zoom > span {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgb(28 28 30 / 72%);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 18%), 0 2px 8px rgb(0 0 0 / 24%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+:root[data-mobile] .deck-slide-zoom:active > span {
+  background: rgb(58 58 60 / 82%);
+}
+
+/* The speaker notes fill the room under the filmstrip, read at a glance and edited in place. */
+:root[data-mobile] .deck-phone-notes {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 88px;
+  margin: 12px 16px 0;
+  border-radius: var(--m-radius-sm);
+  background: var(--m-group);
+  overflow: hidden;
+}
+
+/* With the keyboard up, the slide and filmstrip step aside for the notes being typed. */
+:root[data-mobile][data-keyboard] .deck-phone-notes {
+  margin-top: 8px;
+}
+
+:root[data-mobile] .deck-phone-notes > header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 6px 0 14px;
+  color: var(--fg-muted);
+  font: 600 13px/1 var(--font-ui);
+}
+
+:root[data-mobile] .deck-notes-done {
+  display: none;
+  min-width: 44px;
+  min-height: 36px;
+  margin-inline-start: auto;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-text, var(--accent));
+  font: 600 15px/1 var(--font-ui);
+}
+
+:root[data-mobile] .deck-phone-notes:focus-within .deck-notes-done {
+  display: block;
 }
 
 .phone-slides-wrap {
+  position: relative;
   flex: none;
   display: flex;
   align-items: flex-start;
@@ -395,7 +496,7 @@
 }
 
 .phone-slides {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: flex-start;
@@ -409,47 +510,6 @@
 
 .phone-slides-wrap > .phone-slide-new {
   margin: 5px 0 5px 8px;
-}
-
-.deck-notes-preview {
-  flex: none;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: auto;
-  min-height: 44px;
-  max-height: 90px;
-  margin: 0 16px 12px;
-  padding: 12px;
-  border: 0;
-  border-radius: var(--m-radius-sm);
-  background: var(--m-group);
-  color: var(--fg-muted);
-  font: 550 13px/20px var(--font-ui);
-  text-align: start;
-}
-
-.deck-notes-preview > svg {
-  flex: none;
-  margin-top: 2px;
-}
-
-.deck-notes-preview > span {
-  min-width: 0;
-}
-
-.deck-notes-preview:active {
-  background: var(--m-row-press);
-}
-
-.deck-notes-excerpt {
-  display: -webkit-box;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  color: var(--fg);
-  font-weight: 400;
 }
 
 .phone-slides::-webkit-scrollbar {
@@ -496,8 +556,7 @@
   text-align: center;
 }
 
-.phone-slide[data-active] .phone-slide-number,
-:root[data-mobile] .slide-item.active .slide-number {
+.phone-slide[data-active] .phone-slide-number {
   color: var(--m-row-check, var(--accent));
 }
 
@@ -553,16 +612,8 @@
     flex-direction: row;
   }
 
-  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap:not([data-compact]) {
+  :root[data-mobile] .deck-phone-workspace > .phone-slides-wrap {
     order: -1;
-  }
-
-  :root[data-mobile] .deck-phone-workspace:has(> .phone-slides-wrap[data-compact]) {
-    flex-direction: column;
-  }
-
-  :root[data-mobile]:not([data-keyboard]) .deck-phone:has(.phone-slides-wrap[data-compact]) {
-    padding-bottom: var(--m-home-inset, 0px);
   }
 
   /* With the keyboard up, the breadcrumb makes way for the slide editor. */
@@ -570,19 +621,13 @@
     margin-top: calc(8px - var(--m-crumb-space));
   }
 
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) {
+  :root[data-mobile] .phone-slides-wrap {
     align-self: stretch;
     width: 134px;
     margin-inline: 0;
   }
 
-  :root[data-mobile] .phone-slides-wrap[data-compact] {
-    justify-content: center;
-    align-items: center;
-    margin-inline: 0;
-  }
-
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slides {
+  :root[data-mobile] .phone-slides {
     flex: 1;
     min-height: 0;
     flex-direction: column;
@@ -601,27 +646,20 @@
   :root[data-mobile] .phone-slides-wrap .phone-slide-new {
     min-height: 44px;
     justify-content: center;
-  }
-
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide-new {
     margin-inline-start: 26px;
   }
 
-  :root[data-mobile] .phone-slides-wrap[data-compact] .phone-slide[data-drop]::before {
-    height: 100%;
-  }
-
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop]::before {
+  :root[data-mobile] .phone-slide[data-drop]::before {
     left: 0;
     width: 100%;
     height: 3px;
   }
 
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop='before']::before {
+  :root[data-mobile] .phone-slide[data-drop='before']::before {
     top: -7px;
   }
 
-  :root[data-mobile] .phone-slides-wrap:not([data-compact]) .phone-slide[data-drop='after']::before {
+  :root[data-mobile] .phone-slide[data-drop='after']::before {
     top: auto;
     bottom: -7px;
   }
@@ -672,100 +710,6 @@
   color: rgba(255, 255, 255, 0.9);
   font: 500 13px/1 var(--font-ui);
   font-variant-numeric: tabular-nums;
-}
-
-/* The Slides sheet on a phone: a grid to see many at once. */
-:root[data-mobile] .slide-list {
-  display: grid;
-  grid-template-columns: repeat(var(--slide-cols, 2), minmax(0, 1fr));
-  gap: 12px;
-  padding: 10px 16px 16px;
-}
-
-:root[data-mobile] .slide-item {
-  padding: 0;
-  -webkit-touch-callout: none;
-}
-
-/* The slide's own corners and the filmstrip's ring (.phone-slide-thumb), a little way out. */
-:root[data-mobile] .slide-thumb {
-  border-radius: 2px;
-}
-
-:root[data-mobile] .slide-list .slide-item .slide-thumb {
-  outline: 2.5px solid transparent;
-  outline-offset: 2px;
-}
-
-:root[data-mobile] .slide-list .slide-item.active .slide-thumb,
-:root[data-mobile] .slide-list .slide-item.picked .slide-thumb {
-  box-shadow: 0 0 0 1px var(--line);
-  outline-color: var(--accent);
-}
-
-:root[data-mobile] .slide-list .slide-item.picked:not(.active) .slide-thumb {
-  outline-color: color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-/* Where a held slide would go in the phone's grid: a bar at the side of the slide it lands
-   beside, not across the column as on the computer. */
-:root[data-mobile] .slide-list .slide-item.drop-before::before,
-:root[data-mobile] .slide-list .slide-item.drop-after::after {
-  top: 4px;
-  bottom: 4px;
-  width: 3px;
-  height: auto;
-}
-
-:root[data-mobile] .slide-list .slide-item.drop-before::before {
-  left: 18px;
-  right: auto;
-}
-
-:root[data-mobile] .slide-list .slide-item.drop-after::after {
-  left: auto;
-  right: -8px;
-}
-
-:root[data-mobile] .slide-list .slide-item.dragging {
-  opacity: 1;
-}
-
-:root[data-mobile] .slide-list .slide-item.dragging .slide-thumb {
-  transform: scale(1.04);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
-}
-
-/* "Add slide", the grid's last tile: shares .slide-item's number gutter so its dashed rectangle
-   aligns pixel-for-pixel with the slide thumbnails above it. */
-:root[data-mobile] .slide-add {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent-text, var(--accent));
-  font: 500 13px/1.2 var(--font-ui);
-}
-
-:root[data-mobile] .slide-add-tile {
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  width: 100%;
-  aspect-ratio: var(--slide-aspect, 16 / 9);
-  border-radius: 2px;
-  border: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
-
-:root[data-mobile] .slide-add:active .slide-add-tile {
-  filter: brightness(0.85);
 }
 
 /* The edit menu over a picked frame is for the slide alone: with a sheet or a panel open, it
@@ -843,24 +787,4 @@
 
 :root[data-mobile] .deck-notes-dialog .notes-phone {
   height: min(200px, max(60px, calc(100dvh - var(--m-keyboard, 0px) - var(--m-top, 0px) - var(--m-home-inset, 0px) - 92px)));
-}
-
-/* PowerPoint inspector on a phone: flat swatches (no scroll-fade wash), 16pt gutters, and full
-   clearance at the bottom of sheets and landscape panels so nothing is clipped. */
-:root[data-mobile] .workbench:has(.deck-stage) .sidebar-scroll[data-tabbed][data-can-scroll-down='true']::after {
-  display: none;
-}
-
-:root[data-mobile] .workbench:has(.deck-stage) .swatch-row .swatch:not(.none) {
-  background-image: none;
-}
-
-:root[data-mobile] .workbench:has(.deck-stage) > .pane.right .section-body {
-  padding-left: 16px;
-  padding-right: 16px;
-}
-
-:root[data-mobile] .workbench:has(.deck-stage) > .pane.right .m-tabs {
-  margin-left: 16px;
-  margin-right: 16px;
 }

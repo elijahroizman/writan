@@ -40,7 +40,6 @@ export const PhoneSlides = memo(function PhoneSlides({
   slides,
   activeIndex,
   editing,
-  compact = false,
   addOpen,
   onSelect,
   onMenu,
@@ -52,7 +51,6 @@ export const PhoneSlides = memo(function PhoneSlides({
   activeIndex: number
   /** Text is being typed on the current slide. */
   editing: boolean
-  compact?: boolean
   addOpen: boolean
   onSelect: (index: number) => void
   onMenu: (index: number, x: number, y: number) => void
@@ -61,8 +59,7 @@ export const PhoneSlides = memo(function PhoneSlides({
 }) {
   const stripRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const landscape = useLandscape()
-  const vertical = landscape && !compact
+  const vertical = useLandscape()
   const [thumbWidth, setThumbWidth] = useState(96)
   useLayoutEffect(() => {
     const strip = stripRef.current
@@ -76,13 +73,13 @@ export const PhoneSlides = memo(function PhoneSlides({
         return
       }
       // Three thumbnails and the pinned Add tile fit on a phone. Longer decks scroll the list.
-      setThumbWidth(Math.max(44, Math.min(compact ? 62 : 120, Math.floor((width - 40) / 4))))
+      setThumbWidth(Math.max(44, Math.min(120, Math.floor((width - 40) / 4))))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(strip)
     return () => observer.disconnect()
-  }, [vertical, compact])
+  }, [vertical])
   const activeRevision = useCalm(slides[activeIndex]?.revision ?? 0, editing)
   /** The slide held up, and where it would go. */
   const [lift, setLift] = useState<{ from: number; target: number } | null>(null)
@@ -92,7 +89,7 @@ export const PhoneSlides = memo(function PhoneSlides({
   // The current slide stays in view as it changes.
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
-  }, [activeIndex, landscape, thumbWidth])
+  }, [activeIndex, vertical, thumbWidth])
 
   // Once a slide is held up, the finger moves it rather than scrolling the strip. It's still
   // before the first move, so WebKit lets this stop the scroll.
@@ -178,7 +175,7 @@ export const PhoneSlides = memo(function PhoneSlides({
     <button
       type="button"
       className="phone-slide-new"
-      aria-label="New slide"
+      aria-label="New Slide"
       aria-haspopup="menu"
       aria-expanded={addOpen}
       onClick={(event) => onNew(event.currentTarget)}
@@ -186,12 +183,12 @@ export const PhoneSlides = memo(function PhoneSlides({
       <span className="phone-slide-new-tile" style={{ width: thumbWidth, height: thumbWidth * engine.height / engine.width }}>
         <Plus size={20} aria-hidden="true" />
       </span>
-      {!landscape && <span className="phone-slide-number">Add</span>}
+      {!vertical && <span className="phone-slide-number">Add</span>}
     </button>
   )
 
   return (
-    <div className="phone-slides-wrap" ref={stripRef} data-compact={compact || undefined}>
+    <div className="phone-slides-wrap" ref={stripRef}>
       <div className="phone-slides" ref={listRef} role="group" aria-label="Slide thumbnails">
         {slides.map((slide, i) => (
           <button
@@ -215,11 +212,11 @@ export const PhoneSlides = memo(function PhoneSlides({
               onSelect(i)
             }}
           >
-            {landscape && <span className="phone-slide-number">{i + 1}</span>}
+            {vertical && <span className="phone-slide-number">{i + 1}</span>}
             <span className="phone-slide-thumb">
               <SlideImage engine={engine} index={i} revision={i === activeIndex ? activeRevision : slide.revision} width={thumbWidth} />
             </span>
-            {!landscape && <span className="phone-slide-number">{i + 1}</span>}
+            {!vertical && <span className="phone-slide-number">{i + 1}</span>}
           </button>
         ))}
         {vertical && addButton}
