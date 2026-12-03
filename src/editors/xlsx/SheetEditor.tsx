@@ -18,16 +18,14 @@ import {
   Merge,
   Minus,
   Plus,
-  Redo2,
   Strikethrough,
   Trash2,
   Underline,
-  Undo2,
   WrapText,
 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
-import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
+import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, Hint, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
@@ -450,8 +448,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
 
   const zoomStep = (dir: 'in' | 'out' | 'fit' | 'reset') => {
     if (dir === 'fit' || dir === 'reset') return setZoom(1)
-    const z = zoomRef.current
-    const next = dir === 'in' ? ZOOM_STEPS.find((s) => s > z + 0.001) : [...ZOOM_STEPS].reverse().find((s) => s < z - 0.001)
+    const next = stepZoom(ZOOM_STEPS, zoomRef.current, dir)
     if (next) setZoom(next)
   }
 
@@ -818,12 +815,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         placeholder="Find in cells"
       />
       <div className="canvas-bar">
-        <IconButton label="Undo (⌘Z)" size="sm" disabled={!st.canUndo} onClick={() => run({ cmd: 'undo' })}>
-          <Undo2 size={14} />
-        </IconButton>
-        <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!st.canRedo} onClick={() => run({ cmd: 'redo' })}>
-          <Redo2 size={14} />
-        </IconButton>
+        <UndoRedoButtons canUndo={st.canUndo} canRedo={st.canRedo} onUndo={() => run({ cmd: 'undo' })} onRedo={() => run({ cmd: 'redo' })} />
         <span className="sep" />
         <span className="readout">{engine.sheets[sheet]?.name}</span>
         <span className="sep" />
@@ -843,15 +835,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             <span className="sep" />
           </>
         )}
-        <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => zoomStep('out')} disabled={zoom <= ZOOM_STEPS[0] + 0.001}>
-          <Minus size={14} />
-        </IconButton>
-        <IconButton label="Actual size (⌘0)" size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={() => zoomStep('fit')}>
-          {formatZoom(zoom)}
-        </IconButton>
-        <IconButton label="Zoom in (⌘+)" size="sm" onClick={() => zoomStep('in')} disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}>
-          <Plus size={14} />
-        </IconButton>
+        <ZoomControls
+          zoom={zoom}
+          canZoomOut={zoom > ZOOM_STEPS[0] + 0.001}
+          canZoomIn={zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
+          onZoomOut={() => zoomStep('out')}
+          onZoomIn={() => zoomStep('in')}
+          onReset={() => zoomStep('fit')}
+          resetLabel="Actual size (⌘0)"
+        />
       </div>
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (

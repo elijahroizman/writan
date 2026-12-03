@@ -24,8 +24,6 @@ import {
   PanelTop,
   PilcrowLeft,
   PilcrowRight,
-  Plus,
-  Redo2,
   RemoveFormatting,
   Sigma,
   Strikethrough,
@@ -34,14 +32,13 @@ import {
   Table,
   Trash2,
   Underline,
-  Undo2,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
+import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
 import { Button, ColorField, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker, ToolButton } from '../../components/ui'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
@@ -462,15 +459,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         <UndoRedo />
         <span className="sep" />
         <PageReadout total={totalPages} />
-        <IconButton label="Zoom out (⌘−)" size="sm" onClick={zoom.zoomOut} disabled={!zoom.canZoomOut}>
-          <Minus size={14} />
-        </IconButton>
-        <IconButton label="Fit to window (⌘0)" size="sm" className="readout" aria-label={formatZoom(zoom.zoom)} onClick={zoom.auto}>
-          {formatZoom(zoom.zoom)}
-        </IconButton>
-        <IconButton label="Zoom in (⌘+)" size="sm" onClick={zoom.zoomIn} disabled={!zoom.canZoomIn}>
-          <Plus size={14} />
-        </IconButton>
+        <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
       </div>
     </Workbench>
   )
@@ -492,16 +481,7 @@ function PageReadout({ total }: { total: number }) {
 function UndoRedo() {
   const undo = useEditorCommand('history.undo')
   const redo = useEditorCommand('history.redo')
-  return (
-    <>
-      <IconButton label="Undo (⌘Z)" size="sm" disabled={!undo.isEnabled} onClick={() => undo.execute()}>
-        <Undo2 size={14} />
-      </IconButton>
-      <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!redo.isEnabled} onClick={() => redo.execute()}>
-        <Redo2 size={14} />
-      </IconButton>
-    </>
-  )
+  return <UndoRedoButtons canUndo={undo.isEnabled} canRedo={redo.isEnabled} onUndo={() => undo.execute()} onRedo={() => redo.execute()} />
 }
 
 /** Run a toggle command such as bold, for a keyboard shortcut. Answers false when it can't run. */

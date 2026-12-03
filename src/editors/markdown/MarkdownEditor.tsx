@@ -1,10 +1,8 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { codeLanguages } from './languages'
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { openSearchPanel } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
-import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view'
+import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
@@ -12,13 +10,14 @@ import { FindBar, InspectorHeader, Workbench } from '../../components/Workbench'
 import { Button, Section } from '../../components/ui'
 import type { ViewMode } from '../../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../../components/ViewSwitch'
-import { focusReplace } from '../../lib/codemirror'
+import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
 import * as platform from '../../lib/platform'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
+import { codeLanguages } from './languages'
 import type { Heading } from './render'
 import { renderMarkdown } from './render'
 import './markdown.css'
@@ -89,16 +88,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       state: EditorState.create({
         doc: initial,
         extensions: [
-          history(),
-          drawSelection(),
-          highlightActiveLine(),
-          search({ top: true }),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+          ...baseCodeMirrorExtensions('Start writing…'),
           markdown({ base: markdownLanguage, codeLanguages }),
           syntaxHighlighting(highlight),
-          EditorView.lineWrapping,
-          placeholder('Start writing…'),
-          EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences' }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               file.update(u.changes)
