@@ -19,6 +19,11 @@ use tauri::{AppHandle, Runtime};
 /// Menu item id → accelerator ("CmdOrCtrl+Shift+N"); an empty one removes the shortcut.
 type Shortcuts = HashMap<String, String>;
 
+enum Entry<'a> {
+    Item(&'a str, &'a str, Option<&'a str>),
+    Sep,
+}
+
 fn item<R: Runtime>(
     app: &AppHandle<R>,
     keys: &Shortcuts,
@@ -54,6 +59,21 @@ fn item<R: Runtime>(
     }
 }
 
+fn append_entries<'a, R: Runtime>(
+    mut builder: SubmenuBuilder<'a, R, AppHandle<R>>,
+    app: &'a AppHandle<R>,
+    keys: &Shortcuts,
+    entries: &[Entry<'_>],
+) -> tauri::Result<SubmenuBuilder<'a, R, AppHandle<R>>> {
+    for entry in entries {
+        builder = match *entry {
+            Entry::Item(id, label, accel) => builder.item(&item(app, keys, id, label, accel)?),
+            Entry::Sep => builder.separator(),
+        };
+    }
+    Ok(builder)
+}
+
 /// The menu with the default shortcuts, for startup.
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     build_with(app, &Shortcuts::new())
@@ -80,6 +100,8 @@ pub fn set_menu_shortcuts<R: Runtime>(
 }
 
 fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result<Menu<R>> {
+    use Entry::{Item, Sep};
+
     let about = AboutMetadataBuilder::new()
         .name(Some("Writan"))
         .version(Some(env!("CARGO_PKG_VERSION")))
@@ -96,270 +118,148 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
         "Show in Folder"
     };
 
-    let file_menu = SubmenuBuilder::new(app, "File")
-        .item(&item(app, keys, "new-tab", "New Tab", Some("CmdOrCtrl+T"))?)
-        .item(&item(
-            app,
-            keys,
-            "duplicate-tab",
-            "Duplicate Tab",
-            Some("CmdOrCtrl+Shift+D"),
-        )?)
-        // Asks which kind of file: one per plugin that's on.
-        .item(&item(app, keys, "new", "New…", Some("CmdOrCtrl+N"))?)
-        .item(&item(app, keys, "open", "Open…", Some("CmdOrCtrl+O"))?)
-        // ⌘O opens folders too; this stays for finding by name.
-        .item(&item(app, keys, "open-folder", "Open Folder…", None)?)
-        .item(&item(app, keys, "close-folder", "Close Folder", None)?)
-        .separator()
-        .item(&item(app, keys, "save", "Save", Some("CmdOrCtrl+S"))?)
-        .item(&item(
-            app,
-            keys,
-            "save-as",
-            "Save As…",
-            Some("CmdOrCtrl+Shift+S"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "revert",
-            "Reload from Disk",
-            Some("CmdOrCtrl+R"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "version-history",
-            "Version History…",
-            None,
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "report-render",
-            "This Document Looks Wrong…",
-            None,
-        )?)
-        .separator()
-        .item(&item(app, keys, "convert-file", "Convert File…", None)?)
-        .item(&item(
-            app,
-            keys,
-            "edit-as-word",
-            "Edit PDF as Word Document",
-            None,
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "ocr-document",
-            "Recognize Text (OCR)…",
-            Some("CmdOrCtrl+Alt+O"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "copy-markdown",
-            "Copy as Markdown (for LLMs)",
-            None,
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "export-markdown",
-            "Export as Markdown (.md)",
-            None,
-        )?)
-        .item(&item(app, keys, "export-pdf", "Export as PDF", None)?)
-        .item(&item(
-            app,
-            keys,
-            "bundle-pdf",
-            "Bundle Open Files to PDF…",
-            None,
-        )?)
-        .separator()
-        .item(&item(app, keys, "print", "Print…", Some("CmdOrCtrl+P"))?)
-        .separator()
-        .item(&item(app, keys, "reveal", reveal_label, None)?)
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "close-tab",
-            "Close Tab",
-            Some("CmdOrCtrl+W"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "reopen-tab",
-            "Reopen Closed Tab",
-            Some("CmdOrCtrl+Shift+T"),
-        )?);
+    let file_menu = append_entries(
+        SubmenuBuilder::new(app, "File"),
+        app,
+        keys,
+        &[
+            Item("new-tab", "New Tab", Some("CmdOrCtrl+T")),
+            Item("duplicate-tab", "Duplicate Tab", Some("CmdOrCtrl+Shift+D")),
+            Item("new", "New…", Some("CmdOrCtrl+N")),
+            Item("open", "Open…", Some("CmdOrCtrl+O")),
+            Item("open-folder", "Open Folder…", None),
+            Item("close-folder", "Close Folder", None),
+            Sep,
+            Item("save", "Save", Some("CmdOrCtrl+S")),
+            Item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
+            Item("revert", "Reload from Disk", Some("CmdOrCtrl+R")),
+            Item("version-history", "Version History…", None),
+            Item("report-render", "This Document Looks Wrong…", None),
+            Sep,
+            Item("convert-file", "Convert File…", None),
+            Item("edit-as-word", "Edit PDF as Word Document", None),
+            Item(
+                "ocr-document",
+                "Recognize Text (OCR)…",
+                Some("CmdOrCtrl+Alt+O"),
+            ),
+            Item("copy-markdown", "Copy as Markdown (for LLMs)", None),
+            Item("export-markdown", "Export as Markdown (.md)", None),
+            Item("export-pdf", "Export as PDF", None),
+            Item("bundle-pdf", "Bundle Open Files to PDF…", None),
+            Sep,
+            Item("print", "Print…", Some("CmdOrCtrl+P")),
+            Sep,
+            Item("reveal", reveal_label, None),
+            Sep,
+            Item("close-tab", "Close Tab", Some("CmdOrCtrl+W")),
+            Item("reopen-tab", "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T")),
+        ],
+    )?;
     // Windows apps keep settings and Exit in the File menu; a Mac app has them in the app menu.
     #[cfg(not(target_os = "macos"))]
-    let file_menu = file_menu
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "settings",
-            "Settings…",
-            Some("CmdOrCtrl+,"),
-        )?)
-        .separator()
-        .item(&item(app, keys, "quit", "Exit", Some("Alt+F4"))?);
+    let file_menu = append_entries(
+        file_menu,
+        app,
+        keys,
+        &[
+            Sep,
+            Item("settings", "Settings…", Some("CmdOrCtrl+,")),
+            Sep,
+            Item("quit", "Exit", Some("Alt+F4")),
+        ],
+    )?;
     let file_menu = file_menu.build()?;
 
-    let edit_menu = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
-        .separator()
-        .item(&item(app, keys, "find", "Find…", Some("CmdOrCtrl+F"))?)
-        // Word's keys: Control-H on a Mac, where ⌘H hides the app.
-        .item(&item(
-            app,
-            keys,
-            "replace",
-            "Find and Replace…",
-            Some(if cfg!(target_os = "macos") {
-                "Ctrl+H"
-            } else {
-                "CmdOrCtrl+H"
-            }),
-        )?)
-        .build()?;
+    let replace_accel = if cfg!(target_os = "macos") {
+        "Ctrl+H"
+    } else {
+        "CmdOrCtrl+H"
+    };
+    let edit_menu = append_entries(
+        SubmenuBuilder::new(app, "Edit")
+            .undo()
+            .redo()
+            .separator()
+            .cut()
+            .copy()
+            .paste()
+            .select_all()
+            .separator(),
+        app,
+        keys,
+        &[
+            Item("find", "Find…", Some("CmdOrCtrl+F")),
+            // Word's keys: Control-H on a Mac, where ⌘H hides the app.
+            Item("replace", "Find and Replace…", Some(replace_accel)),
+        ],
+    )?
+    .build()?;
 
-    let markdown_menu = SubmenuBuilder::new(app, "Source and Preview")
-        .item(&item(
-            app,
-            keys,
-            "view-read",
-            "Preview Only",
-            Some("CmdOrCtrl+Alt+1"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "view-split",
-            "Source and Preview",
-            Some("CmdOrCtrl+Alt+2"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "view-write",
-            "Source Only",
-            Some("CmdOrCtrl+Alt+3"),
-        )?)
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "view-cycle",
-            "Next View",
-            Some("CmdOrCtrl+E"),
-        )?)
-        .build()?;
+    let markdown_menu = append_entries(
+        SubmenuBuilder::new(app, "Source and Preview"),
+        app,
+        keys,
+        &[
+            Item("view-read", "Preview Only", Some("CmdOrCtrl+Alt+1")),
+            Item("view-split", "Source and Preview", Some("CmdOrCtrl+Alt+2")),
+            Item("view-write", "Source Only", Some("CmdOrCtrl+Alt+3")),
+            Sep,
+            Item("view-cycle", "Next View", Some("CmdOrCtrl+E")),
+        ],
+    )?
+    .build()?;
 
-    let view_menu = SubmenuBuilder::new(app, "View")
-        .item(&item(
-            app,
-            keys,
-            "command-palette",
-            "Command Palette…",
-            Some("CmdOrCtrl+K"),
-        )?)
-        .separator()
-        .item(&markdown_menu)
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "toggle-explorer",
-            "Toggle Folder",
-            Some("CmdOrCtrl+Shift+E"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "split-view",
-            "Split View",
-            Some("CmdOrCtrl+Shift+\\"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "toggle-left",
-            "Toggle Sidebar",
-            Some("CmdOrCtrl+\\"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "toggle-right",
-            "Toggle Inspector",
-            Some("CmdOrCtrl+Alt+\\"),
-        )?)
-        .separator()
-        .item(&item(app, keys, "zoom-in", "Zoom In", Some("CmdOrCtrl+="))?)
-        .item(&item(
-            app,
-            keys,
-            "zoom-out",
-            "Zoom Out",
-            Some("CmdOrCtrl+-"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "zoom-reset",
-            "Actual Size",
-            Some("CmdOrCtrl+0"),
-        )?)
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "focus-mode",
-            "Focus Mode",
-            Some("CmdOrCtrl+Alt+F"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "typewriter",
-            "Typewriter Scrolling",
-            Some("CmdOrCtrl+Alt+T"),
-        )?)
-        .item(&item(app, keys, "focus-dim", "Dim Other Paragraphs", None)?)
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "toggle-theme",
-            "Toggle Light/Dark",
-            Some("CmdOrCtrl+Shift+L"),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "change-theme",
-            "Change Theme…",
-            Some(if cfg!(target_os = "macos") {
-                "Ctrl+Cmd+T"
-            } else {
-                "Ctrl+Alt+A"
-            }),
-        )?)
-        .separator();
+    let theme_accel = if cfg!(target_os = "macos") {
+        "Ctrl+Cmd+T"
+    } else {
+        "Ctrl+Alt+A"
+    };
+    let view_menu = append_entries(
+        SubmenuBuilder::new(app, "View")
+            .item(&item(
+                app,
+                keys,
+                "command-palette",
+                "Command Palette…",
+                Some("CmdOrCtrl+K"),
+            )?)
+            .separator()
+            .item(&markdown_menu),
+        app,
+        keys,
+        &[
+            Sep,
+            Item(
+                "toggle-explorer",
+                "Toggle Folder",
+                Some("CmdOrCtrl+Shift+E"),
+            ),
+            Item("split-view", "Split View", Some("CmdOrCtrl+Shift+\\")),
+            Item("toggle-left", "Toggle Sidebar", Some("CmdOrCtrl+\\")),
+            Item("toggle-right", "Toggle Inspector", Some("CmdOrCtrl+Alt+\\")),
+            Sep,
+            Item("zoom-in", "Zoom In", Some("CmdOrCtrl+=")),
+            Item("zoom-out", "Zoom Out", Some("CmdOrCtrl+-")),
+            Item("zoom-reset", "Actual Size", Some("CmdOrCtrl+0")),
+            Sep,
+            Item("focus-mode", "Focus Mode", Some("CmdOrCtrl+Alt+F")),
+            Item(
+                "typewriter",
+                "Typewriter Scrolling",
+                Some("CmdOrCtrl+Alt+T"),
+            ),
+            Item("focus-dim", "Dim Other Paragraphs", None),
+            Sep,
+            Item(
+                "toggle-theme",
+                "Toggle Light/Dark",
+                Some("CmdOrCtrl+Shift+L"),
+            ),
+            Item("change-theme", "Change Theme…", Some(theme_accel)),
+            Sep,
+        ],
+    )?;
     #[cfg(target_os = "macos")]
     let view_menu = view_menu.fullscreen();
     #[cfg(not(target_os = "macos"))]
@@ -372,75 +272,54 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     )?);
     let view_menu = view_menu.build()?;
 
-    let window_menu = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .maximize()
-        .separator()
-        .item(&item(
-            app,
-            keys,
-            "next-tab",
-            "Show Next Tab",
-            Some(if cfg!(target_os = "macos") {
-                "CmdOrCtrl+Shift+]"
-            } else {
-                "Ctrl+Tab"
-            }),
-        )?)
-        .item(&item(
-            app,
-            keys,
-            "prev-tab",
-            "Show Previous Tab",
-            Some(if cfg!(target_os = "macos") {
-                "CmdOrCtrl+Shift+["
-            } else {
-                "Ctrl+Shift+Tab"
-            }),
-        )?)
-        .build()?;
+    let (next_tab, prev_tab) = if cfg!(target_os = "macos") {
+        ("CmdOrCtrl+Shift+]", "CmdOrCtrl+Shift+[")
+    } else {
+        ("Ctrl+Tab", "Ctrl+Shift+Tab")
+    };
+    let window_menu = append_entries(
+        SubmenuBuilder::new(app, "Window")
+            .minimize()
+            .maximize()
+            .separator(),
+        app,
+        keys,
+        &[
+            Item("next-tab", "Show Next Tab", Some(next_tab)),
+            Item("prev-tab", "Show Previous Tab", Some(prev_tab)),
+        ],
+    )?
+    .build()?;
 
     let menus: Vec<Submenu<R>> = if cfg!(target_os = "macos") {
-        let app_menu = SubmenuBuilder::new(app, "Writan")
-            .about_with_text("About Writan", Some(about))
-            .separator()
-            .item(&item(
-                app,
-                keys,
-                "settings",
-                "Settings…",
-                Some("CmdOrCtrl+,"),
-            )?)
-            .item(&item(
-                app,
-                keys,
-                "check-updates",
-                "Check for Updates…",
-                None,
-            )?)
-            .item(&item(
-                app,
-                keys,
-                "install-cli",
-                "Install Command Line Tool…",
-                None,
-            )?)
-            .separator()
-            .services()
-            .separator()
-            .hide_with_text("Hide Writan")
-            .hide_others()
-            .show_all()
-            .separator()
-            // Custom quit so unsaved tabs get a chance to prompt.
-            .item(&item(
-                app,
-                keys,
-                "quit",
-                "Quit Writan",
-                Some("CmdOrCtrl+Q"),
-            )?)
-            .build()?;
+        let app_menu = append_entries(
+            SubmenuBuilder::new(app, "Writan")
+                .about_with_text("About Writan", Some(about))
+                .separator(),
+            app,
+            keys,
+            &[
+                Item("settings", "Settings…", Some("CmdOrCtrl+,")),
+                Item("check-updates", "Check for Updates…", None),
+                Item("install-cli", "Install Command Line Tool…", None),
+            ],
+        )?
+        .separator()
+        .services()
+        .separator()
+        .hide_with_text("Hide Writan")
+        .hide_others()
+        .show_all()
+        .separator()
+        // Custom quit so unsaved tabs get a chance to prompt.
+        .item(&item(
+            app,
+            keys,
+            "quit",
+            "Quit Writan",
+            Some("CmdOrCtrl+Q"),
+        )?)
+        .build()?;
         vec![app_menu, file_menu, edit_menu, view_menu, window_menu]
     } else {
         // No app menu: its Hide item would make the window vanish with no way back on Windows.
