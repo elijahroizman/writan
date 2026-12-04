@@ -1,12 +1,13 @@
 // Runs the blinded ablation: each (task, condition, replicate) gets a fresh one-commit repo built from the same
 // tree, differing only in the text under test, and a fresh headless agent with no access to this repo's history.
 //
-//   node tests/agent-eval/run.mjs plan --ref <commit> [--reps 3] [--model claude-sonnet-5-5-medium]
+//   node tests/agent-eval/run.mjs plan --ref <commit> [--reps 3] [--model claude-sonnet-5-5]
 //   node tests/agent-eval/run.mjs go [--jobs 3] [--only <id,id>]
 //
 // Runs live in $EVAL_ROOT (default ~/eval-runs) under opaque ids; key.json maps ids to conditions and is never
-// shown to the judge. The agent runs with HOME=$EVAL_HOME (a copy of the Devin login with plugins' MCP servers
-// off), so no user-level rules or memories leak in. See PREREG.md.
+// shown to the judge. The agent runs via Claude Code CLI with `--setting-sources project`, `--strict-mcp-config`
+// (empty MCP config), and `--no-session-persistence`, so no user-level rules, plugins, MCPs, or memories leak in.
+// See PREREG.md.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -34,7 +35,7 @@ const writeKey = (k) => writeFileSync(keyPath, JSON.stringify(k, null, 2))
 function plan() {
   const ref = sh('git', ['-C', repoRoot, 'rev-parse', opt('ref', 'HEAD')]).trim()
   const reps = Number(opt('reps', 3))
-  const model = opt('model', 'claude-sonnet-5-5-medium')
+  const model = opt('model', 'claude-sonnet-5-5')
   mkdirSync(ROOT, { recursive: true })
   const key = existsSync(keyPath) ? readKey() : { runs: [] }
   for (const task of TASKS) for (const cond of CONDITIONS) for (let rep = 1; rep <= reps; rep++) {
@@ -87,28 +88,53 @@ function breakSheets(repo) {
 
 function agent(run) {
   const dir = join(ROOT, run.id)
-  const prompt = join(here, 'tasks', run.task, 'prompt.md')
+  const prompt = readFileSync(join(here, 'tasks', run.task, 'prompt.md'), 'utf8')
   return new Promise((resolve) => {
     const started = Date.now()
-    const child = spawn('devin', ['--respect-workspace-trust', 'false', '--permission-mode', 'dangerous', '--model', run.model, '--export', join(dir, 'transcript.json'), '--prompt-file', prompt, '-p'], {
-      cwd: join(dir, 'repo'),
-      env: {
-        ...process.env,
-        HOME: EVAL_HOME,
-        CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), '.cargo'),
-        RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'),
-        CARGO_TARGET_DIR: join(ROOT, 'cargo-target'),
-        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache/ms-playwright'),
+    const env = {
+      ...process.env,
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), '.cargo'),
+      RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'),
+      CARGO_TARGET_DIR: join(ROOT, 'cargo-target'),
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache/ms-playwright'),
+    }
+    delete env.CLAUDECODE
+    const child = spawn(
+      'claude',
+      [
+        '-p',
+        prompt,
+        '--model',
+        run.model,
+        '--effort',
+        'medium',
+        '--dangerously-skip-permissions',
+        '--setting-sources',
+        'project',
+        '--strict-mcp-config',
+        '--mcp-config',
+        '{"mcpServers":{}}',
+        '--no-session-persistence',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+      ],
+      {
+        cwd: join(dir, 'repo'),
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    )
     let out = ''
+    let err = ''
     child.stdout.on('data', (d) => (out += d))
-    child.stderr.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (err += d))
     const timer = setTimeout(() => child.kill('SIGTERM'), 30 * 60_000)
     child.on('exit', (code) => {
       clearTimeout(timer)
-      writeFileSync(join(dir, 'agent.log'), out)
+      writeFileSync(join(dir, 'transcript.json'), out)
+      writeFileSync(join(dir, 'agent.log'), err)
       resolve({ code, minutes: (Date.now() - started) / 60_000 })
     })
   })
