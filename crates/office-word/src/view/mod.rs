@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline, Paragraph};
 use office_core::xml::ns;
-use office_core::Compiler;
+use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
 use office_engine::flow::{self, BlockBox, Cache, FlowLayout};
@@ -281,11 +281,9 @@ impl WordView {
 
     /// Opens a Word file whose bytes are already shared, without copying its zip again.
     pub fn open_arc(bytes: std::sync::Arc<[u8]>) -> office_core::Result<WordView> {
-        let doc = Compiler::new().with_layer(Words).read_arc(bytes, Some("document.docx"))?;
-        // The bytes say what they are, whatever the file's name: a workbook named .docx isn't a flow.
-        if doc.kind != office_core::Kind::Word {
-            return Err(office_core::Error::Invalid(format!("this is {}, not a Word document", doc.kind.described())));
-        }
+        // The bytes say what they are, whatever the file's name: a workbook named .docx fails
+        // with what it is.
+        let doc = Compiler::new().with_layer(Words).read_arc_as::<Docx>(bytes, Some("document.docx"))?;
         Ok(WordView::from_document(doc))
     }
 
@@ -293,7 +291,7 @@ impl WordView {
     pub fn blank() -> WordView {
         let mut doc = Document::new(office_core::Kind::Word);
         doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::default())] };
-        let bytes = Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).expect("a blank document writes");
+        let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&doc).expect("a blank document writes");
         WordView::open(&bytes).expect("a blank document reads")
     }
 
@@ -349,7 +347,7 @@ impl WordView {
 
     /// The document's bytes, saved as Word.
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Words).write(&self.doc, office_core::Kind::Word)
+        Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
     }
 
     pub fn mark_saved(&mut self) {
