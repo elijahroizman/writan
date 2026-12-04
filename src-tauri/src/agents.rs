@@ -24,7 +24,7 @@ use std::process::Command;
 use serde::Serialize;
 
 /// The name Writan's server and skill go by in every agent.
-const NAME: &str = "writan";
+pub(crate) const NAME: &str = "writan";
 
 struct AgentSpec {
     id: &'static str,
@@ -127,10 +127,19 @@ fn has_mcp(home: &Path, config: Option<&str>) -> bool {
     }
 }
 
+/// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
+pub(crate) fn valid_mcp_url(url: &str) -> bool {
+    url.starts_with("http://")
+        && url.len() > "http://".len()
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+}
+
 /// Adds Writan's MCP server at `url` to `agent`, replacing an older one. Returns what it did.
 #[tauri::command]
 pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
     let s = spec(&agent)?;
@@ -231,7 +240,7 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
 /// to date. Runs at startup, so after the app updates, every agent set up before follows.
 #[tauri::command]
 pub fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
     let home = home()?;
@@ -330,9 +339,9 @@ fn claude_add(url: &str) -> Result<String, String> {
 }
 
 /// Whether a config file's text has Writan's server in it.
-fn has_server(file: &str, text: &str) -> bool {
+pub(crate) fn has_server(file: &str, text: &str) -> bool {
     if file.ends_with(".toml") {
-        text.lines().any(is_our_table)
+        has_toml_server(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
             .is_ok_and(|v| v["mcpServers"].get(NAME).is_some())
@@ -351,37 +360,174 @@ fn unquote(key: &str) -> &str {
     key
 }
 
-/// Whether a TOML line opens Writan's table, `[mcp_servers.writan]`, with or without a comment
-/// after it.
-fn is_our_table(line: &str) -> bool {
-    let code = line.split('#').next().unwrap_or("").trim();
-    code.strip_prefix('[')
-        .and_then(|l| l.strip_suffix(']'))
-        .is_some_and(|name| {
-            name.split('.')
-                .map(|p| unquote(p.trim()))
-                .eq(["mcp_servers", NAME])
-        })
+/// Strips a trailing `# ...` comment outside single/double quotes.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quote: Option<u8> = None;
+    let mut escape = false;
+    for (i, b) in line.bytes().enumerate() {
+        if let Some(q) = in_quote {
+            if escape {
+                escape = false;
+            } else if q == b'"' && b == b'\\' {
+                escape = true;
+            } else if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'#' {
+            return &line[..i];
+        }
+    }
+    line
 }
 
-fn toml_table_range(lines: &[&str]) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|l| is_our_table(l))?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |i| start + 1 + i);
-    Some((start, end))
+/// Splits a TOML dotted key (`a."b.c".d`) into unquoted segments, respecting quotes.
+fn split_toml_key(key: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quote: Option<u8> = None;
+    let mut escape = false;
+    for (i, b) in key.bytes().enumerate() {
+        if let Some(q) = in_quote {
+            if escape {
+                escape = false;
+            } else if q == b'"' && b == b'\\' {
+                escape = true;
+            } else if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'.' {
+            parts.push(unquote(key[start..i].trim()));
+            start = i + 1;
+        }
+    }
+    parts.push(unquote(key[start..].trim()));
+    parts
+}
+
+/// Parses a TOML table header (`[a.b]` or `[[a.b]]`) into its unquoted key segments.
+fn toml_table_parts(line: &str) -> Option<Vec<&str>> {
+    let code = strip_toml_comment(line).trim();
+    let inner = code.strip_prefix('[')?.strip_suffix(']')?;
+    let inner = inner
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(inner);
+    Some(split_toml_key(inner))
+}
+
+fn is_our_path(parts: &[&str]) -> bool {
+    parts.len() >= 2 && parts[0] == "mcp_servers" && parts[1] == NAME
+}
+
+/// Whether a TOML line opens Writan's table (`[mcp_servers.writan]`) or any subtable under it
+/// (`[mcp_servers.writan.env]`), with or without a comment after it. The app goes by
+/// `has_toml_server`, which also sees inline and dotted entries; the tests check with this.
+#[cfg(test)]
+pub(crate) fn is_our_table(line: &str) -> bool {
+    toml_table_parts(line).is_some_and(|parts| is_our_path(&parts))
+}
+
+pub(crate) fn is_exact_our_table(line: &str) -> bool {
+    toml_table_parts(line).is_some_and(|parts| parts == ["mcp_servers", NAME])
+}
+
+/// Splits a non-header TOML assignment line into its full key path (table + LHS) and RHS value.
+fn toml_assignment<'a>(
+    current_table: &[&'a str],
+    line: &'a str,
+) -> Option<(Vec<&'a str>, &'a str)> {
+    let code = strip_toml_comment(line).trim();
+    if code.is_empty() || code.starts_with('[') {
+        return None;
+    }
+    let (lhs, rhs) = code.split_once('=')?;
+    let mut full = current_table.to_vec();
+    full.extend(split_toml_key(lhs.trim()));
+    Some((full, rhs.trim()))
+}
+
+fn brace_delta(line: &str) -> i32 {
+    let code = strip_toml_comment(line);
+    let mut in_quote: Option<u8> = None;
+    let mut escape = false;
+    let mut delta = 0i32;
+    for b in code.bytes() {
+        if let Some(q) = in_quote {
+            if escape {
+                escape = false;
+            } else if q == b'"' && b == b'\\' {
+                escape = true;
+            } else if b == q {
+                in_quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+        } else if b == b'{' {
+            delta += 1;
+        } else if b == b'}' {
+            delta -= 1;
+        }
+    }
+    delta
+}
+
+/// Extracts `url = "..."` from a TOML inline table `{ ... }`.
+fn inline_table_url(rhs: &str) -> Option<String> {
+    let inner = rhs.strip_prefix('{')?.strip_suffix('}')?;
+    for entry in inner.split(',') {
+        let Some((k, v)) = entry.split_once('=') else {
+            continue;
+        };
+        if unquote(k.trim()) == "url" {
+            return Some(unquote(v.trim()).to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn has_toml_server(text: &str) -> bool {
+    let mut current_table: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some(parts) = toml_table_parts(line) {
+            if is_our_path(&parts) {
+                return true;
+            }
+            current_table = parts;
+        } else if toml_assignment(&current_table, line).is_some_and(|(full, _)| is_our_path(&full))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn toml_server_url(text: &str) -> Option<String> {
+    let mut current_table: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some(parts) = toml_table_parts(line) {
+            current_table = parts;
+        } else if let Some((full, rhs)) = toml_assignment(&current_table, line) {
+            if full == ["mcp_servers", NAME, "url"] {
+                return Some(unquote(rhs).to_owned());
+            }
+            if full == ["mcp_servers", NAME] {
+                if let Some(url) = inline_table_url(rhs) {
+                    return Some(url);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The address our server entry points at, if the config has one.
-fn server_url(file: &str, text: &str) -> Option<String> {
+pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
     if file.ends_with(".toml") {
-        let lines: Vec<&str> = text.lines().collect();
-        let (start, end) = toml_table_range(&lines)?;
-        lines[start + 1..end].iter().find_map(|l| {
-            let (k, v) = l.split('#').next()?.split_once('=')?;
-            (unquote(k.trim()) == "url").then(|| unquote(v.trim()).to_owned())
-        })
+        toml_server_url(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()?
             ["mcpServers"][NAME][url_key(file)]
@@ -399,19 +545,47 @@ fn server_url(file: &str, text: &str) -> Option<String> {
     }
 }
 
-/// Our TOML table out of a config, leaving the rest — and a blank line where it sat, so tables
-/// that were apart stay apart.
-fn remove_toml_server(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some((start, end)) = toml_table_range(&lines) else {
+/// Our TOML table, subtables, and any inline `writan` entry out of a config, leaving the rest —
+/// and a blank line where our table sat, so tables that were apart stay apart.
+pub(crate) fn remove_toml_server(text: &str) -> String {
+    if !has_toml_server(text) {
         return text.to_string();
-    };
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut current_table: Vec<&str> = Vec::new();
+    let mut skipping_table = false;
+    let mut inline_depth = 0i32;
+
+    for line in &lines {
+        if inline_depth > 0 {
+            inline_depth += brace_delta(line);
+            continue;
+        }
+        if let Some(parts) = toml_table_parts(line) {
+            skipping_table = is_our_path(&parts);
+            current_table = parts;
+            if !skipping_table {
+                out.push(line);
+            }
+            continue;
+        }
+        if skipping_table {
+            continue;
+        }
+        if let Some((full, rhs)) = toml_assignment(&current_table, line) {
+            if is_our_path(&full) {
+                inline_depth = brace_delta(rhs).max(0);
+                continue;
+            }
+        }
+        out.push(line);
+    }
+
     // One blank line separates what came before from what follows; at the end, it goes too.
-    if end == lines.len() && out.last().is_some_and(|l| l.trim().is_empty()) {
+    if skipping_table && out.last().is_some_and(|l| l.trim().is_empty()) {
         out.pop();
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
     let mut s = out.join("\n");
     if !s.is_empty() && !s.ends_with('\n') {
         s.push('\n');
@@ -493,28 +667,66 @@ fn claude_remove() -> Result<bool, String> {
 }
 
 /// A TOML config (Codex, Grok Build) with `[mcp_servers.writan]` holding just `url`. Everything
-/// outside that table stays as it was.
-fn set_toml_server(text: &str, url: &str) -> String {
+/// outside Writan's entries (including any subtables or inline `writan` definitions) stays as it was.
+pub(crate) fn set_toml_server(text: &str, url: &str) -> String {
     let header = format!("[mcp_servers.{NAME}]");
     let entry = format!("{header}\nurl = \"{url}\"\n");
     let lines: Vec<&str> = text.lines().collect();
-    let Some((start, end)) = toml_table_range(&lines) else {
-        let sep = if text.is_empty() || text.ends_with("\n\n") {
+    if !lines.iter().any(|l| is_exact_our_table(l)) {
+        let cleaned = remove_toml_server(text);
+        let sep = if cleaned.is_empty() || cleaned.ends_with("\n\n") {
             ""
-        } else if text.ends_with('\n') {
+        } else if cleaned.ends_with('\n') {
             "\n"
         } else {
             "\n\n"
         };
-        return format!("{text}{sep}{entry}");
-    };
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
-    out.push(header);
-    out.push(format!("url = \"{url}\""));
-    if end < lines.len() {
-        out.push(String::new());
+        return format!("{cleaned}{sep}{entry}");
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 2);
+    let mut current_table: Vec<&str> = Vec::new();
+    let mut skipping_table = false;
+    let mut inserted = false;
+    let mut need_gap_after_insert = false;
+    let mut inline_depth = 0i32;
+
+    for line in &lines {
+        if inline_depth > 0 {
+            inline_depth += brace_delta(line);
+            continue;
+        }
+        if let Some(parts) = toml_table_parts(line) {
+            if is_our_path(&parts) {
+                if !inserted && parts == ["mcp_servers", NAME] {
+                    out.push(header.clone());
+                    out.push(format!("url = \"{url}\""));
+                    inserted = true;
+                    need_gap_after_insert = true;
+                }
+                skipping_table = true;
+                current_table = parts;
+                continue;
+            }
+            if need_gap_after_insert {
+                out.push(String::new());
+                need_gap_after_insert = false;
+            }
+            skipping_table = false;
+            current_table = parts;
+            out.push((*line).to_string());
+            continue;
+        }
+        if skipping_table {
+            continue;
+        }
+        if let Some((full, rhs)) = toml_assignment(&current_table, line) {
+            if is_our_path(&full) {
+                inline_depth = brace_delta(rhs).max(0);
+                continue;
+            }
+        }
+        out.push((*line).to_string());
+    }
     let mut s = out.join("\n");
     s.push('\n');
     s

@@ -40,7 +40,7 @@ fn plugins_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
 }
 
 /// A plugin id is a folder name: lowercase letters, digits and dashes.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -309,8 +309,14 @@ pub fn serve<R: Runtime>(
 }
 
 /// The request path as a relative path made only of plain names: no `..`, no root, no drive.
-fn safe_relative(path: &str) -> Option<PathBuf> {
+/// A backslash, colon or NUL is refused on every system: a backslash separates names only on
+/// Windows and a colon names a drive or stream there, so a path means the same everywhere. A
+/// plugin's own files never have them.
+pub(crate) fn safe_relative(path: &str) -> Option<PathBuf> {
     let decoded = crate::files::percent_decode(path.trim_start_matches('/')).ok()?;
+    if decoded.contains(['\\', ':', '\0']) {
+        return None;
+    }
     let rel = PathBuf::from(decoded);
     let plain = rel.components().all(|c| matches!(c, Component::Normal(_)));
     let first = rel.components().next()?.as_os_str().to_str()?.to_owned();

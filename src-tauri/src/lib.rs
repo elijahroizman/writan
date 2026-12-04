@@ -15,6 +15,8 @@ mod menu;
 pub mod ocr;
 mod open_dialog;
 mod plugins;
+#[cfg(test)]
+mod prop_tests;
 mod quit;
 mod render_report;
 mod spelling;

@@ -65,6 +65,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(150);
 /// A session nobody has used for this long is forgotten (and its agent leaves its documents).
 const IDLE: Duration = Duration::from_secs(4 * 60 * 60);
 
+/// Maximum concurrent MCP sessions kept in memory; oldest idle ones are evicted first.
+const MAX_SESSIONS: usize = 64;
+
 /// What the server says about itself to every agent.
 const INSTRUCTIONS: &str = "Writan is a word processor, presentation and spreadsheet app. \
 These tools edit the documents open in it while people edit them too. People see your name, \
@@ -381,7 +384,21 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
     let id = msg.get("id").cloned();
 
     if method == "initialize" {
-        let session = new_session_id();
+        let Ok(session) = new_session_id() else {
+            let body = json_rpc_error(
+                &id.unwrap_or(Value::Null),
+                -32603,
+                "Couldn't create an MCP session.",
+            )
+            .to_string();
+            respond(
+                stream,
+                "500 Internal Server Error",
+                &[("Content-Type", "application/json")],
+                &body,
+            );
+            return;
+        };
         let wanted = msg["params"]["protocolVersion"].as_str().unwrap_or("");
         let version = VERSIONS
             .iter()
@@ -400,6 +417,17 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
                 .collect();
             for s in stale {
                 m.end(&s);
+            }
+            while m.sessions.len() >= MAX_SESSIONS {
+                let Some(oldest) = m
+                    .sessions
+                    .iter()
+                    .min_by_key(|(_, s)| s.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                m.end(&oldest);
             }
             m.sessions.insert(
                 session.clone(),
@@ -562,10 +590,10 @@ fn call_page(
     }
 }
 
-fn new_session_id() -> String {
+fn new_session_id() -> Result<String, getrandom::Error> {
     let mut buf = [0u8; 16];
-    let _ = getrandom::fill(&mut buf);
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    getrandom::fill(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
