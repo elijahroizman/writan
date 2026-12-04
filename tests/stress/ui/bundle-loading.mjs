@@ -73,8 +73,8 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
     const afterDocx = wasms(urls)
     check('reopening .docx after transient WASM failure succeeds and loads office_word_wasm only', afterDocx.length === 1 && /^office_word_wasm_bg-/.test(afterDocx[0]), afterDocx.join(', '))
   } finally {
-    // Expected failed-network console errors from the intentional route.abort above.
-    const unexpected = logs.filter((l) => !/Failed to fetch|net::ERR_FAILED|WordDoc|WebAssembly/i.test(l))
+    // Expected failed-network console errors from the intentional route.abort above; never suppress pageerror.
+    const unexpected = logs.filter((l) => l.startsWith('[pageerror]') || !/Failed to fetch|net::ERR_FAILED|WordDoc|WebAssembly/i.test(l))
     await done(browser, unexpected)
   }
 }
