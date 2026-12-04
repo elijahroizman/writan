@@ -455,7 +455,7 @@ pub(crate) type CellKey = (usize, u32, u32);
 type Evaluated = (Vec<(CellKey, Value)>, Vec<(usize, CellRef)>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum LookupKey {
+pub(crate) enum LookupKey {
     Num(u64),
     Bool(bool),
     TextLower(String),
@@ -463,7 +463,7 @@ enum LookupKey {
 }
 
 impl LookupKey {
-    fn from_v(v: &V) -> Option<Self> {
+    pub(crate) fn from_v(v: &V) -> Option<Self> {
         Some(match v {
             V::Num(n) => Self::Num(if *n == 0.0 { 0.0f64.to_bits() } else { n.to_bits() }),
             V::Bool(b) => Self::Bool(*b),
@@ -478,6 +478,13 @@ struct LookupIndex {
     map: FxHashMap<LookupKey, usize>,
     deps: Vec<CellKey>,
     first_err: Option<(usize, &'static str)>,
+}
+
+type EqAggKey = (usize, u32, u32, u32, u32, Option<(usize, u32, u32, u32, u32)>);
+
+struct EqAggIndex {
+    map: FxHashMap<LookupKey, (u64, f64, usize)>,
+    deps: Vec<CellKey>,
 }
 
 /// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
@@ -627,6 +634,8 @@ pub(crate) fn evaluate_subset(
         extents: vec![Default::default(); sheets.len()],
         lookup_caches: FxHashMap::default(),
         lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
     book.work_out_keys(keys);
@@ -640,6 +649,8 @@ pub(crate) fn evaluate_subset(
         book.reads.clear();
         book.lookup_caches.clear();
         book.lookup_seen.clear();
+        book.eq_agg_caches.clear();
+        book.eq_agg_seen.clear();
         book.lookup_entries = 0;
         book.record_reads = true;
         book.work_out_keys(keys);
@@ -653,6 +664,8 @@ pub(crate) fn evaluate_subset(
             book.reads.clear();
             book.lookup_caches.clear();
             book.lookup_seen.clear();
+            book.eq_agg_caches.clear();
+            book.eq_agg_seen.clear();
             book.lookup_entries = 0;
             book.work_out_keys(keys);
         }
@@ -810,7 +823,10 @@ struct Workbook<'a> {
     /// Exact ranges already scanned once. A large range is indexed when asked about again, so a
     /// moving range filled down a sheet does not leave thousands of overlapping indexes behind.
     lookup_seen: FxHashSet<(usize, u32, u32, u32, bool)>,
-    /// Keys and dependencies indexed across `lookup_caches`, held under [`MAX_LOOKUP_ENTRIES`].
+    /// Cached equality-aggregate maps for repeated COUNTIF/SUMIF/AVERAGEIF on the same range(s).
+    eq_agg_caches: FxHashMap<EqAggKey, EqAggIndex>,
+    eq_agg_seen: FxHashSet<EqAggKey>,
+    /// Keys and dependencies indexed across `lookup_caches` and `eq_agg_caches`, held under [`MAX_LOOKUP_ENTRIES`].
     lookup_entries: usize,
 }
 
@@ -1145,6 +1161,120 @@ impl Book for Workbook<'_> {
             }
         }
         Some(Ok(found))
+    }
+
+    fn eq_aggregate(
+        &mut self,
+        crit_sheet: Option<&str>,
+        cr0: u32,
+        cr1: u32,
+        cc0: u32,
+        cc1: u32,
+        sum_range: Option<(Option<&str>, u32, u32, u32, u32)>,
+        key: &V,
+    ) -> Option<Result<(u64, f64, usize), &'static str>> {
+        let Some(lk) = LookupKey::from_v(key) else {
+            return Some(Ok((0, 0.0, 0)));
+        };
+        let csi = self.sheet_index(crit_sheet)?;
+        let resolved_sum = match sum_range {
+            None => None,
+            Some((ss, vr0, vr1, vc0, vc1)) => Some((self.sheet_index(ss)?, vr0, vr1, vc0, vc1)),
+        };
+        let cache_key: EqAggKey = (csi, cr0, cr1, cc0, cc1, resolved_sum);
+        if !self.eq_agg_caches.contains_key(&cache_key) {
+            // Only build the full map once the same range pair is queried a second time,
+            // or immediately when the range has <= 4096 rows (cheap and avoids 2nd scan).
+            let repeated = !self.eq_agg_seen.insert(cache_key);
+            if !repeated && (cr1 - cr0) > 4096 {
+                return None;
+            }
+            let mut map: FxHashMap<LookupKey, (u64, f64, usize)> = FxHashMap::default();
+            let mut deps = Vec::new();
+            let mut hit_working = false;
+
+            let row_len = self.sheets[csi].rows.len();
+            let mut ri = self.sheets[csi].rows.partition_point(|row| row.index < cr0);
+            while ri < row_len {
+                let rr = self.sheets[csi].rows[ri].index;
+                if rr > cr1 {
+                    break;
+                }
+                let cell_len = self.sheets[csi].rows[ri].cells.len();
+                let mut ci = self.sheets[csi].rows[ri].cells.partition_point(|c| c.col < cc0);
+                while ci < cell_len {
+                    let cc = self.sheets[csi].rows[ri].cells[ci].col;
+                    if cc > cc1 {
+                        break;
+                    }
+                    let ckey = (csi, rr, cc);
+                    if self.working.contains(&ckey) {
+                        hit_working = true;
+                    }
+                    let cv = if self.is_active_formula(&ckey) {
+                        deps.push(ckey);
+                        self.value(csi, rr, cc)
+                    } else {
+                        self.stored_v(csi, rr, cc)
+                    };
+                    if let Some(item_key) = LookupKey::from_v(&cv) {
+                        if item_key != LookupKey::Empty {
+                            let entry = map.entry(item_key).or_insert((0, 0.0, 0));
+                            entry.0 += 1;
+                            match resolved_sum {
+                                None => {
+                                    if let V::Num(n) = cv {
+                                        entry.1 += n;
+                                        entry.2 += 1;
+                                    }
+                                }
+                                Some((vsi, vr0, vr1, vc0, vc1)) => {
+                                    let tr = vr0 + (rr - cr0);
+                                    let tc = vc0 + (cc - cc0);
+                                    if tr <= vr1 && tc <= vc1 {
+                                        let vkey = (vsi, tr, tc);
+                                        if self.working.contains(&vkey) {
+                                            hit_working = true;
+                                        }
+                                        let sv = if self.is_active_formula(&vkey) {
+                                            deps.push(vkey);
+                                            self.value(vsi, tr, tc)
+                                        } else {
+                                            self.stored_v(vsi, tr, tc)
+                                        };
+                                        if let V::Num(n) = sv {
+                                            entry.1 += n;
+                                            entry.2 += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ci += 1;
+                }
+                ri += 1;
+            }
+            if hit_working || self.deep.is_some() {
+                self.saw_cycle = true;
+                return Some(Ok(map.get(&lk).copied().unwrap_or((0, 0.0, 0))));
+            }
+            let entries = map.len() + deps.len();
+            let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
+            if fits {
+                self.lookup_entries += entries;
+                self.eq_agg_caches.insert(cache_key, EqAggIndex { map, deps });
+            } else {
+                return Some(Ok(map.get(&lk).copied().unwrap_or((0, 0.0, 0))));
+            }
+        }
+        let index = &self.eq_agg_caches[&cache_key];
+        if self.record_reads && !index.deps.is_empty() {
+            if let Some(&from) = self.path.last() {
+                self.reads.entry(from).or_default().extend(index.deps.iter().copied());
+            }
+        }
+        Some(Ok(index.map.get(&lk).copied().unwrap_or((0, 0.0, 0))))
     }
 }
 

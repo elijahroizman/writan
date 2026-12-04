@@ -1417,3 +1417,26 @@ fn incremental_recalc_matches_full_recalculate_across_sheets_and_undo() {
     assert!(v.redo());
     assert_matches_full(&v);
 }
+
+#[test]
+fn indexed_eq_aggregate_matches_sumif_countif_averageif() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (r, (cat, val)) in [("North", "10"), ("south", "20"), ("NORTH", "30"), ("East", "text"), ("North", "50")].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), cat);
+        v.set_input(0, CellRef::new(r as u32, 1), val);
+    }
+    v.set_input(0, CellRef::new(0, 3), "=COUNTIF($A$1:$A$5,\"north\")");
+    v.set_input(0, CellRef::new(1, 3), "=SUMIF($A$1:$A$5,\"NORTH\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(2, 3), "=AVERAGEIF($A$1:$A$5,\"North\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(3, 3), "=SUMIF($A$1:$A$5,\"East\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(4, 3), "=COUNTIF($A$1:$A$5,\"Missing\")");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "3");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "90");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "30");
+    assert_eq!(v.cell_info(0, CellRef::new(3, 3)).display, "0");
+    assert_eq!(v.cell_info(0, CellRef::new(4, 3)).display, "0");
+    // Edit a matching row and verify incremental recalc updates all three aggregates.
+    v.set_input(0, CellRef::new(0, 1), "40");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "120");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "40");
+}
