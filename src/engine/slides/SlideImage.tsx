@@ -21,8 +21,8 @@ function getObserver(): IntersectionObserver {
 export const SlideImage = memo(function SlideImage({ engine, index, revision, width, lazy = true }: { engine: SlidesEngine; index: number; revision: number; width: number; lazy?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(!lazy)
-  // Memoized by revision, so it hears separately that equations became drawable.
-  useSyncExternalStore(engine.subscribe, () => engine.mediaVersion)
+  // Memoized by revision, so it listens only to late media/equation arrivals instead of every edit.
+  useSyncExternalStore(engine.subscribeMedia, engine.getMediaVersion)
   useEffect(() => {
     if (!lazy) return
     const el = ref.current!

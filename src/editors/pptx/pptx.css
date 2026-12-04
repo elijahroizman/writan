@@ -25,6 +25,7 @@
   align-items: flex-start;
   gap: 6px;
   padding: 4px 0;
+  box-sizing: border-box;
 }
 
 .slide-item.dragging {

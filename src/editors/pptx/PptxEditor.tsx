@@ -28,6 +28,7 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { FindBar, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu } from '../../components/ui'
+import type { PaintItem } from '../../engine/paint'
 import type { Element } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
@@ -734,16 +735,29 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
+  // Paint each visible slide once, then reuse the display list for LaTeX detection, media loading,
+  // and populating the HTML cache that SlideImage reads.
+  const painted = new Map<number, PaintItem[]>()
+  let hasLatex = false
+  for (const [i, s] of engine.slides.entries()) {
+    if (s.hidden) continue
+    const items = engine.paintItems(i)
+    painted.set(i, items)
+    if (!hasLatex && itemsContainLatex(items)) hasLatex = true
+  }
   // SlideImage renders straight to HTML, so MathJax must already be loaded before that first
   // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
-  if (engine.slides.some((s, i) => !s.hidden && itemsContainLatex(engine.paintItems(i)))) await loadLatexMath()
+  if (hasLatex) await loadLatexMath()
   // Nor after a metafile or TIFF is converted.
-  for (const [i, s] of engine.slides.entries()) {
+  for (const items of painted.values()) {
     // The tab closed meanwhile: its document is gone.
     if (engine.media.disposed) return
-    if (!s.hidden) await engine.media.loadAll(engine.paintItems(i))
+    await engine.media.loadAll(items)
   }
   if (engine.media.disposed) return
+  for (const [i, items] of painted.entries()) {
+    engine.cacheHtml(i, items)
+  }
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
   const host = document.createElement('div')
