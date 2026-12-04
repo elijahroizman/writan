@@ -1440,3 +1440,93 @@ fn indexed_eq_aggregate_matches_sumif_countif_averageif() {
     assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "120");
     assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "40");
 }
+
+#[test]
+fn sol_review_excel_regressions() {
+    // Finding #1: SUMIF / AVERAGEIF must not falsely mark self circular when unrelated row overlaps sum_range.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "y");
+        v.set_input(0, CellRef::new(1, 0), "x");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,\"x\",B1:B2)");
+        assert!(v.circular().is_empty(), "SUMIF must not report false circular: {:?}", v.circular());
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        v.set_input(0, CellRef::new(0, 2), "=AVERAGEIF(A1:A2,\"x\",B1:B2)");
+        assert!(v.circular().is_empty());
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "7");
+    }
+
+    // Finding #3: Reopening a saved blank formula (=D1) and reading ISBLANK/COUNTA incrementally.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "=D1");
+        let saved = v.save().unwrap();
+        let mut reopened = SheetsView::open_with_now(&saved, "blank.xlsx", Some(46000.0)).unwrap();
+        reopened.set_input(0, CellRef::new(0, 1), "=ISBLANK(A1)");
+        reopened.set_input(0, CellRef::new(0, 2), "=COUNTA(A1)");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 2)).display, "0");
+    }
+
+    // Finding #4: XLOOKUP/XMATCH with FALSE matches a blank cell just like the fallback evaluator.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(1, 0), "FALSE");
+        v.set_input(0, CellRef::new(0, 1), "10");
+        v.set_input(0, CellRef::new(1, 1), "20");
+        v.set_input(0, CellRef::new(0, 2), "=XLOOKUP(FALSE,A1:A2,B1:B2)");
+        v.set_input(0, CellRef::new(1, 2), "=XMATCH(FALSE,A1:A2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "10");
+        assert_eq!(v.cell_info(0, CellRef::new(1, 2)).display, "1");
+    }
+
+    // Finding #12: Spaced whole-row ranges like SUM(1 : 3) parse and evaluate identically to SUM(1:3).
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "4");
+        v.set_input(0, CellRef::new(1, 0), "5");
+        v.set_input(0, CellRef::new(2, 0), "6");
+        v.set_input(0, CellRef::new(4, 0), "=SUM(1:3)");
+        v.set_input(0, CellRef::new(5, 0), "=SUM(1 : 3)");
+        assert_eq!(v.cell_info(0, CellRef::new(4, 0)).display, "15");
+        assert_eq!(v.cell_info(0, CellRef::new(5, 0)).display, "15");
+    }
+
+    // Finding #5: Deep flat conditional formatting formula shifts across rows without stack overflow.
+    {
+        let deep_expr = format!("A1+{}", vec!["1"; 4000].join("+"));
+        let doc = crate::conditional::tests::book(
+            r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#,
+            &format!(
+                r#"<conditionalFormatting sqref="A1:A2"><cfRule type="expression" dxfId="0" priority="1"><formula>{deep_expr}</formula></cfRule></conditionalFormatting>"#
+            ),
+            "",
+            r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
+        );
+        let rules = crate::conditional::Rules::read(&doc, 0, None);
+        assert!(rules.look(&doc, CellRef::new(0, 0)).is_some());
+        assert!(rules.look(&doc, CellRef::new(1, 0)).is_some());
+    }
+
+    // Finding #2: progressive prefix formulas (A2=SUM(A$1:A1), ..., A2000=SUM(A$1:A1999))
+    // must open cleanly without quadratic cycle-check memory/time blowup.
+    {
+        let mut rows = String::from(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+        let mut running = 1.0_f64;
+        for r in 2..=1500 {
+            rows.push_str(&format!(
+                r#"<row r="{r}"><c r="A{r}"><f>SUM(A$1:A{})</f><v>{running}</v></c></row>"#,
+                r - 1
+            ));
+            running += running;
+            if !running.is_finite() {
+                running = 1.0;
+            }
+        }
+        let mut doc = crate::conditional::tests::book(&rows, "", "", "");
+        let (has_formulas, circular, _) = crate::open_evaluate_with_engine(&mut doc, Some(46000.0));
+        assert!(has_formulas);
+        assert!(circular.is_empty(), "progressive prefix column must not report false cycles");
+    }
+}

@@ -808,7 +808,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             // Fast path: indexed exact lookup on Ref ranges without materializing full grids.
-            let empty_like_key = matches!(&key, V::Empty)
+            let empty_like_key = matches!(&key, V::Empty | V::Bool(false))
                 || matches!(&key, V::Num(n) if *n == 0.0)
                 || matches!(&key, V::Text(s) if s.is_empty());
             if mode == 0.0 && search == 1.0 && !empty_like_key {
