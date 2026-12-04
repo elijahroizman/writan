@@ -189,6 +189,7 @@ export interface Api {
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
   text(key: number): TextRun[]
   pageTextStats(key: number): PageTextStats
+  /** Statistics for the first of `keys` and as many after it as fit in a short time, in order: ask again for the rest. */
   pageTextStatsBatch(keys: number[]): PageTextStats[]
   documentTextStats(): PageTextStats[]
   /** Tight boxes around characters [start, start + count). */
@@ -207,7 +208,11 @@ export interface Api {
   restoreAnnotation(token: number): string
   setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): void
   search(key: number, query: string, matchCase: boolean): Box[][]
-  searchBatch(keys: number[], query: string, matchCase: boolean): { key: number; boxes: Box[][] }[]
+  /**
+   * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
+   * how many of `keys` were searched, in order: ask again for the rest.
+   */
+  searchBatch(keys: number[], query: string, matchCase: boolean): { hits: { key: number; boxes: Box[][] }[]; searched: number }
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]

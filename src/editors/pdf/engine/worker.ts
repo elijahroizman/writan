@@ -9,6 +9,7 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
+import { searchFold } from './searchText'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutFragment, LayoutPicture, LayoutSpan, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextRun } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -84,6 +85,7 @@ const toBox = (r: Rect): Box => ({ x: r.origin.x, y: r.origin.y, w: r.size.width
 function readPages(): PageInfo[] {
   const c = ctx()
   c.pageCache.forceReleaseAll()
+  forgetPages()
   const count = mod.FPDF_GetPageCount(c.docPtr)
   const size = scratch(8)
   const boxPtr = scratch(16)
@@ -148,6 +150,32 @@ let fileLength = 0
 /** The open file's JPEG streams, listed the first time a page might be a photo. */
 let fileJpegs: JpegStream[] | null = null
 
+/**
+ * Each page's answer from photoPage, by key, until the page changes: finding it means walking
+ * the page's objects and copying and comparing its JPEG, which every drawing of the page (each
+ * tile, the thumbnail) would do again. Holds at most this many pages, and photos' bytes.
+ */
+const photos = new Map<number, Photo | null>()
+const PHOTO_PAGES = 24
+const PHOTO_BYTES = 64 * 1024 * 1024
+let photoBytes = 0
+
+function forgetPhoto(key: number) {
+  const photo = photos.get(key)
+  if (photo) photoBytes -= photo.jpeg.length
+  photos.delete(key)
+}
+
+function rememberPhoto(key: number, photo: Photo | null) {
+  forgetPhoto(key)
+  photos.set(key, photo)
+  if (photo) photoBytes += photo.jpeg.length
+  for (const oldest of photos.keys()) {
+    if (photos.size <= PHOTO_PAGES && photoBytes <= PHOTO_BYTES) break
+    forgetPhoto(oldest)
+  }
+}
+
 /** Whether an object is in optional content (a layer), which PDFium may be hiding. */
 function inLayer(obj: number): boolean {
   const name = scratch(64)
@@ -181,6 +209,20 @@ function plainStream(key: number, jpeg: Uint8Array): boolean {
 }
 /** Display units are scaled up this much when asking PDFium where a point lands, as it answers in whole units. */
 const FINE = 1024
+
+/** photoPage's answer, from the last time it was asked when the page hasn't changed since. */
+function cachedPhotoPage(key: number, p: PdfPageObject): Photo | null {
+  const known = photos.get(key)
+  if (known !== undefined) {
+    // Most recently used last.
+    photos.delete(key)
+    photos.set(key, known)
+    return known
+  }
+  const photo = photoPage(key, p)
+  rememberPhoto(key, photo)
+  return photo
+}
 
 /**
  * The page as one JPEG photo the web view can draw just as PDFium would, or null. Anything else
@@ -264,12 +306,13 @@ function photoPage(key: number, p: PdfPageObject): Photo | null {
 
 /** The page drawn from its photo by the web view, or null when PDFium has to draw it. */
 async function drawnPhoto(key: number, p: PdfPageObject, width: number, height: number, toDevice: Matrix): Promise<OffscreenCanvas | null> {
-  const photo = photoPage(key, p)
+  const photo = cachedPhotoPage(key, p)
   if (!photo) return null
   try {
     return await drawPhoto(photo, width, height, toDevice)
   } catch (err) {
     notPhotos.add(`${key}:${photo.jpeg.length}`)
+    rememberPhoto(key, null)
     console.warn('Drawing the page’s photo failed; PDFium draws it', err)
     return null
   }
@@ -578,9 +621,21 @@ function pageTextStats(key: number): PageTextStats {
   return statsForIndex(page(key).index)
 }
 
+/**
+ * How long one batch of background work (search, page statistics) may keep the worker before it
+ * stops and answers for the pages done, so drawing a page that just came into view waits for at
+ * most this long.
+ */
+const BATCH_BUDGET_MS = 30
+
+/** Statistics for the first of `keys`, and for as many after it as fit in BATCH_BUDGET_MS. */
 function pageTextStatsBatch(keys: number[]): PageTextStats[] {
+  const started = performance.now()
   const out: PageTextStats[] = []
-  for (const key of keys) out.push(statsForIndex(page(key).index))
+  for (const key of keys) {
+    if (out.length && performance.now() - started > BATCH_BUDGET_MS) break
+    out.push(statsForIndex(page(key).index))
+  }
   return out
 }
 
@@ -1173,6 +1228,7 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
 
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
+  forgetPage(key)
   const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
@@ -1246,11 +1302,13 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
 
 async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
+  forgetPage(key)
   await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
+  forgetPage(key)
   // Images can't be rebuilt from the annotation object, so keep their drawing for undo.
   let appearance: ArrayBuffer | null = null
   if (annot.type === PdfAnnotationSubtype.STAMP) {
@@ -1269,11 +1327,13 @@ async function restoreAnnotation(token: number) {
   const saved = removedAnnots.get(token)
   if (!saved) throw new Error('Nothing to restore')
   removedAnnots.delete(token)
+  forgetPage(saved.page)
   const p = page(saved.page)
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
+  forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
 }
@@ -1285,13 +1345,88 @@ async function search(key: number, query: string, matchCase: boolean): Promise<B
   return hits.map((h) => h.rects.map(toBox))
 }
 
-async function searchBatch(keys: number[], query: string, matchCase: boolean): Promise<{ key: number; boxes: Box[][] }[]> {
-  const out: { key: number; boxes: Box[][] }[] = []
-  for (const key of keys) {
-    const boxes = await search(key, query, matchCase)
-    if (boxes.length) out.push({ key, boxes })
+/**
+ * Each page's text as PDFium searches it, folded (see searchFold), by key. A search reads the
+ * text of every page; each search after that (one per letter typed) only asks PDFium about the
+ * pages whose text can hold the query. Kept until the page changes, up to SEARCH_TEXT_BYTES.
+ */
+const searchTexts = new Map<number, string>()
+const SEARCH_TEXT_BYTES = 24 * 1024 * 1024
+let searchTextBytes = 0
+
+function forgetSearchText(key: number) {
+  const text = searchTexts.get(key)
+  if (text !== undefined) searchTextBytes -= text.length * 2
+  searchTexts.delete(key)
+}
+
+/** The page's text, as FPDFText_FindStart searches it, folded. */
+function searchText(key: number): string {
+  const known = searchTexts.get(key)
+  if (known !== undefined) return known
+  const p = page(key)
+  const pc = ctx().acquirePage(p.index)
+  let text = ''
+  try {
+    const tp = pc.getTextPage()
+    const count = mod.FPDFText_CountChars(tp)
+    if (count > 0) {
+      const buf = scratch(2 * (count + 1))
+      try {
+        // UTF-16 units written, with the closing zero. Read as units, so nothing is replaced or cut short.
+        const units = Math.max(0, Math.min(count, mod.FPDFText_GetText(tp, 0, count, buf) - 1))
+        const view = new Uint16Array(heap().HEAPU8.buffer, buf, units)
+        const parts: string[] = []
+        for (let i = 0; i < units; i += 8192) parts.push(String.fromCharCode(...view.subarray(i, i + 8192)))
+        text = parts.join('')
+      } finally {
+        free(buf)
+      }
+    }
+  } finally {
+    pc.release()
   }
-  return out
+  const folded = searchFold(text)
+  searchTexts.set(key, folded)
+  searchTextBytes += folded.length * 2
+  for (const oldest of searchTexts.keys()) {
+    if (searchTextBytes <= SEARCH_TEXT_BYTES) break
+    forgetSearchText(oldest)
+  }
+  return folded
+}
+
+/**
+ * Matches on the first of `keys`, and on as many after it as fit in BATCH_BUDGET_MS. `searched`
+ * is how many of `keys` that was; the caller asks again for the rest.
+ */
+async function searchBatch(keys: number[], query: string, matchCase: boolean): Promise<{ hits: { key: number; boxes: Box[][] }[]; searched: number }> {
+  const started = performance.now()
+  const folded = searchFold(query)
+  const hits: { key: number; boxes: Box[][] }[] = []
+  let searched = 0
+  for (const key of keys) {
+    if (searched && performance.now() - started > BATCH_BUDGET_MS) break
+    searched++
+    if (!searchText(key).includes(folded)) continue
+    const boxes = await search(key, query, matchCase)
+    if (boxes.length) hits.push({ key, boxes })
+  }
+  return { hits, searched }
+}
+
+/** Forget what's remembered about a page: its content changed. */
+function forgetPage(key: number) {
+  forgetSearchText(key)
+  forgetPhoto(key)
+}
+
+/** Forget what's remembered about every page: the pages changed, or another document opened. */
+function forgetPages() {
+  searchTexts.clear()
+  searchTextBytes = 0
+  photos.clear()
+  photoBytes = 0
 }
 
 async function outline(): Promise<OutlineItem[]> {
@@ -1403,6 +1538,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     await task(engine.closeDocument(old)).catch(() => {})
   }
   forgetPhotos()
+  forgetPages()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
@@ -1626,6 +1762,7 @@ async function boot({ module, wasmUrl }: Boot) {
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
   internals = engine as unknown as NativeInternals
-  // Open pages keep their decoded images; let them go soon after use.
-  internals.cache.updateConfig({ maxPagesPerDocument: 4, pageTtl: 2000 })
+  // Open pages keep their decoded images; let them go soon after use. Enough stay open for the
+  // pages on screen and either side, so scrolling back and forth doesn't parse them again.
+  internals.cache.updateConfig({ maxPagesPerDocument: 12, pageTtl: 3500 })
 }
