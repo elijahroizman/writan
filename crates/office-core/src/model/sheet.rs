@@ -385,7 +385,7 @@ impl Sheet {
 
     /// Refuses to lay out a grid from A1 to `end` that's bigger than [`MAX_LAID_OUT`].
     pub fn check_laid_out(&self, end: CellRef) -> crate::Result<()> {
-        if (end.row as u64 + 1) * (end.col as u64 + 1) > MAX_LAID_OUT {
+        if (end.row as u64 + 1).saturating_mul(end.col as u64 + 1) > MAX_LAID_OUT {
             return Err(crate::Error::Invalid(format!("{}: too big to lay out as a table (it reaches {end})", self.name)));
         }
         Ok(())

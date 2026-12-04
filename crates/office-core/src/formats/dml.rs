@@ -432,7 +432,7 @@ pub fn patch_para_props(props: &ParaProps, el: &mut Element) {
 /// Reads a picture crop (`a:srcRect`) from an element's descendants, as 0..1 fractions `[l, t, r, b]`.
 pub fn read_src_rect(el: &Element) -> Option<[f64; 4]> {
     let rect = el.descendant(ns::A, "srcRect")?;
-    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
+    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0) / 100_000.0;
     Some([v("l"), v("t"), v("r"), v("b")])
 }
 
