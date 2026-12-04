@@ -69,7 +69,24 @@ if (shardArg !== undefined && !(/^\d{1,3}\/\d{1,3}$/.test(shardArg) && shard[0] 
 const scripts = shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
 if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
 // ui/harness.mjs is shared setup, not a test.
-// native/pdf-unchanged.mjs requires an external signed PDF, not a committed fixture.
+// Browser tests kept out of `all`, each with why. scripts/check-repo-files.mjs requires every
+// tests/stress/{ui,native}/*.mjs file except ui/harness.mjs to appear in `all` or here.
+export const notInCI = [
+  ['tests/stress/ui/agents.mjs', 'needs standalone collab_relay with MCP'],
+  ['tests/stress/ui/agents-editing.mjs', 'needs standalone collab_relay with MCP'],
+  ['tests/stress/ui/agents-messages.mjs', 'needs two standalone collab_relay instances with MCP'],
+  ['tests/stress/ui/agents-unshared.mjs', 'needs standalone collab_relay with MCP'],
+  ['tests/stress/ui/collab.mjs', 'needs standalone collab_relay'],
+  ['tests/stress/ui/collab-pictures.mjs', 'needs standalone collab_relay'],
+  ['tests/stress/ui/comments-undo.mjs', 'not yet triaged'],
+  ['tests/stress/ui/convert-and-bundle.mjs', 'not yet triaged'],
+  ['tests/stress/ui/offline-ocr-accuracy.mjs', 'runs in its own CI step after downloading OCR language packs'],
+  ['tests/stress/ui/sheets-clipboard.mjs', 'not yet triaged'],
+  ['tests/stress/ui/web-guest.mjs', 'needs standalone collab_relay and a separate VITE_WEB=1 preview'],
+  ['tests/stress/ui/web-p2p.mjs', 'needs internet access, collab_relay --p2p and a separate VITE_WEB=1 preview'],
+  ['tests/stress/native/pdf-rotate-note.mjs', 'not yet triaged'],
+  ['tests/stress/native/pdf-unchanged.mjs', 'needs external signed GPO PDF from corpus/manifest.tsv'],
+]
 
 const children = new Set()
 const detached = process.platform !== 'win32'

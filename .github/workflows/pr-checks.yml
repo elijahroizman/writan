@@ -1,13 +1,8 @@
 name: PR checks
 
-# Every pull request has a Conventional Commits title. CONTRIBUTING.md explains it.
-#
-# The title is `type(scope): summary` or `type: summary`, with a `!` before the colon for a
-# breaking change: `fix(excel): keep merged cells on paste`, `feat(pdf)!: drop the old signature
-# format`. The scope is optional and has only lowercase letters, digits and hyphens, starting with
-# a letter or digit. One space follows the colon, then a summary that isn't blank. Pull requests
-# are squash-merged with the title as the commit subject, and the nightly notes group those
-# subjects by type. Release pull requests are `chore(release): 1.0.0`.
+# Checks every pull request's title, description and commit trailers with scripts/check-pr.mjs.
+# The rules are in that script's top comment. Run it before opening a pull request:
+# `node scripts/check-pr.mjs PR.md`, with the title on the first line and the description after a blank line.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
@@ -18,16 +13,37 @@ jobs:
   title:
     name: PR title
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Check the title
         env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          types='feat|fix|perf|refactor|docs|test|build|ci|chore|revert|style'
-          if printf '%s' "$TITLE" | grep -Eqx "($types)(\([a-z0-9][a-z0-9-]*\))?!?: [^[:space:]].*"; then
-            echo "OK: $TITLE"
-            exit 0
-          fi
-          echo "::error::The PR title must be 'type(scope): summary' or 'type: summary', with type one of ${types//|/, }, an optional scope of lowercase letters, digits and hyphens, and a summary after one space, for example 'fix(excel): keep merged cells on paste'. It is: $TITLE"
-          exit 1
+        run: node scripts/check-pr.mjs --title
 
+  description:
+    name: PR description
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the description and commit trailers
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-pr.mjs --body --commits "origin/${BASE}..${HEAD_SHA}"

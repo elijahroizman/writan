@@ -11,7 +11,7 @@ const kind = process.argv[3] ?? 'chromium'
 const sample = process.argv[4] ?? '/dev-samples/us-budget-2025-appendix.pdf'
 const browser = await pw[kind].launch()
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, acceptDownloads: true })
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, acceptDownloads: true })
   page.setDefaultTimeout(30000)
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
