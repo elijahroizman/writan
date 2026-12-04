@@ -64,7 +64,7 @@ function prepare(run) {
     cpSync(join(repoRoot, d), dest, { recursive: true })
     for (const f of readdirSync(dest)) utimesSync(join(dest, f), future, future)
   }
-  cpSync(join(repoRoot, 'node_modules'), join(repo, 'node_modules'), { recursive: true, verbatimSymlinks: true })
+  execFileSync('cp', ['-al', join(repoRoot, 'node_modules'), join(repo, 'node_modules')])
   const env = { ...process.env, GIT_AUTHOR_NAME: 'Writan', GIT_AUTHOR_EMAIL: 'dev@writan.invalid', GIT_COMMITTER_NAME: 'Writan', GIT_COMMITTER_EMAIL: 'dev@writan.invalid', GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z' }
   sh('git', ['init', '-q', '-b', 'main'], { cwd: repo })
   sh('git', ['add', '-A'], { cwd: repo, env })
