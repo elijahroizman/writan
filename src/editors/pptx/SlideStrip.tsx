@@ -1,5 +1,5 @@
 import { Sparkles } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/session'
 import { isMac } from '../../lib/platform'
@@ -41,8 +41,10 @@ export const SlideStrip = memo(function SlideStrip({
   onDelete: () => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
   const [drag, setDrag] = useState<{ from: number; target: number } | null>(null)
   const [thumbWidth, setThumbWidth] = useState(196)
+  const [measured, setMeasured] = useState(false)
   const [view, setView] = useState({ top: 0, height: 900 })
   // Who's on which slide, while the presentation is shared.
   const places = usePlaces(engine)
@@ -65,12 +67,15 @@ export const SlideStrip = memo(function SlideStrip({
   const stride = itemHeight + ITEM_GAP
 
   // Thumbnails fill the sidebar, which the user can resize.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = listRef.current!
-    const observer = new ResizeObserver(() => {
+    const syncWidth = () => {
       if (list.clientWidth === 0) return
       setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 40)))
-    })
+      setMeasured(true)
+    }
+    syncWidth()
+    const observer = new ResizeObserver(syncWidth)
     observer.observe(list)
     return () => observer.disconnect()
   }, [])
@@ -83,7 +88,8 @@ export const SlideStrip = memo(function SlideStrip({
     let raf = 0
     const measure = () => {
       raf = 0
-      const top = Math.max(0, scroller.scrollTop - list.offsetTop)
+      const listTopInScroller = scroller.scrollTop + list.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      const top = Math.max(0, scroller.scrollTop - listTopInScroller)
       const height = scroller.clientHeight || 900
       setView((v) => (v.top === top && v.height === height ? v : { top, height }))
     }
@@ -109,14 +115,17 @@ export const SlideStrip = memo(function SlideStrip({
     const scroller = list?.closest<HTMLElement>('.sidebar-scroll')
     const { stride: s, itemHeight: h, count: n } = geomRef.current
     if (!list || !scroller || activeIndex < 0 || activeIndex >= n) return
-    const itemTop = list.offsetTop + LIST_PAD_TOP + activeIndex * s
+    const listTopInScroller = scroller.scrollTop + list.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    const itemTop = listTopInScroller + LIST_PAD_TOP + activeIndex * s
     const itemBottom = itemTop + h
     if (itemTop < scroller.scrollTop) {
       scroller.scrollTop = Math.max(0, itemTop - LIST_PAD_TOP)
     } else if (itemBottom > scroller.scrollTop + scroller.clientHeight) {
       scroller.scrollTop = itemBottom - scroller.clientHeight + 8
     }
-  }, [activeIndex])
+  }, [activeIndex, measured])
+
+  useEffect(() => () => dragCleanupRef.current?.(), [])
 
   const count = slides.length
   const rawStart = count ? Math.floor(Math.max(0, view.top - LIST_PAD_TOP) / stride) - OVERSCAN : 0
@@ -135,15 +144,21 @@ export const SlideStrip = memo(function SlideStrip({
       onSelect(index, mode)
       return
     }
+    dragCleanupRef.current?.()
+    const pointerId = e.pointerId
     const startY = e.clientY
     let dragging = false
+    let finished = false
     let target = index
     const scroller = host.closest<HTMLElement>('.sidebar-scroll')
+    try {
+      host.setPointerCapture(pointerId)
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointer to capture.
+    }
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
       if (!dragging && Math.abs(ev.clientY - startY) < 6) return
-      if (!dragging) {
-        host.setPointerCapture(e.pointerId)
-      }
       dragging = true
       const { stride: s, itemHeight: h, count: n } = geomRef.current
       const relY = ev.clientY - host.getBoundingClientRect().top - LIST_PAD_TOP
@@ -155,24 +170,39 @@ export const SlideStrip = memo(function SlideStrip({
         else if (ev.clientY > r.bottom - 30) scroller.scrollTop += 12
       }
     }
-    const up = () => {
+    const cleanup = () => {
+      if (finished) return
+      finished = true
       host.removeEventListener('pointermove', move)
       host.removeEventListener('pointerup', up)
-      host.removeEventListener('pointercancel', up)
-      if (dragging && host.hasPointerCapture(e.pointerId)) {
-        host.releasePointerCapture(e.pointerId)
+      host.removeEventListener('pointercancel', cancel)
+      host.removeEventListener('lostpointercapture', cancel)
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null
+      if (host.hasPointerCapture(pointerId)) {
+        host.releasePointerCapture(pointerId)
       }
       setDrag(null)
-      if (!dragging) {
+    }
+    const cancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      cleanup()
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      const wasDragging = dragging
+      cleanup()
+      if (!wasDragging) {
         onSelect(index, 'only')
         return
       }
       const to = target > index ? target - 1 : target
       if (to !== index) onMove(index, to)
     }
+    dragCleanupRef.current = cleanup
     host.addEventListener('pointermove', move)
     host.addEventListener('pointerup', up)
-    host.addEventListener('pointercancel', up)
+    host.addEventListener('pointercancel', cancel)
+    host.addEventListener('lostpointercapture', cancel)
   }
 
   const visibleItems: React.ReactNode[] = []

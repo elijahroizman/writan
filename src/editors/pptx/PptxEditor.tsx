@@ -737,26 +737,29 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 async function printSlides(engine: SlidesEngine) {
   // Paint each visible slide once, then reuse the display list for LaTeX detection, media loading,
   // and populating the HTML cache that SlideImage reads.
-  const painted = new Map<number, PaintItem[]>()
+  const painted = new Map<string, { revision: number; items: PaintItem[] }>()
   let hasLatex = false
   for (const [i, s] of engine.slides.entries()) {
     if (s.hidden) continue
     const items = engine.paintItems(i)
-    painted.set(i, items)
+    painted.set(s.id, { revision: s.revision, items })
     if (!hasLatex && itemsContainLatex(items)) hasLatex = true
   }
   // SlideImage renders straight to HTML, so MathJax must already be loaded before that first
   // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
   if (hasLatex) await loadLatexMath()
   // Nor after a metafile or TIFF is converted.
-  for (const items of painted.values()) {
+  for (const { items } of painted.values()) {
     // The tab closed meanwhile: its document is gone.
     if (engine.media.disposed) return
     await engine.media.loadAll(items)
   }
   if (engine.media.disposed) return
-  for (const [i, items] of painted.entries()) {
-    engine.cacheHtml(i, items)
+  for (const [i, s] of engine.slides.entries()) {
+    const entry = painted.get(s.id)
+    if (entry && entry.revision === s.revision) {
+      engine.cacheHtml(i, entry.items, { id: s.id, revision: s.revision })
+    }
   }
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'

@@ -10,8 +10,7 @@ const metricsCache = new Map<string, [number, number, number]>()
 // them across documents too: the Rust engine's cache is per document, so opening a second file
 // otherwise pays the same canvas measurements again. Keyed by face -> word (no string concat).
 const widthsByFace = new Map<string, Map<string, number>>()
-const lineHeightRatioCache = new Map<string, number>()
-const fontInfoCache = new Map<string, { face: Map<string, number>; faceKey: string; size: number; scale: number; measureFont: string }>()
+const fontInfoCache = new Map<string, { face: Map<string, number>; size: number; scale: number; measureFont: string }>()
 let totalCachedWidths = 0
 const MAX_WIDTH_CACHE = 100_000
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
@@ -29,7 +28,7 @@ function fontInfo(font: string) {
   const size = scaled ? Number(scaled[3]) : 0
   const scale = scaled ? size / 100 : 1
   const measureFont = scaled && size !== 100 ? `${scaled[1] ? 'italic ' : ''}${scaled[2] ? 'bold ' : ''}100px ${scaled[4]}` : font
-  info = { face, faceKey, size, scale, measureFont }
+  info = { face, size, scale, measureFont }
   fontInfoCache.set(font, info)
   return info
 }
@@ -46,16 +45,6 @@ function normalLineHeight(font: string) {
   probe.style.font = font
   probe.style.lineHeight = 'normal'
   return probe.getBoundingClientRect().height
-}
-
-/** Normal line-height ratio per font face measured once at 100px to avoid DOM reflow thrashing per size. */
-function normalLineHeightRatio(faceKey: string, measureFont: string): number {
-  const cached = lineHeightRatioCache.get(faceKey)
-  if (cached !== undefined) return cached
-  const h = normalLineHeight(usableFont(measureFont))
-  const ratio = h > 0 ? h / 100 : 1.2
-  lineHeightRatioCache.set(faceKey, ratio)
-  return ratio
 }
 const requested = new Set<string>()
 const listeners = new Set<() => void>()
@@ -126,7 +115,7 @@ export const host = {
     const px = info.size || parseFloat(font.replace(/^(italic |bold )*/, '')) || 16
     const ascent = m.fontBoundingBoxAscent || px * 0.8
     const descent = m.fontBoundingBoxDescent || px * 0.2
-    const normalHeight = info.size > 0 ? normalLineHeightRatio(info.faceKey, info.measureFont) * px : normalLineHeight(ctx.font)
+    const normalHeight = normalLineHeight(ctx.font)
     const gap = Math.max(0, normalHeight - ascent - descent)
     const v: [number, number, number] = [ascent, descent, gap < 0.05 ? 0 : gap]
     metricsCache.set(font, v)
@@ -137,7 +126,6 @@ export const host = {
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
   metricsCache.clear()
-  lineHeightRatioCache.clear()
   for (const m of widthsByFace.values()) m.clear()
   totalCachedWidths = 0
   window.clearTimeout(notifyTimer)
@@ -165,5 +153,4 @@ export async function preloadFonts(families: string[]) {
   }
   await Promise.all(loads)
   metricsCache.clear()
-  lineHeightRatioCache.clear()
 }
