@@ -3,6 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "predev": "node scripts/engine.mjs && node scripts/licenses.mjs && npm run plugins:bundled",
     "dev": "vite",
@@ -10,7 +13,8 @@
     "build:web": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_WEB=1 vite build --outDir dist-web",
     "preview": "vite preview",
     "engine": "node scripts/engine.mjs --force",
-    "typecheck": "tsc-rs --noEmit -p . && tsc-rs --noEmit -p plugins",
+    "typecheck": "node scripts/engine.mjs && tsc-rs --noEmit -p . && tsc-rs --noEmit -p plugins",
+    "test:repo": "node --test 'tests/repo/*.test.mjs'",
     "test:browser": "node scripts/test-browser.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",

@@ -1,66 +1,23 @@
 # Notes for AI agents
 
-How to run, test and contribute is in [docs/internals/development.md](docs/internals/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md). This file adds the rules for agents and what agents tend to miss.
+Setup and tests are in [docs/internals/development.md](docs/internals/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Run `npm run test:repo` before opening a pull request; `scripts/check-pr.mjs` enforces the PR title, template sections, model line, allowlist, and commit trailers.
 
 ## Which models may open a pull request
 
-Only these models may open a pull request: Opus, Fable, Sonnet, Sol, Astra, Muse Wonder Full, SWE and Neon.
-
-- Any other model must not open a pull request. Hand your work to the maintainer instead, and say what it changes.
-- Neon orchestrator, the orchestrator variant of Neon, must not open one. Only plain Neon may.
-- Muse Wonder Full is a model of its own. Other Muse models aren't on the list.
-- If you aren't sure which model you are, don't open a pull request.
+Only Opus, Fable, Sonnet, Sol, Astra, Muse Wonder Full (not other Muse models), SWE, and plain Neon (not Neon orchestrator) may open a pull request — enforced by `scripts/check-pr.mjs`. Any other model, or a model unsure which model it is, hands its work to the maintainer instead and says what it changes.
 
 ## Pull requests and commits
 
-One pull request has one goal. Changes that serve the same goal belong together, even when there are several of them. Supporting more image types can mean drawing EMF and WMF in documents, converting HEIC to JPEG when it's inserted and letting the viewer open GIF, BMP, AVIF and SVG. That's one pull request, not three. Don't split work like that into a chain of small ones.
-
-What doesn't belong is work with a different goal: a fix for a bug you noticed on the way, a refactor the change doesn't need, a cleanup somewhere else, a second feature. Each one is more for a reviewer to check and another place for a regression to hide. Open a separate pull request for it, or tell the maintainer, or open an issue. If you can't name the goal in one title, such as `feat(images): support more image types`, the pull request does too much. A pull request that bundles unrelated work gets sent back.
-
-Run the checks in [CONTRIBUTING.md](CONTRIBUTING.md#before-you-open-a-pull-request) before you open a pull request.
-
-### Title
-
-Conventional Commits: `type(scope): summary`. The type is one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert` or `style`. The scope is optional and has only lowercase letters, digits and hyphens, starting with a letter or digit. A `!` before the colon marks a breaking change. One space follows the colon, then a summary that isn't blank. For example, `fix(excel): keep column widths when a sheet is renamed`. CI fails a title that doesn't match.
-
-### Description
-
-Use [the template](.github/pull_request_template.md) and fill in every section. A person reads it, often in a minute or two, so write plain bullets and leave the implementation detail to the diff.
-
-- **What changed.** What someone using Writan or working on it will notice, and why if it isn't obvious.
-- **Screenshots.** Before and after pictures of every visible change, cropped to the part that changed and taken at 2x, as the Screenshots section below describes. Upload them with `scripts/pr-screenshots.sh before.png after.png`, which puts them on the `pr-screenshots` branch and prints the Markdown to paste. It needs push access to the remote. Without it, tell the maintainer, who can upload them. If nothing visible changed, write "No visible change."
-- **Evidence.** What you ran and what it printed: typecheck, build, `cargo test`, the browser tests, the files you opened and what you clicked. "Tests pass" without the command isn't evidence.
-- **Known limitations.** What the change doesn't do yet, what you couldn't test, such as Windows, macOS or a real update, and what a reviewer should look at closely. Write "None known." only after you've looked.
-
-End the description with the public name of the model that made the change and the harness it ran in:
-
-```
-Created with Claude Opus 5.5 in Claude Code.
-```
-
-Use the model name your harness reports, never a nickname like "Opus". If subagents on other models wrote part of the change, name them too. If you can't tell which model you are, name only the harness and don't guess. A review ends with the same kind of line for the reviewer.
-
-### Commits
-
-Each commit message ends with a `Co-Authored-By:` trailer for the model that wrote it, such as `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Use the trailer your harness gives you.
+- **One goal per PR.** Bundle changes that serve the same goal; move unrelated fixes, cleanups, or refactors to a separate PR or issue.
+- **Description.** Use [.github/pull_request_template.md](.github/pull_request_template.md). Write plain bullets and leave implementation detail to the diff; write "None known." under Known limitations only after checking. Upload screenshots with `scripts/pr-screenshots.sh`.
+- **Attribution.** End PR descriptions with `Created with <model> in <harness>.` (full public model name, plus any subagent models that wrote code), reviews with the same kind of line, and each commit with a `Co-Authored-By:` trailer. Check locally with `node scripts/check-pr.mjs PR.md`.
 
 ## Releases
 
-- Cut a nightly only when the maintainer asks for one, with exactly `gh workflow run nightly.yml --ref main`. A nightly's notes are only what the workflow generates from the merged PRs. Never pass `-f notes`, and never edit a nightly's release title or notes afterwards, not even to add a line like "Try: …" or "Notes: …". The `notes` input is the maintainer's alone.
-- A stable release follows [docs/internals/releasing.md](docs/internals/releasing.md). Stable releases are the only releases whose notes an agent may write or edit.
+- Cut a nightly only when the maintainer asks, with `gh workflow run nightly.yml --ref main`. Never pass `-f notes`, and never edit a nightly's release title or notes afterwards — `notes` is the maintainer's alone.
+- Stable releases follow [docs/internals/releasing.md](docs/internals/releasing.md). Agents may write or edit notes only for stable releases.
 
-## Fonts on Linux
+## Fonts and screenshots on Linux
 
-Most Word and PowerPoint files are set in Arial, Times New Roman or Courier New. Linux doesn't have them, so Writan draws them with look-alikes (Liberation Sans, Serif and Mono). Lines break in the same places, but the letters aren't Microsoft's, and Georgia, Verdana and Trebuchet MS fall back to unrelated fonts. Screenshots and visual checks taken that way don't show what the document looks like on a Mac or Windows PC. Installing Microsoft's fonts on the system itself (Debian and Ubuntu: `ttf-mscorefonts-installer`) makes documents use them.
-
-Calibri and Cambria can't be downloaded anywhere, so they always show as Carlito and Caladea, which take the same space. That isn't a bug.
-
-Writan's monospace text uses the system's `monospace` font. Without DejaVu (`fonts-dejavu-core`), Linux picks Nimbus Mono, a copy of Courier.
-
-## Screenshots
-
-Take screenshots at 2x. The person reading them is usually on a Retina Mac, where Writan draws every CSS pixel with four. Playwright and other headless browsers default to 1x. At 1x, body text at 78% zoom is 11 pixels tall, and on a Mac it looks faint and blurred. `launch()` in [tests/stress/ui/harness.mjs](tests/stress/ui/harness.mjs) opens the browser at 2x. In a script of your own, pass `deviceScaleFactor: 2` to `browser.newContext()`.
-
-Crop each screenshot to the part it shows, such as the chat panel or one page. The harness's `shot(page, path, selector)` does that. The window has to fit the part: a Letter page at 100% is 1056 pixels tall, so it needs a viewport taller than the default 900. The whole window at 2x is 2800 pixels wide, and chat apps and models shrink a picture that big, which blurs it again.
-
-A screenshot from Linux still differs from the Mac. FreeType draws letters thinner than macOS, and the interface shows in Inter, not San Francisco.
+- Linux lacks Arial, Times New Roman, Courier New, Georgia, Verdana, and Trebuchet MS (falling back to Liberation or unrelated fonts); install `ttf-mscorefonts-installer` for accurate visual checks. Calibri and Cambria always map to Carlito and Caladea (same metrics; not a bug). Monospace falls back to Nimbus Mono without `fonts-dejavu-core`.
+- Crop screenshots to the changed area (2x scale and viewport clipping are checked by `scripts/check-screenshot-scale.mjs` and `tests/stress/ui/harness.mjs`). Linux screenshots still differ slightly from macOS (FreeType weight and Inter vs San Francisco).
