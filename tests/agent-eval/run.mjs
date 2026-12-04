@@ -110,8 +110,6 @@ function agent(run) {
         '--effort',
         'medium',
         '--dangerously-skip-permissions',
-        '--setting-sources',
-        'project',
         '--strict-mcp-config',
         '--mcp-config',
         '{"mcpServers":{}}',

@@ -14,7 +14,7 @@ Every replicate runs in a fresh, single-commit repository built from the same co
 
 ## Tasks & Replicates
 
-- **Model under test:** `claude-sonnet-5-5` (`--effort medium`) via Claude Code CLI with `--setting-sources project --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Claude only; no user rules/plugins/MCPs/memories; switched from Devin CLI before any valid run due to Devin weekly quota exhaustion).
+- **Model under test:** `claude-sonnet-5-5` (`--effort medium`) via Claude Code CLI with `--strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Claude only; zero MCP servers, zero auto-memory, zero session persistence; `--setting-sources project` is omitted because Claude Code requires user auth settings for OAuth refresh, so user-level harness config is held constant across A/B/C).
 - **Judge model:** `gpt-6.2-sol` (Codex) grading **blinded** bundles (opaque run IDs, stripped branch names/SHAs/condition metadata, containing only `diff.patch`, `commits.txt`, `PR.md`, and automated probe outputs).
 - **Replicates:** 3 fresh isolated replicates per (task, condition) = 2 tasks × 3 conditions × 3 replicates = **18 runs**, interleaved across conditions.
 
