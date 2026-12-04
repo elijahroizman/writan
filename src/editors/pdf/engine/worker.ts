@@ -1378,13 +1378,16 @@ function searchText(key: number): string {
  */
 async function searchBatch(keys: number[], query: string, matchCase: boolean): Promise<{ hits: { key: number; boxes: Box[][] }[]; searched: number }> {
   const started = performance.now()
-  const folded = searchFold(query)
+  // PDFium's leading-whitespace search path can match across skipped words, which the
+  // contiguous folded-text prefilter cannot rule out safely.
+  const skipPrefilter = /^\s/.test(query)
+  const folded = skipPrefilter ? '' : searchFold(query)
   const hits: { key: number; boxes: Box[][] }[] = []
   let searched = 0
   for (const key of keys) {
     if (searched && performance.now() - started > BATCH_BUDGET_MS) break
     searched++
-    if (!searchText(key).includes(folded)) continue
+    if (!skipPrefilter && folded && !searchText(key).includes(folded)) continue
     const boxes = await search(key, query, matchCase)
     if (boxes.length) hits.push({ key, boxes })
   }

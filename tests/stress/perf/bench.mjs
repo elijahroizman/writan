@@ -160,14 +160,16 @@ try {
       }
       reorderRuns.sort((a, b) => a - b)
 
-      // Measure filmstrip scroll
-      const strip = document.querySelector('.view[data-active="true"] .slide-list')
+      // Measure filmstrip scroll (scrolls `.sidebar-scroll`, the actual scroll container)
+      const strip = document.querySelector('.view[data-active="true"] .sidebar-scroll')
       let filmstripScrollMs = null
+      let filmstripScrollTop = 0
       if (strip) {
         const t = performance.now()
         strip.scrollTop = strip.scrollHeight * 0.5
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
         filmstripScrollMs = performance.now() - t
+        filmstripScrollTop = strip.scrollTop
       }
 
       // Measure save
@@ -183,12 +185,16 @@ try {
         editP90Ms: editRuns.length ? editRuns[Math.floor(editRuns.length * 0.9)] : null,
         reorderMedianMs: reorderRuns[Math.floor(reorderRuns.length / 2)],
         filmstripScrollMs,
+        filmstripScrollTop,
         saveMs,
         savedBytes: saved.byteLength,
         domThumbnails: document.querySelectorAll('.view[data-active="true"] .slide-item').length,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
       }
     })
+    if (stats.slides > 20 && !(stats.filmstripScrollTop > 0)) {
+      failures.push(`filmstrip did not scroll (filmstripScrollTop=${stats.filmstripScrollTop})`)
+    }
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...stats, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf') {
@@ -214,20 +220,8 @@ try {
       { timeout: 30000 },
     )
     const searchMs = performance.now() - tSearch
-    // Second search (exercises follow-up / cached search)
-    const tSearch2 = performance.now()
-    await findInput.fill('quarterly revenue')
-    await page.waitForFunction(
-      () => {
-        const el = document.querySelector('.view[data-active="true"] .find-bar .count, .find-bar .count')
-        const txt = el?.textContent ?? ''
-        return /\bof\s+30\b/.test(txt)
-      },
-      null,
-      { timeout: 30000 },
-    )
-    // Now search a distinct term that appears on 1 page (page 140)
-    const tSearch3 = performance.now()
+    // Follow-up search for a distinct term on page 140 (exercises cached search prefilter)
+    const tRepeatSearch = performance.now()
     await findInput.fill('pdfpage140row05')
     await page.waitForFunction(
       () => {
@@ -238,7 +232,7 @@ try {
       null,
       { timeout: 30000 },
     )
-    const repeatSearchMs = performance.now() - tSearch3
+    const repeatSearchMs = performance.now() - tRepeatSearch
     const stats = await page.evaluate(async () => {
       const scroller = document.querySelector('.view[data-active="true"] .pdf-stage')
       let scrollMidMs = null

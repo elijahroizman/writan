@@ -45,6 +45,7 @@ impl Slide {
     pub fn fingerprint(&self) -> u64 {
         let mut h = FxHash(0);
         self.origin.id().hash(&mut h);
+        self.part.hash(&mut h);
         self.hidden.hash(&mut h);
         self.name.hash(&mut h);
         self.layout.hash(&mut h);

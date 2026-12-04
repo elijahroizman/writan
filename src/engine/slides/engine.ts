@@ -389,14 +389,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /** Builds HTML from an already-painted display list and stores it in the slide cache. */
-  cacheHtml(index: number, items: PaintItem[]): string {
+  cacheHtml(index: number, items: PaintItem[], expected?: { id: string; revision: number }): string {
     const info = this.slides[index]
     const mediaIds = new Set<string>()
     const html = itemsHtml(items, this.styles, (id) => {
       mediaIds.add(id)
       return this.media.url(id)
     })
-    if (info) {
+    if (info && (!expected || (info.id === expected.id && info.revision === expected.revision))) {
       if (this.drawn.size >= MAX_DRAWN_SLIDES) {
         const oldest = this.drawn.keys().next().value
         if (oldest !== undefined) this.drawn.delete(oldest)
