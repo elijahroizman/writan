@@ -25,6 +25,7 @@
 //! assert_eq!(office_sheets::display(&back, 0, CellRef::new(0, 0)), "25.6%");
 //! ```
 
+pub(crate) mod calc;
 pub mod conditional;
 pub mod dates;
 pub mod eval;
@@ -491,25 +492,44 @@ pub fn has_any_formula(doc: &Document) -> bool {
 }
 
 /// Open-time evaluation: short-circuits formula-free workbooks without scanning again, detects
-/// circular references across all formulas, and (when `now` is known) fills only uncached formula
-/// values while reading stored results from already-cached dependencies.
-pub(crate) fn open_evaluate(doc: &mut Document, now: Option<f64>) -> (bool, Vec<(usize, CellRef)>) {
+/// circular references via a sound static cycle pre-check (falling back to dynamic evaluation
+/// only when static cycles or dynamic references exist), and (when `now` is known) fills only
+/// uncached formula values while keeping Excel's stored results for cached dependencies.
+/// Returns `(has_formulas, circular, cached_calc_engine)`.
+pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) -> (bool, Vec<(usize, CellRef)>, Option<calc::CalcEngine>) {
     if !has_any_formula(doc) {
-        return (false, Vec::new());
+        return (false, Vec::new(), None);
     }
-    let (_, circular) = evaluate(doc, now, |_| true);
+    let (mut engine, mut uncached) = calc::CalcEngine::build(doc);
+    if engine.formula_count() == 0 {
+        return (false, Vec::new(), None);
+    }
+    let circular = if engine.may_have_cycles() {
+        let mut all_keys: Vec<CellKey> = engine.parsed.keys().copied().collect();
+        all_keys.sort_unstable();
+        evaluate_parsed(doc, now, &engine.parsed, &all_keys, Some(&engine.tables)).1
+    } else {
+        Vec::new()
+    };
     if now.is_some() {
-        if let Body::Workbook { sheets } = &mut doc.body {
-            for &(s, c) in &circular {
-                let cell = sheets[s].cell_mut(c);
-                if cell.value != Value::Number(0.0) {
-                    cell.value = Value::Number(0.0);
+        if !circular.is_empty() {
+            let circ_set: FxHashSet<CellKey> = circular.iter().map(|&(s, c)| (s, c.row, c.col)).collect();
+            if let Body::Workbook { sheets } = &mut doc.body {
+                for &(s, c) in &circular {
+                    let cell = sheets[s].cell_mut(c);
+                    if cell.value != Value::Number(0.0) {
+                        cell.value = Value::Number(0.0);
+                    }
                 }
             }
+            uncached.retain(|k| !circ_set.contains(k));
         }
-        calculate_uncached(doc, now);
+        if !uncached.is_empty() {
+            uncached.sort_unstable();
+            engine.evaluate_only(doc, now, &uncached);
+        }
     }
-    (true, circular)
+    (true, circular, Some(engine))
 }
 
 /// Works out the formulas of the cells `include` picks; the rest keep their stored results.
@@ -535,6 +555,13 @@ fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bo
     evaluate_parsed(doc, now, &formulas, &keys, None)
 }
 
+pub(crate) struct SubsetEval {
+    pub(crate) results: Vec<(CellKey, Value)>,
+    pub(crate) circular: Vec<(usize, CellRef)>,
+    pub(crate) saw_cycle: bool,
+    pub(crate) empties: Vec<CellKey>,
+}
+
 pub(crate) fn evaluate_parsed(
     doc: &Document,
     now: Option<f64>,
@@ -542,9 +569,26 @@ pub(crate) fn evaluate_parsed(
     keys: &[CellKey],
     tables_cached: Option<&[Table]>,
 ) -> Evaluated {
-    let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
+    let ev = evaluate_subset(doc, now, formulas, keys, None, None, tables_cached);
+    (ev.results, ev.circular)
+}
+
+/// Evaluates `keys` using `formulas`. When `active_subset` is `Some(set)`, formulas outside `set`
+/// read their stored cached value directly from `doc` without re-evaluating (returning `V::Empty`
+/// if present in `empty_results`).
+pub(crate) fn evaluate_subset(
+    doc: &Document,
+    now: Option<f64>,
+    formulas: &FxHashMap<CellKey, Rc<Expr>>,
+    keys: &[CellKey],
+    active_subset: Option<&FxHashSet<CellKey>>,
+    empty_results: Option<&FxHashSet<CellKey>>,
+    tables_cached: Option<&[Table]>,
+) -> SubsetEval {
+    let empty_eval = || SubsetEval { results: Vec::new(), circular: Vec::new(), saw_cycle: false, empties: Vec::new() };
+    let Body::Workbook { sheets } = &doc.body else { return empty_eval() };
     if keys.is_empty() {
-        return (Vec::new(), Vec::new());
+        return empty_eval();
     }
     let owned_tables;
     let tables: &[Table] = match tables_cached {
@@ -556,6 +600,7 @@ pub(crate) fn evaluate_parsed(
     };
     let x = excel(doc);
     let names = x.map(|x| x.names.as_slice()).unwrap_or(&[]);
+    let parsed_names: Vec<std::cell::OnceCell<Option<Expr>>> = vec![std::cell::OnceCell::new(); names.len()];
     let mut sheet_names: FxHashMap<String, usize> = FxHashMap::with_capacity_and_hasher(sheets.len(), FxBuildHasher);
     for (i, s) in sheets.iter().enumerate() {
         sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
@@ -565,9 +610,12 @@ pub(crate) fn evaluate_parsed(
         sheet_names: &sheet_names,
         tables,
         names,
+        parsed_names: &parsed_names,
         date_system: x.map(|x| x.date_system).unwrap_or_default(),
         now,
         formulas,
+        active_subset,
+        empty_results,
         done: FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher),
         working: FxHashSet::default(),
         path: Vec::new(),
@@ -582,11 +630,12 @@ pub(crate) fn evaluate_parsed(
         lookup_entries: 0,
     };
     book.work_out_keys(keys);
+    let saw_cycle = book.saw_cycle;
     // A formula is in a circular reference when, through the formulas it reads, it comes back
     // to itself. If the fast acyclic pass encountered no back-edge or depth cutoff, there are
     // guaranteed to be no cycles and Tarjan's SCC pass can be skipped completely.
     let mut circular: FxHashSet<CellKey> = FxHashSet::default();
-    if book.saw_cycle {
+    if saw_cycle {
         book.done.clear();
         book.reads.clear();
         book.lookup_caches.clear();
@@ -608,10 +657,29 @@ pub(crate) fn evaluate_parsed(
             book.work_out_keys(keys);
         }
     }
-    let results = keys.iter().map(|k| (*k, book.done.get(k).map(V::to_value).unwrap_or(Value::Number(0.0)))).collect();
+    let mut empties = Vec::new();
+    let results = keys
+        .iter()
+        .map(|k| {
+            let val = match book.done.get(k) {
+                Some(V::Empty) => {
+                    empties.push(*k);
+                    Value::Number(0.0)
+                }
+                Some(v) => v.to_value(),
+                None => Value::Number(0.0),
+            };
+            (*k, val)
+        })
+        .collect();
     let mut circular: Vec<CellKey> = circular.into_iter().collect();
     circular.sort_unstable();
-    (results, circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect())
+    SubsetEval {
+        results,
+        circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(),
+        saw_cycle,
+        empties,
+    }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
@@ -713,11 +781,16 @@ struct Workbook<'a> {
     sheet_names: &'a FxHashMap<String, usize>,
     tables: &'a [Table],
     names: &'a [DefinedName],
+    parsed_names: &'a [std::cell::OnceCell<Option<Expr>>],
     date_system: DateSystem,
     now: Option<f64>,
     /// Shared, so working one out doesn't copy its tree: a copy recurses, and a sum of a
     /// hundred thousand terms overflowed the stack.
     formulas: &'a FxHashMap<CellKey, Rc<Expr>>,
+    /// When set, only formulas in this subset are evaluated; all other cells read their cached value.
+    active_subset: Option<&'a FxHashSet<CellKey>>,
+    /// Cached formula cells whose last evaluated `V` was `V::Empty` (stored as `0.0` in `SheetCell::value`).
+    empty_results: Option<&'a FxHashSet<CellKey>>,
     done: FxHashMap<CellKey, V>,
     working: FxHashSet<CellKey>,
     /// The formulas being worked out, outermost first.
@@ -763,10 +836,27 @@ impl Workbook<'_> {
         }
     }
 
+    #[inline]
+    fn is_active_formula(&self, key: &CellKey) -> bool {
+        self.active_subset.is_none_or(|sub| sub.contains(key)) && self.formulas.contains_key(key)
+    }
+
+    #[inline]
+    fn stored_v(&self, s: usize, r: u32, c: u32) -> V {
+        if self.empty_results.is_some_and(|e| e.contains(&(s, r, c))) {
+            V::Empty
+        } else {
+            V::from_value(self.sheets[s].value(CellRef::new(r, c)))
+        }
+    }
+
     fn value(&mut self, s: usize, r: u32, c: u32) -> V {
         let key = (s, r, c);
+        if self.active_subset.is_some_and(|sub| !sub.contains(&key)) {
+            return self.stored_v(s, r, c);
+        }
         let Some(expr) = self.formulas.get(&key) else {
-            return V::from_value(self.sheets[s].value(CellRef::new(r, c)));
+            return self.stored_v(s, r, c);
         };
         if self.record_reads {
             if let Some(&from) = self.path.last() {
@@ -827,12 +917,12 @@ impl Book for Workbook<'_> {
     fn name(&self, name: &str) -> Option<Expr> {
         let here = self.current.last().copied();
         // A sheet's own name wins over the workbook's.
-        let found = self
+        let idx = self
             .names
             .iter()
-            .find(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_some() && n.sheet == here)
-            .or_else(|| self.names.iter().find(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
-        formula::parse(&found.formula).ok()
+            .position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_some() && n.sheet == here)
+            .or_else(|| self.names.iter().position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
+        self.parsed_names.get(idx)?.get_or_init(|| formula::parse(&self.names[idx].formula).ok()).clone()
     }
 
     fn table(&self, reference: &TableReference) -> Option<Result<Vec<Reference>, &'static str>> {
@@ -876,8 +966,14 @@ impl Book for Workbook<'_> {
                 if col > c1 {
                     break;
                 }
-                let is_formula = self.formulas.contains_key(&(si, r_idx, col));
-                let v = if is_formula { self.value(si, r_idx, col) } else { V::from_value(&self.sheets[si].rows[ri].cells[ci].value) };
+                let is_formula = self.is_active_formula(&(si, r_idx, col));
+                let v = if is_formula {
+                    self.value(si, r_idx, col)
+                } else if self.empty_results.is_some_and(|e| e.contains(&(si, r_idx, col))) {
+                    V::Empty
+                } else {
+                    V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
+                };
                 visited += 1;
                 if let Err(e) = visit(r_idx, col, v) {
                     return Some(Err(e));
@@ -952,7 +1048,7 @@ impl Book for Workbook<'_> {
                         if self.working.contains(&(si, r0, cc)) {
                             hit_working = true;
                         }
-                        if self.formulas.contains_key(&(si, r0, cc)) {
+                        if self.is_active_formula(&(si, r0, cc)) {
                             deps.push((si, r0, cc));
                         }
                         let v = self.value(si, r0, cc);
@@ -981,7 +1077,7 @@ impl Book for Workbook<'_> {
                         if self.working.contains(&(si, rr, c0)) {
                             hit_working = true;
                         }
-                        if self.formulas.contains_key(&(si, rr, c0)) {
+                        if self.is_active_formula(&(si, rr, c0)) {
                             deps.push((si, rr, c0));
                         }
                         let v = self.value(si, rr, c0);

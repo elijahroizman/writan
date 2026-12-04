@@ -1334,3 +1334,86 @@ fn doc_mut_formula_addition_is_not_bypassed() {
     v.set_input(0, CellRef::new(0, 0), "7");
     assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "21");
 }
+
+#[test]
+fn incremental_recalc_matches_full_recalculate_across_sheets_and_undo() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_now(46000.5);
+    v.add_sheet(); // Sheet2 = Lookup
+    v.add_sheet(); // Sheet3 = Summary
+    v.rename_sheet(0, "Dept");
+    v.rename_sheet(1, "Lookup");
+    v.rename_sheet(2, "Summary");
+
+    // Populate Lookup
+    v.set_input(1, CellRef::new(0, 0), "SKU1");
+    v.set_input(1, CellRef::new(0, 1), "10");
+    v.set_input(1, CellRef::new(1, 0), "SKU2");
+    v.set_input(1, CellRef::new(1, 1), "25");
+
+    // Populate Dept with formulas using VLOOKUP, INDEX/MATCH, XLOOKUP, SUMIFS, IF
+    v.set_input(0, CellRef::new(0, 0), "SKU1");
+    v.set_input(0, CellRef::new(0, 1), "North");
+    v.set_input(0, CellRef::new(0, 2), "4");
+    v.set_input(0, CellRef::new(0, 3), "=VLOOKUP(A1,Lookup!$A$1:$B$2,2,FALSE)*C1");
+    v.set_input(0, CellRef::new(0, 4), "=INDEX(Lookup!$B$1:$B$2,MATCH(A1,Lookup!$A$1:$A$2,0))");
+    v.set_input(0, CellRef::new(0, 5), "=XLOOKUP(A1,Lookup!$A$1:$A$2,Lookup!$B$1:$B$2)");
+    v.set_input(0, CellRef::new(1, 0), "SKU2");
+    v.set_input(0, CellRef::new(1, 1), "South");
+    v.set_input(0, CellRef::new(1, 2), "3");
+    v.set_input(0, CellRef::new(1, 3), "=VLOOKUP(A2,Lookup!$A$1:$B$2,2,FALSE)*C2");
+    v.set_input(0, CellRef::new(2, 3), "=SUMIFS(D1:D2,B1:B2,\"North\",C1:C2,\">2\")");
+
+    // Summary cross-sheet
+    v.set_input(2, CellRef::new(0, 0), "=SUM(Dept!D1:D2)");
+    v.set_input(2, CellRef::new(0, 1), "=Dept!D3");
+    v.set_input(2, CellRef::new(0, 2), "=IF(A1>100,\"High\",\"Low\")");
+
+    let assert_matches_full = |v: &SheetsView| {
+        let mut full = v.doc().clone();
+        let report = crate::recalculate_with_report(&mut full, Some(46000.5));
+        assert_eq!(v.circular(), report.circular.as_slice());
+        let Body::Workbook { sheets: inc_sheets } = &v.doc().body else { unreachable!() };
+        let Body::Workbook { sheets: full_sheets } = &full.body else { unreachable!() };
+        for (si, (a, b)) in inc_sheets.iter().zip(full_sheets.iter()).enumerate() {
+            for r in &a.rows {
+                for c in &r.cells {
+                    let at = CellRef::new(r.index, c.col);
+                    assert_eq!(&c.value, b.value(at), "mismatch at sheet {si} {at}");
+                }
+            }
+        }
+    };
+
+    assert_matches_full(&v);
+
+    // Local edit
+    v.set_input(0, CellRef::new(0, 2), "10");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 0)).display, "175");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 2)).display, "High");
+    assert_matches_full(&v);
+
+    // Lookup edit cascading across sheets
+    v.set_input(1, CellRef::new(0, 1), "5");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "50");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "5");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 5)).display, "5");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 0)).display, "125");
+    assert_matches_full(&v);
+
+    // Introduce and then undo a circular reference
+    v.set_input(2, CellRef::new(1, 0), "=B2+1");
+    v.set_input(2, CellRef::new(1, 1), "=A2+1");
+    assert_eq!(v.circular().len(), 2);
+    assert_matches_full(&v);
+
+    assert!(v.undo());
+    assert!(v.circular().is_empty());
+    assert_matches_full(&v);
+
+    assert!(v.undo());
+    assert!(v.undo());
+    assert_matches_full(&v);
+    assert!(v.redo());
+    assert_matches_full(&v);
+}
