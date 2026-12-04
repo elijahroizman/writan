@@ -186,26 +186,42 @@ export function buildThreads(
   const byParaId = new Map(notes.filter((n) => n.paraId).map((n) => [n.paraId, n]))
   const orderOf = new Map(notes.map((n, i) => [n, i]))
   // A reply's parent may itself be a reply; Word threads them all under the first comment.
+  // Memoize every visited note's canonical root so deep threads stay O(N).
+  const rootCache = new Map<Note, Note>()
   const rootOf = (note: Note): Note => {
+    const cached = rootCache.get(note)
+    if (cached) return cached
     let cur = note
     const path: Note[] = [cur]
     const visited = new Map<Note, number>([[cur, 0]])
+    let resolved: Note
     while (true) {
       const parentId = parentOf.get(cur.paraId)
       const parent = parentId ? byParaId.get(parentId) : undefined
-      if (!parent) return cur
+      if (!parent) {
+        resolved = cur
+        break
+      }
+      const parentRoot = rootCache.get(parent)
+      if (parentRoot) {
+        resolved = parentRoot
+        break
+      }
       const cycleStart = visited.get(parent)
       if (cycleStart !== undefined) {
         let best = path[cycleStart]
         for (let i = cycleStart + 1; i < path.length; i++) {
           if (orderOf.get(path[i])! < orderOf.get(best)!) best = path[i]
         }
-        return best
+        resolved = best
+        break
       }
       visited.set(parent, path.length)
       path.push(parent)
       cur = parent
     }
+    for (const n of path) rootCache.set(n, resolved)
+    return resolved
   }
   const threadOf = new Map<Note, Thread>()
   for (const note of notes) {

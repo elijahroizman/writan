@@ -12,7 +12,7 @@
 //! guest's search reaches every Writan on the network several times, so the same code from the
 //! same address counts once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -28,8 +28,15 @@ pub const DISCOVERY_PORT: u16 = 47811;
 const ASK: &str = "writan-join 1 ";
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 pub(crate) const MAX_MISSES_PER_IP: usize = 20;
-/// Cap on total retained miss records across all IPs so spoofed floods cannot grow memory unbounded.
+/// Cap on total retained miss records across all IPs so floods cannot grow memory unbounded.
+#[cfg(test)]
 pub(crate) const MAX_MISSES_TRACKED: usize = 4096;
+/// Aggregate cap on wrong guesses over spoofable UDP broadcasts per minute (across all source IPs).
+/// Legitimate guests always try TCP `GET /join/<code>` in parallel, so a spoofed UDP flood can
+/// neither brute-force the 5-digit local code nor evict TCP per-IP counters.
+pub(crate) const MAX_UDP_MISSES: usize = 60;
+const MAX_ACTIVE_IPS: usize = 192;
+const MAX_BLOCKED_IPS: usize = 256;
 
 /// What a lookup answers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -43,8 +50,17 @@ pub struct Found {
 pub struct Codes {
     /// Code to (session, token).
     by_code: HashMap<String, (String, String)>,
-    /// Recent wrong guesses: when, from where, and the code.
-    misses: Vec<(Instant, IpAddr, String)>,
+    /// Active (not yet blocked) per-IP wrong guesses in the current minute.
+    per_ip: HashMap<IpAddr, Vec<(Instant, String)>>,
+    /// Insertion order for `per_ip` so evicting the oldest unblocked IP is O(1).
+    per_ip_order: VecDeque<IpAddr>,
+    /// Addresses that hit `MAX_MISSES_PER_IP` in the current minute; never evicted by unblocked
+    /// traffic so flooding from other addresses cannot reset an attacker's lockout.
+    blocked: HashMap<IpAddr, Instant>,
+    /// Aggregate wrong guesses received over spoofable UDP in the current minute.
+    udp_misses: VecDeque<Instant>,
+    /// Last global prune timestamp so expired entries are swept in O(1) amortized time.
+    last_prune: Option<Instant>,
 }
 
 pub type SharedCodes = Arc<Mutex<Codes>>;
@@ -88,26 +104,94 @@ impl Codes {
         self.by_code.clear();
     }
 
-    /// The session behind `code`, asked from `from`. `None` when there's none, or when too many
-    /// wrong guesses came lately from `from`.
-    pub fn lookup(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<(String, String)> {
-        self.misses
-            .retain(|(at, _, _)| now.saturating_duration_since(*at) < WINDOW);
-        let from_here = self.misses.iter().filter(|(_, ip, _)| *ip == from);
-        // Asking again for a code already missed isn't another guess.
-        if from_here.clone().any(|(_, _, c)| c == code) {
-            return None;
+    fn prune_expired(&mut self, now: Instant) {
+        while self
+            .udp_misses
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= WINDOW)
+        {
+            self.udp_misses.pop_front();
         }
-        if from_here.count() >= MAX_MISSES_PER_IP {
-            return None;
+        let should_sweep = self
+            .last_prune
+            .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+        if should_sweep {
+            self.blocked
+                .retain(|_, at| now.saturating_duration_since(*at) < WINDOW);
+            self.per_ip.retain(|_, list| {
+                list.retain(|(at, _)| now.saturating_duration_since(*at) < WINDOW);
+                !list.is_empty()
+            });
+            self.per_ip_order.retain(|ip| self.per_ip.contains_key(ip));
+            self.last_prune = Some(now);
+        }
+    }
+
+    /// The session behind `code`, asked over TCP from `from`. `None` when there's none, or when
+    /// too many wrong guesses came lately from `from`.
+    pub fn lookup(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<(String, String)> {
+        self.prune_expired(now);
+        if let Some(&blocked_at) = self.blocked.get(&from) {
+            if now.saturating_duration_since(blocked_at) < WINDOW {
+                return None;
+            }
+            self.blocked.remove(&from);
+        }
+        if let Some(list) = self.per_ip.get_mut(&from) {
+            list.retain(|(at, _)| now.saturating_duration_since(*at) < WINDOW);
+            // Asking again for a code already missed isn't another guess.
+            if list.iter().any(|(_, c)| c == code) {
+                return None;
+            }
+            if list.len() >= MAX_MISSES_PER_IP {
+                return None;
+            }
         }
         let found = self.by_code.get(code).cloned();
         if found.is_none() {
-            if self.misses.len() >= MAX_MISSES_TRACKED {
-                // Evict the oldest miss so a spoofed-IP flood cannot exhaust memory.
-                self.misses.remove(0);
+            if !self.per_ip.contains_key(&from) {
+                while self.per_ip.len() >= MAX_ACTIVE_IPS {
+                    let Some(oldest) = self.per_ip_order.pop_front() else {
+                        break;
+                    };
+                    self.per_ip.remove(&oldest);
+                }
+                self.per_ip_order.push_back(from);
             }
-            self.misses.push((now, from, code.to_owned()));
+            let list = self.per_ip.entry(from).or_default();
+            list.push((now, code.to_owned()));
+            if list.len() >= MAX_MISSES_PER_IP {
+                // Move into `blocked` so active lockouts cannot be evicted by other IPs' misses.
+                self.per_ip.remove(&from);
+                if self.blocked.len() < MAX_BLOCKED_IPS {
+                    self.blocked.insert(from, now);
+                }
+            }
+        }
+        found
+    }
+
+    /// The session behind `code`, asked over spoofable UDP broadcast from `from`. Enforces both
+    /// the per-IP limit and a strict aggregate wrong-guess cap (`MAX_UDP_MISSES` per minute) so
+    /// spoofed source addresses cannot brute-force the 5-digit code or evict TCP counters.
+    pub fn lookup_udp(
+        &mut self,
+        code: &str,
+        from: IpAddr,
+        now: Instant,
+    ) -> Option<(String, String)> {
+        self.prune_expired(now);
+        if self.udp_misses.len() >= MAX_UDP_MISSES {
+            return None;
+        }
+        if let Some(&blocked_at) = self.blocked.get(&from) {
+            if now.saturating_duration_since(blocked_at) < WINDOW {
+                return None;
+            }
+        }
+        let found = self.by_code.get(code).cloned();
+        if found.is_none() {
+            self.udp_misses.push_back(now);
         }
         found
     }
@@ -115,7 +199,9 @@ impl Codes {
     /// How many wrong guesses are remembered, for the property tests.
     #[cfg(test)]
     pub(crate) fn miss_count(&self) -> usize {
-        self.misses.len()
+        self.per_ip.values().map(Vec::len).sum::<usize>()
+            + self.blocked.len()
+            + self.udp_misses.len()
     }
 }
 
@@ -216,7 +302,7 @@ pub fn serve_udp(socket: UdpSocket, codes: SharedCodes, port: u16, stop: Arc<Ato
         let found = codes
             .lock()
             .unwrap()
-            .lookup(code, from.ip(), Instant::now());
+            .lookup_udp(code, from.ip(), Instant::now());
         if let Some((session, token)) = found {
             let reply = serde_json::to_string(&Found {
                 session,
@@ -425,7 +511,7 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(codes.lookup(wrong, guesser, now), None);
         }
-        assert_eq!(codes.misses.len(), 1);
+        assert_eq!(codes.miss_count(), 1);
         let others = (500_000..)
             .map(|n| n.to_string())
             .filter(|c| *c != real)

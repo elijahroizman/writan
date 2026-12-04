@@ -23,6 +23,9 @@ use tauri::{AppHandle, Manager, Runtime};
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) const MAX_VERSIONS: usize = 300;
+/// Maximum unnamed `"outside"` versions kept per document so external sync tools cannot grow
+/// version history unboundedly (while `"original"` and user-labeled versions always stay).
+pub(crate) const MAX_OUTSIDE_VERSIONS: usize = 30;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -232,7 +235,8 @@ pub(crate) fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
             kept.push(v);
         }
     }
-    // Over the limit, the oldest unnamed saves go first; originals and outside changes stay.
+    // Over the limit, the oldest unnamed saves go first; then oldest unnamed outside changes
+    // beyond MAX_OUTSIDE_VERSIONS. Originals and user-labeled versions always stay.
     while kept.len() > MAX_VERSIONS {
         match kept
             .iter()
@@ -243,6 +247,20 @@ pub(crate) fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
             }
             None => break,
         }
+    }
+    let mut unnamed_outside = kept
+        .iter()
+        .filter(|v| v.label.is_none() && v.source == "outside")
+        .count();
+    while unnamed_outside > MAX_OUTSIDE_VERSIONS {
+        let Some(i) = kept
+            .iter()
+            .rposition(|v| v.label.is_none() && v.source == "outside")
+        else {
+            break;
+        };
+        kept.remove(i);
+        unnamed_outside -= 1;
     }
     kept
 }
