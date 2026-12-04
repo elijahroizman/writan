@@ -7,10 +7,10 @@
 //!
 //! A code here starts with 0, and the directory's (`directory.rs`) never do, so a guest knows where
 //! to look without asking both. That leaves a hundred thousand values, so wrong guesses are
-//! limited: `MAX_MISSES_PER_IP` a minute from
-//! one address and `MAX_MISSES` from everyone, after which lookups are refused until the minute
-//! is up. A guest's search reaches every Writan on the network several times, so the same code
-//! from the same address counts once.
+//! limited to `MAX_MISSES_PER_IP` a minute per address, after which that address's lookups are
+//! refused until the minute is up, without locking out legitimate guests on other addresses. A
+//! guest's search reaches every Writan on the network several times, so the same code from the
+//! same address counts once.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -26,9 +26,10 @@ use serde::{Deserialize, Serialize};
 pub const DISCOVERY_PORT: u16 = 47811;
 /// The start of a UDP lookup.
 const ASK: &str = "writan-join 1 ";
-const WINDOW: Duration = Duration::from_secs(60);
-const MAX_MISSES_PER_IP: usize = 20;
-const MAX_MISSES: usize = 100;
+pub(crate) const WINDOW: Duration = Duration::from_secs(60);
+pub(crate) const MAX_MISSES_PER_IP: usize = 20;
+/// Cap on total retained miss records across all IPs so spoofed floods cannot grow memory unbounded.
+pub(crate) const MAX_MISSES_TRACKED: usize = 4096;
 
 /// What a lookup answers.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -59,7 +60,7 @@ pub fn is_local(code: &str) -> bool {
 }
 
 /// A 0 and five random digits.
-fn random_code() -> Result<String, String> {
+pub(crate) fn random_code() -> Result<String, String> {
     let mut buf = [0u8; 4];
     getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
     // 2^32 isn't a multiple of 100,000, which leans toward low codes by 0.002%.
@@ -88,23 +89,33 @@ impl Codes {
     }
 
     /// The session behind `code`, asked from `from`. `None` when there's none, or when too many
-    /// wrong guesses came lately.
+    /// wrong guesses came lately from `from`.
     pub fn lookup(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<(String, String)> {
         self.misses
-            .retain(|(at, _, _)| now.duration_since(*at) < WINDOW);
+            .retain(|(at, _, _)| now.saturating_duration_since(*at) < WINDOW);
         let from_here = self.misses.iter().filter(|(_, ip, _)| *ip == from);
         // Asking again for a code already missed isn't another guess.
         if from_here.clone().any(|(_, _, c)| c == code) {
             return None;
         }
-        if from_here.count() >= MAX_MISSES_PER_IP || self.misses.len() >= MAX_MISSES {
+        if from_here.count() >= MAX_MISSES_PER_IP {
             return None;
         }
         let found = self.by_code.get(code).cloned();
         if found.is_none() {
+            if self.misses.len() >= MAX_MISSES_TRACKED {
+                // Evict the oldest miss so a spoofed-IP flood cannot exhaust memory.
+                self.misses.remove(0);
+            }
             self.misses.push((now, from, code.to_owned()));
         }
         found
+    }
+
+    /// How many wrong guesses are remembered, for the property tests.
+    #[cfg(test)]
+    pub(crate) fn miss_count(&self) -> usize {
+        self.misses.len()
     }
 }
 
@@ -427,14 +438,14 @@ mod tests {
         assert!(codes.lookup(&real, guest, now).is_some());
         // A minute later it may try again.
         assert!(codes.lookup(&real, guesser, now + WINDOW).is_some());
-        // Many addresses together hit the overall limit.
+        // Spoofed/other addresses flooding misses must NOT DoS legitimate guests looking up a valid code.
         let mut codes = Codes::default();
         let real = codes.add("s", "t").unwrap();
         let wrong = if real == "000000" { "000001" } else { "000000" };
-        for i in 0..MAX_MISSES {
+        for i in 0..200 {
             let ip = IpAddr::V4(Ipv4Addr::new(10, 1, (i / 250) as u8, (i % 250) as u8));
             codes.lookup(wrong, ip, now);
         }
-        assert_eq!(codes.lookup(&real, guest, now), None);
+        assert!(codes.lookup(&real, guest, now).is_some());
     }
 }

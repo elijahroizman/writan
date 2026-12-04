@@ -205,7 +205,7 @@ pub async fn tex_status() -> TexStatus {
 }
 
 /// A tab id or file stem, reduced to characters that are safe in a folder name and to TeX.
-fn safe_name(name: &str, fallback: &str) -> String {
+pub(crate) fn safe_name(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')

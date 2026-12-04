@@ -590,6 +590,8 @@ pub async fn collab_connect_p2p(
         None => None,
     };
     let (on_message, on_closed) = (Frames(events.clone()), Frames(events));
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed_cb = closed.clone();
     let guest = p2p::Guest {
         name,
         seat: seat.unwrap_or_default(),
@@ -600,7 +602,11 @@ pub async fn collab_connect_p2p(
         guest,
         move |data: &str| on_message.message(data),
         move |reason| {
-            CLIENTS.lock().unwrap().remove(&conn);
+            {
+                let mut clients = CLIENTS.lock().unwrap();
+                closed_cb.store(true, Ordering::Release);
+                clients.remove(&conn);
+            }
             on_closed.closed(reason);
         },
         async move {
@@ -613,7 +619,12 @@ pub async fn collab_connect_p2p(
     .await;
     JOINING.lock().unwrap().waiting.remove(&conn);
     let (client, token, seat) = joined?;
-    CLIENTS.lock().unwrap().insert(conn, Conn::P2p(client));
+    {
+        let mut clients = CLIENTS.lock().unwrap();
+        if !closed.load(Ordering::Acquire) {
+            clients.insert(conn, Conn::P2p(client));
+        }
+    }
     Ok(P2pConnInfo { conn, token, seat })
 }
 

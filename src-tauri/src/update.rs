@@ -35,7 +35,7 @@ impl Channel {
 
 /// The date and time part of a nightly version (`1.1.0-nightly.202611280930`), or `None` for
 /// any other version. Exactly that shape: the version goes into URLs and a root shell line.
-fn nightly_stamp(version: &str) -> Option<(&str, &str)> {
+pub(crate) fn nightly_stamp(version: &str) -> Option<(&str, &str)> {
     let (base, stamp) = version.split_once("-nightly.")?;
     let parts: Vec<&str> = base.split('.').collect();
     let plain = parts.len() == 3
@@ -86,7 +86,7 @@ struct GithubRelease {
 /// date and time as its title (scripts/nightly.mjs). A tag can't hold a space or a colon.
 /// `version_from_tag` turns it back.
 #[cfg(any(target_os = "linux", test))]
-fn nightly_tag(version: &str) -> Option<String> {
+pub(crate) fn nightly_tag(version: &str) -> Option<String> {
     let (base, s) = nightly_stamp(version)?;
     Some(format!(
         "v{base}-nightly-{}-{}-{}-{}",
@@ -100,7 +100,7 @@ fn nightly_tag(version: &str) -> Option<String> {
 /// The version a release tag stands for: the tag without its `v`, and a nightly's
 /// `v1.1.0-nightly-2026-11-28-0930` as `1.1.0-nightly.202611280930`, so it orders with the
 /// rest. Nightlies before that were tagged `v<version>`, which reads the same way.
-fn version_from_tag(tag: &str) -> String {
+pub(crate) fn version_from_tag(tag: &str) -> String {
     let Some(rest) = tag
         .strip_prefix('v')
         .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
@@ -141,30 +141,42 @@ fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
     listed.then_some(version)
 }
 
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Compares two non-empty all-ASCII-digit strings numerically without overflowing `u64`.
+fn cmp_digits(a: &str, b: &str) -> Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
 /// Orders versions the way SemVer does: 0.7.2 is older than 0.7.10, and a pre-release such as
 /// 1.1.0-nightly.202611280930 is older than 1.1.0 and newer than 1.0.0. A missing part of the
 /// release counts as 0, so 0.11 is 0.11.0. Build metadata (`+…`) is ignored.
-fn version_cmp(a: &str, b: &str) -> Ordering {
-    fn split(v: &str) -> (Vec<u64>, Option<&str>) {
+pub(crate) fn version_cmp(a: &str, b: &str) -> Ordering {
+    fn split(v: &str) -> (Vec<&str>, Option<&str>) {
         let v = v.split_once('+').map_or(v, |(v, _)| v);
         let (release, pre) = match v.split_once('-') {
             Some((release, pre)) => (release, Some(pre)),
             None => (v, None),
         };
         (
-            release.split('.').map(|n| n.parse().unwrap_or(0)).collect(),
+            release
+                .split('.')
+                .map(|n| if is_ascii_digits(n) { n } else { "0" })
+                .collect(),
             pre,
         )
     }
     let (ra, pa) = split(a);
     let (rb, pb) = split(b);
     for i in 0..ra.len().max(rb.len()) {
-        match ra
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&rb.get(i).copied().unwrap_or(0))
-        {
+        match cmp_digits(
+            ra.get(i).copied().unwrap_or("0"),
+            rb.get(i).copied().unwrap_or("0"),
+        ) {
             Ordering::Equal => {}
             order => return order,
         }
@@ -181,12 +193,12 @@ fn version_cmp(a: &str, b: &str) -> Ordering {
                     (None, Some(_)) => return Ordering::Less,
                     (Some(_), None) => return Ordering::Greater,
                     (Some(x), Some(y)) => {
-                        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
-                            (Ok(x), Ok(y)) => x.cmp(&y),
+                        let order = match (is_ascii_digits(x), is_ascii_digits(y)) {
+                            (true, true) => cmp_digits(x, y),
                             // Numeric identifiers sort before alphanumeric ones.
-                            (Ok(_), Err(_)) => Ordering::Less,
-                            (Err(_), Ok(_)) => Ordering::Greater,
-                            (Err(_), Err(_)) => x.cmp(y),
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => x.cmp(y),
                         };
                         if order != Ordering::Equal {
                             return order;
