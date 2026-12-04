@@ -109,8 +109,10 @@ export function checkBody(body) {
       problems.push(`"## ${name}" is empty. Fill it in, as the comment in the template says.`);
       continue;
     }
-    if (name === 'Screenshots' && !/!\[[^\]]*\]\([^)]+\)|<img\b/i.test(text) && !/\bNo visible change\b/i.test(text)) {
-      problems.push('"## Screenshots" has no image. Add before and after screenshots, or write "No visible change."');
+    // "No visible change." must be the whole section: "No visible change beyond a new menu item" is a visible change.
+    const noChange = /^\s*(?:[-*+]\s*)?No visible change\.?\s*$/i.test(text.trim());
+    if (name === 'Screenshots' && !/!\[[^\]]*\]\([^)]+\)|<img\b/i.test(text) && !noChange) {
+      problems.push('"## Screenshots" has no image. Add before and after screenshots, or, only if nothing on screen changed, write just "No visible change."');
     }
     if (name === 'Evidence' && !/`[^`\n]+`/.test(text) && !/^\s*(```|~~~)/m.test(text)) {
       problems.push('"## Evidence" names no command. Put each command you ran in backticks, with what it printed.');
