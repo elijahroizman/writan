@@ -239,7 +239,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 }
 
 /// A UTF-16 offset into a paragraph's text as a byte offset into its flat text.
-pub(crate) fn byte_offset(text: &str, units: u32) -> u32 {
+pub fn byte_offset(text: &str, units: u32) -> u32 {
     let mut n = 0;
     for (i, c) in text.char_indices() {
         if n >= units {
@@ -251,8 +251,12 @@ pub(crate) fn byte_offset(text: &str, units: u32) -> u32 {
 }
 
 /// A byte offset into flat text as UTF-16 units.
-fn utf16_offset(text: &str, bytes: u32) -> u32 {
-    text[..(bytes as usize).min(text.len())].encode_utf16().count() as u32
+pub fn utf16_offset(text: &str, bytes: u32) -> u32 {
+    let mut end = (bytes as usize).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].encode_utf16().count() as u32
 }
 
 #[wasm_bindgen]
@@ -320,7 +324,9 @@ impl WordDoc {
             self.drawn.insert(page, hash);
         }
         let styles = json(&self.view.new_styles());
-        format!("{{\"width\":{},\"height\":{},\"items\":{items},\"styles\":{styles}}}", p.width, p.height)
+        let w = if p.width.is_finite() { p.width } else { 0.0 };
+        let h = if p.height.is_finite() { p.height } else { 0.0 };
+        format!("{{\"width\":{w},\"height\":{h},\"items\":{items},\"styles\":{styles}}}")
     }
 
     /// Draws a page: `{ width, height, items, styles }`, where `styles` are paint styles the

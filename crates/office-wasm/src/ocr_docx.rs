@@ -174,7 +174,9 @@ fn write_document(input: OcrDocumentInput) -> office_core::Result<Vec<u8>> {
         blocks.push(Block::Paragraph(Paragraph::default()));
     }
     document.body = Body::Flow { blocks };
-    if let Some(page) = input.page.filter(|p| p.width > 0.0 && p.height > 0.0) {
+    if let Some(page) = input.page.filter(|p| {
+        p.width.is_finite() && p.height.is_finite() && p.width > 0.0 && p.height > 0.0 && p.width <= 14_400.0 && p.height <= 14_400.0
+    }) {
         let pt = Emu::from_points;
         let (x, y) = (pt(72f64.min(page.width * 0.1)), pt(72f64.min(page.height * 0.1)));
         let section = office_word::Section {
