@@ -392,9 +392,19 @@ pub fn add_list(doc: &mut Document, kind: ListKind) -> String {
 /// Puts body block `index` (a paragraph) in list `num_id` at `level`, or takes it out of any
 /// list for `None`.
 pub fn set_list(doc: &mut Document, index: usize, list: Option<(&str, u8)>) {
-    let base_style = word(doc).and_then(|w| w.styles.get("ListParagraph")).and_then(|s| s.based_on.clone());
+    let base_style = list_paragraph_base(doc);
     let Body::Flow { blocks } = &mut doc.body else { return };
     let Some(Block::Paragraph(p)) = blocks.get_mut(index) else { return };
+    set_paragraph_list(p, base_style, list);
+}
+
+/// The style a paragraph taken out of a list goes back to: what `ListParagraph` is based on.
+pub(crate) fn list_paragraph_base(doc: &Document) -> Option<String> {
+    word(doc).and_then(|w| w.styles.get("ListParagraph")).and_then(|s| s.based_on.clone())
+}
+
+/// [`set_list`] on a paragraph anywhere (in a table cell too), given [`list_paragraph_base`].
+pub(crate) fn set_paragraph_list(p: &mut Paragraph, base_style: Option<String>, list: Option<(&str, u8)>) {
     let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
     let ppr = o.child_or_insert(ns::W, "pPr");
     ppr.remove_children(ns::W, "numPr");

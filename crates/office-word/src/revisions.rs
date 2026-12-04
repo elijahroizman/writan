@@ -864,20 +864,36 @@ pub(crate) fn unique_ids(root: &mut Element) -> bool {
             && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge")
                 || e.local.ends_with("Change"))
     }
-    // New ids go past every id in the part, move ranges' and bookmarks' included.
-    fn max(e: &Element, m: &mut u64) {
+    // New ids go past every id in the part, move ranges' and bookmarks' included, and skip any
+    // in use: a file's ids can be as high as the numbers go.
+    fn ids(e: &Element, used: &mut std::collections::HashSet<u64>) {
         if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.trim().parse::<u64>().ok()) {
-            *m = (*m).max(n);
+            used.insert(n);
         }
-        e.elements().for_each(|c| max(c, m));
+        e.elements().for_each(|c| ids(c, used));
     }
-    fn fix(e: &mut Element, seen: &mut std::collections::HashSet<String>, next: &mut u64, changed: &mut bool) {
+    struct Fresh {
+        next: u64,
+        used: std::collections::HashSet<u64>,
+    }
+    impl Fresh {
+        fn take(&mut self) -> u64 {
+            loop {
+                self.next = self.next.checked_add(1).unwrap_or(1);
+                if !self.used.contains(&self.next) {
+                    self.used.insert(self.next);
+                    return self.next;
+                }
+            }
+        }
+    }
+    fn fix(e: &mut Element, seen: &mut std::collections::HashSet<String>, fresh: &mut Fresh, changed: &mut bool) {
         if is_revision(e) {
             if let Some(id) = e.attr_ns(ns::W, "id") {
                 // Word reads ids as numbers: 014 is 14.
                 let key = id.trim().parse::<u64>().map(|n| n.to_string()).unwrap_or_else(|_| id.to_string());
                 if !seen.insert(key) {
-                    *next += 1;
+                    let next = fresh.take();
                     e.set_attr(ns::W, "id", next.to_string());
                     seen.insert(next.to_string());
                     *changed = true;
@@ -885,12 +901,15 @@ pub(crate) fn unique_ids(root: &mut Element) -> bool {
             }
         }
         for c in e.elements_mut() {
-            fix(c, seen, next, changed);
+            fix(c, seen, fresh, changed);
         }
     }
-    let mut next = 0;
-    max(root, &mut next);
+    let mut used = std::collections::HashSet::new();
+    ids(root, &mut used);
+    // Word's ids are 32-bit numbers: new ones start past the highest of those.
+    let next = used.iter().copied().filter(|&n| n <= i32::MAX as u64).max().unwrap_or(0);
+    let mut fresh = Fresh { next, used };
     let mut changed = false;
-    fix(root, &mut Default::default(), &mut next, &mut changed);
+    fix(root, &mut Default::default(), &mut fresh, &mut changed);
     changed
 }

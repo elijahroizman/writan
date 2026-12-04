@@ -451,9 +451,21 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
             continue;
         }
         let word = &pieces[i..=j];
-        let word_width: f64 = word.iter().take(word.len() - 1).map(|p| p.width + p.trailing).sum::<f64>() + word[word.len() - 1].width;
+        // Spaces at the word's end hang past the line, even when a change of format splits them
+        // into pieces of their own.
+        let mut word_width = 0.0;
+        let mut spaces = 0.0;
+        for p in word {
+            if p.width > 0.0 {
+                word_width += spaces + p.width;
+                spaces = 0.0;
+            }
+            spaces += p.trailing;
+        }
         let limit = b.right();
-        if b.x + word_width > limit + 0.01 && b.has_content() {
+        // Nothing to show (a bookmark, spaces) never wraps: it stays with the line it ends,
+        // even when that line's trailing spaces hang past the edge.
+        if word_width > 0.0 && b.x + word_width > limit + 0.01 && b.has_content() {
             let at = word[0].start;
             b.finish_line(at, at, LineEnd::Wrap, None);
             b.start_line(false);
@@ -831,18 +843,22 @@ impl Builder<'_, '_, '_> {
             let next = iter.peek().map(|(n, _)| *n).unwrap_or(text.len());
             let upto = &self.spec.text[seg_start as usize..p.start as usize + next];
             let w = self.ctx.width(style, upto);
-            if self.x + w > self.right() + 0.01 && (p.start as usize + i) as u32 > seg_start {
-                let at = p.start + i as u32;
-                let done = &self.spec.text[seg_start as usize..at as usize];
-                let dw = self.ctx.width(style, done);
-                self.place(&Piece {
-                    start: seg_start,
-                    end: at,
-                    width: dw,
-                    trailing: 0.0,
-                    kind: PieceKind::Text(style),
-                    break_after: false,
-                });
+            // A line takes at least one character; one already holding the start of the word
+            // (from a run before this one) may take none of this run's.
+            let at = p.start + i as u32;
+            if self.x + w > self.right() + 0.01 && (at > seg_start || self.has_content()) {
+                if at > seg_start {
+                    let done = &self.spec.text[seg_start as usize..at as usize];
+                    let dw = self.ctx.width(style, done);
+                    self.place(&Piece {
+                        start: seg_start,
+                        end: at,
+                        width: dw,
+                        trailing: 0.0,
+                        kind: PieceKind::Text(style),
+                        break_after: false,
+                    });
+                }
                 self.finish_line(at, at, LineEnd::Wrap, None);
                 self.start_line(false);
                 seg_start = at;
