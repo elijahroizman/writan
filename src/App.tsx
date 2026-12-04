@@ -13,7 +13,9 @@ import {
   useVersionHistory,
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
+import { LazyBoundary } from './components/LazyBoundary'
 import { resetNative, useArrivals, useCollab } from './collab/state'
+import { useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
 import { canShare } from './components/ShareButton'
@@ -59,7 +61,11 @@ const FocusMode = lazy(() => import('./components/FocusMode').then((m) => ({ def
 const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
 
 let recoveryPromise: Promise<typeof import('./lib/recovery')> | null = null
-const loadRecovery = () => (recoveryPromise ??= import('./lib/recovery'))
+const loadRecovery = () =>
+  (recoveryPromise ??= import('./lib/recovery').catch((err) => {
+    recoveryPromise = null
+    throw err
+  }))
 
 /** Mounts the corner arrivals/join-requests overlay only when there is something to show. */
 function ArrivalsHost() {
@@ -67,9 +73,9 @@ function ArrivalsHost() {
   const hasWaiting = useCollab((s) => Object.values(s).some((x) => x.role === 'host' && (x.status === 'live' || x.status === 'connecting') && (x.waiting?.length ?? 0) > 0))
   if (!hasArrivals && !hasWaiting) return null
   return (
-    <Suspense fallback={null}>
+    <LazyBoundary>
       <Arrivals />
-    </Suspense>
+    </LazyBoundary>
   )
 }
 
@@ -129,7 +135,7 @@ function preloadOfficeEditors() {
     if (!likely.size) return
     const kinds = (['word', 'slides', 'sheets'] as const).filter((kind) => likely.has(kind))
     void (async () => {
-      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind]).catch(() => {})))
+      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind], { warmEngine: false }).catch(() => {})))
       await yieldStep()
       // An office document on screen has loaded and compiled its module. Warming modules up now
       // would only hold up that document's first edits.
@@ -550,7 +556,9 @@ export async function runCommand(id: string) {
         await installUpdate({ restart: true })
         // Still here, so the install failed: keep saving the session.
         sessionFrozen = false
-        await loadRecovery().then((m) => m.resumeRecovery())
+        await loadRecovery()
+          .then((m) => m.resumeRecovery())
+          .catch((err) => console.error('Failed to resume crash recovery:', err))
       }
       break
   }
@@ -560,24 +568,31 @@ export async function runCommand(id: string) {
 async function confirmDiscardAll(): Promise<boolean> {
   persistSession()
   sessionFrozen = true
-  // Autosaved tabs just save; only the rest need asking about.
-  await flushAutosave()
-  for (const tab of useWorkspace.getState().tabs) {
-    // Someone else's shared document: theirs to save, once they have what was done here, even
-    // when nothing looks unsaved (an undo back to the start can still be on its way).
-    const guest = collabHooks.keeper(tab.id) !== null
-    if (guest && (await collabHooks.settled(tab.id))) continue
-    if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
-    useWorkspace.getState().activate(tab.id)
-    const choice = await platform.askSaveChanges(tab.title)
-    if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) {
-      sessionFrozen = false
-      return false
+  try {
+    // Autosaved tabs just save; only the rest need asking about.
+    await flushAutosave()
+    for (const tab of useWorkspace.getState().tabs) {
+      // Someone else's shared document: theirs to save, once they have what was done here, even
+      // when nothing looks unsaved (an undo back to the start can still be on its way).
+      const guest = collabHooks.keeper(tab.id) !== null
+      if (guest && (await collabHooks.settled(tab.id))) continue
+      if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
+      useWorkspace.getState().activate(tab.id)
+      const choice = await platform.askSaveChanges(tab.title)
+      if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) {
+        sessionFrozen = false
+        return false
+      }
     }
+    // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
+    await loadRecovery()
+      .then((m) => m.discardRecovery())
+      .catch((err) => console.error('Failed to discard crash recovery:', err))
+    return true
+  } catch (err) {
+    sessionFrozen = false
+    throw err
   }
-  // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
-  await loadRecovery().then((m) => m.discardRecovery())
-  return true
 }
 
 let sessionFrozen = false
@@ -695,9 +710,13 @@ export default function App() {
     }
     let disposed = false
     let stopRecovery: (() => void) | undefined
-    const recoveryReady = loadRecovery().then((m) => {
-      if (!disposed) stopRecovery = m.startRecovery()
-    })
+    const recoveryReady = loadRecovery()
+      .then((m) => {
+        if (!disposed) stopRecovery = m.startRecovery()
+      })
+      .catch((err) => {
+        console.error('Failed to start crash recovery:', err)
+      })
     if (!started.current) {
       started.current = true
       void (async () => {
@@ -732,22 +751,32 @@ export default function App() {
     void resetNative()
     // AI agents connect through Writan's MCP server when Settings › AI lets them.
     let stopAgents: (() => void) | undefined
-    const loadAgents = () => {
-      void import('./collab/agents/bridge').then((m) => {
-        if (!disposed) stopAgents = m.followAiSettings(useAi)
-      })
-    }
+    let loadingAgents = false
     let stopAiWatch: (() => void) | undefined
-    if (useAi.getState().agents) {
-      loadAgents()
-    } else {
-      stopAiWatch = useAi.subscribe((s) => {
-        if (!s.agents) return
-        stopAiWatch?.()
-        stopAiWatch = undefined
-        loadAgents()
-      })
+    const loadAgents = () => {
+      if (stopAgents || loadingAgents || disposed) return
+      loadingAgents = true
+      void import('./collab/agents/bridge')
+        .then((m) => {
+          loadingAgents = false
+          if (disposed) return
+          stopAgents = m.followAiSettings(useAi)
+          stopAiWatch?.()
+          stopAiWatch = undefined
+        })
+        .catch((err) => {
+          loadingAgents = false
+          if (disposed) return
+          useAgentsStatus.setState({ state: 'error', local: null, network: [], message: err instanceof Error ? err.message : String(err) })
+        })
     }
+    stopAiWatch = useAi.subscribe((s) => {
+      if (s.agents) loadAgents()
+      else if (!stopAgents && useAgentsStatus.getState().state === 'error') {
+        useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
+      }
+    })
+    if (useAi.getState().agents) loadAgents()
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
     const stopFolderPalette = startFolderPalette()
@@ -912,9 +941,9 @@ export default function App() {
         </Suspense>
       )}
       {(focus || dim || typewriter) && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <FocusMode />
-        </Suspense>
+        </LazyBoundary>
       )}
       {shareJoining && (
         <Suspense fallback={null}>

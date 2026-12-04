@@ -48,11 +48,16 @@ export function loadEngine<K extends EngineKind>(kind: K): Promise<Engines[K]> {
   const state: EngineState<K> = states[kind]
   if (!state.ready) {
     noteEngineStarted(kind)
-    state.ready = IMPORTS[kind]().then(async ([engine, url]) => {
-      await engine.default({ module_or_path: url })
-      state.loaded = engine
-      return engine
-    })
+    state.ready = IMPORTS[kind]()
+      .then(async ([engine, url]) => {
+        await engine.default({ module_or_path: url })
+        state.loaded = engine
+        return engine
+      })
+      .catch((err) => {
+        if (!state.loaded) state.ready = null
+        throw err
+      })
   }
   return state.ready
 }

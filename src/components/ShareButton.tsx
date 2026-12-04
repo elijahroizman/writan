@@ -1,20 +1,26 @@
 import { Users } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef } from 'react'
+import { lazy, useEffect, useRef } from 'react'
 import type { PeerAvatar as PeerAvatarType } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/state'
 import { isTauri } from '../lib/platform'
 import { useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
+import { LazyBoundary } from './LazyBoundary'
 
 const SharePanel = lazy(() => import('./Share').then((m) => ({ default: m.SharePanel })))
 
 let loadedAvatar: typeof PeerAvatarType | null = null
 let avatarPromise: Promise<{ default: typeof PeerAvatarType }> | null = null
 const loadAvatar = () =>
-  (avatarPromise ??= import('../collab/cursors').then((m) => {
-    loadedAvatar = m.PeerAvatar
-    return { default: m.PeerAvatar }
-  }))
+  (avatarPromise ??= import('../collab/cursors')
+    .then((m) => {
+      loadedAvatar = m.PeerAvatar
+      return { default: m.PeerAvatar }
+    })
+    .catch((err) => {
+      avatarPromise = null
+      throw err
+    }))
 const LazyPeerAvatar = lazy(loadAvatar)
 
 /** Whether the tab in front can be shared, or is shared. */
@@ -32,7 +38,7 @@ export function ShareButton() {
   const on = state?.status === 'live' || state?.status === 'connecting'
   // Pre-warm PeerAvatar as soon as sharing starts so joining peers render with zero flicker/race.
   useEffect(() => {
-    if (on && !loadedAvatar) void loadAvatar()
+    if (on && !loadedAvatar) void loadAvatar().catch(() => {})
   }, [on])
   if (!kind || (!SHAREABLE.has(kind) && !state)) return null
   const live = on && !state.private
@@ -53,22 +59,22 @@ export function ShareButton() {
         onClick={() => useSharePanel.setState({ tabId: openFor === activeId ? null : activeId })}
       >
         {peers.length ? (
-          <Suspense fallback={<Users size={14} />}>
+          <LazyBoundary fallback={<Users size={14} />}>
             <span className="share-stack">
               {peers.slice(0, 3).map((p) => (
                 <Avatar key={p.client} peer={p} />
               ))}
             </span>
-          </Suspense>
+          </LazyBoundary>
         ) : (
           <Users size={14} />
         )}
         {live && (!peers.length || waiting > 0) && <span className="share-btn-dot" />}
       </button>
       {openFor === activeId && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <SharePanel tabId={activeId} anchor={button} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </>
   )
