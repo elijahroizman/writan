@@ -120,7 +120,7 @@ impl Percent {
 
     pub fn parse(s: &str) -> Option<Percent> {
         match s.trim().strip_suffix('%') {
-            Some(n) => n.trim().parse::<f64>().ok().map(|n| Percent((n * 1000.0).round() as i32)),
+            Some(n) => n.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| Percent((n * 1000.0).round() as i32)),
             None => s.trim().parse().ok().map(Percent),
         }
     }

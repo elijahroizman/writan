@@ -191,7 +191,7 @@ fn flag(el: &Element, local: &str) -> bool {
 fn read_font(el: &Element) -> Font {
     Font {
         name: val(el, "name"),
-        size: val(el, "sz").and_then(|s| s.parse().ok()),
+        size: val(el, "sz").and_then(|s| s.parse::<f64>().ok()).filter(|s| s.is_finite() && *s > 0.0),
         bold: flag(el, "b"),
         italic: flag(el, "i"),
         underline: el.child(ns::X, "u").map(|u| u.attr("val").unwrap_or("single").to_string()),
@@ -578,7 +578,12 @@ impl StyleSheet {
             return id;
         }
         // The workbook's own formats are numbered from 164.
-        let id = self.num_fmts.iter().map(|(i, _)| *i + 1).max().unwrap_or(164).max(164);
+        let candidate = self.num_fmts.iter().filter_map(|(i, _)| i.checked_add(1)).max().unwrap_or(164).max(164);
+        let id = if self.num_fmts.iter().any(|(i, _)| *i == candidate) {
+            (164..=u32::MAX).find(|cand| !self.num_fmts.iter().any(|(i, _)| i == cand)).unwrap_or(u32::MAX)
+        } else {
+            candidate
+        };
         self.num_fmts.push((id, code.to_string()));
         let list = list_mut(&mut self.doc.root, "numFmts");
         list.push(x("numFmt").with_attr("", "numFmtId", id.to_string()).with_attr("", "formatCode", code));

@@ -402,17 +402,22 @@ pub(crate) fn find_frame_mut(frames: &mut [Frame], id: u32) -> Option<&mut Frame
 
 /// A frame id no frame on the slide (or in its groups) has.
 pub(crate) fn free_id(frames: &[Frame]) -> u32 {
-    fn max(frames: &[Frame]) -> u32 {
-        frames
-            .iter()
-            .map(|f| match &f.content {
-                FrameContent::Group { frames } => f.id.max(max(frames)),
-                _ => f.id,
-            })
-            .max()
-            .unwrap_or(1)
+    fn collect(frames: &[Frame], used: &mut std::collections::HashSet<u32>, max: &mut u32) {
+        for f in frames {
+            used.insert(f.id);
+            *max = (*max).max(f.id);
+            if let FrameContent::Group { frames } = &f.content {
+                collect(frames, used, max);
+            }
+        }
     }
-    max(frames) + 1
+    let mut used = std::collections::HashSet::new();
+    let mut max = 1u32;
+    collect(frames, &mut used, &mut max);
+    if let Some(next) = max.checked_add(1) {
+        return next;
+    }
+    (2..=u32::MAX).find(|id| !used.contains(id)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

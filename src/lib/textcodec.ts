@@ -21,7 +21,11 @@ export class TextFile {
     this.raw = decoded.text
     this.encoding = decoded.encoding
     this.malformed = false
-    if (bytes && this.encoding !== 'windows-1252') {
+    if (bytes && this.encoding.startsWith('utf-32')) {
+      // No TextDecoder reads UTF-32. Clean UTF-32 encodes back to exactly the same bytes.
+      const again = encodeText(this.raw, this.encoding).bytes
+      this.malformed = again.length !== bytes.length || again.some((b, i) => b !== bytes[i])
+    } else if (bytes && this.encoding !== 'windows-1252') {
       const skip = this.encoding === 'utf-8-bom' ? 3 : this.encoding.startsWith('utf-16') ? 2 : 0
       try {
         new TextDecoder(this.encoding === 'utf-8-bom' ? 'utf-8' : this.encoding, { fatal: true }).decode(bytes.subarray(skip))
@@ -72,7 +76,7 @@ export class TextFile {
     const text = parts.join('')
     // Decoders replace malformed sequences. A clean revision must still keep the exact input.
     if (text === this.raw && this.original) return this.original
-    if (this.malformed) throw new Error(`This file contains invalid ${this.encoding.startsWith('utf-16') ? 'UTF-16' : 'UTF-8'} bytes. Saving edits would replace them. Undo your edits or repair the file’s encoding before saving.`)
+    if (this.malformed) throw new Error(`This file contains invalid ${this.encoding.startsWith('utf-16') ? 'UTF-16' : this.encoding.startsWith('utf-32') ? 'UTF-32' : 'UTF-8'} bytes. Saving edits would replace them. Undo your edits or repair the file’s encoding before saving.`)
     return encodeText(text, this.encoding).bytes
   }
 }

@@ -545,7 +545,7 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
         // Materialize omitted slots if the caller put content or formatting in them.
         let empty = crate::model::Cell::default();
         let before = row.cells.iter().take(old_before).take_while(|cell| **cell == empty).count();
-        let after = row.cells.iter().rev().take(old_after).take_while(|cell| **cell == empty).count();
+        let after = row.cells[before..].iter().rev().take(old_after).take_while(|cell| **cell == empty).count();
         for (name, old, new) in [("gridBefore", old_before, before), ("gridAfter", old_after, after)] {
             if old != new {
                 let pr = tr.child_or_insert(ns::W, "trPr");

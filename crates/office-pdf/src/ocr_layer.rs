@@ -661,14 +661,16 @@ pub(crate) fn write_words(
                 if shaped.width <= 0. {
                     continue;
                 }
-                let scale_y = word_h / (shaped.ascent + shaped.descent).max(f64::EPSILON);
+                let scale_y = (word_h / (shaped.ascent + shaped.descent).max(f64::EPSILON)).clamp(1e-6, 1e6);
+                let sx = len / shaped.width;
+                let sx = if sx.is_finite() { sx.clamp(1e-6, 1e6) } else { continue };
                 let cos = vx / len;
                 let sin = vy / len;
                 content.end_text();
                 content.save_state();
                 Matrix([cos, sin, -sin, cos, bx0, by0]).apply(content);
                 content.begin_text().set_text_rendering_mode(TextRenderingMode::Invisible);
-                shaped.write(content, names, [0., 0.], [len / shaped.width, scale_y]);
+                shaped.write(content, names, [0., 0.], [sx, scale_y]);
                 content.end_text();
                 content.restore_state();
                 content.begin_text().set_text_rendering_mode(TextRenderingMode::Invisible);
@@ -681,9 +683,14 @@ pub(crate) fn write_words(
         if shaped.width <= 0. {
             continue;
         }
-        let scale_y = word_h / (shaped.ascent + shaped.descent).max(f64::EPSILON);
+        let scale_y = (word_h / (shaped.ascent + shaped.descent).max(f64::EPSILON)).clamp(1e-6, 1e6);
+        let sx = word.w_pt / shaped.width;
+        let sx = if sx.is_finite() { sx.clamp(1e-6, 1e6) } else { continue };
         let baseline = word.baseline_y_pt.or(word.baseline_y0_pt).unwrap_or(word.y_pt + shaped.ascent * scale_y);
-        shaped.write(content, names, [word.x_pt, baseline], [word.w_pt / shaped.width, scale_y]);
+        if !baseline.is_finite() || !(baseline as f32).is_finite() {
+            continue;
+        }
+        shaped.write(content, names, [word.x_pt, baseline], [sx, scale_y]);
     }
     content.end_text();
     Ok(())

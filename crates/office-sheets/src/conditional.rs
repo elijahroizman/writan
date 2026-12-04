@@ -406,8 +406,9 @@ impl Rules {
                 let look = out.get_or_insert_with(Look::default);
                 if look.bar.is_none() {
                     let len = (min_len + t * (max_len - min_len)) / 100.0;
+                    let len = if len.is_finite() { len.clamp(0.0, 1.0) } else { 0.0 };
                     let color = color.clone().unwrap_or_else(|| Color::rgb(Rgb(0x63, 0x8e, 0xc6)));
-                    look.bar = Some(Bar { len: len.clamp(0.0, 1.0), color, gradient: *gradient });
+                    look.bar = Some(Bar { len, color, gradient: *gradient });
                     look.hide_value |= !show_value;
                 }
                 true

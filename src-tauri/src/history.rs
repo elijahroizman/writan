@@ -22,7 +22,10 @@ use tauri::{AppHandle, Manager, Runtime};
 /// Logs are read, changed and written back under this lock, so two saves can't lose a version.
 static LOCK: Mutex<()> = Mutex::new(());
 
-const MAX_VERSIONS: usize = 300;
+pub(crate) const MAX_VERSIONS: usize = 300;
+/// Maximum unnamed `"outside"` versions kept per document so external sync tools cannot grow
+/// version history unboundedly (while `"original"` and user-labeled versions always stay).
+pub(crate) const MAX_OUTSIDE_VERSIONS: usize = 30;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -114,8 +117,12 @@ fn log_path(root: &Path, file: &str) -> PathBuf {
         .join(format!("{}.json", sha256_hex(file.as_bytes())))
 }
 
-fn object_path(root: &Path, hash: &str) -> PathBuf {
-    root.join("objects").join(&hash[..2]).join(&hash[2..])
+fn is_valid_hash(hash: &str) -> bool {
+    hash.len() >= 4 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) fn object_path(root: &Path, hash: &str) -> Option<PathBuf> {
+    is_valid_hash(hash).then(|| root.join("objects").join(&hash[..2]).join(&hash[2..]))
 }
 
 fn read_log(root: &Path, file: &str) -> Log {
@@ -146,7 +153,9 @@ fn write_log(root: &Path, log: &Log) -> std::io::Result<()> {
 }
 
 fn store_object_with_hash(root: &Path, bytes: &[u8], hash: &str) -> std::io::Result<()> {
-    let path = object_path(root, hash);
+    let path = object_path(root, hash).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
+    })?;
     if !path.exists() {
         fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("tmp");
@@ -175,7 +184,9 @@ fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)>
         tmp.write_all(&buf[..n])?;
     }
     let hash = format_sha256(hasher.finalize());
-    let dest = object_path(root, &hash);
+    let dest = object_path(root, &hash).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
+    })?;
     if !dest.exists() {
         fs::create_dir_all(dest.parent().unwrap())?;
         if let Err(e) = tmp.persist_noclobber(&dest) {
@@ -195,11 +206,12 @@ fn now_ms() -> u64 {
 }
 
 fn new_id(time: u64, hash: &str) -> String {
-    format!("{time:x}-{}", &hash[..8])
+    let prefix: String = hash.chars().take(8).collect();
+    format!("{time:x}-{prefix}")
 }
 
 /// Which versions to keep (newest first in, newest first out): see the module comment.
-fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
+pub(crate) fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
     let mut kept: Vec<Version> = Vec::new();
     // The bucket of the last kept version, per age band, so each bucket keeps its newest.
     let mut last_bucket: Option<(u8, u64)> = None;
@@ -223,14 +235,32 @@ fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
             kept.push(v);
         }
     }
-    // Over the limit, the oldest unnamed ones go first.
+    // Over the limit, the oldest unnamed saves go first; then oldest unnamed outside changes
+    // beyond MAX_OUTSIDE_VERSIONS. Originals and user-labeled versions always stay.
     while kept.len() > MAX_VERSIONS {
-        match kept.iter().rposition(|v| v.label.is_none()) {
+        match kept
+            .iter()
+            .rposition(|v| v.label.is_none() && v.source == "save")
+        {
             Some(i) => {
                 kept.remove(i);
             }
             None => break,
         }
+    }
+    let mut unnamed_outside = kept
+        .iter()
+        .filter(|v| v.label.is_none() && v.source == "outside")
+        .count();
+    while unnamed_outside > MAX_OUTSIDE_VERSIONS {
+        let Some(i) = kept
+            .iter()
+            .rposition(|v| v.label.is_none() && v.source == "outside")
+        else {
+            break;
+        };
+        kept.remove(i);
+        unnamed_outside -= 1;
     }
     kept
 }
@@ -253,7 +283,9 @@ fn collect_garbage(root: &Path, candidates: &[String]) {
     }
     for hash in candidates {
         if !used.contains(hash) {
-            let _ = fs::remove_file(object_path(root, hash));
+            if let Some(path) = object_path(root, hash) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -380,7 +412,8 @@ pub fn history_read<R: Runtime>(
         .iter()
         .find(|v| v.id == id)
         .ok_or("That version is gone.")?;
-    fs::read(object_path(&root, &version.hash))
+    let path = object_path(&root, &version.hash).ok_or("That version is damaged.")?;
+    fs::read(path)
         .map(Response::new)
         .map_err(|e| format!("Couldn’t read that version: {e}"))
 }
@@ -515,7 +548,7 @@ mod tests {
         assert_eq!(log.versions[0].label.as_deref(), Some("Named"));
         assert_eq!(log.versions[1].source, "original");
         assert_eq!(
-            fs::read(object_path(&root, &log.versions[1].hash)).unwrap(),
+            fs::read(object_path(&root, &log.versions[1].hash).unwrap()).unwrap(),
             b"first"
         );
         fs::remove_dir_all(&root).unwrap();
@@ -541,7 +574,7 @@ mod tests {
         assert_eq!(log.versions.len(), 3);
         assert_eq!(log.versions[0].source, "outside");
         assert_eq!(
-            fs::read(object_path(&root, &log.versions[0].hash)).unwrap(),
+            fs::read(object_path(&root, &log.versions[0].hash).unwrap()).unwrap(),
             b"theirs, longer"
         );
         fs::remove_dir_all(&root).unwrap();

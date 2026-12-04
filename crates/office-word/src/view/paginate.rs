@@ -145,7 +145,8 @@ struct NoteSize {
 
 impl NoteSize {
     /// Where a stretch of the note from `from` that fits in `room` ends: after its last whole
-    /// line that fits, or `None` when not even its first line does.
+    /// line that fits, or `None` when not even its first line does. A cut always moves past
+    /// `from`, so a line or row with no height can't leave the note where it was.
     fn cut(&self, from: f64, room: f64) -> Option<f64> {
         if self.height - from <= room + 0.01 {
             return Some(self.height);
@@ -158,7 +159,10 @@ impl NoteSize {
             if bottom - from > room + 0.01 {
                 break;
             }
-            cut = Some(self.lines.get(k + 1).map_or(self.height, |l| l.0));
+            let end = self.lines.get(k + 1).map_or(self.height, |l| l.0);
+            if end > from + 1e-6 {
+                cut = Some(end);
+            }
         }
         cut
     }
@@ -197,9 +201,11 @@ impl NoteSizes {
         for (k, &(note, from)) in queue.iter().enumerate() {
             let size = self.get(view, host, note, w);
             let cut = match size.cut(from, room.max(0.0)) {
-                Some(cut) => cut,
-                None if force && k == 0 => size.height,
-                None => {
+                Some(cut) if cut > from + 1e-6 || cut >= size.height - 0.01 => cut,
+                // A page that must take something takes the rest of the note, so pagination
+                // always gets further.
+                _ if force && k == 0 => size.height,
+                _ => {
                     pending.extend_from_slice(&queue[k..]);
                     return out;
                 }

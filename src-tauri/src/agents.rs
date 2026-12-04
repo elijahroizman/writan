@@ -24,7 +24,7 @@ use std::process::Command;
 use serde::Serialize;
 
 /// The name Writan's server and skill go by in every agent.
-const NAME: &str = "writan";
+pub(crate) const NAME: &str = "writan";
 
 struct AgentSpec {
     id: &'static str,
@@ -127,10 +127,19 @@ fn has_mcp(home: &Path, config: Option<&str>) -> bool {
     }
 }
 
+/// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
+pub(crate) fn valid_mcp_url(url: &str) -> bool {
+    url.starts_with("http://")
+        && url.len() > "http://".len()
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+}
+
 /// Adds Writan's MCP server at `url` to `agent`, replacing an older one. Returns what it did.
 #[tauri::command]
 pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
     let s = spec(&agent)?;
@@ -144,7 +153,7 @@ pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> 
         Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
     };
     let after = if file.ends_with(".toml") {
-        set_toml_server(&before, &url)
+        try_set_toml_server(file, &before, &url)?
     } else if file.ends_with(".json") {
         set_json_server(file, &before, &url)?
     } else {
@@ -231,7 +240,7 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
 /// to date. Runs at startup, so after the app updates, every agent set up before follows.
 #[tauri::command]
 pub fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
     let home = home()?;
@@ -330,9 +339,9 @@ fn claude_add(url: &str) -> Result<String, String> {
 }
 
 /// Whether a config file's text has Writan's server in it.
-fn has_server(file: &str, text: &str) -> bool {
+pub(crate) fn has_server(file: &str, text: &str) -> bool {
     if file.ends_with(".toml") {
-        text.lines().any(is_our_table)
+        has_toml_server(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
             .is_ok_and(|v| v["mcpServers"].get(NAME).is_some())
@@ -351,37 +360,30 @@ fn unquote(key: &str) -> &str {
     key
 }
 
-/// Whether a TOML line opens Writan's table, `[mcp_servers.writan]`, with or without a comment
-/// after it.
-fn is_our_table(line: &str) -> bool {
-    let code = line.split('#').next().unwrap_or("").trim();
-    code.strip_prefix('[')
-        .and_then(|l| l.strip_suffix(']'))
-        .is_some_and(|name| {
-            name.split('.')
-                .map(|p| unquote(p.trim()))
-                .eq(["mcp_servers", NAME])
-        })
+pub(crate) fn has_toml_server(text: &str) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    doc.get("mcp_servers")
+        .and_then(|s| s.as_table_like())
+        .is_some_and(|t| t.contains_key(NAME))
 }
 
-fn toml_table_range(lines: &[&str]) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|l| is_our_table(l))?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |i| start + 1 + i);
-    Some((start, end))
+fn toml_server_url(text: &str) -> Option<String> {
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    doc.get("mcp_servers")?
+        .as_table_like()?
+        .get(NAME)?
+        .as_table_like()?
+        .get("url")?
+        .as_str()
+        .map(String::from)
 }
 
 /// The address our server entry points at, if the config has one.
-fn server_url(file: &str, text: &str) -> Option<String> {
+pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
     if file.ends_with(".toml") {
-        let lines: Vec<&str> = text.lines().collect();
-        let (start, end) = toml_table_range(&lines)?;
-        lines[start + 1..end].iter().find_map(|l| {
-            let (k, v) = l.split('#').next()?.split_once('=')?;
-            (unquote(k.trim()) == "url").then(|| unquote(v.trim()).to_owned())
-        })
+        toml_server_url(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()?
             ["mcpServers"][NAME][url_key(file)]
@@ -399,24 +401,34 @@ fn server_url(file: &str, text: &str) -> Option<String> {
     }
 }
 
-/// Our TOML table out of a config, leaving the rest — and a blank line where it sat, so tables
-/// that were apart stay apart.
-fn remove_toml_server(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some((start, end)) = toml_table_range(&lines) else {
+/// Our TOML table, subtables, and any inline `writan` entry out of a config, preserving
+/// formatting, comments, multiline strings, and all sibling servers.
+pub(crate) fn remove_toml_server(text: &str) -> String {
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
         return text.to_string();
     };
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
-    // One blank line separates what came before from what follows; at the end, it goes too.
-    if end == lines.len() && out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
+    let Some(servers_item) = doc.get_mut("mcp_servers") else {
+        return text.to_string();
+    };
+    let removed = if let Some(table) = servers_item.as_table_mut() {
+        let had = table.remove(NAME).is_some();
+        if had && table.is_empty() && table.is_implicit() {
+            doc.remove("mcp_servers");
+        }
+        had
+    } else if let Some(inline) = servers_item.as_inline_table_mut() {
+        inline.remove(NAME).is_some()
+    } else {
+        false
+    };
+    if !removed {
+        return text.to_string();
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
-    let mut s = out.join("\n");
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
+    let mut out = doc.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
     }
-    s
+    out
 }
 
 /// The key that holds a server's address in a JSON config: Antigravity's `serverUrl`, or the
@@ -492,32 +504,59 @@ fn claude_remove() -> Result<bool, String> {
     Ok(true)
 }
 
-/// A TOML config (Codex, Grok Build) with `[mcp_servers.writan]` holding just `url`. Everything
-/// outside that table stays as it was.
-fn set_toml_server(text: &str, url: &str) -> String {
-    let header = format!("[mcp_servers.{NAME}]");
-    let entry = format!("{header}\nurl = \"{url}\"\n");
-    let lines: Vec<&str> = text.lines().collect();
-    let Some((start, end)) = toml_table_range(&lines) else {
-        let sep = if text.is_empty() || text.ends_with("\n\n") {
-            ""
-        } else if text.ends_with('\n') {
-            "\n"
+/// A TOML config (Codex, Grok Build) with `mcp_servers.writan` holding just `url`, edited
+/// through a format-preserving TOML parser so multiline strings, comments, escaped keys, and
+/// sibling servers (including inline `mcp_servers = { ... }` tables) stay intact.
+pub(crate) fn try_set_toml_server(file: &str, text: &str, url: &str) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        format!(
+            "{} isn't valid TOML ({e}), so Writan left it alone.",
+            tilde(file)
+        )
+    })?;
+    let servers_item = doc.entry("mcp_servers").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        toml_edit::Item::Table(t)
+    });
+    if let Some(inline) = servers_item.as_inline_table_mut() {
+        if let Some(existing) = inline.get_mut(NAME).and_then(|v| v.as_inline_table_mut()) {
+            existing.clear();
+            existing.insert("url", toml_edit::Value::from(url));
         } else {
-            "\n\n"
-        };
-        return format!("{text}{sep}{entry}");
-    };
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
-    out.push(header);
-    out.push(format!("url = \"{url}\""));
-    if end < lines.len() {
-        out.push(String::new());
+            let mut writan = toml_edit::InlineTable::new();
+            writan.insert("url", toml_edit::Value::from(url));
+            inline.insert(NAME, toml_edit::Value::InlineTable(writan));
+        }
+    } else if let Some(table) = servers_item.as_table_mut() {
+        if let Some(existing) = table.get_mut(NAME).and_then(|i| i.as_table_mut()) {
+            existing.clear();
+            existing.set_implicit(false);
+            existing.decor_mut().set_suffix("");
+            existing.insert("url", toml_edit::value(url));
+        } else {
+            let mut writan = toml_edit::Table::new();
+            writan.insert("url", toml_edit::value(url));
+            table.insert(NAME, toml_edit::Item::Table(writan));
+        }
+    } else {
+        return Err(format!(
+            "{} isn't what Writan expects, so it left it alone.",
+            tilde(file)
+        ));
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
-    let mut s = out.join("\n");
-    s.push('\n');
-    s
+    let mut out = doc.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("Couldn't build valid TOML for {}: {e}", tilde(file)))?;
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) fn set_toml_server(text: &str, url: &str) -> String {
+    try_set_toml_server("config.toml", text, url).unwrap_or_else(|_| text.to_string())
 }
 
 /// A JSON config with Writan's server at `mcpServers.writan`: Antigravity's

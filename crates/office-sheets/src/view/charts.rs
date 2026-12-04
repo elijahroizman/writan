@@ -74,9 +74,11 @@ pub struct ChartPatch {
 impl Grid {
     /// The cell at a pixel position and how far into it, as an anchor point.
     fn point_at(&self, x: f64, y: f64) -> AnchorPoint {
-        let (col, cx) = locate(&self.col_x, self.default_width, x.max(0.0));
-        let (row, ry) = locate(&self.row_y, self.default_height, y.max(0.0));
-        AnchorPoint { col, col_off: ((x.max(0.0) - cx) * EMU_PX).round() as i64, row, row_off: ((y.max(0.0) - ry) * EMU_PX).round() as i64 }
+        let x = if x.is_finite() { x.max(0.0) } else { 0.0 };
+        let y = if y.is_finite() { y.max(0.0) } else { 0.0 };
+        let (col, cx) = locate(&self.col_x, self.default_width, x);
+        let (row, ry) = locate(&self.row_y, self.default_height, y);
+        AnchorPoint { col, col_off: ((x - cx).max(0.0) * EMU_PX).round() as i64, row, row_off: ((y - ry).max(0.0) * EMU_PX).round() as i64 }
     }
 
     fn anchor_px(&self, p: &AnchorPoint) -> (f64, f64) {
@@ -97,11 +99,15 @@ impl Grid {
 
 /// The index and start of the slot holding `v`, in starts `edges` (extended by `default`).
 fn locate(edges: &[f64], default: f64, v: f64) -> (u32, f64) {
+    if !v.is_finite() || v <= 0.0 {
+        return (0, 0.0);
+    }
     let last = edges.len().saturating_sub(1);
     let end = edges.get(last).copied().unwrap_or(0.0);
     if v >= end && default > 0.0 {
         let extra = ((v - end) / default).floor();
-        return (last as u32 + extra as u32, end + extra * default);
+        let col = (last as u32).saturating_add(extra.min(u32::MAX as f64) as u32);
+        return (col, end + extra * default);
     }
     let i = edges.partition_point(|&e| e <= v).saturating_sub(1);
     (i as u32, edges.get(i).copied().unwrap_or(0.0))
@@ -229,7 +235,7 @@ impl SheetsView {
         let (series, title) = self.series_for(sheet, range, kind)?;
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let x = grid.x(range.end.col + 1) + grid.default_width.min(64.0) / 2.0;
+        let x = grid.x(range.end.col.saturating_add(1)) + grid.default_width.min(64.0) / 2.0;
         let y = grid.y(range.start.row) + grid.default_height.min(20.0) / 2.0;
         let (w, h) = (480.0, 288.0);
         let anchor = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w, y + h)), size: None };
@@ -331,9 +337,14 @@ impl SheetsView {
 
     /// Moves or resizes a chart to a box in grid pixels.
     pub fn move_chart(&mut self, sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64) {
+        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+            return;
+        }
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let anchor = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w.max(24.0), y + h.max(24.0))), size: None };
+        let x0 = x.max(0.0);
+        let y0 = y.max(0.0);
+        let anchor = ChartAnchor { from: grid.point_at(x0, y0), to: Some(grid.point_at(x0 + w.max(24.0), y0 + h.max(24.0))), size: None };
         if self.sheets().get(sheet).and_then(|s| s.charts.get(index)).is_none_or(|c| c.anchor == anchor) {
             return;
         }
@@ -426,21 +437,21 @@ fn current_region(s: &Sheet, at: CellRef) -> Range {
     let (mut r0, mut r1, mut c0, mut c1) = (at.row, at.row, at.col, at.col);
     for _ in 0..10_000 {
         let mut grew = false;
-        let (lo_c, hi_c) = (c0.saturating_sub(1), c1 + 1);
+        let (lo_c, hi_c) = (c0.saturating_sub(1), c1.saturating_add(1));
         if r0 > 0 && (lo_c..=hi_c).any(|c| filled(r0 - 1, c)) {
             r0 -= 1;
             grew = true;
         }
-        if (lo_c..=hi_c).any(|c| filled(r1 + 1, c)) {
+        if r1 < u32::MAX && (lo_c..=hi_c).any(|c| filled(r1 + 1, c)) {
             r1 += 1;
             grew = true;
         }
-        let (lo_r, hi_r) = (r0.saturating_sub(1), r1 + 1);
+        let (lo_r, hi_r) = (r0.saturating_sub(1), r1.saturating_add(1));
         if c0 > 0 && (lo_r..=hi_r).any(|r| filled(r, c0 - 1)) {
             c0 -= 1;
             grew = true;
         }
-        if (lo_r..=hi_r).any(|r| filled(r, c1 + 1)) {
+        if c1 < u32::MAX && (lo_r..=hi_r).any(|r| filled(r, c1 + 1)) {
             c1 += 1;
             grew = true;
         }

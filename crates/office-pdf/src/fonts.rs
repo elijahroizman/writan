@@ -70,7 +70,7 @@ impl FontSpec {
             let px = token.strip_suffix("px").and_then(|v| v.parse::<f64>().ok());
             let pt = token.strip_suffix("pt").and_then(|v| v.parse::<f64>().ok());
             if let Some(value) = px.or(pt.map(|v| v * 4. / 3.)) {
-                if value.is_finite() && value > 0. {
+                if value.is_finite() && value > 0. && value <= 1e6 {
                     size = value;
                 }
                 if let Some(line_height) = tail.strip_prefix('/') {
@@ -265,6 +265,18 @@ impl<'a> Fonts<'a> {
     }
 
     pub fn shape(&mut self, text: &str, spec: &FontSpec, rtl: Option<bool>, small_caps: bool, spacing: f64) -> Result<ShapedText, String> {
+        self.shape_inner(text, spec, rtl, small_caps, spacing, true)
+    }
+
+    pub(crate) fn shape_inner(
+        &mut self,
+        text: &str,
+        spec: &FontSpec,
+        rtl: Option<bool>,
+        small_caps: bool,
+        spacing: f64,
+        allow_fast_path: bool,
+    ) -> Result<ShapedText, String> {
         let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new() };
         if text.is_empty() {
             return Ok(shaped);
@@ -281,7 +293,12 @@ impl<'a> Fonts<'a> {
         let mut clusters = Vec::new();
         // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
         // grapheme clustering and per-character font probing.
-        if !small_caps && rtl != Some(true) && text.is_ascii() && text.bytes().all(|b| primary.glyph_index(b as char).is_some()) {
+        if allow_fast_path
+            && !small_caps
+            && rtl != Some(true)
+            && text.is_ascii()
+            && text.bytes().all(|b| primary.glyph_index(b as char).is_some())
+        {
             let script = if text.bytes().any(|b| b.is_ascii_alphabetic()) { Script::Latin } else { Script::Common };
             self.shape_run(
                 text,
@@ -587,6 +604,8 @@ fn flush_batch(
 
 impl ShapedText {
     pub fn write(&self, content: &mut Content, names: &BTreeMap<usize, String>, [x, baseline]: [f64; 2], [sx, sy]: [f64; 2]) {
+        let sx = if sx.is_finite() { sx.clamp(1e-6, 1e6) } else { 1. };
+        let sy = if sy.is_finite() { sy.clamp(1e-6, 1e6) } else { 1. };
         content.set_horizontal_scaling((100. * sx) as f32);
         let mut active_font = None;
         let mut batch: Option<TextBatch> = None;
@@ -601,8 +620,11 @@ impl ShapedText {
                         content.set_font(Name(id.resource_name(names).as_bytes()), cluster.size as f32);
                         active_font = Some(key);
                     }
-                    content.set_text_matrix([1., 0., 0., -(sy as f32), (x + glyph.x * sx) as f32, (baseline + glyph.y * sy) as f32]);
-                    content.show(Str(&glyph.cid.to_be_bytes()));
+                    let (gx, gy) = ((x + glyph.x * sx) as f32, (baseline + glyph.y * sy) as f32);
+                    if gx.is_finite() && gy.is_finite() {
+                        content.set_text_matrix([1., 0., 0., -(sy as f32), gx, gy]);
+                        content.show(Str(&glyph.cid.to_be_bytes()));
+                    }
                 }
                 content.end_marked_content();
                 continue;
@@ -612,6 +634,9 @@ impl ShapedText {
                 let key = (id, cluster.size);
                 let gx = x + glyph.x * sx;
                 let gy = baseline + glyph.y * sy;
+                if !(gx as f32).is_finite() || !(gy as f32).is_finite() {
+                    continue;
+                }
                 let can_extend = batch.as_ref().is_some_and(|b| {
                     b.key == key && (gy - b.y).abs() < 1e-3 && (gx - b.pen_x) > -0.5 * cluster.size && (gx - b.pen_x) < 3.0 * cluster.size
                 });
@@ -621,7 +646,7 @@ impl ShapedText {
                     let dx = gx - b.pen_x;
                     let adj = if scale.abs() > f64::EPSILON { (-dx / scale * 1000.0) as f32 } else { 0. };
                     let mut extra = 0.;
-                    if adj.abs() >= 0.5 {
+                    if adj.is_finite() && adj.abs() >= 0.5 {
                         b.items.push(TjItem::Adjust(adj));
                         extra = -(f64::from(adj) / 1000.0) * scale;
                     }
@@ -648,6 +673,61 @@ impl ShapedText {
             }
         }
         flush_batch(content, batch, sy, &mut active_font, names);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ShapedGlyphSnapshot {
+    pub encoding: usize,
+    pub cid: u16,
+    pub x_bits: u64,
+    pub y_bits: u64,
+    pub nominal_advance_bits: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ShapedClusterSnapshot {
+    pub font: usize,
+    pub size_bits: u64,
+    pub actual_text: Option<String>,
+    pub glyphs: Vec<ShapedGlyphSnapshot>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ShapedSnapshot {
+    pub width: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub clusters: Vec<ShapedClusterSnapshot>,
+}
+
+impl ShapedText {
+    pub(crate) fn snapshot(&self) -> ShapedSnapshot {
+        ShapedSnapshot {
+            width: self.width,
+            ascent: self.ascent,
+            descent: self.descent,
+            clusters: self
+                .clusters
+                .iter()
+                .map(|c| ShapedClusterSnapshot {
+                    font: c.font,
+                    size_bits: c.size.to_bits(),
+                    actual_text: c.actual_text.clone(),
+                    glyphs: c
+                        .glyphs
+                        .iter()
+                        .map(|g| ShapedGlyphSnapshot {
+                            encoding: g.encoding,
+                            cid: g.cid,
+                            x_bits: g.x.to_bits(),
+                            y_bits: g.y.to_bits(),
+                            nominal_advance_bits: g.nominal_advance.to_bits(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
     }
 }
 

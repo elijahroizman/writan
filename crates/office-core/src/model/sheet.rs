@@ -143,7 +143,8 @@ impl CellRef {
     /// Reads `A1`, `$B$7`, `XFD1048576`.
     pub fn parse(s: &str) -> Option<CellRef> {
         // Every cell of a big sheet comes through here, so no allocating.
-        let mut bytes = s.trim().bytes().filter(|&b| b != b'$').peekable();
+        let mut bytes = s.trim().bytes().peekable();
+        bytes.next_if_eq(&b'$');
         let (mut col, mut letters) = (0u32, 0);
         while let Some(b) = bytes.next_if(u8::is_ascii_alphabetic) {
             if letters == 3 {
@@ -152,6 +153,7 @@ impl CellRef {
             col = col.checked_mul(26)?.checked_add((b.to_ascii_uppercase() - b'A' + 1) as u32)?;
             letters += 1;
         }
+        bytes.next_if_eq(&b'$');
         let (mut row, mut digits) = (0u32, 0);
         for b in bytes {
             if !b.is_ascii_digit() || digits >= 7 {
@@ -204,7 +206,7 @@ impl fmt::Display for CellRef {
             col = col / 26 - 1;
         }
         buf[..len].reverse();
-        write!(f, "{}{}", std::str::from_utf8(&buf[..len]).unwrap(), self.row + 1)
+        write!(f, "{}{}", std::str::from_utf8(&buf[..len]).unwrap(), u64::from(self.row) + 1)
     }
 }
 
@@ -383,7 +385,7 @@ impl Sheet {
 
     /// Refuses to lay out a grid from A1 to `end` that's bigger than [`MAX_LAID_OUT`].
     pub fn check_laid_out(&self, end: CellRef) -> crate::Result<()> {
-        if (end.row as u64 + 1) * (end.col as u64 + 1) > MAX_LAID_OUT {
+        if (end.row as u64 + 1).saturating_mul(end.col as u64 + 1) > MAX_LAID_OUT {
             return Err(crate::Error::Invalid(format!("{}: too big to lay out as a table (it reaches {end})", self.name)));
         }
         Ok(())

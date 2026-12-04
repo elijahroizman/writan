@@ -243,7 +243,7 @@ pub(crate) fn free_part_in(doc: &Document, also: &[String], seed: Option<&str>) 
         Some(s) => format!("ppt/slides/slide-{s}-{n}.xml"),
         None => format!("ppt/slides/slide{n}.xml"),
     };
-    (1..).map(name).find(|p| !taken.contains(&p.as_str()) && !in_pkg(p)).unwrap()
+    (1..).map(name).find(|p| !taken.iter().any(|t| t.eq_ignore_ascii_case(p)) && !in_pkg(p)).unwrap()
 }
 
 // ---- inheritance ----
@@ -871,7 +871,7 @@ pub struct Effect {
 impl AnimationStep {
     /// How long the step takes, from its start to its last effect's end.
     pub fn duration_ms(&self) -> u32 {
-        self.effects.iter().map(|e| e.delay_ms + e.duration_ms).max().unwrap_or(0)
+        self.effects.iter().map(|e| e.delay_ms.saturating_add(e.duration_ms)).max().unwrap_or(0)
     }
 }
 
@@ -899,19 +899,22 @@ fn effect(ctn: &Element, class: &str, delay_ms: u32) -> Vec<Effect> {
         let at = |name: &str| r.attr(name).and_then(|v| v.parse::<u32>().ok());
         Some((at("st")?, at("end")?))
     });
-    let duration_ms = child_ctns(ctn).filter_map(|b| Some(cond_delay(b) + b.attr("dur")?.parse::<u32>().ok()?)).max().unwrap_or(0);
+    let duration_ms =
+        child_ctns(ctn).filter_map(|b| Some(cond_delay(b).saturating_add(b.attr("dur")?.parse::<u32>().ok()?))).max().unwrap_or(0);
     let number = |name: &str| ctn.attr(name).and_then(|v| v.parse().ok()).unwrap_or(0);
     let effect = Effect {
         frame,
         class: class.to_string(),
         preset: number("presetID"),
         subtype: number("presetSubtype"),
-        delay_ms: delay_ms + cond_delay(ctn),
+        delay_ms: delay_ms.saturating_add(cond_delay(ctn)),
         duration_ms,
         paragraph: None,
     };
     match range {
-        Some((st, end)) if st <= end => (st..=end.min(st + 1000)).map(|p| Effect { paragraph: Some(p), ..effect.clone() }).collect(),
+        Some((st, end)) if st <= end => {
+            (st..=end.min(st.saturating_add(1000))).map(|p| Effect { paragraph: Some(p), ..effect.clone() }).collect()
+        }
         _ => vec![effect],
     }
 }
@@ -923,7 +926,7 @@ fn effects(ctn: &Element, offset: u32, out: &mut Vec<(Effect, Option<String>)>) 
             let node = c.attr("nodeType").map(str::to_string);
             out.extend(effect(c, class, offset).into_iter().map(|e| (e, node.clone())));
         } else {
-            effects(c, offset + cond_delay(c), out);
+            effects(c, offset.saturating_add(cond_delay(c)), out);
         }
     }
 }

@@ -32,6 +32,8 @@ pub struct Art {
     pub placeholders: Vec<PhArt>,
     /// A master's `p:txStyles`.
     pub tx_styles: Option<Element>,
+    /// The part name of this layout or master in the package.
+    pub part: String,
     /// The master's part, for a layout.
     pub master: Option<String>,
     pub is_layout: bool,
@@ -50,7 +52,10 @@ impl ArtSet {
         if let (Some(pkg), Some(ppt)) = (&doc.package, crate::ppt(doc)) {
             for t in &ppt.templates {
                 if let Some(art) = read_art(pkg, &t.part, &mut media) {
-                    parts.insert(t.part.clone(), Art { master: t.master.clone(), is_layout: t.layout_type.is_some(), ..art });
+                    parts.insert(
+                        t.part.clone(),
+                        Art { part: t.part.clone(), master: t.master.clone(), is_layout: t.layout_type.is_some(), ..art },
+                    );
                 }
             }
         }
@@ -113,6 +118,7 @@ fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
         show_master: root.attr("showMasterSp").and_then(parse_bool).unwrap_or(true),
         placeholders,
         tx_styles: root.child(ns::P, "txStyles").cloned(),
+        part: part.to_string(),
         master: None,
         is_layout: false,
     })
@@ -122,19 +128,24 @@ impl Art {
     /// The placeholder a slide frame (or a layout placeholder) fills: on a layout by index (an
     /// omitted index is 0), on a master by kind, then by family (title, body, other).
     pub fn matching(&self, kind: &str, index: Option<u32>) -> Option<&PhArt> {
+        let fam = family(kind);
         if self.is_layout {
             return self
                 .placeholders
                 .iter()
-                .find(|p| {
-                    p.index.unwrap_or(0) == index.unwrap_or(0) && (index.is_some() || p.kind == kind || family(&p.kind) == family(kind))
+                .find(|p| p.index.unwrap_or(0) == index.unwrap_or(0) && (index.is_some() || p.kind == kind))
+                .or_else(|| {
+                    index
+                        .is_none()
+                        .then(|| self.placeholders.iter().find(|p| p.index.unwrap_or(0) == 0 && family(&p.kind) == fam))
+                        .flatten()
                 })
                 .or_else(|| self.placeholders.iter().find(|p| p.index.unwrap_or(0) == index.unwrap_or(0)));
         }
         self.placeholders
             .iter()
             .find(|p| p.kind == kind)
-            .or_else(|| self.placeholders.iter().find(|p| family(&p.kind) == family(kind) && family(kind) != "other"))
+            .or_else(|| self.placeholders.iter().find(|p| family(&p.kind) == fam && fam != "other"))
     }
 }
 

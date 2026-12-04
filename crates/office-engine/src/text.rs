@@ -61,6 +61,11 @@ pub fn boundary(p: &mut Paragraph, offset: u32) -> usize {
                 while !run.text.is_char_boundary(cut) {
                     cut -= 1;
                 }
+                // Inside the run's first character: the run starts here, so don't leave an
+                // empty run before it.
+                if cut == 0 {
+                    return i;
+                }
                 let tail = run.text.split_off(cut);
                 let second = Run {
                     text: tail,
@@ -320,27 +325,74 @@ pub fn inline_at(p: &Paragraph, offset: u32) -> Option<(usize, u32)> {
     None
 }
 
+fn fold_char(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+}
+
+fn lower_with_map(text: &str) -> (String, Vec<Option<usize>>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut source: Vec<Option<usize>> = Vec::with_capacity(text.len() + 1);
+    for (i, c) in text.char_indices() {
+        let at = lower.len();
+        lower.extend(fold_char(c));
+        source.push(Some(i));
+        source.resize(lower.len(), None);
+        debug_assert!(lower.len() > at);
+    }
+    source.push(Some(text.len()));
+    (lower, source)
+}
+
+/// Whether `text` contains a case-insensitive occurrence of `query` on whole character boundaries,
+/// using the same matcher as [`replace_ci`] (including folding Greek final sigma `ς` with `σ`).
+pub fn contains_ci(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
+    let mut search = 0;
+    while let Some(found) = lower[search..].find(&q) {
+        let a = search + found;
+        let b = a + q.len();
+        if source[a].is_some() && source[b].is_some() {
+            return true;
+        }
+        search = a + lower[a..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
 /// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning
-/// `(result, any_replaced)`.
+/// `(result, any_replaced)`. Characters are compared by their folded lowercase, one at a time,
+/// and a match always covers whole characters of `text`, even where lowercasing changes a
+/// character's length (`İ` is two characters in lowercase, `ẞ` is three bytes in both cases but
+/// `ß` two, and Greek `Σ`/`σ`/`ς` fold together).
 pub fn replace_ci(text: &str, query: &str, by: &str) -> (String, bool) {
     if query.is_empty() {
         return (text.to_string(), false);
     }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
-    if lower.len() != text.len() {
-        return (text.replace(query, by), text.contains(query));
-    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
     let mut out = String::new();
-    let mut from = 0;
+    let mut copied = 0;
+    let mut search = 0;
     let mut any = false;
-    while let Some(at) = lower[from..].find(&q) {
-        out.push_str(&text[from..from + at]);
-        out.push_str(by);
-        from += at + q.len();
-        any = true;
+    while let Some(found) = lower[search..].find(&q) {
+        let a = search + found;
+        let b = a + q.len();
+        match (source[a], source[b]) {
+            (Some(sa), Some(sb)) => {
+                out.push_str(&text[copied..sa]);
+                out.push_str(by);
+                copied = sb;
+                search = b;
+                any = true;
+            }
+            _ => search = a + lower[a..].chars().next().map_or(1, char::len_utf8),
+        }
     }
-    out.push_str(&text[from..]);
+    out.push_str(&text[copied..]);
     (out, any)
 }
 
@@ -490,6 +542,21 @@ mod tests {
         assert!(p.runs().last().unwrap().props.color.is_none(), "takes the look of the text before the link");
         insert_text(&mut p, 6, "e", None);
         assert_eq!(p.runs().nth(1).unwrap().text, "heere");
+    }
+
+    #[test]
+    fn replacing_across_case_changes_of_length() {
+        assert_eq!(replace_ci("ẞİ", "ß", "s"), ("sİ".into(), true));
+        assert_eq!(replace_ci("ẞİ", "i", "x"), ("ẞİ".into(), false));
+        assert_eq!(replace_ci("aİb", "İ", "-"), ("a-b".into(), true));
+        assert_eq!(replace_ci("Hello HELLO", "hello", "bye"), ("bye bye".into(), true));
+    }
+
+    #[test]
+    fn splitting_inside_the_first_character_leaves_no_empty_run() {
+        let mut p = para(&[("é", false)]);
+        assert_eq!(boundary(&mut p, 1), 0);
+        assert_eq!(p.content.len(), 1);
     }
 
     #[test]

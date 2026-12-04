@@ -21,5 +21,6 @@ name = "officec"
 required-features = ["cli"]
 
 [dev-dependencies]
+proptest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

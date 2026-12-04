@@ -68,7 +68,11 @@ const EPOCH_1904: i64 = -24_107;
 /// The date and time a serial number stands for, or `None` for one Excel can't show (negative,
 /// or past 9999).
 pub fn from_serial(serial: f64, system: DateSystem) -> Option<DateTime> {
-    if !(0.0..2_958_466.0).contains(&serial) {
+    let max_days: i64 = match system {
+        DateSystem::From1900 => 2_958_465,
+        DateSystem::From1904 => 2_957_003,
+    };
+    if !serial.is_finite() || serial < 0.0 || serial >= (max_days + 1) as f64 {
         return None;
     }
     let mut days = serial.floor() as i64;
@@ -77,6 +81,9 @@ pub fn from_serial(serial: f64, system: DateSystem) -> Option<DateTime> {
     if ms >= 86_400_000 {
         ms -= 86_400_000;
         days += 1;
+    }
+    if days > max_days {
+        return None;
     }
     let (y, m, d) = match system {
         DateSystem::From1904 => civil_from_days(EPOCH_1904 + days),
