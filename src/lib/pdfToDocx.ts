@@ -1,13 +1,13 @@
 // PDF to an editable Word document, as Word opens a PDF: each page's text with its fonts, sizes
 // and colours, its pictures and tables, rebuilt into paragraphs in reading order. Pages that are
 // scans have their text recognized. The layout comes from PDFium (`layout` in the PDF worker),
-// and the document from office-wasm (`crates/office-wasm/src/pdf_docx.rs`).
+// and the document from the conversion worker (`crates/office-convert-wasm/src/pdf_docx.rs`).
 
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
-import { withEngine } from '../engine/load'
 import type { OcrPageResult } from './ocr/types'
+import { pdfToDocxOffThread } from './convertClient'
 
 export interface PdfToDocxOptions {
   pdfBytes: Uint8Array
@@ -59,7 +59,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       signal?.throwIfAborted()
       onProgress?.('Building Word document…')
       const { ocrResultsToDocx } = await import('./ocr/toDocx')
-      return await ocrResultsToDocx(results, opts.title, { width: pages[0].width, height: pages[0].height })
+      return await ocrResultsToDocx(results, opts.title, { width: pages[0].width, height: pages[0].height }, signal)
     }
 
     const out: PageOut[] = []
@@ -102,7 +102,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       blob.set(bytes, at)
       at += bytes.length
     }
-    return await withEngine((wasm) => wasm.pdfToDocx(JSON.stringify({ title: opts.title, pages: out }), blob))
+    // The worker takes `blob`, which nothing here uses again.
+    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out }), blob, signal)
   } finally {
     engine.destroy()
   }

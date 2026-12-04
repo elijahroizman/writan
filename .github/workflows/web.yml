@@ -72,7 +72,7 @@ jobs:
           workspaces: |
             crates
             crates/collab-wasm
-      # The CLI's version must match the wasm-bindgen crate's (crates/office-wasm/Cargo.toml).
+      # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
       - uses: taiki-e/install-action@v2
         if: ${{ !inputs.prebuilt }}
         with:

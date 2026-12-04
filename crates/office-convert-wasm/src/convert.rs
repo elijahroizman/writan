@@ -17,7 +17,7 @@ use office_word::view::math;
 use office_word::{ListKind, Words};
 use wasm_bindgen::prelude::*;
 
-use crate::err;
+use office_wasm::err;
 
 /// Converts a document (`docx`, `pptx`, `ppt`, `xlsx`, `xlsm`, `csv`, `tsv`, `md`, `txt`) into
 /// `target` (`docx`, `pptx`, `xlsx`, `csv`, `md`, `txt`).

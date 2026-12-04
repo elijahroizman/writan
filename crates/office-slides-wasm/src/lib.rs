@@ -1,4 +1,6 @@
-//! Presentations.
+//! PowerPoint presentations in the app, as WebAssembly: `SlidesDoc` opens bytes, draws slides
+//! as display lists (JSON), takes editing commands and saves. Only PowerPoint's reader and
+//! writer are linked.
 
 use office_slides::view::{Boxed, SlidesView, TextPatch};
 use serde::Deserialize;
@@ -6,8 +8,7 @@ use wasm_bindgen::prelude::*;
 
 use office_engine::pos::{Path, Pos, Selection};
 
-use crate::word::byte_offset;
-use crate::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, byte_offset, err, json, shared_bytes, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct SlidesDoc {
@@ -413,7 +414,7 @@ impl SlidesDoc {
     }
 }
 
-crate::impl_wasm_doc_common!(SlidesDoc, presence);
+office_wasm::impl_wasm_doc_common!(SlidesDoc, presence);
 
 #[cfg(test)]
 mod tests {

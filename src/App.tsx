@@ -25,6 +25,7 @@ import { TitleBar } from './components/TitleBar'
 import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
 import type { DocKind } from './lib/kinds'
 import { kindFromPath } from './lib/kinds'
+import { engineKindOf, type EngineKind } from './engine/kind'
 import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
 import { resetNative } from './collab/transport'
@@ -85,36 +86,44 @@ function LinuxResizeHandles() {
 export type { EditorProps } from './components/EditorSlot'
 
 
+/** The editor each format's engine module serves (CSV opens in the same editor as Excel). */
+const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx', sheets: 'xlsx' }
+
 /**
- * Warms the office editors and engine the session is likely to need, once the app is idle.
- * Recent and open office files are the predictor; a session whose files are all Markdown or text
- * does not compile the 8 MB engine in the background. A new install, with no files, warms it. Called after the startup opens so it doesn't compete with them.
+ * Warms the office editors and engine modules the session is likely to need, once the app is
+ * idle. Recent and open office files are the predictor, per format: each format's module is its
+ * own download (about 2.6 MB), so a session of spreadsheets doesn't compile Word's. A session whose
+ * files are all Markdown or text warms none, and a new install, with no files, warms Word's.
+ * Called after the startup opens so it doesn't compete with them.
  */
 function preloadOfficeEditors() {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
     const { tabs, recents } = useWorkspace.getState()
-    const likely = new Set<string>()
-    for (const tab of tabs) if (OFFICE_KINDS.has(tab.kind)) likely.add(tab.kind === 'csv' ? 'xlsx' : tab.kind)
-    // Someone whose session and recent files are all Markdown or plain text should not compile an
-    // 8 MB Office engine or decode its fonts in the background. Recent files are the predictor.
-    for (const recent of recents.slice(0, 12)) {
-      const kind = kindFromPath(recent.path)
-      if (kind && OFFICE_KINDS.has(kind)) likely.add(kind === 'csv' ? 'xlsx' : kind)
+    const likely = new Set<EngineKind>()
+    const add = (kind: string | null) => {
+      const engine = kind && engineKindOf(kind)
+      if (engine) likely.add(engine)
     }
-    // Nothing to go on (a new install): warm them all, since a first file is most often Office.
-    if (!tabs.length && !recents.length) for (const kind of ['docx', 'pptx', 'xlsx']) likely.add(kind)
+    for (const tab of tabs) add(tab.kind)
+    // Someone whose session and recent files are all Markdown or plain text should not compile an
+    // Office module or decode its fonts in the background. Recent files are the predictor.
+    for (const recent of recents.slice(0, 12)) add(kindFromPath(recent.path))
+    // Nothing to go on (a new install): a first file is most often a Word document. Warming every
+    // format would fetch and compile all three modules up front.
+    if (!tabs.length && !recents.length) likely.add('word')
     if (!likely.size) return
+    const kinds = (['word', 'slides', 'sheets'] as const).filter((kind) => likely.has(kind))
     void (async () => {
-      await Promise.all(['docx', 'pptx', 'xlsx'].filter((kind) => likely.has(kind)).map((kind) => loadEditor(kind).catch(() => {})))
+      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind]).catch(() => {})))
       await yieldStep()
-      // An office document on screen has loaded and compiled the engine. Warming it up again would
-      // only hold up that document's first edits.
+      // An office document on screen has loaded and compiled its module. Warming modules up now
+      // would only hold up that document's first edits.
       const { tabs, activeId } = useWorkspace.getState()
       if (tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))) return
       const m = await import('./engine/preload').catch(() => null)
-      await m?.preloadEngine().catch(() => {})
+      await m?.preloadEngine(kinds).catch(() => {})
     })()
   })
 }
