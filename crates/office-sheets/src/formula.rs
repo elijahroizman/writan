@@ -183,7 +183,63 @@ pub fn close_brackets(src: &str) -> String {
 /// references, whitespace, or markers already present in imported files.
 /// See MS-XLSX section 2.2.3, Functions.
 pub fn file_text(src: &str) -> String {
+    if !may_need_file_text(src) {
+        return src.to_string();
+    }
     rewrite_function_names(src, true)
+}
+
+/// Fast zero-allocation pre-check: returns `true` only if `src` contains an unprefixed
+/// call-shaped occurrence of a function that [`file_text`] prefixes with `_xlfn.`.
+pub fn may_need_file_text(src: &str) -> bool {
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'(' {
+            let mut end = i;
+            while end > 0 && b[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'_' | b'.')) {
+                start -= 1;
+            }
+            let name = &src[start..end];
+            if (3..=12).contains(&name.len()) && is_xlfn_function(name) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_xlfn_function(name: &str) -> bool {
+    const XLFN: &[&str] = &[
+        "XLOOKUP",
+        "XMATCH",
+        "IFS",
+        "SWITCH",
+        "MAXIFS",
+        "MINIFS",
+        "STDEV.S",
+        "STDEV.P",
+        "VAR.S",
+        "VAR.P",
+        "MODE.SNGL",
+        "RANK.EQ",
+        "CEILING.MATH",
+        "FLOOR.MATH",
+        "DAYS",
+        "TEXTBEFORE",
+        "TEXTAFTER",
+        "CONCAT",
+        "TEXTJOIN",
+        "IFNA",
+        "XOR",
+        "NUMBERVALUE",
+    ];
+    XLFN.iter().any(|f| name.eq_ignore_ascii_case(f))
 }
 
 /// The formula bar uses Excel's visible names; the model retains the file's text.
