@@ -96,7 +96,11 @@ pub fn parse(bytes: &[u8]) -> Result<XmlDoc, String> {
 /// part isn't copied before it's parsed.
 pub(super) fn decode(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, String> {
     let utf16 = |bytes: &[u8], from: fn([u8; 2]) -> u16| {
-        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| from(*c)).collect();
+        let (chunks, rem) = bytes.as_chunks::<2>();
+        if !rem.is_empty() {
+            return Err("truncated UTF-16 XML".into());
+        }
+        let units: Vec<u16> = chunks.iter().map(|c| from(*c)).collect();
         String::from_utf16(&units).map(std::borrow::Cow::Owned).map_err(|e| e.to_string())
     };
     match bytes {

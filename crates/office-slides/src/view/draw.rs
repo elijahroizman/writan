@@ -112,17 +112,17 @@ impl Drawer<'_, '_, '_> {
     pub fn slide(&mut self, slide: &Slide, out: &mut Vec<Item>, w: f64, h: f64) {
         let paint = Paint::new(self.doc, slide);
         let (layout, master) = self.art.chain(slide.layout.as_deref());
-        let bg = slide
+        let (bg, bg_part) = slide
             .origin
             .get()
             .and_then(|o| o.path(ns::P, &["cSld", "bg"]))
-            .or_else(|| layout.and_then(|l| l.background.as_ref()))
-            .or_else(|| master.and_then(|m| m.background.as_ref()));
+            .map(|b| (b, slide.relationship_part()))
+            .or_else(|| layout.and_then(|l| l.background.as_ref().map(|b| (b, Some(l.part.as_str())))))
+            .or_else(|| master.and_then(|m| m.background.as_ref().map(|b| (b, Some(m.part.as_str())))))
+            .map_or((None, None), |(b, p)| (Some(b), p));
         out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(background(&paint, bg).unwrap_or_else(|| "#ffffff".into())) });
-        if let Some(pic) = bg
-            .and_then(|b| b.descendant(ns::A, "blip"))
-            .and_then(|b| b.attr_ns(ns::R, "embed"))
-            .and_then(|id| self.bg_media(slide, layout.is_some(), id))
+        if let Some(pic) =
+            bg.and_then(|b| b.descendant(ns::A, "blip")).and_then(|b| b.attr_ns(ns::R, "embed")).and_then(|id| self.bg_media(bg_part, id))
         {
             out.push(Item::Image { x: 0.0, y: 0.0, w: r(w), h: r(h), media: pic, crop: None, id: None });
         }
@@ -132,7 +132,7 @@ impl Drawer<'_, '_, '_> {
         if show_master {
             if let Some(m) = master {
                 for f in &m.frames {
-                    self.frame(slide, layout.and_then(|l| l.master.as_deref()), f, Map::IDENTITY, None, &mut art_items);
+                    self.frame(slide, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
                 }
             }
         }
@@ -147,17 +147,13 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    /// The media id of a background picture: a part in the package, by relationship.
-    fn bg_media(&self, slide: &Slide, _from_template: bool, rid: &str) -> Option<String> {
+    /// The media id of a background picture: resolved against the exact part that owns `<p:bg>`.
+    fn bg_media(&self, part: Option<&str>, rid: &str) -> Option<String> {
         let pkg = self.doc.package.as_ref()?;
-        for part in [slide.part.as_deref(), slide.layout.as_deref()].into_iter().flatten() {
-            if let Ok(rels) = pkg.rels(part) {
-                if let Some(rel) = rels.get(rid) {
-                    return pkg.target(part, rel);
-                }
-            }
-        }
-        None
+        let part = part?;
+        let rels = pkg.rels(part).ok()?;
+        let rel = rels.get(rid)?;
+        pkg.target(part, rel)
     }
 
     /// A frame's resolved box.

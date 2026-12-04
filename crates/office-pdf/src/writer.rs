@@ -46,10 +46,12 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
         let transform = Matrix([page.scale_x, 0., 0., -page.scale_y, page.offset_x_pt, page.height_pt - page.offset_y_pt]);
         transform.apply(&mut drawing.content);
         if let Some(clip) = page.clip_rect_px {
+            valid_coords(clip)?;
             clip_rect(&mut drawing.content, clip);
         }
         engine.draw_items(&mut drawing, &page.items, &input.styles, &specs, transform)?;
         for svg in &page.svgs {
+            valid_coords([svg.x_px, svg.y_px, svg.w_px, svg.h_px])?;
             engine.draw_svg(&mut drawing, &svg.svg, [svg.x_px, svg.y_px, svg.w_px, svg.h_px], None)?;
         }
         engine.add_page(drawing)?;
@@ -166,6 +168,8 @@ impl<'a> Engine<'a> {
     }
 
     fn set_opacity(&mut self, page: &mut PageDrawing, fill: f32, stroke: f32) {
+        let fill = if fill.is_finite() { fill.clamp(0., 1.) } else { 1. };
+        let stroke = if stroke.is_finite() { stroke.clamp(0., 1.) } else { 1. };
         if fill == 1. && stroke == 1. {
             return;
         }
@@ -293,9 +297,11 @@ impl<'a> Engine<'a> {
         for item in items {
             match item {
                 PaintItemInput::Rect { x, y, w, h, fill } => {
+                    valid_coords([*x, *y, *w, *h])?;
                     self.draw_rect(drawing, [*x, *y, *w, *h], fill.as_deref())?;
                 }
                 PaintItemInput::Line { x1, y1, x2, y2, color, w, dash } => {
+                    valid_coords([*x1, *y1, *x2, *y2, *w])?;
                     if let Some(color) =
                         visible(Color::parse(color)).filter(|_| *w > 0. && !matches!(dash.as_deref(), Some("none" | "hidden")))
                     {
@@ -303,11 +309,13 @@ impl<'a> Engine<'a> {
                         self.path_style(drawing, None, Some(color), *w, dash.as_deref());
                         if dash.as_deref() == Some("double") {
                             let length = (x2 - x1).hypot(y2 - y1);
-                            if length > 0. {
+                            if length.is_finite() && length > 0. {
                                 let (dx, dy) = (-(y2 - y1) * w / (3. * length), (x2 - x1) * w / (3. * length));
-                                drawing.content.set_line_width((w / 3.) as f32);
-                                line(&mut drawing.content, [x1 + dx, y1 + dy, x2 + dx, y2 + dy]);
-                                line(&mut drawing.content, [x1 - dx, y1 - dy, x2 - dx, y2 - dy]);
+                                if finite_f32(dx) && finite_f32(dy) {
+                                    drawing.content.set_line_width((w / 3.) as f32);
+                                    line(&mut drawing.content, [x1 + dx, y1 + dy, x2 + dx, y2 + dy]);
+                                    line(&mut drawing.content, [x1 - dx, y1 - dy, x2 - dx, y2 - dy]);
+                                }
                             }
                         } else {
                             line(&mut drawing.content, [*x1, *y1, *x2, *y2]);
@@ -316,11 +324,18 @@ impl<'a> Engine<'a> {
                     }
                 }
                 PaintItemInput::Image { x, y, w, h, media, crop, .. } => {
+                    valid_coords([*x, *y, *w, *h])?;
+                    if let Some(c) = crop {
+                        if !c.iter().all(|v| v.is_finite() && v.abs() <= 1e6) {
+                            return Err("Invalid PDF image crop".into());
+                        }
+                    }
                     self.draw_image(drawing, media, [*x, *y, *w, *h], *crop)?;
                 }
                 PaintItemInput::Path { x, y, d, fill, stroke, sw, dash, fill_rule } => {
-                    let fill = visible(fill.as_deref().and_then(Color::parse));
                     let width = sw.unwrap_or(1.);
+                    valid_coords([*x, *y, width])?;
+                    let fill = visible(fill.as_deref().and_then(Color::parse));
                     let stroke = visible(stroke.as_deref().and_then(Color::parse)).filter(|_| width > 0.);
                     if fill.is_some() || stroke.is_some() {
                         drawing.content.save_state();
@@ -332,6 +347,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, items, .. } => {
+                    valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
                         .then_local(Matrix::rotate(rot.unwrap_or(0.)))
@@ -347,6 +363,15 @@ impl<'a> Engine<'a> {
                 }
                 PaintItemInput::Text { x, y, w, s, text, ws, link, rtl, invisible } => {
                     let style = styles.get(*s).ok_or_else(|| format!("Unknown PDF paint style {s}"))?;
+                    valid_coords([
+                        *x,
+                        *y,
+                        *w,
+                        ws.unwrap_or(0.),
+                        style.shift.unwrap_or(0.),
+                        style.ascent.unwrap_or(0.),
+                        style.descent.unwrap_or(0.),
+                    ])?;
                     let spec = &specs[*s];
                     let shaped = self.fonts.shape(text, spec, Some(*rtl), style.small_caps, ws.unwrap_or(0.))?;
                     let baseline = y - style.shift.unwrap_or(0.);
@@ -401,10 +426,13 @@ impl<'a> Engine<'a> {
 
     fn link(&mut self, page: &mut PageDrawing, transform: Matrix, [x, y, w, h]: [f64; 4], uri: &str) {
         let points = [transform.point(x, y), transform.point(x + w, y), transform.point(x, y + h), transform.point(x + w, y + h)];
+        if !points.iter().all(|p| finite_f32(p[0]) && finite_f32(p[1])) {
+            return;
+        }
         let [x1, y1, x2, y2] =
             points.iter().fold([page.width, page.height, 0., 0.], |[l, b, r, t], &[x, y]| [l.min(x), b.min(y), r.max(x), t.max(y)]);
         let rect = [x1.max(0.), y1.max(0.), x2.min(page.width), y2.min(page.height)];
-        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+        if !rect.iter().all(|&v| finite_f32(v)) || rect[0] >= rect[2] || rect[1] >= rect[3] {
             return;
         }
         let id = self.next.bump();
@@ -420,7 +448,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         let [x, y, w, h] = rect;
-        if w <= 0. || h <= 0. {
+        if !rect.iter().all(|&v| finite_f32(v)) || w <= 0. || h <= 0. {
             return Ok(());
         }
         if let Some(color) = visible(Color::parse(fill)) {
@@ -433,28 +461,34 @@ impl<'a> Engine<'a> {
             let length = (dx.abs() * w + dy.abs() * h) / 2.;
             let center = [x + w / 2., y + h / 2.];
             let coords = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
-            let id = self.shading(&gradient, coords, false);
+            if !length.is_finite() || !coords.iter().all(|&v| finite_f32(v)) {
+                return Ok(());
+            }
+            let Some(id) = self.shading(&gradient, coords, false) else {
+                return Ok(());
+            };
             let name = format!("Sh{}", id.get());
             page.content.save_state();
             clip_rect(&mut page.content, rect);
             let alpha = gradient.stops[0].1.alpha();
             if gradient.stops.iter().all(|(_, c)| c.alpha() == alpha) {
                 self.set_opacity(page, alpha, 1.);
-            } else {
-                let shade = self.shading(&gradient, coords, true);
-                let form_ref = self.next.bump();
-                let mut mask = Content::new();
-                mask.shading(Name(b"S"));
-                let data = flate(&mask.finish())?;
-                let mut form = self.pdf.form_xobject(form_ref, &data);
-                form.filter(Filter::FlateDecode);
-                form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
-                form.resources().shadings().pair(Name(b"S"), shade);
-                form.group().transparency().isolated(true).color_space().device_gray();
-                form.finish();
-                let state = self.next.bump();
-                self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form_ref);
-                apply_state(page, state);
+            } else if let Some(shade) = self.shading(&gradient, coords, true) {
+                if finite_f32(x + w) && finite_f32(y + h) {
+                    let form_ref = self.next.bump();
+                    let mut mask = Content::new();
+                    mask.shading(Name(b"S"));
+                    let data = flate(&mask.finish())?;
+                    let mut form = self.pdf.form_xobject(form_ref, &data);
+                    form.filter(Filter::FlateDecode);
+                    form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
+                    form.resources().shadings().pair(Name(b"S"), shade);
+                    form.group().transparency().isolated(true).color_space().device_gray();
+                    form.finish();
+                    let state = self.next.bump();
+                    self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form_ref);
+                    apply_state(page, state);
+                }
             }
             page.content.shading(Name(name.as_bytes())).restore_state();
             page.shadings.insert(id, name);
@@ -462,7 +496,7 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    fn shading(&mut self, gradient: &Gradient, [x1, y1, x2, y2]: [f64; 4], alpha: bool) -> Ref {
+    fn shading(&mut self, gradient: &Gradient, [x1, y1, x2, y2]: [f64; 4], alpha: bool) -> Option<Ref> {
         let mut stops = gradient.stops.clone();
         let first = stops[0];
         let last = stops[stops.len() - 1];
@@ -474,7 +508,28 @@ impl<'a> Engine<'a> {
         }
         let min = stops[0].0;
         let max = stops[stops.len() - 1].0;
-        let offset = |v: f64| ((v - min) / (max - min)) as f32;
+        let span = max - min;
+        if !min.is_finite() || !max.is_finite() || !span.is_finite() || span <= 0. {
+            return None;
+        }
+        let raw_coords = [x1 + (x2 - x1) * min, y1 + (y2 - y1) * min, x1 + (x2 - x1) * max, y1 + (y2 - y1) * max];
+        if !raw_coords.iter().all(|&v| finite_f32(v)) {
+            return None;
+        }
+        let offset = |v: f64| ((v - min) / span) as f32;
+        let mut segments = Vec::new();
+        for pair in stops.windows(2) {
+            let [(start, a), (end, b)] = [pair[0], pair[1]];
+            let s = offset(start);
+            let e = offset(end);
+            if !s.is_finite() || !e.is_finite() || s >= e {
+                continue;
+            }
+            segments.push((e, a, b));
+        }
+        if segments.is_empty() {
+            segments.push((1.0, first.1, last.1));
+        }
         let components = |color: Color| {
             if alpha {
                 vec![color.alpha()]
@@ -482,17 +537,13 @@ impl<'a> Engine<'a> {
                 color.0[..3].to_vec()
             }
         };
-        let mut functions = Vec::new();
-        let mut bounds = Vec::new();
-        for pair in stops.windows(2) {
-            let [(start, a), (end, b)] = [pair[0], pair[1]];
-            if offset(start) >= offset(end) {
-                continue;
-            }
+        let mut functions = Vec::with_capacity(segments.len());
+        let mut bounds = Vec::with_capacity(segments.len());
+        for (end, a, b) in segments {
             let id = self.next.bump();
             self.pdf.exponential_function(id).domain([0., 1.]).c0(components(a)).c1(components(b)).n(1.);
             functions.push(id);
-            bounds.push(offset(end));
+            bounds.push(end);
         }
         bounds.pop();
         let function = self.next.bump();
@@ -504,17 +555,27 @@ impl<'a> Engine<'a> {
             .encode((0..functions.len()).flat_map(|_| [0., 1.]));
         let id = self.next.bump();
         let mut shading = self.pdf.function_shading(id);
-        shading
-            .shading_type(FunctionShadingType::Axial)
-            .function(function)
-            .coords([x1 + (x2 - x1) * min, y1 + (y2 - y1) * min, x1 + (x2 - x1) * max, y1 + (y2 - y1) * max].map(|v| v as f32))
-            .extend([true, true]);
+        shading.shading_type(FunctionShadingType::Axial).function(function).coords(raw_coords.map(|v| v as f32)).extend([true, true]);
         if alpha {
             shading.color_space().device_gray();
         } else {
             shading.color_space().device_rgb();
         }
-        id
+        Some(id)
+    }
+}
+
+const MAX_COORD: f64 = 1e12;
+
+fn finite_f32(v: f64) -> bool {
+    v.is_finite() && (v as f32).is_finite()
+}
+
+fn valid_coords<const N: usize>(vals: [f64; N]) -> Result<(), String> {
+    if vals.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORD) {
+        Ok(())
+    } else {
+        Err("Invalid PDF coordinates".into())
     }
 }
 
