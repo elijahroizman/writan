@@ -74,19 +74,31 @@ pub trait Resolver {
     fn preview(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _blocks: &[Block], _width: f64) -> FlowLayout {
         FlowLayout::default()
     }
+    /// Whether `para()` constructs a fresh transient `Arc<ParaSpec>` on every call instead of
+    /// reusing shared specs across passes. When true, [`Cache`] skips pointer-keyed `by_spec`
+    /// retention and caches only by content hash (`paras`).
+    fn ephemeral_specs(&self) -> bool {
+        false
+    }
 }
+
+/// Hard caps for [`Cache`] tables so callers that never call [`Cache::next_pass`] (such as
+/// Slides) never leak WASM heap while scrolling or editing large decks.
+const MAX_PARAS: usize = 4096;
+const MAX_BY_SPEC: usize = 4096;
 
 /// Laid-out paragraphs: by spec (a layer hands back the same shared spec while a paragraph
 /// doesn't change, so most lookups are a pointer), and by what decided their layout (for a spec
 /// made again, or two paragraphs alike).
-/// A spec, its layout and the pass that last used them.
-type SpecLayout = (Arc<ParaSpec>, Arc<ParaLayout>, u32);
+/// A spec, its layout, the pass that last used them, and an access timestamp for bounded eviction.
+type SpecLayout = (Arc<ParaSpec>, Arc<ParaLayout>, u32, u64);
 
 #[derive(Default)]
 pub struct Cache {
     by_spec: FxHashMap<(usize, u64), SpecLayout>,
-    paras: FxHashMap<u64, (Arc<ParaLayout>, u32)>,
+    paras: FxHashMap<u64, (Arc<ParaLayout>, u32, u64)>,
     generation: u32,
+    clock: u64,
 }
 
 impl Cache {
@@ -99,8 +111,8 @@ impl Cache {
         self.generation += 1;
         if self.generation.is_multiple_of(8) {
             let keep = self.generation.saturating_sub(8);
-            self.paras.retain(|_, (_, g)| *g >= keep);
-            self.by_spec.retain(|_, (_, _, g)| *g >= keep);
+            self.paras.retain(|_, (_, g, _)| *g >= keep);
+            self.by_spec.retain(|_, (_, _, g, _)| *g >= keep);
         }
     }
 
@@ -110,29 +122,62 @@ impl Cache {
         self.by_spec.clear();
     }
 
-    pub fn layout(&mut self, ctx: &mut Ctx, spec: &Arc<ParaSpec>, width: f64) -> Arc<ParaLayout> {
+    /// Lays out `spec` caching only by its content hash, without retaining `Arc<ParaSpec>` in
+    /// `by_spec`. Use when the caller builds ephemeral `ParaSpec`s per layout pass.
+    pub fn layout_by_key(&mut self, ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> Arc<ParaLayout> {
+        self.clock += 1;
         let generation = self.generation;
+        let stamp = self.clock;
+        let key = spec.key(width);
+        if let Some((l, g, last)) = self.paras.get_mut(&key) {
+            *g = generation;
+            *last = stamp;
+            return l.clone();
+        }
+        let l = Arc::new(para::layout(ctx, spec, width));
+        if self.paras.len() >= MAX_PARAS {
+            let cutoff = stamp.saturating_sub((MAX_PARAS / 2) as u64);
+            self.paras.retain(|_, (_, _, last)| *last > cutoff);
+        }
+        self.paras.insert(key, (l.clone(), generation, stamp));
+        l
+    }
+
+    pub fn layout(&mut self, ctx: &mut Ctx, spec: &Arc<ParaSpec>, width: f64) -> Arc<ParaLayout> {
+        self.clock += 1;
+        let generation = self.generation;
+        let stamp = self.clock;
         // The entry holds the spec, so its address can't be reused by another while it's here.
         let ptr = (Arc::as_ptr(spec) as usize, width.to_bits());
-        if let Some((s, l, g)) = self.by_spec.get_mut(&ptr) {
+        if let Some((s, l, g, last)) = self.by_spec.get_mut(&ptr) {
             if Arc::ptr_eq(s, spec) {
                 *g = generation;
+                *last = stamp;
                 return l.clone();
             }
         }
         let key = spec.key(width);
         let l = match self.paras.get_mut(&key) {
-            Some((l, g)) => {
+            Some((l, g, last)) => {
                 *g = generation;
+                *last = stamp;
                 l.clone()
             }
             None => {
                 let l = Arc::new(para::layout(ctx, spec, width));
-                self.paras.insert(key, (l.clone(), generation));
+                if self.paras.len() >= MAX_PARAS {
+                    let cutoff = stamp.saturating_sub((MAX_PARAS / 2) as u64);
+                    self.paras.retain(|_, (_, _, last)| *last > cutoff);
+                }
+                self.paras.insert(key, (l.clone(), generation, stamp));
                 l
             }
         };
-        self.by_spec.insert(ptr, (spec.clone(), l.clone(), generation));
+        if self.by_spec.len() >= MAX_BY_SPEC {
+            let cutoff = stamp.saturating_sub((MAX_BY_SPEC / 2) as u64);
+            self.by_spec.retain(|_, (_, _, _, last)| *last > cutoff);
+        }
+        self.by_spec.insert(ptr, (spec.clone(), l.clone(), generation, stamp));
         l
     }
 }
@@ -241,12 +286,32 @@ pub fn layout_from(
     FlowLayout { blocks: out, height }
 }
 
+/// Lays out a single borrowed [`Table`] at `path` (e.g. `Path::top(0)`) without cloning it into
+/// a `Block::Table`.
+pub fn layout_table(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    resolver: &mut dyn Resolver,
+    t: &Table,
+    path: Path,
+    width: f64,
+) -> FlowLayout {
+    let look = resolver.table(&path, t, width);
+    let boxed = table(ctx, cache, resolver, t, &look, &path, 0.0);
+    let height = boxed.height;
+    FlowLayout { blocks: vec![BlockBox::Table(boxed)], height }
+}
+
 /// Lays out one block at `path`, at the top of the flow (see [`restack`] for placing it).
 pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, block: &Block, path: Path, width: f64) -> BlockBox {
     match block {
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
-            let layout = cache.layout(ctx, &spec, width);
+            let layout = if resolver.ephemeral_specs() {
+                cache.layout_by_key(ctx, &spec, width)
+            } else {
+                cache.layout(ctx, &spec, width)
+            };
             BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0 })
         }
         Block::Table(t) => {
@@ -579,5 +644,27 @@ mod tests {
         let again = layout(&mut ctx, &mut cache, &mut Plain(s), &blocks, &[], 300.0);
         let (BlockBox::Para(a), BlockBox::Para(b)) = (&flow.blocks[0], &again.blocks[0]) else { panic!() };
         assert!(Arc::ptr_eq(&a.layout, &b.layout));
+    }
+
+    #[test]
+    fn layout_by_key_does_not_retain_by_spec_and_bounds_paras() {
+        let mut host = FixedMeasurer::default();
+        let mut measure = Measure::new();
+        let mut styles = Styles::new();
+        let s = styles.add(
+            &mut measure,
+            TextStyle::from_props(&RunProps { size: Some(FontSize::from_points(12.0)), ..Default::default() }, 16.0, &|_| Rgba {
+                rgb: Rgb::BLACK,
+                alpha: 1.0,
+            }),
+        );
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut cache = Cache::new();
+        for i in 0..(MAX_PARAS + 500) {
+            let spec = ParaSpec::plain(&format!("paragraph {i}"), s);
+            let _ = cache.layout_by_key(&mut ctx, &spec, 300.0);
+        }
+        assert!(cache.by_spec.is_empty(), "layout_by_key must never retain specs in by_spec");
+        assert!(cache.paras.len() <= MAX_PARAS, "paras cache must stay bounded (got {})", cache.paras.len());
     }
 }

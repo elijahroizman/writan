@@ -1587,3 +1587,107 @@ fn linked_excel_placement_avoids_title_and_subtitle_overlap() {
         tbl_after.y + tbl_after.height
     );
 }
+
+#[test]
+fn content_edits_bump_rev_ver_without_bumping_slides_meta_ver() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["One"], &["Two"], &["Three"]])).unwrap();
+    let [_, _, meta0, _, rev0] = v.versions();
+    let revs0 = v.revisions().to_vec();
+
+    // Typing on slide 0 bumps only slides_rev_ver and slide 0's revision, not slides_meta_ver.
+    assert!(v.begin_edit(&mut host, 2, None));
+    v.insert_text(" edited");
+    let [_, _, meta1, _, rev1] = v.versions();
+    assert_eq!(meta1, meta0, "plain text edit must not invalidate full slide metadata");
+    assert!(rev1 > rev0, "plain text edit must bump slides_rev_ver");
+    assert_ne!(v.revisions()[0], revs0[0]);
+    assert_eq!(v.revisions()[1..], revs0[1..]);
+
+    // Moving a frame on slide 0 also leaves slides_meta_ver untouched.
+    v.end_edit();
+    v.move_frames(&mut host, &[2], 20.0, 10.0);
+    let [_, _, meta2, _, rev2] = v.versions();
+    assert_eq!(meta2, meta0, "moving a frame must not invalidate full slide metadata");
+    assert!(rev2 > rev1);
+
+    // Notes, transitions, hidden, and structural changes DO bump slides_meta_ver.
+    v.set_notes(0, "Speaker note");
+    let [_, _, meta3, _, _] = v.versions();
+    assert!(meta3 > meta2);
+
+    v.toggle_hidden(&[1]);
+    let [_, _, meta4, _, _] = v.versions();
+    assert!(meta4 > meta3);
+
+    v.set_transition(
+        &[0],
+        Some(crate::Transition { kind: "fade".into(), direction: None, duration_ms: Some(500), on_click: true, after_ms: None }),
+    );
+    let [_, _, meta5, _, _] = v.versions();
+    assert!(meta5 > meta4);
+}
+
+#[test]
+fn granular_structural_undo_redo_preserves_untouched_revisions() {
+    let mut v = SlidesView::open(&deck(&[&["A"], &["B"], &["C"], &["D"]])).unwrap();
+    let texts = |v: &SlidesView| -> Vec<String> {
+        v.slides().iter().map(|s| s.frames.iter().flat_map(|f| f.paragraphs()).map(|p| p.plain_text()).collect::<String>()).collect()
+    };
+
+    // Move slide 0 -> 2: revisions move with slides and untouched slides keep their revisions.
+    let revs_before = v.revisions().to_vec();
+    v.move_slide(0, 2);
+    assert_eq!(texts(&v), ["B", "C", "A", "D"]);
+    assert_eq!(v.revisions(), [revs_before[1], revs_before[2], revs_before[0], revs_before[3]]);
+    assert!(v.undo());
+    assert_eq!(texts(&v), ["A", "B", "C", "D"]);
+    assert_eq!(v.revisions(), revs_before.as_slice(), "undo of move_slide must not touch_all");
+    assert!(v.redo());
+    assert_eq!(texts(&v), ["B", "C", "A", "D"]);
+    assert!(v.undo());
+
+    // Add slide, undo, redo.
+    let rev_d = v.revisions()[3];
+    v.add_slide(1, None);
+    assert_eq!(v.slides().len(), 5);
+    assert_eq!(v.revisions()[4], rev_d);
+    assert!(v.undo());
+    assert_eq!(texts(&v), ["A", "B", "C", "D"]);
+    assert_eq!(v.revisions()[3], rev_d, "undo of add_slide must keep untouched slide revisions");
+    assert!(v.redo());
+    assert_eq!(v.slides().len(), 5);
+    assert!(v.undo());
+
+    // Multi-delete non-contiguous slides [1, 3], undo, redo.
+    let rev_a = v.revisions()[0];
+    let rev_c = v.revisions()[2];
+    v.delete_slides(&[1, 3]);
+    assert_eq!(texts(&v), ["A", "C"]);
+    assert_eq!(v.revisions()[0], rev_a);
+    assert_eq!(v.revisions()[1], rev_c);
+    assert!(v.undo());
+    assert_eq!(texts(&v), ["A", "B", "C", "D"]);
+    assert_eq!(v.revisions()[0], rev_a);
+    assert_eq!(v.revisions()[2], rev_c);
+    assert!(v.redo());
+    assert_eq!(texts(&v), ["A", "C"]);
+    assert!(v.undo());
+
+    // Toggle hidden, undo, redo.
+    let rev_b = v.revisions()[1];
+    v.toggle_hidden(&[0, 2]);
+    assert!(v.slides()[0].hidden && !v.slides()[1].hidden && v.slides()[2].hidden);
+    assert_eq!(v.revisions()[1], rev_b);
+    assert!(v.undo());
+    assert!(!v.slides()[0].hidden && !v.slides()[2].hidden);
+    assert_eq!(v.revisions()[1], rev_b);
+
+    // Deleting ALL slides leaves a blank fallback; undo restores all 4 slides; redo leaves fallback.
+    v.delete_slides(&[0, 1, 2, 3]);
+    assert_eq!(v.slides().len(), 1);
+    assert!(v.undo());
+    assert_eq!(texts(&v), ["A", "B", "C", "D"]);
+    assert!(v.redo());
+    assert_eq!(v.slides().len(), 1);
+}

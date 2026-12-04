@@ -125,9 +125,16 @@ impl SlidesDoc {
         self.view.apply_theme_bytes(name, bytes).map_err(err)
     }
 
-    /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver]`.
+    /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
     pub fn versions(&self) -> String {
         json(&self.view.versions())
+    }
+
+    /// Each slide's drawing revision, for updating changed slide revisions without serializing
+    /// full slide metadata on every edit.
+    #[wasm_bindgen(js_name = slideRevisions)]
+    pub fn slide_revisions(&self) -> Vec<f64> {
+        self.view.revisions().iter().map(|&r| r as f64).collect()
     }
 
     pub fn layouts(&self) -> String {

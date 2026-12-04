@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
 use office_core::formats::{common::names_parts, dml::PPR, pptx, xlsx::chart::CHART_TYPE};
 use office_core::model::{
-    Align, Block, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
+    Align, Block, Body, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
@@ -175,40 +175,31 @@ impl SlidesView {
         if after == before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
             return;
         }
+        let meta_changed = slide_meta_changed(&before, &after);
         self.slides_mut()[index] = after.clone();
         self.touch(index);
+        if meta_changed {
+            self.slides_meta_ver += 1;
+        }
         self.record(vec![SStep::Slide { index, before: Box::new(before), after: Box::new(after) }], sel, kind);
     }
 
     /// Before slides move: the slide showing an editing-only bullet draws without it. Its new
     /// revision moves with it, where `sync_caret` would touch whichever slide took its index.
-    fn release_caret_bullet(&mut self) {
+    pub(crate) fn release_caret_bullet(&mut self) {
         if let Some((slide, _, _)) = self.caret_shown.take() {
             self.touch(slide);
         }
     }
 
-    /// Changes the list of slides, maintaining per-slide revisions in lockstep (`on_revs`
-    /// returns the earliest slide index from which dynamic `slidenum` fields shifted).
-    pub(crate) fn change_deck_with_revs(&mut self, f: impl FnOnce(&mut Vec<Slide>, &mut Vec<u64>, &mut u64) -> Option<usize>) {
-        self.release_caret_bullet();
-        let before = self.slides().to_vec();
-        let sel = self.sel.clone();
-        let mut revs = std::mem::take(&mut self.revisions);
-        let mut next_rev = self.next_revision;
-        let slide_num_from = f(self.slides_mut(), &mut revs, &mut next_rev);
-        self.revisions = revs;
-        self.next_revision = next_rev;
-        let after = self.slides().to_vec();
-        if let Some(from) = slide_num_from {
-            self.bump_slidenums(from);
-        } else {
-            self.slides_meta_ver += 1;
-            self.elements_ver += 1;
-        }
-        let n = after.len();
-        self.sel.active = self.sel.active.min(n.saturating_sub(1));
-        self.record(vec![SStep::Deck { before, after }], sel, None);
+    /// Records a structural deck change: granular undo step locally, or `SStep::Deck` while
+    /// collaborating so the collab wire protocol stays unchanged.
+    pub(crate) fn record_deck_step(&mut self, before: Option<Vec<Slide>>, granular: SStep, sel: Sel) {
+        let step = match before {
+            Some(before) => SStep::Deck { before, after: self.slides().to_vec() },
+            None => granular,
+        };
+        self.record(vec![step], sel, None);
     }
 
     pub fn undo(&mut self) -> bool {
@@ -250,6 +241,86 @@ impl SlidesView {
                     *s = if undo { (**before).clone() } else { (**after).clone() };
                 }
                 self.touch(*index);
+                if slide_meta_changed(before, after) {
+                    self.slides_meta_ver += 1;
+                }
+            }
+            SStep::InsertSlides { at, slides } => {
+                if undo {
+                    for _ in 0..slides.len() {
+                        if *at < self.slides().len() {
+                            self.slides_mut().remove(*at);
+                            if *at < self.revisions.len() {
+                                self.revisions.remove(*at);
+                            }
+                        }
+                    }
+                    self.bump_slidenums(*at);
+                } else {
+                    for (k, s) in slides.iter().enumerate() {
+                        let idx = (*at + k).min(self.slides().len());
+                        self.slides_mut().insert(idx, s.clone());
+                        let rev = self.next_revision;
+                        self.next_revision += 1;
+                        self.revisions.insert(idx.min(self.revisions.len()), rev);
+                    }
+                    self.bump_slidenums(*at + slides.len());
+                }
+            }
+            SStep::RemoveSlides { removed, fallback } => {
+                let first = removed.first().map(|(i, _)| *i).unwrap_or(0);
+                if undo {
+                    if fallback.is_some() && !self.slides().is_empty() {
+                        self.slides_mut().pop();
+                        self.revisions.pop();
+                    }
+                    for (i, s) in removed {
+                        let idx = (*i).min(self.slides().len());
+                        self.slides_mut().insert(idx, s.clone());
+                        let rev = self.next_revision;
+                        self.next_revision += 1;
+                        self.revisions.insert(idx.min(self.revisions.len()), rev);
+                    }
+                    self.bump_slidenums(first);
+                } else {
+                    for (i, _) in removed.iter().rev() {
+                        if *i < self.slides().len() {
+                            self.slides_mut().remove(*i);
+                            if *i < self.revisions.len() {
+                                self.revisions.remove(*i);
+                            }
+                        }
+                    }
+                    if let Some(fb) = fallback {
+                        self.slides_mut().push((**fb).clone());
+                        let rev = self.next_revision;
+                        self.next_revision += 1;
+                        self.revisions.push(rev);
+                    }
+                    self.bump_slidenums(first);
+                }
+            }
+            SStep::MoveSlide { from, to } => {
+                let (src, dst) = if undo { (*to, *from) } else { (*from, *to) };
+                let n = self.slides().len();
+                if src < n && dst < n && src != dst {
+                    let s = self.slides_mut().remove(src);
+                    self.slides_mut().insert(dst, s);
+                    if src < self.revisions.len() {
+                        let r = self.revisions.remove(src);
+                        self.revisions.insert(dst.min(self.revisions.len()), r);
+                    }
+                    self.bump_slidenums(src.min(dst));
+                }
+            }
+            SStep::SetHidden { changes } => {
+                for &(i, before, after) in changes {
+                    if let Some(s) = self.slides_mut().get_mut(i) {
+                        s.hidden = if undo { before } else { after };
+                        self.touch(i);
+                    }
+                }
+                self.slides_meta_ver += 1;
             }
             SStep::Deck { before, after } => {
                 *self.slides_mut() = if undo { before.clone() } else { after.clone() };
@@ -259,6 +330,7 @@ impl SlidesView {
                 let seed = self.notes_part_seed(*index);
                 crate::set_notes_in(&mut self.doc, *index, if undo { before.clone() } else { after.clone() }, seed.as_deref());
                 self.touch(*index);
+                self.slides_meta_ver += 1;
             }
             SStep::Design { before, after } => self.put_design(if undo { before } else { after }),
         }
@@ -312,7 +384,7 @@ impl SlidesView {
             .map(str::to_string)
             .or_else(|| self.slides().get(after).and_then(|s| s.layout.clone()))
             .or_else(|| crate::layouts(&self.doc).first().map(|t| t.part.clone()));
-        let before = self.slides().to_vec();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
         let seed = self.new_part_seed();
         let added = match &layout {
@@ -325,14 +397,15 @@ impl SlidesView {
         let Some(i) = added else { return };
         let to = after.saturating_add(1).min(self.slides().len() - 1);
         let s = self.slides_mut().remove(i);
+        let inserted = before.is_none().then(|| s.clone());
         self.slides_mut().insert(to, s);
         let rev = self.next_revision;
         self.next_revision += 1;
         self.revisions.insert(to, rev);
         self.bump_slidenums(to + 1);
         self.sel = Sel { active: to, frames: Vec::new(), editing: None };
-        let after_slides = self.slides().to_vec();
-        self.record(vec![SStep::Deck { before, after: after_slides }], sel, None);
+        let step = SStep::InsertSlides { at: to, slides: inserted.into_iter().collect() };
+        self.record_deck_step(before, step, sel);
     }
 
     pub fn duplicate_slides(&mut self, indexes: &[usize]) {
@@ -349,30 +422,35 @@ impl SlidesView {
         let seed = self.new_part_seed();
         let parts = crate::copy_notes_in(&mut self.doc, &idx, seed.as_deref());
         self.share_copied_notes(&parts);
-        let mut inserted_at = 0usize;
-        self.change_deck_with_revs(|slides, revs, next_rev| {
-            let copies: Vec<Slide> = idx
-                .iter()
+        self.release_caret_bullet();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
+        let sel = self.sel.clone();
+        let copies: Vec<Slide> = {
+            let slides = self.slides();
+            idx.iter()
                 .zip(parts)
                 .map(|(&i, part)| Slide {
                     part,
                     relationship_source: slides[i].relationship_part().map(str::to_owned),
                     ..slides[i].clone()
                 })
-                .collect();
-            let at = last.saturating_add(1).min(slides.len());
-            inserted_at = at;
-            for (k, s) in copies.into_iter().enumerate() {
-                slides.insert(at + k, s);
-                revs.insert(at + k, *next_rev);
-                *next_rev += 1;
-            }
-            Some(at)
-        });
-        let _ = inserted_at;
-        self.sel.active = last.saturating_add(1).min(self.slides().len().saturating_sub(1));
-        self.sel.frames.clear();
-        self.sel.editing = None;
+                .collect()
+        };
+        let at = last.saturating_add(1).min(self.slides().len());
+        let recorded = if before.is_none() { copies.clone() } else { Vec::new() };
+        for (k, s) in copies.into_iter().enumerate() {
+            self.slides_mut().insert(at + k, s);
+            let rev = self.next_revision;
+            self.next_revision += 1;
+            self.revisions.insert(at + k, rev);
+        }
+        self.bump_slidenums(at);
+        self.sel = Sel {
+            active: last.saturating_add(1).min(self.slides().len().saturating_sub(1)),
+            frames: Vec::new(),
+            editing: None,
+        };
+        self.record_deck_step(before, SStep::InsertSlides { at, slides: recorded }, sel);
     }
 
     /// Deletes slides; a deck keeps at least one (deleting them all leaves a blank one).
@@ -386,23 +464,36 @@ impl SlidesView {
         }
         let blank_layout = crate::layout(&self.doc, "blank").map(|t| t.part.clone());
         let first_removed = idx[0];
-        self.change_deck_with_revs(|slides, revs, next_rev| {
-            for &i in idx.iter().rev() {
-                if i < slides.len() {
-                    slides.remove(i);
-                    if i < revs.len() {
-                        revs.remove(i);
-                    }
+        self.release_caret_bullet();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
+        let sel = self.sel.clone();
+        let mut removed = Vec::with_capacity(idx.len());
+        for &i in idx.iter().rev() {
+            if i < self.slides().len() {
+                let s = self.slides_mut().remove(i);
+                if before.is_none() {
+                    removed.push((i, s));
+                }
+                if i < self.revisions.len() {
+                    self.revisions.remove(i);
                 }
             }
-            if slides.is_empty() {
-                slides.push(Slide { layout: blank_layout, ..Default::default() });
-                revs.push(*next_rev);
-                *next_rev += 1;
-            }
-            Some(first_removed)
-        });
+        }
+        removed.reverse();
+        let fallback = if self.slides().is_empty() {
+            let fb = Slide { layout: blank_layout, ..Default::default() };
+            let saved = before.is_none().then(|| Box::new(fb.clone()));
+            self.slides_mut().push(fb);
+            let rev = self.next_revision;
+            self.next_revision += 1;
+            self.revisions.push(rev);
+            saved
+        } else {
+            None
+        };
+        self.bump_slidenums(first_removed);
         self.sel = Sel { active: first_removed.min(self.slides().len().saturating_sub(1)), frames: Vec::new(), editing: None };
+        self.record_deck_step(before, SStep::RemoveSlides { removed, fallback }, sel);
     }
 
     pub fn move_slide(&mut self, from: usize, to: usize) {
@@ -410,16 +501,18 @@ impl SlidesView {
         if from >= n || to >= n || from == to {
             return;
         }
-        self.change_deck_with_revs(|slides, revs, _| {
-            let s = slides.remove(from);
-            slides.insert(to, s);
-            if from < revs.len() && to <= revs.len() {
-                let r = revs.remove(from);
-                revs.insert(to.min(revs.len()), r);
-            }
-            Some(from.min(to))
-        });
+        self.release_caret_bullet();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
+        let sel = self.sel.clone();
+        let s = self.slides_mut().remove(from);
+        self.slides_mut().insert(to, s);
+        if from < self.revisions.len() {
+            let r = self.revisions.remove(from);
+            self.revisions.insert(to.min(self.revisions.len()), r);
+        }
+        self.bump_slidenums(from.min(to));
         self.sel.active = to;
+        self.record_deck_step(before, SStep::MoveSlide { from, to }, sel);
     }
 
     pub fn toggle_hidden(&mut self, indexes: &[usize]) {
@@ -427,18 +520,27 @@ impl SlidesView {
             return;
         }
         let all_hidden = indexes.iter().filter(|&&i| i < self.slides().len()).all(|&i| self.slides()[i].hidden);
-        self.change_deck_with_revs(|slides, revs, next_rev| {
-            for &i in indexes {
-                if let Some(s) = slides.get_mut(i) {
-                    s.hidden = !all_hidden;
-                    if let Some(r) = revs.get_mut(i) {
-                        *r = *next_rev;
-                        *next_rev += 1;
-                    }
-                }
+        let next_hidden = !all_hidden;
+        self.release_caret_bullet();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
+        let sel = self.sel.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut changes = Vec::new();
+        for &i in indexes {
+            if !seen.insert(i) {
+                continue;
             }
-            None
-        });
+            if let Some(s) = self.slides_mut().get_mut(i) {
+                let prev = s.hidden;
+                s.hidden = next_hidden;
+                if before.is_none() {
+                    changes.push((i, prev, next_hidden));
+                }
+                self.touch(i);
+            }
+        }
+        self.slides_meta_ver += 1;
+        self.record_deck_step(before, SStep::SetHidden { changes }, sel);
     }
 
     /// Puts the active slide on another layout.
@@ -475,6 +577,7 @@ impl SlidesView {
             crate::set_transition(&mut after, t.as_ref());
             self.slides_mut()[index] = after.clone();
             self.touch(index);
+            self.slides_meta_ver += 1;
             steps.push(SStep::Slide { index, before: Box::new(before), after: Box::new(after) });
         }
         if !steps.is_empty() {
@@ -484,12 +587,20 @@ impl SlidesView {
 
     // ---- picking frames ----
 
-    fn drawer_boxes(&mut self, host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
-        let Some(slide) = self.slides().get(index).cloned() else { return Vec::new() };
-        let caret = self.caret_para(index);
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let d = Drawer { doc: &self.doc, art: &self.art, tables: &self.tables, ctx: &mut ctx, cache: &mut self.cache, caret };
-        slide.frames.iter().filter(|f| !f.hidden).map(|f| (f.id, d.boxed(&slide, f, Map::IDENTITY))).collect()
+    fn drawer_boxes(&mut self, _host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
+        let SlidesView { doc, .. } = self;
+        let Body::Slides { slides, .. } = &doc.body else { return Vec::new() };
+        let Some(slide) = slides.get(index) else { return Vec::new() };
+        let (tpl_layout, tpl_master) = crate::slide_templates(doc, slide);
+        slide
+            .frames
+            .iter()
+            .filter(|f| !f.hidden)
+            .map(|f| {
+                let x = crate::resolve_xfrm_with_templates(tpl_layout, tpl_master, f).unwrap_or_default();
+                (f.id, Boxed::of(&x))
+            })
+            .collect()
     }
 
     /// The topmost frame at a point on the active slide.
@@ -1767,17 +1878,18 @@ impl SlidesView {
 
     /// Starts editing a frame's text: at a point on the slide (or with all of it selected).
     pub fn begin_edit(&mut self, host: &mut dyn Measurer, id: u32, at: Option<(f64, f64)>) -> bool {
-        let Some(slide) = self.slides().get(self.sel.active).cloned() else { return false };
-        let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
-        if !matches!(&f.content, FrameContent::Shape { .. } | FrameContent::Table { .. }) {
-            return false;
-        }
-        // Native OMML equation frames are edited through the LaTeX modal, never raw text editing.
-        if f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX)) {
-            return false;
-        }
-        let blocks = frame_blocks(f);
-        let is_table = matches!(f.content, FrameContent::Table { .. });
+        let (blocks, is_table) = {
+            let Some(slide) = self.slides().get(self.sel.active) else { return false };
+            let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
+            if !matches!(&f.content, FrameContent::Shape { .. } | FrameContent::Table { .. }) {
+                return false;
+            }
+            // Native OMML equation frames are edited through the LaTeX modal, never raw text editing.
+            if f.description.as_deref().is_some_and(|d| d.starts_with(LATEX_MATH_PREFIX)) {
+                return false;
+            }
+            (frame_blocks(f), matches!(f.content, FrameContent::Table { .. }))
+        };
         let sel = match at.and_then(|(x, y)| self.text_hit(host, id, x, y)) {
             Some(p) => Selection::caret(p),
             // A table starts in its first cell; a shape's text is all selected.
@@ -1805,26 +1917,26 @@ impl SlidesView {
 
     /// The editing frame's laid-out text, where it sits in the frame, and the frame's box.
     fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(FlowLayout, f64, f64, Boxed)> {
-        let slide = self.slides().get(self.sel.active)?.clone();
-        let f = slide.frames.iter().find(|f| f.id == id)?.clone();
-        let caret = self.caret_para(self.sel.active);
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let mut d = Drawer { doc: &self.doc, art: &self.art, tables: &self.tables, ctx: &mut ctx, cache: &mut self.cache, caret };
-        let b = d.boxed(&slide, &f, Map::IDENTITY);
+        let active = self.sel.active;
+        let caret = self.caret_para(active);
+        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let Body::Slides { slides, .. } = &doc.body else { return None };
+        let slide = slides.get(active)?;
+        let f = slide.frames.iter().find(|f| f.id == id)?;
+        let mut ctx = Ctx { host, measure, styles };
+        let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        let b = d.boxed(slide, f, Map::IDENTITY);
         match &f.content {
             FrameContent::Shape { text: Some(body), .. } => {
-                let look = d.look(&slide, &f);
-                let (x, y, _, flow) = d.text_flow(&slide, &f, body, &b, &look);
+                let look = d.look(slide, f);
+                let (x, y, _, flow) = d.text_flow(slide, f, body, &b, &look);
                 Some((flow, x, y, b))
             }
             FrameContent::Table { table } => {
-                let paint = super::text::Paint::new(&self.doc, &slide);
-                let style = super::table_style::style_for(&self.tables, table);
-                let mut flowed = Vec::new();
-                let mut ctx2 = Ctx { host: d.ctx.host, measure: d.ctx.measure, styles: d.ctx.styles };
-                let mut r = TableText { paint: &paint, style: &style, table };
-                let flow = flow::layout(&mut ctx2, d.cache, &mut r, &[Block::Table(table.clone())], &[], b.w);
-                flowed.push(());
+                let paint = super::text::Paint::new(doc, slide);
+                let style = super::table_style::style_for(tables, table);
+                let mut r = TableText { paint: &paint, style, table };
+                let flow = flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w);
                 Some((flow, 0.0, 0.0, b))
             }
             _ => None,
@@ -2729,6 +2841,20 @@ impl flow::Resolver for TableText<'_> {
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> flow::TableLook {
         super::table_style::look(self.paint, t, self.style, width)
     }
+
+    fn ephemeral_specs(&self) -> bool {
+        true
+    }
+}
+
+/// Whether fields represented in `SlideInfo` (other than `revision`) may differ between two
+/// versions of a slide.
+pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
+    a.part != b.part
+        || a.hidden != b.hidden
+        || a.layout != b.layout
+        || a.origin.id() != b.origin.id()
+        || (a.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some() && a.frames.len() != b.frames.len())
 }
 
 /// Fill and line controls affect shapes inside selected groups as well.

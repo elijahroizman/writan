@@ -20,6 +20,20 @@ impl SStep {
     pub(crate) fn inverse(&self) -> SStep {
         match self {
             SStep::Slide { index, before, after } => SStep::Slide { index: *index, before: after.clone(), after: before.clone() },
+            SStep::InsertSlides { at, slides } => SStep::RemoveSlides {
+                removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(),
+                fallback: None,
+            },
+            SStep::RemoveSlides { removed, fallback } => {
+                // Only contiguous removals without a fallback invert into InsertSlides; otherwise
+                // keep the exact structure in apply(undo = true).
+                let _ = (removed, fallback);
+                SStep::Deck { before: Vec::new(), after: Vec::new() }
+            }
+            SStep::MoveSlide { from, to } => SStep::MoveSlide { from: *to, to: *from },
+            SStep::SetHidden { changes } => {
+                SStep::SetHidden { changes: changes.iter().map(|&(i, b, a)| (i, a, b)).collect() }
+            }
             SStep::Deck { before, after } => SStep::Deck { before: after.clone(), after: before.clone() },
             SStep::Notes { index, before, after } => SStep::Notes { index: *index, before: after.clone(), after: before.clone() },
             SStep::Design { before, after } => SStep::Design { before: after.clone(), after: before.clone() },
@@ -136,8 +150,12 @@ impl SlidesView {
         let at = self.slide_at(index, step["before"].as_str()?)?;
         let live = self.slides()[at].clone();
         let after: Slide = take_content(&live, &step["after"])?;
+        let meta_changed = super::commands::slide_meta_changed(&live, &after);
         self.slides_mut()[at] = after.clone();
         self.touch(at);
+        if meta_changed {
+            self.slides_meta_ver += 1;
+        }
         Some(SStep::Slide { index: at, before: Box::new(live), after: Box::new(after) })
     }
 
@@ -165,6 +183,7 @@ impl SlidesView {
         let seed = self.slides().get(at).map(fingerprint);
         crate::set_notes_in(&mut self.doc, at, after.clone(), seed.as_deref());
         self.touch(at);
+        self.slides_meta_ver += 1;
         Some(SStep::Notes { index: at, before: live, after })
     }
 }
@@ -200,7 +219,11 @@ impl Shared for SlidesView {
                 "before": fingerprint(before),
                 "after": send_content(before, after),
             }),
-            SStep::Design { .. } => Value::Null,
+            SStep::Design { .. }
+            | SStep::InsertSlides { .. }
+            | SStep::RemoveSlides { .. }
+            | SStep::MoveSlide { .. }
+            | SStep::SetHidden { .. } => Value::Null,
         }
     }
 
@@ -251,6 +274,7 @@ impl Shared for SlidesView {
                     crate::put_notes(&mut self.doc, part.to_string(), paras);
                     if let Some(i) = self.slides().iter().position(|s| s.part.as_deref() == Some(part)) {
                         self.touch(i);
+                        self.slides_meta_ver += 1;
                     }
                 }
             }
