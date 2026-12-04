@@ -415,11 +415,14 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &[BBox]) -> Option<Piece
             text,
             baseline,
             size,
-            font: span.font.filter(|f| !f.trim().is_empty()),
+            font: span.font.map(|f| xml_text(&f)).filter(|f| !f.trim().is_empty()),
             bold: span.bold,
             italic: span.italic,
             color: span.color.as_deref().and_then(Rgb::parse),
-            link: span.link.filter(|l| l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")),
+            link: span
+                .link
+                .map(|l| xml_text(&l))
+                .filter(|l| l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")),
             underline,
         });
     }
@@ -523,7 +526,11 @@ impl Geometry {
     fn of(pages: &[Page], pictures: &[PictureIn]) -> Geometry {
         let mut sizes: HashMap<(i64, i64), (usize, f64, f64)> = HashMap::new();
         for page in pages {
-            sizes.entry((page.width.round() as i64, page.height.round() as i64)).or_insert((0, page.width, page.height)).0 += 1;
+            if page.width.is_finite() && page.width > 0.0 && page.height.is_finite() && page.height > 0.0 {
+                let w = page.width.min(1e6);
+                let h = page.height.min(1e6);
+                sizes.entry((w.round() as i64, h.round() as i64)).or_insert((0, w, h)).0 += 1;
+            }
         }
         let (width, height) = sizes.into_values().max_by_key(|&(n, _, _)| n).map_or((612.0, 792.0), |(_, w, h)| (w, h));
         let (mut left, mut right, mut top, mut bottom) = (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
@@ -533,10 +540,20 @@ impl Geometry {
                 BBox { x: p.x, y: p.y, w: p.w, h: p.h }
             }));
             for b in boxes {
-                left = left.min(b.x);
-                right = right.min(page.width - b.right());
-                top = top.min(b.y);
-                bottom = bottom.min(page.height - b.bottom());
+                let r = page.width - b.right();
+                let bt = page.height - b.bottom();
+                if b.x.is_finite() {
+                    left = left.min(b.x);
+                }
+                if r.is_finite() {
+                    right = right.min(r);
+                }
+                if b.y.is_finite() {
+                    top = top.min(b.y);
+                }
+                if bt.is_finite() {
+                    bottom = bottom.min(bt);
+                }
             }
         }
         // Margins of at least 18 points (less on a label-sized page), leaving room for text.
@@ -557,7 +574,12 @@ impl Geometry {
     }
 
     fn text_width(&self) -> f64 {
-        self.width - self.left - self.right
+        let w = self.width - self.left - self.right;
+        if w.is_finite() {
+            w.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn section(&self) -> Section {
@@ -1263,10 +1285,13 @@ fn build_paragraph(
     if let Some((m, marks, rest)) = list_marker(&text[lead..]) {
         marker = Some(m);
         // Drop the label (it may be a run of its own, in bold) and the space after it.
-        let mut cut = text.len() - rest.len() - marks.len();
+        let mut cut = text.len() - rest.len();
         for inline in content.iter_mut() {
             let Inline::Text(run) = inline else { continue };
-            let take = cut.min(run.text.len());
+            let mut take = cut.min(run.text.len());
+            while take > 0 && !run.text.is_char_boundary(take) {
+                take -= 1;
+            }
             run.text.replace_range(..take, "");
             cut -= take;
             if cut == 0 {
@@ -1366,17 +1391,18 @@ fn build_paragraph(
         let first_start = edge(first);
         let pt = |v: f64| Emu::from_points(v.round());
         // A marker in the same run of text as the item: its next line shows where the text starts.
+        let max_indent = (geometry.text_width() * 0.8).max(0.0);
         let text_at = first.text_at.or((marker.is_some() && lines.len() >= 2).then(|| lines[1].start()));
         if let Some(at) = text_at {
             let text_start = if rtl { right - at } else { at - left };
-            paragraph.props.indent_start = Some(pt(text_start.clamp(0.0, geometry.text_width() * 0.8)));
+            paragraph.props.indent_start = Some(pt(text_start.clamp(0.0, max_indent)));
             paragraph.props.indent_first_line = Some(pt(-(text_start - first_start).max(0.0)));
         } else if marker.is_some() {
-            paragraph.props.indent_start = Some(pt((first_start + 18.0).clamp(0.0, geometry.text_width() * 0.8)));
+            paragraph.props.indent_start = Some(pt((first_start + 18.0).clamp(0.0, max_indent)));
             paragraph.props.indent_first_line = Some(pt(-18.0));
         } else {
             if body_start > s * 0.3 {
-                paragraph.props.indent_start = Some(pt(body_start.clamp(0.0, geometry.text_width() * 0.8)));
+                paragraph.props.indent_start = Some(pt(body_start.clamp(0.0, max_indent)));
             }
             let first_line = first_start - body_start;
             if lines.len() >= 2 && first_line.abs() > s * 0.3 {

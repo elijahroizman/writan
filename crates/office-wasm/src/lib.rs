@@ -78,9 +78,17 @@ mod slides;
 mod word;
 
 pub use convert::{convert_document, to_markdown};
+#[doc(hidden)]
+pub use convert::{convert_inner, document_to_markdown, markdown_to_word, to_markdown_inner};
+#[doc(hidden)]
+pub use ocr_docx::ocr_document_to_docx;
+#[doc(hidden)]
+pub use pdf_docx::pdf_document_to_docx;
 pub use sheets::SheetsDoc;
 pub use slides::SlidesDoc;
 pub use word::WordDoc;
+#[doc(hidden)]
+pub use word::{byte_offset, utf16_offset};
 
 /// Reconstructs an editable Word document from structured OCR results.
 #[wasm_bindgen(js_name = ocrToDocx)]
