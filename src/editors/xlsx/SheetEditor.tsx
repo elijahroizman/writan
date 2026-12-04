@@ -44,7 +44,7 @@ import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelL
 import './sheets.css'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
-import { usePlaces } from '../../collab/session'
+import { usePlaces } from '../../collab/state'
 
 const NUMBER_FORMATS = [
   { value: 'General', label: 'General' },

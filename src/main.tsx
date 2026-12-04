@@ -1,19 +1,18 @@
 // First, so it reads what earlier launches saved before this one saves anything.
 import './lib/analytics/launch'
-import { lazy, StrictMode, Suspense } from 'react'
+import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
+import Root from 'virtual:app-shell'
 import { startAppIcon } from './lib/app-icon'
 import { startAppearance } from './state/appearance'
 import { getEditor, useWorkspace } from './state/workspace'
-import { useChat, useCollab } from './collab/session'
+import { useChat, useCollab } from './collab/state'
 import { useAi } from './state/ai'
 import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
-import { useUpdate } from './lib/updater'
+import { useUpdate } from './state/update'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWeb, isWindows } from './lib/platform'
-import { stopWindowZoom } from './lib/pinch'
+import { isTauri, isWindows } from './lib/platform'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
@@ -21,7 +20,12 @@ import './styles/app.css'
 
 startAppearance()
 startAppIcon()
-if (isTauri && isWindows) stopWindowZoom()
+if (isTauri && isWindows) {
+  // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
+  // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.
+  window.addEventListener('wheel', (e) => e.ctrlKey && e.preventDefault(), { passive: false })
+  document.documentElement.style.touchAction = 'pan-x pan-y'
+}
 
 // Development helper: http://localhost:1420/?open=/dev-samples/Handbook.pdf opens files without a dialog.
 // Also available in test builds (VITE_TEST_HOOKS=1 npm run build) for automated UI checks.
@@ -64,17 +68,8 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   })
 }
 
-// The web build for guests of a shared document has its own shell (web/WebApp.tsx).
-const WebApp = isWeb ? lazy(() => import('./web/WebApp')) : null
-
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {WebApp ? (
-      <Suspense fallback={null}>
-        <WebApp />
-      </Suspense>
-    ) : (
-      <App />
-    )}
+    <Root />
   </StrictMode>,
 )

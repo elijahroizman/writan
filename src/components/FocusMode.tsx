@@ -82,7 +82,11 @@ export function FocusMode() {
   }, [typewriter, dim])
 
   useEffect(() => {
-    if (!dim) dimAllBut(null)
+    if (!dim) {
+      dimAllBut(null)
+      return
+    }
+    return () => dimAllBut(null)
   }, [dim])
 
   // Esc leaves focus mode, unless something else used it first (a find box, a menu, a selection in the text).

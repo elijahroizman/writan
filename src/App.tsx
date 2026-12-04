@@ -13,8 +13,7 @@ import {
   useVersionHistory,
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
-import { useCollab } from './collab/session'
-import { FocusMode } from './components/FocusMode'
+import { resetNative, useArrivals, useCollab } from './collab/state'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
 import { canShare } from './components/ShareButton'
@@ -28,11 +27,8 @@ import { kindFromPath } from './lib/kinds'
 import { engineKindOf, type EngineKind } from './engine/kind'
 import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
-import { resetNative } from './collab/transport'
-import { Arrivals } from './collab/Arrivals'
 import { useAi } from './state/ai'
-import { discardRecovery, resumeRecovery, startRecovery } from './lib/recovery'
-import { installUpdate, openUpdatePanel, startUpdateChecks } from './lib/updater'
+import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
@@ -59,6 +55,23 @@ const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ de
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
+const FocusMode = lazy(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
+const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
+
+let recoveryPromise: Promise<typeof import('./lib/recovery')> | null = null
+const loadRecovery = () => (recoveryPromise ??= import('./lib/recovery'))
+
+/** Mounts the corner arrivals/join-requests overlay only when there is something to show. */
+function ArrivalsHost() {
+  const hasArrivals = useArrivals((s) => s.length > 0)
+  const hasWaiting = useCollab((s) => Object.values(s).some((x) => x.role === 'host' && (x.status === 'live' || x.status === 'connecting') && (x.waiting?.length ?? 0) > 0))
+  if (!hasArrivals && !hasWaiting) return null
+  return (
+    <Suspense fallback={null}>
+      <Arrivals />
+    </Suspense>
+  )
+}
 
 type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
 
@@ -537,7 +550,7 @@ export async function runCommand(id: string) {
         await installUpdate({ restart: true })
         // Still here, so the install failed: keep saving the session.
         sessionFrozen = false
-        resumeRecovery()
+        await loadRecovery().then((m) => m.resumeRecovery())
       }
       break
   }
@@ -563,7 +576,7 @@ async function confirmDiscardAll(): Promise<boolean> {
     }
   }
   // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
-  await discardRecovery()
+  await loadRecovery().then((m) => m.discardRecovery())
   return true
 }
 
@@ -680,11 +693,16 @@ export default function App() {
       clearTimeout(drainTimer)
       drainTimer = setTimeout(() => void drainPending(), 300)
     }
+    let disposed = false
+    let stopRecovery: (() => void) | undefined
+    const recoveryReady = loadRecovery().then((m) => {
+      if (!disposed) stopRecovery = m.startRecovery()
+    })
     if (!started.current) {
       started.current = true
       void (async () => {
-        // Plugins first: a restored tab may need one.
-        await startPlugins()
+        // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
+        await Promise.all([startPlugins(), recoveryReady])
         await restoreSession()
         appLaunched()
         restored.current = true
@@ -713,14 +731,25 @@ export default function App() {
     const stopUpdateChecks = startUpdateChecks()
     void resetNative()
     // AI agents connect through Writan's MCP server when Settings › AI lets them.
-    let disposed = false
     let stopAgents: (() => void) | undefined
-    void import('./collab/agents/bridge').then((m) => {
-      if (!disposed) stopAgents = m.followAiSettings(useAi)
-    })
+    const loadAgents = () => {
+      void import('./collab/agents/bridge').then((m) => {
+        if (!disposed) stopAgents = m.followAiSettings(useAi)
+      })
+    }
+    let stopAiWatch: (() => void) | undefined
+    if (useAi.getState().agents) {
+      loadAgents()
+    } else {
+      stopAiWatch = useAi.subscribe((s) => {
+        if (!s.agents) return
+        stopAiWatch?.()
+        stopAiWatch = undefined
+        loadAgents()
+      })
+    }
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
-    const stopRecovery = startRecovery()
     const stopFolderPalette = startFolderPalette()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
@@ -732,10 +761,11 @@ export default function App() {
       window.clearInterval(pruneTimer)
       stopPruneOnChange()
       stopUpdateChecks()
+      stopAiWatch?.()
       stopAgents?.()
       stopAnalytics()
       stopAutosave()
-      stopRecovery()
+      stopRecovery?.()
       stopFolderPalette()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
@@ -881,7 +911,11 @@ export default function App() {
           <TexRemove />
         </Suspense>
       )}
-      <FocusMode />
+      {(focus || dim || typewriter) && (
+        <Suspense fallback={null}>
+          <FocusMode />
+        </Suspense>
+      )}
       {shareJoining && (
         <Suspense fallback={null}>
           <JoinDialog />
@@ -892,7 +926,7 @@ export default function App() {
           <RenderReportDialog />
         </Suspense>
       )}
-      <Arrivals />
+      <ArrivalsHost />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">
