@@ -47,4 +47,4 @@ If your `send_message` is missing or a send is refused, don't route around it. T
 
 ## Changing how Writan looks
 
-Call `read_app_theme` with `guide: true` before `set_app_theme`.
+Call `read_app_theme` with `guide: true` before `set_app_theme`. You can't see the result, so change little and ask how it looks.
