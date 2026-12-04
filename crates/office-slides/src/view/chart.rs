@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use office_core::drawing::{Color, Rgba};
 use office_core::formats::xlsx::chart::read_chart;
-use office_core::model::{Chart, ChartGrouping, ChartKind, ChartSeries, Document, LegendPosition, RunProps, Slide};
+use office_core::model::{Chart, ChartGrouping, ChartKind, ChartSeries, Document, LegendPosition, RunProps};
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::{Ctx, StyleId};
@@ -17,12 +17,12 @@ use super::text::Paint;
 
 const MAX_POINTS: usize = 4096;
 
-pub(super) fn draw(ctx: &mut Ctx, doc: &Document, slide: &Slide, target: &str, b: Boxed) -> Option<Item> {
+pub(super) fn draw(ctx: &mut Ctx, doc: &Document, paint: &Paint<'_>, target: &str, b: Boxed) -> Option<Item> {
     if b.w < 16.0 || b.h < 16.0 {
         return None;
     }
     let package = doc.package.as_ref()?;
-    let xml = package.xml(target).ok()?;
+    let xml = package.xml_shared(target).ok()?;
     let root = &xml.root;
     let plot = root.path(ns::C, &["chart", "plotArea"])?;
     let mut groups = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"));
@@ -47,15 +47,14 @@ pub(super) fn draw(ctx: &mut Ctx, doc: &Document, slide: &Slide, target: &str, b
     }
 
     let map = root.child(ns::C, "clrMapOvr");
-    let color_map = crate::SlideColorMap::new(doc, slide);
-    let color = |c: &Color| color_map.resolve_with_override(c, map);
-    let series = SeriesColors::new(group, &color, slide_theme(doc, slide), radial);
+    let color = |c: &Color| paint.color_with_override(c, map);
+    let series = SeriesColors::new(group, &color, paint.theme(), radial);
     let mut items = Vec::new();
     if let Some(fill) = solid(root.child(ns::C, "spPr")).map(|c| color(&c).css()) {
         items.push(Item::Rect { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), fill: Some(fill) });
     }
 
-    let font = Paint::new(doc, slide).body_font();
+    let font = paint.body_font();
     let padding = (b.w.min(b.h) * 0.045).clamp(5.0, 18.0);
     let label_size = (b.w.min(b.h) * 0.045).clamp(8.0, 13.0);
     let title_size = label_size * 1.3;
@@ -209,11 +208,6 @@ fn supports_axis_scaling(plot: &Element, group: &Element, scatter: bool) -> bool
 
 fn solid(props: Option<&Element>) -> Option<Color> {
     Color::in_drawingml(props?.child(ns::A, "solidFill")?)
-}
-
-fn slide_theme<'a>(doc: &'a Document, slide: &Slide) -> Option<&'a office_core::drawing::Theme> {
-    let layout = crate::template(doc, slide.layout.as_deref());
-    crate::template(doc, layout.and_then(|l| l.master.as_deref())).and_then(|m| m.theme.as_ref()).or(doc.theme.as_ref())
 }
 
 struct SeriesColors {

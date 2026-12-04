@@ -199,6 +199,8 @@ export class MediaCache {
   private urls = new Map<string, string>()
   /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
   private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
+  /** Media ids that finished lazy conversion since the last `takeLateIds()` drain. */
+  private lateIds = new Set<string>()
   /** Set when the document is freed: nothing may read it after that (a print waiting on a picture). */
   disposed = false
 
@@ -246,6 +248,14 @@ export class MediaCache {
     await Promise.all(ids.map(this.load))
   }
 
+  /** Drains media ids that recently completed lazy conversion. */
+  takeLateIds(): string[] {
+    if (!this.lateIds.size) return []
+    const ids = Array.from(this.lateIds)
+    this.lateIds.clear()
+    return ids
+  }
+
   private convert(id: string, m: { bytes: Uint8Array; type: string }) {
     const job = import('../lib/images/decode')
       .then(({ webPicture }) => webPicture(m.bytes, m.type))
@@ -253,6 +263,7 @@ export class MediaCache {
       .then((shown) => {
         if (this.converted.get(id) !== job) return
         this.converted.set(id, shown && { bytes: shown.bytes, type: shown.type })
+        this.lateIds.add(id)
         this.late?.()
       })
     this.converted.set(id, job)
@@ -263,5 +274,6 @@ export class MediaCache {
     for (const u of this.urls.values()) URL.revokeObjectURL(u)
     this.urls.clear()
     this.converted.clear()
+    this.lateIds.clear()
   }
 }

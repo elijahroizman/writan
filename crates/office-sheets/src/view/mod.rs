@@ -135,6 +135,8 @@ pub struct SheetsView {
     /// Whether the workbook may currently contain any formulas. When false, editing plain values
     /// skips scanning all cells in [`Self::recalculate`].
     pub(crate) has_formulas: bool,
+    /// Persistent parsed ASTs & reverse dependency graph for incremental recalculation.
+    pub(crate) calc: Option<crate::calc::CalcEngine>,
     /// Set while the workbook is shared with other copies (see `collab`).
     /// While shared: style indexes below this were in the workbook when sharing started, so every
     /// copy has them (see `collab`).
@@ -224,9 +226,9 @@ impl SheetsView {
     }
 
     pub fn from_document_with_now(mut doc: Document, kind: Kind, now: Option<f64>) -> SheetsView {
-        // With the clock known at open (see set_now), the circular check and the formulas with no
-        // stored result are one pass, and formula-free workbooks skip evaluation altogether.
-        let (has_formulas, circular) = crate::open_evaluate(&mut doc, now);
+        // With the clock known at open (see set_now), the static cycle pre-check and uncached
+        // formula pass share one parsed AST graph, and formula-free workbooks skip evaluation.
+        let (has_formulas, circular, calc) = crate::open_evaluate_with_engine(&mut doc, now);
         SheetsView {
             doc,
             kind,
@@ -245,6 +247,7 @@ impl SheetsView {
             now,
             circular,
             has_formulas,
+            calc,
             shared_styles: 0,
             others_changed: false,
             replica: None,
@@ -286,7 +289,23 @@ impl SheetsView {
         // A circular reference's cached result is whatever the app that saved it got to round
         // the loop, so it is 0 instead, before the formulas that read it are worked out.
         // Without the clock, NOW() would make some look circular.
-        self.circular = crate::circular_references(&self.doc, self.now);
+        if self.calc.is_none() {
+            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            if engine.formula_count() == 0 {
+                self.has_formulas = false;
+                self.circular.clear();
+                return;
+            }
+            self.calc = Some(engine);
+        }
+        let calc = self.calc.as_ref().unwrap();
+        self.circular = if calc.may_have_cycles() {
+            let mut all_keys: Vec<crate::CellKey> = calc.parsed.keys().copied().collect();
+            all_keys.sort_unstable();
+            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables)).1
+        } else {
+            Vec::new()
+        };
         let mut zeroed = false;
         if let Body::Workbook { sheets } = &mut self.doc.body {
             for &(s, c) in &self.circular {
@@ -297,7 +316,24 @@ impl SheetsView {
                 }
             }
         }
-        let worked_out = crate::calculate_uncached(&mut self.doc, self.now) > 0;
+        // Evaluate only uncached formulas using the already-parsed ASTs.
+        let mut uncached: Vec<crate::CellKey> = Vec::new();
+        if let Body::Workbook { sheets } = &self.doc.body {
+            for &(s, r, c) in calc.parsed.keys() {
+                if sheets.get(s).is_some_and(|sh| sh.value(CellRef::new(r, c)).is_empty()) {
+                    uncached.push((s, r, c));
+                }
+            }
+        }
+        uncached.sort_unstable();
+        let worked_out = if uncached.is_empty() {
+            false
+        } else {
+            let mut calc = self.calc.take().unwrap();
+            let count = calc.evaluate_only(&mut self.doc, self.now, &uncached);
+            self.calc = Some(calc);
+            count > 0
+        };
         if worked_out || zeroed {
             self.changed(None);
         }
@@ -328,24 +364,57 @@ impl SheetsView {
         }
     }
 
-    /// Works the formulas out again after a change.
+    /// Works all formulas out again after a structural change (rebuilding the calc cache if needed).
     pub(crate) fn recalculate(&mut self) {
         if !self.has_formulas {
             return;
         }
-        let report = crate::recalculate_with_report(&mut self.doc, self.now);
-        self.has_formulas = report.formulas > 0;
-        self.circular = report.circular;
+        if self.calc.is_none() {
+            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            if engine.formula_count() == 0 {
+                self.has_formulas = false;
+                self.circular.clear();
+                return;
+            }
+            self.calc = Some(engine);
+        }
+        let mut calc = self.calc.take().unwrap();
+        let circular = calc.evaluate_all(&mut self.doc, self.now);
+        self.has_formulas = calc.formula_count() > 0;
+        self.circular = circular;
+        self.calc = if self.has_formulas { Some(calc) } else { None };
+    }
+
+    /// Incrementally recalculates only formulas affected by `changed_cells` (plus volatiles/dynamic
+    /// formulas). Falls back to building `CalcEngine` and running a full pass if uncached.
+    pub(crate) fn recalculate_changed(&mut self, changed_cells: &[crate::CellKey]) {
+        if !self.has_formulas {
+            return;
+        }
+        let Some(mut calc) = self.calc.take() else {
+            self.recalculate();
+            return;
+        };
+        if calc.formula_count() == 0 {
+            self.has_formulas = false;
+            self.circular.clear();
+            return;
+        }
+        let circular = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
+        self.has_formulas = calc.formula_count() > 0;
+        self.circular = circular;
+        self.calc = if self.has_formulas { Some(calc) } else { None };
     }
 
     pub fn doc(&self) -> &Document {
         &self.doc
     }
 
-    /// Mutable access to the underlying workbook; marks formulas as potentially present so
-    /// subsequent edits and [`Self::set_now`] cannot bypass formula evaluation.
+    /// Mutable access to the underlying workbook; marks formulas as potentially present and drops
+    /// the cached dependency graph so subsequent edits and [`Self::set_now`] stay exact.
     pub fn doc_mut(&mut self) -> &mut Document {
         self.has_formulas = true;
+        self.calc = None;
         &mut self.doc
     }
 
@@ -591,6 +660,9 @@ impl SheetsView {
         let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
         let excel_opt = crate::excel(doc);
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
+        // Reuse a single Stored evaluation context across all visible cells so conditional
+        // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
+        let mut cf_book = (!rules.is_empty()).then(|| rules.book(doc));
         for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
@@ -611,7 +683,10 @@ impl SheetsView {
                 let style_id = style_of(doc, styles, measure, &fmt);
                 CachedStyle { fmt, fill, style_id }
             });
-            let look = if rules.is_empty() { None } else { rules.look(doc, at) };
+            let look = match &mut cf_book {
+                Some(book) => rules.look_with_book(doc, book, at),
+                None => None,
+            };
             let has_dxf = look.is_some();
             let mut dxf_fmt: Option<CellFormat> = None;
             let f: &CellFormat = if let Some(look) = &look {

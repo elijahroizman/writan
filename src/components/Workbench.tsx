@@ -171,6 +171,7 @@ export function FindBar({
   onPrev,
   count,
   current,
+  searching,
   placeholder = 'Find in document',
   replacing = false,
   onReplace,
@@ -184,6 +185,8 @@ export function FindBar({
   onPrev: () => void
   count: number | null
   current: number | null
+  /** True while an incremental search is still scanning remaining pages. */
+  searching?: boolean
   placeholder?: string
   /** Opened by Find and replace: show the replace row. */
   replacing?: boolean
@@ -215,7 +218,7 @@ export function FindBar({
     return true
   }
   return (
-    <div className="find-bar" role="search">
+    <div className="find-bar" role="search" data-searching={searching ? 'true' : undefined}>
       <div className="find-row">
         {canReplace ? (
           <IconButton label={showReplace ? 'Hide replace' : withKeys('Replace', 'replace')} size="sm" onClick={() => setShowReplace((v) => !v)}>

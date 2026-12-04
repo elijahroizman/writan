@@ -28,13 +28,24 @@ pub fn render_document_to_pdf_slices(
     render_document_to_pdf_with(input, media, fonts)
 }
 
+/// A paint style's font and text colour, parsed.
+struct ParsedStyle {
+    font: FontSpec,
+    color: Color,
+}
+
 fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
     input: &PdfDocumentInput,
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
 ) -> Result<Vec<u8>, String> {
     let mut engine = Engine::new(media, fonts);
-    let specs: Vec<_> = input.styles.iter().map(|s| FontSpec::parse(&s.font)).collect();
+    // Each style's font and colour, read once rather than for every piece of text.
+    let specs: Vec<_> = input
+        .styles
+        .iter()
+        .map(|s| ParsedStyle { font: FontSpec::parse(&s.font), color: Color::parse(&s.color).unwrap_or(Color::BLACK) })
+        .collect();
     for page in &input.pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
         if ![page.scale_x, page.scale_y, page.offset_x_pt, page.offset_y_pt].iter().all(|v| v.is_finite() && v.abs() <= 1e12)
@@ -294,7 +305,7 @@ impl<'a> Engine<'a> {
         drawing: &mut PageDrawing,
         items: &[PaintItemInput],
         styles: &[PaintStyleInput],
-        specs: &[FontSpec],
+        specs: &[ParsedStyle],
         transform: Matrix,
     ) -> Result<(), String> {
         for item in items {
@@ -375,7 +386,8 @@ impl<'a> Engine<'a> {
                         style.ascent.unwrap_or(0.),
                         style.descent.unwrap_or(0.),
                     ])?;
-                    let spec = &specs[*s];
+                    let ParsedStyle { font: spec, color } = &specs[*s];
+                    let color = *color;
                     let shaped = self.fonts.shape(text, spec, Some(*rtl), style.small_caps, ws.unwrap_or(0.))?;
                     let baseline = y - style.shift.unwrap_or(0.);
                     let ascent = style.ascent.unwrap_or(shaped.ascent);
@@ -385,7 +397,6 @@ impl<'a> Engine<'a> {
                     if !*invisible {
                         self.draw_rect(drawing, rect, style.background.as_deref())?;
                     }
-                    let color = Color::parse(&style.color).unwrap_or(Color::BLACK);
                     if *invisible || color.alpha() > 0. {
                         let (draw_x, sx) = if *w > 0. && shaped.width > 0. {
                             if shaped.width > *w * 1.005 {

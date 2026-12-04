@@ -89,14 +89,37 @@ impl SheetsView {
 
     fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
         let recalculate = steps.iter().any(step_changes_values);
+        let mut all_cells_only = true;
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
         for s in &steps {
             self.note_step_formulas(s);
+            match s {
+                CStep::Cells { sheet, cells } => {
+                    if let Some(calc) = &mut self.calc {
+                        if !calc.patch_cells(*sheet, cells) {
+                            self.calc = None;
+                        }
+                    }
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                }
+                CStep::Charts { .. } => {}
+                CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+                    all_cells_only = false;
+                    self.calc = None;
+                }
+            }
         }
         let after = self.sel;
         self.shared_made(&steps);
         self.history.record(steps, before, after, None);
         if recalculate {
-            self.recalculate();
+            if all_cells_only {
+                self.recalculate_changed(&changed_cells);
+            } else {
+                self.recalculate();
+            }
         }
     }
 
@@ -230,19 +253,34 @@ impl SheetsView {
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.history.undo() else { return false };
         self.pending_cut = None;
+        let mut all_cells_only = self.replica.is_none();
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.iter().rev().map(CStep::inverse).collect()) {
                 return false;
             }
+            self.calc = None;
         } else {
             for s in e.steps.iter().rev() {
+                if let CStep::Cells { sheet, cells } = s {
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                } else if !matches!(s, CStep::Charts { .. }) {
+                    all_cells_only = false;
+                }
                 self.apply(s, true);
             }
         }
         self.sel = e.before;
         // Always worked out again: the history keeps cells with the results they had then, which a
         // volatile formula (RAND, NOW) has since changed.
-        self.recalculate();
+        if all_cells_only {
+            self.recalculate_changed(&changed_cells);
+        } else {
+            self.calc = None;
+            self.recalculate();
+        }
         self.changed(None);
         true
     }
@@ -250,19 +288,34 @@ impl SheetsView {
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.history.redo() else { return false };
         self.pending_cut = None;
+        let mut all_cells_only = self.replica.is_none();
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.clone()) {
                 return false;
             }
+            self.calc = None;
         } else {
             for s in &e.steps {
+                if let CStep::Cells { sheet, cells } = s {
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                } else if !matches!(s, CStep::Charts { .. }) {
+                    all_cells_only = false;
+                }
                 self.apply(s, false);
             }
         }
         self.sel = e.after;
         // Always worked out again: the history keeps cells with the results they had then, which a
         // volatile formula (RAND, NOW) has since changed.
-        self.recalculate();
+        if all_cells_only {
+            self.recalculate_changed(&changed_cells);
+        } else {
+            self.calc = None;
+            self.recalculate();
+        }
         self.changed(None);
         true
     }
@@ -271,6 +324,17 @@ impl SheetsView {
         self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
+                if let Some(calc) = &mut self.calc {
+                    let ok = if undo {
+                        let rev: Vec<_> = cells.iter().map(|(at, old, new)| (*at, new.clone(), old.clone())).collect();
+                        calc.patch_cells(*sheet, &rev)
+                    } else {
+                        calc.patch_cells(*sheet, cells)
+                    };
+                    if !ok {
+                        self.calc = None;
+                    }
+                }
                 for (at, old, new) in cells {
                     let target = if undo { old } else { new };
                     if let Some(s) = self.sheets_mut().get_mut(*sheet) {
@@ -279,22 +343,28 @@ impl SheetsView {
                 }
             }
             CStep::Sheet { sheet, before, after } => {
+                self.calc = None;
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     *s = if undo { (**before).clone() } else { (**after).clone() };
                 }
             }
-            CStep::Book { before, after } => *self.sheets_mut() = if undo { before.clone() } else { after.clone() },
+            CStep::Book { before, after } => {
+                self.calc = None;
+                *self.sheets_mut() = if undo { before.clone() } else { after.clone() };
+            }
             CStep::Charts { sheet, before, after } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.charts = if undo { before.clone() } else { after.clone() };
                 }
             }
             CStep::Names { before, after } => {
+                self.calc = None;
                 let (names, origin) = if undo { &**before } else { &**after };
                 self.doc.origin = origin.clone();
                 crate::excel_mut(&mut self.doc).names = names.clone();
             }
             CStep::Part { name, before, after } => {
+                self.calc = None;
                 if let Some(pkg) = &mut self.doc.package {
                     let _ = pkg.replace(name, if undo { before.clone() } else { after.clone() });
                 }

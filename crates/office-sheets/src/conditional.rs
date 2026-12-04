@@ -12,12 +12,13 @@ use std::collections::HashMap;
 use office_core::drawing::{Color, Rgb};
 use office_core::model::{format_number, Body, CellRef, Document, Range, Sheet, Value};
 use office_core::xml::{ns, Element};
+use office_engine::{FxBuildHasher, FxHashMap};
 
 use crate::dates::DateSystem;
 use crate::eval::{self, Book, V};
-use crate::formula;
+use crate::formula::{self, Expr, RefPart, Reference};
 use crate::styles::{read_dxf, CellFormat, Dxf};
-use crate::DefinedName;
+use crate::{DefinedName, FxHashSet, LookupKey};
 
 /// What the rules that apply to a cell change about how it's drawn.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,10 +62,136 @@ enum Scale {
 }
 
 #[derive(Debug)]
+enum PreparsedFormula {
+    /// Pure literal value (e.g. `0`, `2000`, `"foo"`, `TRUE`): O(1) without eval.
+    Const(V),
+    /// Parsed expression with no relative references: evaluate directly without shifting.
+    Fixed(Expr),
+    /// Parsed expression with relative references and bounded tree depth: shift AST in memory.
+    Relative(Expr),
+    /// Deep expression with relative references: use token-based `formula::shift` to avoid deep recursion.
+    DeepRelative(String),
+    /// Failed to parse at top-left (always evaluates to `#NAME?`).
+    Invalid,
+}
+
+impl PreparsedFormula {
+    fn from_src(src: &str) -> Self {
+        let Ok(expr) = formula::parse(src) else {
+            return Self::Invalid;
+        };
+        match &expr {
+            Expr::Number(n) if n.is_finite() => Self::Const(V::Num(*n)),
+            Expr::Text(t) => Self::Const(V::Text(t.as_str().into())),
+            Expr::Bool(b) => Self::Const(V::Bool(*b)),
+            _ if !expr_has_relative_ref(&expr) => Self::Fixed(expr),
+            _ if expr_depth_exceeds(&expr, 64) => Self::DeepRelative(src.to_string()),
+            _ => Self::Relative(expr),
+        }
+    }
+}
+
+fn expr_depth_exceeds(expr: &Expr, limit: usize) -> bool {
+    let mut stack: Vec<(&Expr, usize)> = vec![(expr, 1)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > limit {
+            return true;
+        }
+        match node {
+            Expr::Neg(e) | Expr::Percent(e) => stack.push((e, depth + 1)),
+            Expr::Binary(_, a, b) => {
+                stack.push((a, depth + 1));
+                stack.push((b, depth + 1));
+            }
+            Expr::Call(_, args) => {
+                for a in args {
+                    stack.push((a, depth + 1));
+                }
+            }
+            Expr::Array(rows) => {
+                for row in rows {
+                    for e in row {
+                        stack.push((e, depth + 1));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn part_has_relative(p: &RefPart) -> bool {
+    (p.row.is_some() && !p.row_abs) || (p.col.is_some() && !p.col_abs)
+}
+
+fn expr_has_relative_ref(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        match node {
+            Expr::Ref(r) => {
+                if part_has_relative(&r.start) || r.end.as_ref().is_some_and(part_has_relative) {
+                    return true;
+                }
+            }
+            Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
+            Expr::Binary(_, a, b) => {
+                stack.push(a);
+                stack.push(b);
+            }
+            Expr::Call(_, args) => stack.extend(args.iter()),
+            Expr::Array(rows) => {
+                for row in rows {
+                    stack.extend(row.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn shift_ref_part(p: &RefPart, rows: i64, cols: i64) -> Option<RefPart> {
+    let row = match p.row {
+        Some(r) if !p.row_abs => Some(u32::try_from(r as i64 + rows).ok().filter(|&x| x <= 1_048_575)?),
+        r => r,
+    };
+    let col = match p.col {
+        Some(c) if !p.col_abs => Some(u32::try_from(c as i64 + cols).ok().filter(|&x| x <= 16_383)?),
+        c => c,
+    };
+    Some(RefPart { row, col, ..*p })
+}
+
+fn shift_expr(expr: &Expr, rows: i64, cols: i64) -> Expr {
+    match expr {
+        Expr::Ref(r) => {
+            let start = shift_ref_part(&r.start, rows, cols);
+            let end = match &r.end {
+                Some(e) => shift_ref_part(e, rows, cols).map(Some),
+                None => Some(None),
+            };
+            match (start, end) {
+                (Some(s), Some(e)) => Expr::Ref(Reference { sheet: r.sheet.clone(), start: s, end: e }),
+                _ => Expr::Error("#REF!".into()),
+            }
+        }
+        Expr::Neg(e) => Expr::Neg(Box::new(shift_expr(e, rows, cols))),
+        Expr::Percent(e) => Expr::Percent(Box::new(shift_expr(e, rows, cols))),
+        Expr::Binary(op, a, b) => Expr::Binary(*op, Box::new(shift_expr(a, rows, cols)), Box::new(shift_expr(b, rows, cols))),
+        Expr::Call(name, args) => Expr::Call(name.clone(), args.iter().map(|a| shift_expr(a, rows, cols)).collect()),
+        Expr::Array(rows_expr) => {
+            Expr::Array(rows_expr.iter().map(|row| row.iter().map(|e| shift_expr(e, rows, cols)).collect()).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+#[derive(Debug)]
 struct Rule {
     kind: String,
     attrs: HashMap<String, String>,
-    formulas: Vec<String>,
+    formulas: Vec<PreparsedFormula>,
     ranges: Vec<Range>,
     priority: i64,
     stop: bool,
@@ -155,7 +282,8 @@ fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
         Some(i) => crate::excel(doc).and_then(|x| x.styles.dxf(i)).cloned(),
         None => child(el, "dxf").map(read_dxf),
     };
-    let formulas = el.elements().filter(|e| e.local == "formula" || e.local == "f").map(Element::text).collect();
+    let formulas =
+        el.elements().filter(|e| e.local == "formula" || e.local == "f").map(|e| PreparsedFormula::from_src(&e.text())).collect();
     let ranges: Vec<Range> = sqref.split_whitespace().filter_map(|r| Range::parse(r.trim_start_matches('$'))).collect();
     if ranges.is_empty() {
         return None;
@@ -240,13 +368,19 @@ impl Rules {
 
     /// What the rules do to the cell at `at`, if any apply.
     pub fn look(&self, doc: &Document, at: CellRef) -> Option<Look> {
+        let mut book = self.book(doc);
+        self.look_with_book(doc, &mut book, at)
+    }
+
+    /// Evaluates conditional formatting for `at` reusing a shared [`Stored`] evaluation context
+    /// across a whole viewport paint (sharing sheet extents, lookup indexes, and equality-aggregates).
+    pub(crate) fn look_with_book(&self, doc: &Document, book: &mut Stored<'_>, at: CellRef) -> Option<Look> {
         let mut out: Option<Look> = None;
         for rule in self.rules.iter().filter(|r| r.ranges.iter().any(|g| g.contains(at))) {
-            let mut book = self.book(doc);
             let applied = match &rule.scale {
-                Some(scale) => self.scaled(doc, &mut book, rule, scale, at, &mut out),
+                Some(scale) => self.scaled(doc, book, rule, scale, at, &mut out),
                 None => {
-                    let hit = self.applies(doc, &mut book, rule, at);
+                    let hit = self.applies(doc, book, rule, at);
                     if hit {
                         if let Some(d) = &rule.dxf {
                             layer(&mut out.get_or_insert_with(Look::default).dxf, d);
@@ -262,19 +396,37 @@ impl Rules {
         out
     }
 
-    fn book<'a>(&self, doc: &'a Document) -> Stored<'a> {
+    pub(crate) fn book<'a>(&self, doc: &'a Document) -> Stored<'a> {
         Stored::new(doc, self.sheet, self.now)
     }
 
     fn formula(&self, book: &mut Stored, rule: &Rule, i: usize, at: CellRef) -> V {
-        let Some(src) = rule.formulas.get(i) else { return V::Err("#N/A") };
-        let tl = rule.top_left();
-        let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {
-            return V::Err("#REF!");
-        };
-        match formula::parse(&text) {
-            Ok(e) => scalar(eval::eval(&e, book)),
-            Err(_) => V::Err("#NAME?"),
+        match rule.formulas.get(i) {
+            None => V::Err("#N/A"),
+            Some(PreparsedFormula::Const(v)) => v.clone(),
+            Some(PreparsedFormula::Fixed(e)) => scalar(eval::eval(e, book)),
+            Some(PreparsedFormula::Relative(e)) => {
+                let tl = rule.top_left();
+                let dr = i64::from(at.row) - i64::from(tl.row);
+                let dc = i64::from(at.col) - i64::from(tl.col);
+                if dr == 0 && dc == 0 {
+                    scalar(eval::eval(e, book))
+                } else {
+                    let shifted = shift_expr(e, dr, dc);
+                    scalar(eval::eval(&shifted, book))
+                }
+            }
+            Some(PreparsedFormula::DeepRelative(src)) => {
+                let tl = rule.top_left();
+                let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {
+                    return V::Err("#REF!");
+                };
+                match formula::parse(&text) {
+                    Ok(e) => scalar(eval::eval(&e, book)),
+                    Err(_) => V::Err("#NAME?"),
+                }
+            }
+            Some(PreparsedFormula::Invalid) => V::Err("#NAME?"),
         }
     }
 
@@ -558,7 +710,7 @@ pub(crate) fn truthy(v: &V) -> bool {
 pub(crate) fn text_of(v: &V) -> String {
     match v {
         V::Num(n) => format_number(*n),
-        V::Text(s) => s.clone(),
+        V::Text(s) => s.to_string(),
         V::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         V::Err(e) => (*e).into(),
         _ => String::new(),
@@ -574,12 +726,16 @@ pub(crate) fn compare(a: &V, b: &V) -> Option<std::cmp::Ordering> {
         (V::Empty, V::Empty) => Some(Equal),
         (V::Empty, V::Num(n)) => 0.0f64.partial_cmp(n),
         (V::Num(n), V::Empty) => n.partial_cmp(&0.0),
-        (V::Empty, V::Text(s)) => "".cmp(&s.to_lowercase()).into(),
-        (V::Text(s), V::Empty) => s.to_lowercase().as_str().cmp("").into(),
+        (V::Empty, V::Text(s)) => Some("".cmp(s.as_ref())),
+        (V::Text(s), V::Empty) => Some(s.as_ref().cmp("")),
         (V::Empty, V::Bool(b)) => false.cmp(b).into(),
         (V::Bool(b), V::Empty) => b.cmp(&false).into(),
         (V::Num(x), V::Num(y)) => x.partial_cmp(y),
-        (V::Text(x), V::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()).into(),
+        (V::Text(x), V::Text(y)) => Some(if x.is_ascii() && y.is_ascii() {
+            x.bytes().map(|b| b.to_ascii_lowercase()).cmp(y.bytes().map(|b| b.to_ascii_lowercase()))
+        } else {
+            x.to_lowercase().cmp(&y.to_lowercase())
+        }),
         (V::Bool(x), V::Bool(y)) => x.cmp(y).into(),
         (V::Num(_), _) => Some(Less),
         (_, V::Num(_)) => Some(Greater),
@@ -589,10 +745,25 @@ pub(crate) fn compare(a: &V, b: &V) -> Option<std::cmp::Ordering> {
     }
 }
 
+const MAX_STORED_CACHE_ENTRIES: usize = 250_000;
+
+type StoredLookupKey = (usize, u32, u32, u32, bool);
+type StoredLookupEntry = (FxHashMap<LookupKey, usize>, Option<(usize, &'static str)>);
+type StoredLookupCache = FxHashMap<StoredLookupKey, StoredLookupEntry>;
+type StoredEqAggCache = FxHashMap<crate::EqAggKey, FxHashMap<LookupKey, (u64, f64, usize)>>;
+
 /// The workbook as last calculated: rules read stored results rather than working formulas out again.
 pub(crate) struct Stored<'a> {
     sheets: &'a [Sheet],
+    sheet_names: FxHashMap<String, usize>,
     names: &'a [DefinedName],
+    parsed_names: Vec<OnceCell<Option<Expr>>>,
+    extents: Vec<OnceCell<Option<(u32, u32)>>>,
+    lookup_caches: StoredLookupCache,
+    lookup_seen: FxHashSet<StoredLookupKey>,
+    eq_agg_caches: StoredEqAggCache,
+    eq_agg_seen: FxHashSet<crate::EqAggKey>,
+    cache_entries: usize,
     here: usize,
     dates: DateSystem,
     now: Option<f64>,
@@ -603,9 +774,23 @@ pub(crate) struct Stored<'a> {
 impl<'a> Stored<'a> {
     pub(crate) fn new(doc: &'a Document, sheet: usize, now: Option<f64>) -> Stored<'a> {
         let x = crate::excel(doc);
+        let sheet_list = sheets(doc);
+        let mut sheet_names = FxHashMap::with_capacity_and_hasher(sheet_list.len(), FxBuildHasher);
+        for (i, s) in sheet_list.iter().enumerate() {
+            sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
+        }
+        let names = x.map(|x| x.names.as_slice()).unwrap_or(&[]);
         Stored {
-            sheets: sheets(doc),
-            names: x.map(|x| x.names.as_slice()).unwrap_or(&[]),
+            sheets: sheet_list,
+            sheet_names,
+            names,
+            parsed_names: vec![OnceCell::new(); names.len()],
+            extents: vec![OnceCell::new(); sheet_list.len()],
+            lookup_caches: FxHashMap::default(),
+            lookup_seen: FxHashSet::default(),
+            eq_agg_caches: FxHashMap::default(),
+            eq_agg_seen: FxHashSet::default(),
+            cache_entries: 0,
             here: sheet,
             dates: x.map(|x| x.date_system).unwrap_or_default(),
             now,
@@ -616,7 +801,7 @@ impl<'a> Stored<'a> {
     fn index(&self, sheet: Option<&str>) -> Option<usize> {
         match sheet {
             None => Some(self.here),
-            Some(n) => self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(n)),
+            Some(n) => self.sheet_names.get(&n.to_ascii_lowercase()).copied(),
         }
     }
 }
@@ -634,21 +819,286 @@ impl Book for Stored<'_> {
         }
     }
     fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
-        self.sheets.get(self.index(sheet)?)?.used_range().map(|u| (u.end.row, u.end.col))
+        let idx = self.index(sheet)?;
+        *self.extents.get(idx)?.get_or_init(|| self.sheets[idx].used_range().map(|u| (u.end.row, u.end.col)))
     }
     fn name(&self, name: &str) -> Option<formula::Expr> {
-        let found = self
+        let idx = self
             .names
             .iter()
-            .find(|n| n.name.eq_ignore_ascii_case(name) && n.sheet == Some(self.here))
-            .or_else(|| self.names.iter().find(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
-        formula::parse(&found.formula).ok()
+            .position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet == Some(self.here))
+            .or_else(|| self.names.iter().position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
+        self.parsed_names.get(idx)?.get_or_init(|| formula::parse(&self.names[idx].formula).ok()).clone()
     }
     fn date_system(&self) -> DateSystem {
         self.dates
     }
     fn now(&self) -> Option<f64> {
         self.now
+    }
+    fn visit_range(
+        &mut self,
+        sheet: Option<&str>,
+        r0: u32,
+        r1: u32,
+        c0: u32,
+        c1: u32,
+        visit: &mut dyn FnMut(u32, u32, V) -> Result<(), &'static str>,
+    ) -> Option<Result<u64, &'static str>> {
+        if self.instead.is_some() {
+            return None;
+        }
+        let si = match self.index(sheet) {
+            Some(s) => s,
+            None => return Some(Err("#REF!")),
+        };
+        let rows = &self.sheets[si].rows;
+        let mut ri = rows.partition_point(|row| row.index < r0);
+        let mut visited = 0u64;
+        while ri < rows.len() {
+            let r_idx = rows[ri].index;
+            if r_idx > r1 {
+                break;
+            }
+            let cells = &rows[ri].cells;
+            let mut ci = cells.partition_point(|c| c.col < c0);
+            while ci < cells.len() {
+                let col = cells[ci].col;
+                if col > c1 {
+                    break;
+                }
+                visited += 1;
+                if let Err(e) = visit(r_idx, col, V::from_value(&cells[ci].value)) {
+                    return Some(Err(e));
+                }
+                ci += 1;
+            }
+            ri += 1;
+        }
+        Some(Ok(visited))
+    }
+    fn exact_lookup(
+        &mut self,
+        sheet: Option<&str>,
+        r0: u32,
+        r1: u32,
+        c0: u32,
+        c1: u32,
+        horizontal: bool,
+        key: &V,
+        allow_wildcards: bool,
+        propagate_err: bool,
+    ) -> Option<Result<Option<usize>, &'static str>> {
+        if self.instead.is_some() {
+            return None;
+        }
+        if allow_wildcards {
+            if let V::Text(k) = key {
+                if k.contains(['*', '?', '~']) {
+                    return None;
+                }
+            }
+        }
+        let Some(lk) = LookupKey::from_v(key) else {
+            return Some(Ok(None));
+        };
+        let si = match self.index(sheet) {
+            Some(s) => s,
+            None => return Some(Err("#REF!")),
+        };
+        let (cache_key, len) =
+            if horizontal { ((si, c0, c1, r0, true), (c1 - c0 + 1) as usize) } else { ((si, r0, r1, c0, false), (r1 - r0 + 1) as usize) };
+        if !self.lookup_caches.contains_key(&cache_key) {
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+                return None;
+            }
+            const MAX_SEEN_RANGES: usize = 16_384;
+            let repeated = if self.lookup_seen.contains(&cache_key) {
+                true
+            } else {
+                if self.lookup_seen.len() >= MAX_SEEN_RANGES {
+                    return None;
+                }
+                self.lookup_seen.insert(cache_key);
+                false
+            };
+            if !repeated && len > 4096 {
+                return None;
+            }
+            let mut map = FxHashMap::default();
+            let mut first_err: Option<(usize, &'static str)> = None;
+            let mut first_empty = None;
+            let mut next_position = 0usize;
+            let mut note_position = |position: usize, filled: bool| {
+                if first_empty.is_none() && position > next_position {
+                    first_empty = Some(next_position);
+                }
+                if filled {
+                    next_position = position + 1;
+                } else if first_empty.is_none() && position == next_position {
+                    first_empty = Some(position);
+                }
+            };
+            if horizontal {
+                if let Ok(ri) = self.sheets[si].rows.binary_search_by_key(&r0, |row| row.index) {
+                    let cells = &self.sheets[si].rows[ri].cells;
+                    let mut ci = cells.partition_point(|cell| cell.col < c0);
+                    while ci < cells.len() && cells[ci].col <= c1 {
+                        let i = (cells[ci].col - c0) as usize;
+                        note_position(i, true);
+                        let v = V::from_value(&cells[ci].value);
+                        if let V::Err(e) = v {
+                            if first_err.is_none() {
+                                first_err = Some((i, e));
+                            }
+                        } else if let Some(item_key) = LookupKey::from_v(&v) {
+                            map.entry(item_key).or_insert(i);
+                        }
+                        ci += 1;
+                    }
+                }
+            } else {
+                let rows = &self.sheets[si].rows;
+                let mut ri = rows.partition_point(|row| row.index < r0);
+                while ri < rows.len() && rows[ri].index <= r1 {
+                    let i = (rows[ri].index - r0) as usize;
+                    if let Ok(ci) = rows[ri].cells.binary_search_by_key(&c0, |cell| cell.col) {
+                        note_position(i, true);
+                        let v = V::from_value(&rows[ri].cells[ci].value);
+                        if let V::Err(e) = v {
+                            if first_err.is_none() {
+                                first_err = Some((i, e));
+                            }
+                        } else if let Some(item_key) = LookupKey::from_v(&v) {
+                            map.entry(item_key).or_insert(i);
+                        }
+                    } else {
+                        note_position(i, false);
+                    }
+                    ri += 1;
+                }
+            }
+            if first_empty.is_none() && next_position < len {
+                first_empty = Some(next_position);
+            }
+            if let Some(i) = first_empty {
+                map.entry(LookupKey::Empty).and_modify(|at| *at = (*at).min(i)).or_insert(i);
+            }
+            let entries = map.len().max(1);
+            let found = map.get(&lk).copied();
+            if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
+                self.cache_entries += entries;
+                self.lookup_caches.insert(cache_key, (map, first_err));
+            } else {
+                if propagate_err {
+                    if let Some((ei, err)) = first_err {
+                        if found.is_none_or(|fi| ei < fi) {
+                            return Some(Err(err));
+                        }
+                    }
+                }
+                return Some(Ok(found));
+            }
+        }
+        let (map, first_err) = &self.lookup_caches[&cache_key];
+        let found = map.get(&lk).copied();
+        if propagate_err {
+            if let Some((ei, err)) = *first_err {
+                if found.is_none_or(|fi| ei < fi) {
+                    return Some(Err(err));
+                }
+            }
+        }
+        Some(Ok(found))
+    }
+    fn eq_aggregate(
+        &mut self,
+        crit_sheet: Option<&str>,
+        cr0: u32,
+        cr1: u32,
+        cc0: u32,
+        cc1: u32,
+        sum_range: Option<(Option<&str>, u32, u32, u32, u32)>,
+        key: &V,
+    ) -> Option<Result<(u64, f64, usize), &'static str>> {
+        if self.instead.is_some() {
+            return None;
+        }
+        let Some(lk) = LookupKey::from_v(key) else {
+            return Some(Ok((0, 0.0, 0)));
+        };
+        let csi = self.index(crit_sheet)?;
+        let resolved_sum = match sum_range {
+            None => None,
+            Some((ss, vr0, vr1, vc0, vc1)) => Some((self.index(ss)?, vr0, vr1, vc0, vc1)),
+        };
+        let cache_key: crate::EqAggKey = (csi, cr0, cr1, cc0, cc1, resolved_sum);
+        if !self.eq_agg_caches.contains_key(&cache_key) {
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+                return None;
+            }
+            const MAX_SEEN_RANGES: usize = 16_384;
+            let repeated = if self.eq_agg_seen.contains(&cache_key) {
+                true
+            } else {
+                if self.eq_agg_seen.len() >= MAX_SEEN_RANGES {
+                    return None;
+                }
+                self.eq_agg_seen.insert(cache_key);
+                false
+            };
+            if !repeated && (cr1 - cr0) > 4096 {
+                return None;
+            }
+            let mut map: FxHashMap<LookupKey, (u64, f64, usize)> = FxHashMap::default();
+            let rows = &self.sheets[csi].rows;
+            let mut ri = rows.partition_point(|row| row.index < cr0);
+            while ri < rows.len() && rows[ri].index <= cr1 {
+                let rr = rows[ri].index;
+                let cells = &rows[ri].cells;
+                let mut ci = cells.partition_point(|c| c.col < cc0);
+                while ci < cells.len() && cells[ci].col <= cc1 {
+                    let cc = cells[ci].col;
+                    let cv = V::from_value(&cells[ci].value);
+                    if let Some(item_key) = LookupKey::from_v(&cv) {
+                        if item_key != LookupKey::Empty {
+                            let entry = map.entry(item_key).or_insert((0, 0.0, 0));
+                            entry.0 += 1;
+                            match resolved_sum {
+                                None => {
+                                    if let V::Num(n) = cv {
+                                        entry.1 += n;
+                                        entry.2 += 1;
+                                    }
+                                }
+                                Some((vsi, vr0, vr1, vc0, vc1)) => {
+                                    let tr = vr0 + (rr - cr0);
+                                    let tc = vc0 + (cc - cc0);
+                                    if tr <= vr1 && tc <= vc1 {
+                                        if let Value::Number(n) = self.sheets[vsi].value(CellRef::new(tr, tc)) {
+                                            entry.1 += *n;
+                                            entry.2 += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ci += 1;
+                }
+                ri += 1;
+            }
+            let entries = map.len().max(1);
+            let ans = map.get(&lk).copied().unwrap_or((0, 0.0, 0));
+            if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
+                self.cache_entries += entries;
+                self.eq_agg_caches.insert(cache_key, map);
+            } else {
+                return Some(Ok(ans));
+            }
+        }
+        let map = &self.eq_agg_caches[&cache_key];
+        Some(Ok(map.get(&lk).copied().unwrap_or((0, 0.0, 0))))
     }
 }
 

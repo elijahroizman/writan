@@ -31,7 +31,8 @@ subsetter = { version = "0.2", default-features = false }
 rustybuzz = "0.20"
 ttf-parser = "0.25"
 lopdf = { version = "0.43", default-features = false }
-flate2 = "1"
+# The zlib-rs backend compresses PDF streams faster than miniz_oxide, also in WebAssembly.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
 svgtypes = "0.16"
 unicode-segmentation = "1"
@@ -64,4 +65,20 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.fast-float2]
+opt-level = 3
+
+# The PDF exporter's hot paths: shaping text, parsing and subsetting fonts, and PNG decoding.
+[profile.release.package.office-pdf]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.ttf-parser]
+opt-level = 3
+
+[profile.release.package.subsetter]
+opt-level = 3
+
+[profile.release.package.png]
 opt-level = 3

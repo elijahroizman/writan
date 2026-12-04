@@ -138,7 +138,7 @@ export interface DeckState {
 
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
-const MAX_DRAWN_SLIDES = 64
+const MAX_DRAWN_SLIDES = 256
 // The built-in themes are files beside the engine, not inside it: the WASM stays 170 KB smaller
 // and a theme downloads only when someone picks it. One copy, in the crate its tests read.
 const THEME_URLS = import.meta.glob<string>('../../../crates/office-slides/assets/themes/*.pptx', { query: '?url', import: 'default', eager: true })
@@ -186,8 +186,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private elementsJson = ''
   private layoutsJson = ''
   private themeJson = ''
-  private lastVersions = [-1, -1, -1, -1]
-  private drawn = new Map<string, { revision: number; html: string }>()
+  private lastVersions = [-1, -1, -1, -1, -1]
+  private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string> }>()
+  private lateMediaIds = new Set<string>()
+  private mediaListeners = new Set<() => void>()
   private themeChoice = 0
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
@@ -198,10 +200,33 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     meta: { size: { width: number; height: number }; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
   ) {
     super(doc, release, 'p', {
-      resolveMedia: (id, late) => (id.startsWith(LATEX_MATH_PREFIX) ? renderLazyLatexTag(id, late) : undefined),
+      resolveMedia: (id, late) =>
+        id.startsWith(LATEX_MATH_PREFIX)
+          ? renderLazyLatexTag(id, () => {
+              this.lateMediaIds.add(id)
+              late()
+            })
+          : undefined,
       onLateMedia: () => {
-        this.drawn.clear()
+        const arrived = this.media.takeLateIds()
+        if (this.lateMediaIds.size > 0) {
+          for (const id of this.lateMediaIds) arrived.push(id)
+          this.lateMediaIds.clear()
+        }
+        if (arrived.length > 0) {
+          for (const [slideId, entry] of this.drawn) {
+            for (const id of arrived) {
+              if (entry.mediaIds.has(id)) {
+                this.drawn.delete(slideId)
+                break
+              }
+            }
+          }
+        } else {
+          this.drawn.clear()
+        }
         this.mediaVersion++
+        for (const f of this.mediaListeners) f()
       },
       onFonts: () => {
         this.drawn.clear()
@@ -213,6 +238,21 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     this.themeJson = meta.themeJson
     this.theme = meta.theme
     this.themes = meta.themes
+  }
+
+  /** Subscribes only to late-media / equation arrivals (avoids re-running SlideImage on every edit). */
+  subscribeMedia = (f: () => void) => {
+    this.mediaListeners.add(f)
+    return () => {
+      this.mediaListeners.delete(f)
+    }
+  }
+
+  getMediaVersion = () => this.mediaVersion
+
+  protected override beforeDispose() {
+    this.mediaListeners.clear()
+    this.lateMediaIds.clear()
   }
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
@@ -270,8 +310,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   refresh() {
     if (this.disposed) return
-    const [tVer, lVer, sVer, eVer] = JSON.parse(this.doc.versions()) as [number, number, number, number]
-    const [ptVer, plVer, psVer, peVer] = this.lastVersions
+    const [tVer, lVer, sVer, eVer, rVer] = JSON.parse(this.doc.versions()) as [number, number, number, number, number]
+    const [ptVer, plVer, psVer, peVer, prVer] = this.lastVersions
     if (tVer !== ptVer) {
       const theme = this.doc.theme()
       if (theme !== this.themeJson) {
@@ -299,6 +339,27 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
           }
         }
       }
+    } else if (rVer !== prVer) {
+      const revs = this.doc.slideRevisions()
+      if (revs.length === this.slides.length) {
+        let next: SlideInfo[] | null = null
+        for (let i = 0; i < revs.length; i++) {
+          if (this.slides[i].revision !== revs[i]) {
+            if (!next) next = this.slides.slice()
+            next[i] = { ...this.slides[i], revision: revs[i] }
+          }
+        }
+        if (next) {
+          this.slides = next
+          this.slidesJson = ''
+          this.slidesVersion++
+        }
+      } else {
+        const slides = this.doc.slides()
+        this.slidesJson = slides
+        this.slides = JSON.parse(slides)
+        this.slidesVersion++
+      }
     }
     this.state = JSON.parse(this.doc.state())
     if (eVer !== peVer) {
@@ -308,7 +369,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         this.elements = JSON.parse(elements)
       }
     }
-    this.lastVersions = [tVer, lVer, sVer, eVer]
+    this.lastVersions = [tVer, lVer, sVer, eVer, rVer]
     this.notify(true)
   }
 
@@ -324,12 +385,24 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
     const p = JSON.parse(this.doc.paint(index)) as { items: PaintItem[]; styles: import('../paint').PaintStyle[] }
     this.styles.add(p.styles)
-    const html = itemsHtml(p.items, this.styles, this.media.url)
-    if (this.drawn.size >= MAX_DRAWN_SLIDES) {
-      const oldest = this.drawn.keys().next().value
-      if (oldest !== undefined) this.drawn.delete(oldest)
+    return this.cacheHtml(index, p.items)
+  }
+
+  /** Builds HTML from an already-painted display list and stores it in the slide cache. */
+  cacheHtml(index: number, items: PaintItem[], expected?: { id: string; revision: number }): string {
+    const info = this.slides[index]
+    const mediaIds = new Set<string>()
+    const html = itemsHtml(items, this.styles, (id) => {
+      mediaIds.add(id)
+      return this.media.url(id)
+    })
+    if (info && (!expected || (info.id === expected.id && info.revision === expected.revision))) {
+      if (this.drawn.size >= MAX_DRAWN_SLIDES) {
+        const oldest = this.drawn.keys().next().value
+        if (oldest !== undefined) this.drawn.delete(oldest)
+      }
+      this.drawn.set(info.id, { revision: info.revision, html, mediaIds })
     }
-    this.drawn.set(info.id, { revision: info.revision, html })
     return html
   }
 

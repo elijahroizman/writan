@@ -141,7 +141,7 @@ enum Tok {
     Ref(Reference),
     Table(Box<TableReference>),
     Ident(String),
-    Op(String),
+    Op(&'static str),
     Open,
     Close,
     Comma,
@@ -183,7 +183,63 @@ pub fn close_brackets(src: &str) -> String {
 /// references, whitespace, or markers already present in imported files.
 /// See MS-XLSX section 2.2.3, Functions.
 pub fn file_text(src: &str) -> String {
+    if !may_need_file_text(src) {
+        return src.to_string();
+    }
     rewrite_function_names(src, true)
+}
+
+/// Fast zero-allocation pre-check: returns `true` only if `src` contains an unprefixed
+/// call-shaped occurrence of a function that [`file_text`] prefixes with `_xlfn.`.
+pub fn may_need_file_text(src: &str) -> bool {
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'(' {
+            let mut end = i;
+            while end > 0 && b[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'_' | b'.')) {
+                start -= 1;
+            }
+            let name = &src[start..end];
+            if (3..=12).contains(&name.len()) && is_xlfn_function(name) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_xlfn_function(name: &str) -> bool {
+    const XLFN: &[&str] = &[
+        "XLOOKUP",
+        "XMATCH",
+        "IFS",
+        "SWITCH",
+        "MAXIFS",
+        "MINIFS",
+        "STDEV.S",
+        "STDEV.P",
+        "VAR.S",
+        "VAR.P",
+        "MODE.SNGL",
+        "RANK.EQ",
+        "CEILING.MATH",
+        "FLOOR.MATH",
+        "DAYS",
+        "TEXTBEFORE",
+        "TEXTAFTER",
+        "CONCAT",
+        "TEXTJOIN",
+        "IFNA",
+        "XOR",
+        "NUMBERVALUE",
+    ];
+    XLFN.iter().any(|f| name.eq_ignore_ascii_case(f))
 }
 
 /// The formula bar uses Excel's visible names; the model retains the file's text.
@@ -351,7 +407,7 @@ fn table_reference(src: &str, table: Option<String>) -> Result<(TableReference, 
 /// place). Spaces between reference operands are intersection operators.
 fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
     let b = src.as_bytes();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(src.len() / 3 + 2);
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -389,9 +445,13 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                 Tok::Text(s)
             }
             '#' => {
-                let e = ERRORS.iter().find(|e| src[i..].to_ascii_uppercase().starts_with(*e)).ok_or("unknown error value")?;
+                let tail = &src[i..];
+                let e = ERRORS
+                    .iter()
+                    .find(|e| tail.len() >= e.len() && tail.is_char_boundary(e.len()) && tail[..e.len()].eq_ignore_ascii_case(e))
+                    .ok_or("unknown error value")?;
                 i += e.len();
-                Tok::Error(e.to_string())
+                Tok::Error((*e).to_string())
             }
             '(' => {
                 i += 1;
@@ -421,21 +481,72 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                 i += 1;
                 Tok::CloseBrace
             }
-            '<' | '>' => {
-                let len = if b.get(i + 1) == Some(&b'=') || c == '<' && b.get(i + 1) == Some(&b'>') { 2 } else { 1 };
-                let op = &src[i..i + len];
-                i += op.len();
-                Tok::Op(op.to_string())
+            '<' => {
+                let op = match b.get(i + 1) {
+                    Some(b'=') => {
+                        i += 2;
+                        "<="
+                    }
+                    Some(b'>') => {
+                        i += 2;
+                        "<>"
+                    }
+                    _ => {
+                        i += 1;
+                        "<"
+                    }
+                };
+                Tok::Op(op)
+            }
+            '>' => {
+                let op = if b.get(i + 1) == Some(&b'=') {
+                    i += 2;
+                    ">="
+                } else {
+                    i += 1;
+                    ">"
+                };
+                Tok::Op(op)
             }
             '+' | '-' | '*' | '/' | '^' | '&' | '=' | '%' => {
+                let op = match c {
+                    '+' => "+",
+                    '-' => "-",
+                    '*' => "*",
+                    '/' => "/",
+                    '^' => "^",
+                    '&' => "&",
+                    '=' => "=",
+                    _ => "%",
+                };
                 i += 1;
-                Tok::Op(c.to_string())
+                Tok::Op(op)
             }
             '0'..='9' | '.' => {
-                // A number, unless it's a whole-row range (1:3) or a cell further on.
-                if let Some((r, len)) = reference(src, i, None) {
-                    i += len;
-                    Tok::Ref(r)
+                // Only probe for a whole-row range (1:3 or 1 : 3) when digits are followed by ':'.
+                let is_row_range = c != '.' && {
+                    let mut d = i;
+                    while d < b.len() && b[d].is_ascii_digit() {
+                        d += 1;
+                    }
+                    while d < b.len() && b[d].is_ascii_whitespace() {
+                        d += 1;
+                    }
+                    b.get(d) == Some(&b':')
+                };
+                if is_row_range {
+                    if let Some((r, len)) = reference(src, i, None) {
+                        i += len;
+                        Tok::Ref(r)
+                    } else {
+                        let mut j = i;
+                        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+                            j += 1;
+                        }
+                        let n = src[i..j].parse().map_err(|_| format!("not a number: {}", &src[i..j]))?;
+                        i = j;
+                        Tok::Number(n)
+                    }
                 } else {
                     let mut j = i;
                     while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
@@ -486,12 +597,21 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
             }
             c if c == '$' || c == '_' || c == '\\' || c.is_alphabetic() => {
                 let mut j = i;
-                while j < src.len() {
-                    let ch = src[j..].chars().next().unwrap();
-                    if ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\' | '$') {
-                        j += ch.len_utf8();
+                while j < b.len() {
+                    let byte = b[j];
+                    if byte < 0x80 {
+                        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'\\' | b'$') {
+                            j += 1;
+                        } else {
+                            break;
+                        }
                     } else {
-                        break;
+                        let ch = src[j..].chars().next().unwrap();
+                        if ch.is_alphanumeric() {
+                            j += ch.len_utf8();
+                        } else {
+                            break;
+                        }
                     }
                 }
                 // Sheet prefixes take priority over cell-like names such as Q1.
@@ -519,14 +639,25 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
         }
         out.push((tok, start..i));
     }
-    let significant = |at: usize| {
-        let before = at.checked_sub(1).and_then(|i| out.get(i)).map(|(t, _)| t);
-        let after = out.get(at + 1).map(|(t, _)| t);
-        matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Close))
-            && matches!(after, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Open))
-            && !matches!((before, after), (Some(Tok::Ident(_)), Some(Tok::Open)))
-    };
-    Ok(out.iter().enumerate().filter(|(i, (t, _))| *t != Tok::Space || significant(*i)).map(|(_, t)| t.clone()).collect())
+    let len = out.len();
+    let keep: Vec<bool> = (0..len)
+        .map(|at| {
+            if out[at].0 != Tok::Space {
+                return true;
+            }
+            let before = at.checked_sub(1).and_then(|i| out.get(i)).map(|(t, _)| t);
+            let after = out.get(at + 1).map(|(t, _)| t);
+            matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Close))
+                && matches!(after, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Open))
+                && !matches!((before, after), (Some(Tok::Ident(_)), Some(Tok::Open)))
+        })
+        .collect();
+    if keep.iter().all(|&k| k) {
+        return Ok(out);
+    }
+    let mut keep_it = keep.into_iter();
+    out.retain(|_| keep_it.next().unwrap());
+    Ok(out)
 }
 
 /// One end of a reference (`$A$1`, `A`, `1`) at `i`, and how many bytes it takes.
@@ -633,9 +764,9 @@ impl<'a> Parser<'a> {
         self.toks.get(self.at).map(|(t, _)| t)
     }
 
-    fn op(&self, ops: &[&str]) -> Option<String> {
+    fn op(&self, ops: &[&str]) -> Option<&'static str> {
         match self.peek() {
-            Some(Tok::Op(o)) if ops.contains(&o.as_str()) => Some(o.clone()),
+            Some(Tok::Op(o)) if ops.contains(o) => Some(*o),
             _ => None,
         }
     }
@@ -661,9 +792,19 @@ impl<'a> Parser<'a> {
     /// is on the heap, so a long sum does not grow the call stack. Parentheses
     /// come back through [`Parser::compare`].
     fn infix(&mut self) -> Result<Expr, String> {
-        let mut values = vec![self.operand()?];
-        let mut ops: Vec<(u8, Op)> = Vec::new();
-        while let Some((prec, op)) = self.infix_op() {
+        let first = self.operand()?;
+        let Some((first_prec, first_op)) = self.infix_op() else {
+            return Ok(first);
+        };
+        self.at += 1;
+        let second = self.operand()?;
+        let Some((next_prec, next_op)) = self.infix_op() else {
+            return Ok(Expr::Binary(first_op, Box::new(first), Box::new(second)));
+        };
+        let mut values = vec![first, second];
+        let mut ops: Vec<(u8, Op)> = vec![(first_prec, first_op)];
+        let mut cur = Some((next_prec, next_op));
+        while let Some((prec, op)) = cur {
             self.at += 1;
             while ops.last().is_some_and(|(p, _)| *p >= prec) {
                 let (_, prev) = ops.pop().unwrap();
@@ -673,6 +814,7 @@ impl<'a> Parser<'a> {
             }
             ops.push((prec, op));
             values.push(self.operand()?);
+            cur = self.infix_op();
         }
         while let Some((_, op)) = ops.pop() {
             let right = values.pop().unwrap();
@@ -684,7 +826,7 @@ impl<'a> Parser<'a> {
 
     fn infix_op(&self) -> Option<(u8, Op)> {
         let symbol = match self.peek() {
-            Some(Tok::Op(symbol)) => symbol.as_str(),
+            Some(Tok::Op(symbol)) => *symbol,
             _ => return None,
         };
         Some(match symbol {

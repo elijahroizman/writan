@@ -55,7 +55,27 @@ pub enum SStep {
         before: Box<Slide>,
         after: Box<Slide>,
     },
-    /// Slides were added, removed or moved.
+    /// Slides were inserted starting at `at`.
+    InsertSlides {
+        at: usize,
+        slides: Vec<Slide>,
+    },
+    /// Slides were removed at their pre-removal sorted `(index, slide)` positions, with an
+    /// optional blank fallback slide appended when all slides were removed.
+    RemoveSlides {
+        removed: Vec<(usize, Slide)>,
+        fallback: Option<Box<Slide>>,
+    },
+    /// A single slide was moved from `from` to `to`.
+    MoveSlide {
+        from: usize,
+        to: usize,
+    },
+    /// One or more slides had their `hidden` flag changed: `(index, before, after)`.
+    SetHidden {
+        changes: Vec<(usize, bool, bool)>,
+    },
+    /// Whole-deck replacement (used for collaborative wire sync).
     Deck {
         before: Vec<Slide>,
         after: Vec<Slide>,
@@ -101,6 +121,7 @@ pub struct SlidesView {
     pub(crate) layouts_ver: u64,
     pub(crate) slides_meta_ver: u64,
     pub(crate) elements_ver: u64,
+    pub(crate) slides_rev_ver: u64,
     /// The empty paragraph whose bullet shows because the caret is in it (slide, frame,
     /// paragraph), as last drawn.
     pub(crate) caret_shown: Option<(usize, u32, u32)>,
@@ -173,6 +194,7 @@ impl SlidesView {
             layouts_ver: 1,
             slides_meta_ver: 1,
             elements_ver: 1,
+            slides_rev_ver: 1,
             caret_shown: None,
             goal_x: None,
             pending: None,
@@ -220,18 +242,22 @@ impl SlidesView {
         &self.revisions
     }
 
-    pub fn versions(&self) -> [u64; 4] {
-        [self.theme_ver, self.layouts_ver, self.slides_meta_ver, self.elements_ver]
+    pub fn versions(&self) -> [u64; 5] {
+        [self.theme_ver, self.layouts_ver, self.slides_meta_ver, self.elements_ver, self.slides_rev_ver]
     }
 
-    /// Notes that slide `index` changed.
+    /// Notes that slide `index`'s drawn content changed (does not force full-deck metadata
+    /// serialization unless the slide has no part name and synthesizes its id from its revision).
     pub(crate) fn touch(&mut self, index: usize) {
         if let Some(r) = self.revisions.get_mut(index) {
             *r = self.next_revision;
             self.next_revision += 1;
         }
-        self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
+        if self.slides().get(index).is_some_and(|s| s.part.is_none()) {
+            self.slides_meta_ver += 1;
+        }
     }
 
     /// Every slide changed (theme or fonts changed).
@@ -240,6 +266,7 @@ impl SlidesView {
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
         self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
     }
 
@@ -253,6 +280,7 @@ impl SlidesView {
             }
         }
         self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
     }
 
