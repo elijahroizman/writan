@@ -169,16 +169,43 @@ export async function readComments(bytes: Uint8Array): Promise<Thread[]> {
       inFile: true,
     }
   })
+  return buildThreads(notes, parentOf, done, anchorOf)
+}
+
+/**
+ * Group flat comment notes into threads using `parentOf` from `commentsExtended.xml`.
+ * Breaks cycles deterministically (earliest note in the cycle becomes the thread root)
+ * so corrupted parent pointers never make comments disappear.
+ */
+export function buildThreads(
+  notes: readonly Note[],
+  parentOf: ReadonlyMap<string, string>,
+  done: ReadonlySet<string>,
+  anchorOf: (id: string) => Anchor,
+): Thread[] {
   const byParaId = new Map(notes.filter((n) => n.paraId).map((n) => [n.paraId, n]))
+  const orderOf = new Map(notes.map((n, i) => [n, i]))
   // A reply's parent may itself be a reply; Word threads them all under the first comment.
-  const rootOf = (note: Note) => {
-    let root = note
-    const seen = new Set([note])
-    for (let parent = parentOf.get(root.paraId); parent && byParaId.has(parent) && !seen.has(byParaId.get(parent)!); parent = parentOf.get(root.paraId)) {
-      root = byParaId.get(parent)!
-      seen.add(root)
+  const rootOf = (note: Note): Note => {
+    let cur = note
+    const path: Note[] = [cur]
+    const visited = new Map<Note, number>([[cur, 0]])
+    while (true) {
+      const parentId = parentOf.get(cur.paraId)
+      const parent = parentId ? byParaId.get(parentId) : undefined
+      if (!parent) return cur
+      const cycleStart = visited.get(parent)
+      if (cycleStart !== undefined) {
+        let best = path[cycleStart]
+        for (let i = cycleStart + 1; i < path.length; i++) {
+          if (orderOf.get(path[i])! < orderOf.get(best)!) best = path[i]
+        }
+        return best
+      }
+      visited.set(parent, path.length)
+      path.push(parent)
+      cur = parent
     }
-    return root
   }
   const threadOf = new Map<Note, Thread>()
   for (const note of notes) {
