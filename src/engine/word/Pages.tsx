@@ -14,6 +14,7 @@ import { usePlaces } from '../../collab/session'
 import { itemsHtml } from '../paint'
 import type { WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
+import { pageWindow } from './pageWindow'
 
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
@@ -153,9 +154,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     // The window of mounted frames and overlays moves only when the kept pages leave it, so
     // scrolling within it doesn't re-render. Clamped, or near either end it would always "move".
-    const [ws, we] = overlayWinRef.current
-    if (Math.max(0, first - KEEP) < ws || Math.min(sizes.length - 1, last + KEEP) > we) {
-      const next: [number, number] = [Math.max(0, first - KEEP * 2), Math.min(sizes.length - 1, last + KEEP * 2)]
+    const next = pageWindow(overlayWinRef.current, first, last, sizes.length, KEEP)
+    if (next) {
       overlayWinRef.current = next
       setOverlayWin(next)
     }

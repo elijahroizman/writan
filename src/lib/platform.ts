@@ -414,7 +414,7 @@ export async function showError(message: string, title?: string): Promise<void> 
 }
 
 /** Web and email links: the only kinds a document may open (never javascript:, file: or another app's scheme). */
-export const isWebLink = (url: string) => /^(https?:\/\/|mailto:)/i.test(url)
+export const isWebLink = (url: string) => !/[\u0000-\u001f\u007f]/.test(url) && /^(https?:\/\/|mailto:)/i.test(url)
 
 /** Open a link in the browser or mail app. Anything else is refused with a message, never thrown. */
 export async function openExternal(url: string): Promise<void> {

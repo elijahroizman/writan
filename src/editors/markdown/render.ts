@@ -126,8 +126,8 @@ export function renderMarkdown(source: string): { html: string; headings: Headin
   const rendered = (frontmatter ? renderFrontmatter(frontmatter) : '') + md.renderer.render(tokens, md.options, env)
   const html = DOMPurify.sanitize(rendered, {
     ADD_ATTR: ['data-line', 'target'],
-    // Inline <script>/<style>/forms from untrusted files never run.
-    FORBID_TAGS: ['style', 'form'],
+    // Inline <script>/<style>/forms and image maps from untrusted files never run or bypass link handling.
+    FORBID_TAGS: ['style', 'form', 'map', 'area'],
   })
   return { html, headings, minHeadingLevel: headings.length ? minHeadingLevel : 1, frontmatter }
 }

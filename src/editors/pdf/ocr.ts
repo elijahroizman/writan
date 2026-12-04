@@ -109,7 +109,7 @@ export function wordPart(run: TextRun, from: number, to: number): Box {
 const FOLD: Record<string, string> = { '‘': "'", '’': "'", '‚': "'", '“': '"', '”': '"', '„': '"', '–': '-', '—': '-', ' ': ' ' }
 
 /** Lower case and plain punctuation, one UTF-16 unit for one, so positions still line up. */
-function fold(text: string): string {
+export function fold(text: string): string {
   let out = ''
   for (const ch of text) {
     const mapped = FOLD[ch] ?? ch.toLowerCase()
