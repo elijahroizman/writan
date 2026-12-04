@@ -3,7 +3,7 @@
 // and thumbnails follow a page when it moves.
 
 import type { PdfEngine } from './client'
-import { isCancelled, Priority } from './client'
+import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
 import { withRecognized } from '../ocr'
 import type { Annot, Bitmap, PageInfo, TextRun } from './protocol'
@@ -19,6 +19,10 @@ class Lru<V> {
     private maxSize = Infinity,
     private onEvict?: (value: V) => void,
   ) {}
+  /** The value without making it the most recently used. */
+  peek(key: string) {
+    return this.map.get(key)?.value
+  }
   get(key: string) {
     const hit = this.map.get(key)
     if (!hit) return undefined
@@ -47,6 +51,17 @@ class Lru<V> {
   }
 }
 
+/**
+ * A request several callers can wait for, which is cancelled when all of them have stopped
+ * waiting (callers without a signal never stop).
+ */
+interface SharedJob {
+  ctrl: AbortController
+  /** Callers still waiting for it. */
+  waiting: number
+  settled: boolean
+}
+
 export interface Thumb {
   url: string
   rotation: number
@@ -67,6 +82,8 @@ export class DocStore {
   private thumbSubCount = 0
   private text = new Lru<Promise<TextRun[]>>(48)
   private annots = new Lru<Promise<Annot[]>>(48)
+  /** Text and annotation requests still running, by cache and id. */
+  private jobs = new Map<Lru<Promise<unknown>>, Map<string, SharedJob>>()
   /** Text recognized on scanned pages, by `key:rotation`. Small, and slow to make again. */
   private ocr = new Map<string, PageOcrText>()
   /** Thumbnails as small JPEGs, newest version per page. Cheap enough to keep many. */
@@ -220,30 +237,62 @@ export class DocStore {
     this.emitKey(page.key)
   }
 
-  /** The page's own text, with any recognized on it (scanned pages have little or none of their own). */
-  getText(index: number): Promise<TextRun[]> {
-    const page = this.pages[index]
-    const id = `${page.key}:${page.rotation}`
-    let hit = this.text.get(id)
+  /**
+   * The cached answer for `id`, or a new request for it. With `signal`, the caller can stop
+   * waiting: a page that scrolled away. A request every caller stopped waiting for is cancelled
+   * in the worker's queue, and its rejected promise is forgotten at once, so asking again starts
+   * a new one.
+   */
+  private shared<T>(cache: Lru<Promise<T>>, id: string, signal: AbortSignal | undefined, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (signal?.aborted) return Promise.reject(new Cancelled())
+    let jobs = this.jobs.get(cache as Lru<Promise<unknown>>)
+    if (!jobs) this.jobs.set(cache as Lru<Promise<unknown>>, (jobs = new Map()))
+    let hit = cache.get(id)
+    let job = jobs.get(id)
     if (!hit) {
-      const ocr = this.ocr.get(id)
-      hit = this.engine.call('text', [page.key], { priority: Priority.text }).then((runs) => (ocr ? withRecognized(runs, ocr.runs) : runs))
-      hit.catch(() => this.text.delete(id))
-      this.text.set(id, hit)
+      const ctrl = new AbortController()
+      const made = request(ctrl.signal)
+      const created: SharedJob = { ctrl, waiting: 0, settled: false }
+      job = created
+      jobs.set(id, created)
+      const done = () => {
+        created.settled = true
+        if (jobs.get(id) === created) jobs.delete(id)
+      }
+      const forget = () => {
+        done()
+        if (cache.peek(id) === made) cache.delete(id)
+      }
+      made.then(done, forget)
+      ctrl.signal.addEventListener('abort', forget, { once: true })
+      cache.set(id, made)
+      hit = made
+    }
+    if (job && !job.settled) {
+      const running = job
+      if (!signal) running.waiting = Infinity
+      else {
+        running.waiting++
+        signal.addEventListener('abort', () => !running.settled && --running.waiting <= 0 && running.ctrl.abort(), { once: true })
+      }
     }
     return hit
   }
 
-  getAnnotations(index: number): Promise<Annot[]> {
+  /** The page's own text, with any recognized on it (scanned pages have little or none of their own). */
+  getText(index: number, signal?: AbortSignal): Promise<TextRun[]> {
+    const page = this.pages[index]
+    const id = `${page.key}:${page.rotation}`
+    return this.shared(this.text, id, signal, (cancel) => {
+      const ocr = this.ocr.get(id)
+      return this.engine.call('text', [page.key], { priority: Priority.text, signal: cancel }).then((runs) => (ocr ? withRecognized(runs, ocr.runs) : runs))
+    })
+  }
+
+  getAnnotations(index: number, signal?: AbortSignal): Promise<Annot[]> {
     const page = this.pages[index]
     const id = `${page.key}:${page.rotation}:${this.rev(page.key)}`
-    let hit = this.annots.get(id)
-    if (!hit) {
-      hit = this.engine.call('annotations', [page.key], { priority: Priority.text })
-      hit.catch(() => this.annots.delete(id))
-      this.annots.set(id, hit)
-    }
-    return hit
+    return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority: Priority.text, signal: cancel }))
   }
 
   /** The freshest thumbnail we have for a page, even if it's from before a rotation. */
