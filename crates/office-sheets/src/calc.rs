@@ -414,93 +414,156 @@ impl CalcEngine {
         count
     }
 
-    /// Sound iterative DFS over the static formula reference graph with lazy range cursors and a
-    /// step budget: returns `false` only when the graph is proven acyclic within the budget;
-    /// returns `true` if a static cycle is found or the budget is exhausted (triggering exact
-    /// runtime cycle verification).
+    /// Sound iterative DFS over the bipartite static dependency graph (formulas ↔ unique ranges)
+    /// with lazy range cursors and a step budget: each unique `(sheet, rect)` is scanned at most
+    /// once across the entire workbook, and single-column ranges scan only that column. Returns
+    /// `false` only when the graph is proven acyclic within the budget; returns `true` if a static
+    /// cycle is found or the budget is exhausted (triggering exact runtime cycle verification).
     fn has_static_cycle(&self, sheet_formulas: &[Vec<(u32, u32)>]) -> bool {
-        const MAX_STEPS: usize = 250_000;
-        struct Frame {
-            node: CellKey,
-            cell_idx: usize,
-            range_idx: usize,
-            sf_idx: Option<usize>,
+        const MAX_STEPS: usize = 2_000_000;
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum DfsNode {
+            Cell(CellKey),
+            Range(usize, Rect),
         }
+        enum Frame {
+            Cell { node: CellKey, cell_idx: usize, range_idx: usize },
+            Range { sheet: usize, rect: Rect, idx: usize },
+        }
+
+        // Only build per-column formula lists if any formula has a single-column range dep.
+        let has_single_col_range = self.range_deps.iter().any(|m| m.keys().any(|&(_, _, c0, c1)| c0 == c1));
+        let by_col: Vec<FxHashMap<u32, Vec<u32>>> = if has_single_col_range {
+            sheet_formulas
+                .iter()
+                .map(|sf| {
+                    let mut map: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+                    for &(r, c) in sf {
+                        map.entry(c).or_default().push(r);
+                    }
+                    map
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         // 0 = unvisited, 1 = on current DFS stack, 2 = finished (proven acyclic)
-        let mut state: FxHashMap<CellKey, u8> = FxHashMap::with_capacity_and_hasher(self.parsed.len(), FxBuildHasher);
+        let unique_ranges: usize = self.range_deps.iter().map(FxHashMap::len).sum();
+        let mut state: FxHashMap<DfsNode, u8> =
+            FxHashMap::with_capacity_and_hasher(self.parsed.len() + unique_ranges, FxBuildHasher);
         let mut stack: Vec<Frame> = Vec::new();
         let mut steps = 0usize;
 
         for &root in self.parsed.keys() {
-            if state.contains_key(&root) {
+            let root_node = DfsNode::Cell(root);
+            if state.contains_key(&root_node) {
                 continue;
             }
-            state.insert(root, 1);
-            stack.push(Frame { node: root, cell_idx: 0, range_idx: 0, sf_idx: None });
+            state.insert(root_node, 1);
+            stack.push(Frame::Cell { node: root, cell_idx: 0, range_idx: 0 });
 
             while let Some(frame) = stack.last_mut() {
-                let mut next_neighbor: Option<CellKey> = None;
-                if let Some(deps) = self.forward.get(&frame.node) {
-                    while frame.cell_idx < deps.cells.len() {
-                        let cell = deps.cells[frame.cell_idx];
-                        frame.cell_idx += 1;
-                        steps += 1;
-                        if steps > MAX_STEPS {
-                            return true;
-                        }
-                        if self.parsed.contains_key(&cell) {
-                            next_neighbor = Some(cell);
-                            break;
+                let mut next_neighbor: Option<DfsNode> = None;
+                match frame {
+                    Frame::Cell { node, cell_idx, range_idx } => {
+                        if let Some(deps) = self.forward.get(node) {
+                            while *cell_idx < deps.cells.len() {
+                                let cell = deps.cells[*cell_idx];
+                                *cell_idx += 1;
+                                steps += 1;
+                                if steps > MAX_STEPS {
+                                    return true;
+                                }
+                                if self.parsed.contains_key(&cell) {
+                                    next_neighbor = Some(DfsNode::Cell(cell));
+                                    break;
+                                }
+                            }
+                            if next_neighbor.is_none() && *range_idx < deps.ranges.len() {
+                                let (s, rect) = deps.ranges[*range_idx];
+                                *range_idx += 1;
+                                steps += 1;
+                                if steps > MAX_STEPS {
+                                    return true;
+                                }
+                                next_neighbor = Some(DfsNode::Range(s, rect));
+                            }
                         }
                     }
-                    if next_neighbor.is_none() {
-                        'ranges: while frame.range_idx < deps.ranges.len() {
-                            let (s, (r0, r1, c0, c1)) = deps.ranges[frame.range_idx];
-                            let Some(sf) = sheet_formulas.get(s) else {
-                                frame.range_idx += 1;
-                                frame.sf_idx = None;
-                                continue;
-                            };
-                            if sf.is_empty() {
-                                frame.range_idx += 1;
-                                frame.sf_idx = None;
-                                continue;
+                    Frame::Range { sheet, rect, idx } => {
+                        let (s, (r0, r1, c0, c1)) = (*sheet, *rect);
+                        if c0 == c1 {
+                            if let Some(rows) = by_col.get(s).and_then(|m| m.get(&c0)) {
+                                while *idx < rows.len() {
+                                    let r = rows[*idx];
+                                    if r > r1 {
+                                        break;
+                                    }
+                                    *idx += 1;
+                                    steps += 1;
+                                    if steps > MAX_STEPS {
+                                        return true;
+                                    }
+                                    if r >= r0 {
+                                        next_neighbor = Some(DfsNode::Cell((s, r, c0)));
+                                        break;
+                                    }
+                                }
                             }
-                            let mut idx = *frame.sf_idx.get_or_insert_with(|| sf.partition_point(|&(r, _)| r < r0));
-                            while idx < sf.len() {
-                                let (r, c) = sf[idx];
+                        } else if let Some(sf) = sheet_formulas.get(s) {
+                            while *idx < sf.len() {
+                                let (r, c) = sf[*idx];
                                 if r > r1 {
                                     break;
                                 }
-                                idx += 1;
+                                *idx += 1;
                                 steps += 1;
                                 if steps > MAX_STEPS {
                                     return true;
                                 }
                                 if c >= c0 && c <= c1 {
-                                    frame.sf_idx = Some(idx);
-                                    next_neighbor = Some((s, r, c));
-                                    break 'ranges;
+                                    next_neighbor = Some(DfsNode::Cell((s, r, c)));
+                                    break;
                                 }
                             }
-                            frame.range_idx += 1;
-                            frame.sf_idx = None;
                         }
                     }
                 }
+
                 if let Some(next) = next_neighbor {
                     match state.get(&next).copied().unwrap_or(0) {
                         1 => return true,
                         2 => {}
                         _ => {
                             state.insert(next, 1);
-                            stack.push(Frame { node: next, cell_idx: 0, range_idx: 0, sf_idx: None });
+                            match next {
+                                DfsNode::Cell(cell) => {
+                                    stack.push(Frame::Cell { node: cell, cell_idx: 0, range_idx: 0 });
+                                }
+                                DfsNode::Range(s, rect) => {
+                                    let (r0, _, c0, c1) = rect;
+                                    let start_idx = if c0 == c1 {
+                                        by_col
+                                            .get(s)
+                                            .and_then(|m| m.get(&c0))
+                                            .map_or(0, |rows| rows.partition_point(|&r| r < r0))
+                                    } else {
+                                        sheet_formulas
+                                            .get(s)
+                                            .map_or(0, |sf| sf.partition_point(|&(r, _)| r < r0))
+                                    };
+                                    stack.push(Frame::Range { sheet: s, rect, idx: start_idx });
+                                }
+                            }
                         }
                     }
                 } else {
-                    let finished = frame.node;
+                    let finished = match stack.pop().unwrap() {
+                        Frame::Cell { node, .. } => DfsNode::Cell(node),
+                        Frame::Range { sheet, rect, .. } => DfsNode::Range(sheet, rect),
+                    };
                     state.insert(finished, 2);
-                    stack.pop();
                 }
             }
         }
