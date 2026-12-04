@@ -1502,6 +1502,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // Scans still being read can add matches.
         count={find ? ((find.done && !ocrProgress) || matchList.length ? matchList.length : null) : null}
         current={matchList.length ? Math.max(0, findIndex) : null}
+        searching={!!find && !find.done}
         placeholder="Find in PDF"
       />
       {store && (

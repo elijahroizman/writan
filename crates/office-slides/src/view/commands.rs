@@ -445,11 +445,7 @@ impl SlidesView {
             self.revisions.insert(at + k, rev);
         }
         self.bump_slidenums(at);
-        self.sel = Sel {
-            active: last.saturating_add(1).min(self.slides().len().saturating_sub(1)),
-            frames: Vec::new(),
-            editing: None,
-        };
+        self.sel = Sel { active: last.saturating_add(1).min(self.slides().len().saturating_sub(1)), frames: Vec::new(), editing: None };
         self.record_deck_step(before, SStep::InsertSlides { at, slides: recorded }, sel);
     }
 

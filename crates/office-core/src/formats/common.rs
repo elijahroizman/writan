@@ -176,11 +176,7 @@ impl PartCtx {
         self.sync_targets();
         let key = (kind_.to_string(), part.to_string());
         if let Some(id) = self.targets.get(&key) {
-            if self
-                .rels
-                .get(id)
-                .is_some_and(|r| !r.external && r.is(kind_) && crate::opc::names::resolve(&self.part, &r.target) == part)
-            {
+            if self.rels.get(id).is_some_and(|r| !r.external && r.is(kind_) && crate::opc::names::resolve(&self.part, &r.target) == part) {
                 return id.clone();
             }
         }

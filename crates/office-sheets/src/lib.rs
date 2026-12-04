@@ -387,9 +387,7 @@ impl<'a> SheetFormulas<'a> {
                 .collect()
         });
         let (leader, text) = leaders.get(group)?;
-        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col))
-            .ok()
-            .map(Cow::Owned)
+        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col)).ok().map(Cow::Owned)
     }
 }
 
@@ -490,12 +488,19 @@ struct CritBucket {
     self_num_count: usize,
 }
 
+/// Memoized separate-sum_range aggregate for one `(sum_range, key)` pair.
+struct SumMemoEntry {
+    result: (u64, f64, usize),
+    deps: Vec<CellKey>,
+}
+
 /// Criterion-side index for COUNTIF/SUMIF/AVERAGEIF: stores only criterion-range positions and
 /// self-sums without eagerly evaluating any separate sum_range cells (avoiding false circularity
 /// on unrelated rows).
 struct CritIndex {
     positions: FxHashMap<LookupKey, CritBucket>,
     deps: Vec<CellKey>,
+    sum_memo: FxHashMap<(CritRangeKey, LookupKey), SumMemoEntry>,
 }
 
 /// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
@@ -606,13 +611,8 @@ pub(crate) fn evaluate_subset(
     unverified_zeros: Option<&FxHashSet<CellKey>>,
     tables_cached: Option<&[Table]>,
 ) -> SubsetEval {
-    let empty_eval = || SubsetEval {
-        results: Vec::new(),
-        circular: Vec::new(),
-        saw_cycle: false,
-        empties: Vec::new(),
-        resolved_zeros: Vec::new(),
-    };
+    let empty_eval =
+        || SubsetEval { results: Vec::new(), circular: Vec::new(), saw_cycle: false, empties: Vec::new(), resolved_zeros: Vec::new() };
     let Body::Workbook { sheets } = &doc.body else { return empty_eval() };
     if keys.is_empty() {
         return empty_eval();
@@ -888,9 +888,7 @@ impl Workbook<'_> {
     #[inline]
     fn is_active_formula(&self, key: &CellKey) -> bool {
         self.formulas.contains_key(key)
-            && self
-                .active_subset
-                .is_none_or(|sub| sub.contains(key) || self.unverified_zeros.is_some_and(|uz| uz.contains(key)))
+            && self.active_subset.is_none_or(|sub| sub.contains(key) || self.unverified_zeros.is_some_and(|uz| uz.contains(key)))
     }
 
     #[inline]
@@ -904,10 +902,9 @@ impl Workbook<'_> {
 
     fn value(&mut self, s: usize, r: u32, c: u32) -> V {
         let key = (s, r, c);
-        if self
-            .active_subset
-            .is_some_and(|sub| !sub.contains(&key) && !self.unverified_zeros.is_some_and(|uz| uz.contains(&key)))
-        {
+        let is_unverified_zero =
+            self.active_subset.is_some_and(|sub| !sub.contains(&key)) && self.unverified_zeros.is_some_and(|uz| uz.contains(&key));
+        if self.active_subset.is_some_and(|sub| !sub.contains(&key)) && !is_unverified_zero {
             return self.stored_v(s, r, c);
         }
         let Some(expr) = self.formulas.get(&key) else {
@@ -949,6 +946,17 @@ impl Workbook<'_> {
         let v = match v {
             V::Range(rows) => rows.into_iter().next().and_then(|r| r.into_iter().next()).unwrap_or(V::Empty),
             v => v,
+        };
+        // For reopened cached 0.0 formulas outside the active dirty subset, only disambiguate
+        // `V::Empty` vs numeric `0.0` so non-empty stale cached values stay order-independent.
+        let v = if is_unverified_zero {
+            if matches!(v, V::Empty) {
+                V::Empty
+            } else {
+                V::Num(0.0)
+            }
+        } else {
+            v
         };
         self.done.insert(key, v.clone());
         v
@@ -1284,7 +1292,7 @@ impl Book for Workbook<'_> {
             let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
             if fits {
                 self.lookup_entries += entries;
-                self.eq_agg_caches.insert(cache_key, CritIndex { positions, deps });
+                self.eq_agg_caches.insert(cache_key, CritIndex { positions, deps, sum_memo: FxHashMap::default() });
             } else {
                 return Some(Ok(self.sum_matching_offsets(positions.get(&lk), resolved_sum)));
             }
@@ -1306,39 +1314,62 @@ impl Book for Workbook<'_> {
                     .unwrap_or((0, 0.0, 0));
                 Some(Ok(res))
             }
-            Some((vsi, vr0, vr1, vc0, vc1)) => {
+            Some(sum_key @ (vsi, vr0, vr1, vc0, vc1)) => {
+                let memo_key = (sum_key, lk.clone());
+                if let Some(memo) = self.eq_agg_caches[&cache_key].sum_memo.get(&memo_key) {
+                    let result = memo.result;
+                    if self.record_reads && !memo.deps.is_empty() {
+                        if let Some(&from) = self.path.last() {
+                            let deps = memo.deps.clone();
+                            self.reads.entry(from).or_default().extend(deps);
+                        }
+                    }
+                    return Some(Ok(result));
+                }
                 // Only evaluate sum_range cells for the rows matching `lk` so unrelated rows
                 // (e.g. B1=SUMIF(A1:A2,"x",B1:B2) where A1="y") never trigger false circularity.
-                let offsets: Vec<(u32, u32)> = self.eq_agg_caches[&cache_key]
-                    .positions
-                    .get(&lk)
-                    .map(|b| b.offsets.clone())
-                    .unwrap_or_default();
+                let offsets: Vec<(u32, u32)> =
+                    self.eq_agg_caches[&cache_key].positions.get(&lk).map(|b| b.offsets.clone()).unwrap_or_default();
                 let count = offsets.len() as u64;
                 let mut sum = 0.0;
                 let mut num_count = 0usize;
+                let mut hit_working = false;
+                let mut sum_deps = Vec::new();
                 for (dr, dc) in offsets {
                     let tr = vr0 + dr;
                     let tc = vc0 + dc;
                     if tr <= vr1 && tc <= vc1 {
+                        let skey = (vsi, tr, tc);
+                        if self.working.contains(&skey) {
+                            hit_working = true;
+                        }
+                        if self.is_active_formula(&skey) {
+                            sum_deps.push(skey);
+                        }
                         if let V::Num(n) = self.value(vsi, tr, tc) {
                             sum += n;
                             num_count += 1;
                         }
                     }
                 }
-                Some(Ok((count, sum, num_count)))
+                let result = (count, sum, num_count);
+                if !hit_working && self.deep.is_none() {
+                    let cost = 1 + sum_deps.len();
+                    if cost <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries) {
+                        self.lookup_entries += cost;
+                        if let Some(idx) = self.eq_agg_caches.get_mut(&cache_key) {
+                            idx.sum_memo.insert(memo_key, SumMemoEntry { result, deps: sum_deps });
+                        }
+                    }
+                }
+                Some(Ok(result))
             }
         }
     }
 }
 
 impl Workbook<'_> {
-    fn sum_matching_offsets(
-        &mut self,
-        entry: Option<&CritBucket>,
-        resolved_sum: Option<(usize, u32, u32, u32, u32)>,
-    ) -> (u64, f64, usize) {
+    fn sum_matching_offsets(&mut self, entry: Option<&CritBucket>, resolved_sum: Option<(usize, u32, u32, u32, u32)>) -> (u64, f64, usize) {
         let Some(bucket) = entry else {
             return (0, 0.0, 0);
         };

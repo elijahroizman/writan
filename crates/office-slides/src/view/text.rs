@@ -16,9 +16,7 @@ use office_engine::text;
 
 use super::art::{Art, ArtSet};
 
-pub(crate) const LVL_NAMES: [&str; 9] = [
-    "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr",
-];
+pub(crate) const LVL_NAMES: [&str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"];
 
 pub fn emu_px(e: Emu) -> f64 {
     e.0 as f64 / 9525.0
