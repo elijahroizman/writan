@@ -271,6 +271,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
     for (index, page) in input.pages.into_iter().enumerate() {
         let figures: Vec<BBox> = page.pictures.iter().filter(|p| p.figure).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         let mut pieces = Vec::new();
+        let rules = RulesByY::new(&page.rules);
         for (f, fragment) in page.fragments.into_iter().enumerate() {
             if hidden.contains(&(index, f)) {
                 continue;
@@ -279,7 +280,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
             if figures.iter().any(|b| inside(*b, cx, cy)) {
                 continue;
             }
-            if let Some(piece) = piece_from(fragment, index, &page.rules) {
+            if let Some(piece) = piece_from(fragment, index, &rules) {
                 pieces.push(piece);
             }
         }
@@ -388,7 +389,54 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
     compiler.with_layer(OcrNumbering(numbering)).write(&document, Kind::Word)
 }
 
-fn piece_from(fragment: FragmentIn, page: usize, rules: &[BBox]) -> Option<Piece> {
+/// A page's rules sorted from top to bottom, to find the few just under a line of text without
+/// looking at every rule for every span.
+struct RulesByY {
+    sorted: Vec<BBox>,
+}
+
+impl RulesByY {
+    fn new(rules: &[BBox]) -> Self {
+        // A rule at no height (NaN) is under nothing.
+        let mut sorted: Vec<BBox> = rules.iter().copied().filter(|r| !r.y.is_nan()).collect();
+        sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+        Self { sorted }
+    }
+
+    /// The rules whose top is from `low` to `high`.
+    fn between(&self, low: f64, high: f64) -> &[BBox] {
+        if low.is_nan() || high.is_nan() {
+            return &[];
+        }
+        let start = self.sorted.partition_point(|r| r.y < low);
+        let end = self.sorted.partition_point(|r| r.y <= high);
+        self.sorted.get(start..end.max(start)).unwrap_or(&[])
+    }
+
+    /// Whether a rule underlines the text from `x`, `w` wide, on `baseline` at `size`.
+    fn underlines(&self, x: f64, w: f64, baseline: f64, size: f64) -> bool {
+        let (low, high) = underline_band(baseline, size);
+        self.between(low, high).iter().any(|r| underlines(r, x, w, baseline, size))
+    }
+}
+
+/// Where an underline's top may be: from just above the baseline to well below it.
+fn underline_band(baseline: f64, size: f64) -> (f64, f64) {
+    (baseline - size * 0.05, baseline + size * 0.3)
+}
+
+/// Whether rule `r` underlines the text from `x`, `w` wide, on `baseline` at `size`: thin, just
+/// under the baseline, under most of the text and not much longer than it.
+fn underlines(r: &BBox, x: f64, w: f64, baseline: f64, size: f64) -> bool {
+    let (low, high) = underline_band(baseline, size);
+    r.h <= size * 0.15 + 0.5
+        && r.y >= low
+        && r.y <= high
+        && overlap_x(*r, BBox { x, y: 0.0, w, h: 0.0 }) >= w * 0.8
+        && r.w <= w + size * 3.0
+}
+
+fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Piece> {
     let mut spans = Vec::new();
     let mut at = fragment.x;
     let total: usize = fragment.spans.iter().map(|s| s.text.chars().count()).sum::<usize>().max(1);
@@ -403,14 +451,7 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &[BBox]) -> Option<Piece
         at = x + w;
         let baseline = span.baseline.unwrap_or(fragment.baseline);
         let size = if span.size.is_finite() && span.size > 0.5 { span.size } else { fragment.size };
-        let underline = !text.trim().is_empty()
-            && rules.iter().any(|r| {
-                r.h <= size * 0.15 + 0.5
-                    && r.y >= baseline - size * 0.05
-                    && r.y <= baseline + size * 0.3
-                    && overlap_x(*r, BBox { x, y: 0.0, w, h: 0.0 }) >= w * 0.8
-                    && r.w <= w + size * 3.0
-            });
+        let underline = !text.trim().is_empty() && rules.underlines(x, w, baseline, size);
         spans.push(Span {
             text,
             baseline,
@@ -1608,6 +1649,57 @@ fn build_picture(item: &Item, media: String, n: usize, geometry: &Geometry) -> P
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// The rules found by height are the rules a look at every one of them finds.
+    #[test]
+    fn underlines_found_by_height_match_every_rule() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let odd = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 0.0];
+        for round in 0..300 {
+            let mut value = |scale: f64| {
+                let n = next();
+                if n % 41 == 0 {
+                    odd[(n / 41 % odd.len() as u64) as usize]
+                } else {
+                    (n % 10_000) as f64 / 10_000.0 * scale - scale * 0.1
+                }
+            };
+            let rules: Vec<BBox> =
+                (0..round % 60).map(|_| BBox { x: value(600.0), y: value(800.0), w: value(300.0), h: value(4.0) }).collect();
+            let index = RulesByY::new(&rules);
+            for _ in 0..40 {
+                let (x, w, baseline, size) = (value(600.0), value(300.0), value(800.0), value(30.0).abs() + 0.5);
+                let every = rules.iter().any(|r| underlines(r, x, w, baseline, size));
+                assert_eq!(index.underlines(x, w, baseline, size), every, "round {round}: {x} {w} {baseline} {size} over {rules:?}");
+            }
+            // And for spans sitting right on each rule.
+            for r in &rules {
+                let (x, w, size) = (r.x, r.w * 0.9, 10.0);
+                let baseline = r.y - 0.2;
+                let every = rules.iter().any(|q| underlines(q, x, w, baseline, size));
+                assert_eq!(index.underlines(x, w, baseline, size), every);
+            }
+        }
+    }
+
+    #[test]
+    fn rules_between_heights() {
+        let rule = |y: f64| BBox { x: 0.0, y, w: 10.0, h: 0.5 };
+        let index = RulesByY::new(&[rule(30.0), rule(10.0), rule(f64::NAN), rule(20.0), rule(20.0), rule(-0.0)]);
+        let ys = |low: f64, high: f64| index.between(low, high).iter().map(|r| r.y).collect::<Vec<_>>();
+        assert_eq!(ys(10.0, 20.0), [10.0, 20.0, 20.0]);
+        assert_eq!(ys(0.0, 0.0), [-0.0]);
+        assert_eq!(ys(21.0, 29.0), Vec::<f64>::new());
+        assert_eq!(ys(25.0, 15.0), Vec::<f64>::new());
+        assert_eq!(ys(f64::NAN, 100.0), Vec::<f64>::new());
+        assert_eq!(ys(f64::NEG_INFINITY, f64::INFINITY), [-0.0, 10.0, 20.0, 20.0, 30.0]);
+    }
 
     fn span(text: &str, size: f64) -> Value {
         json!({ "text": text, "size": size, "font": "Arial" })
