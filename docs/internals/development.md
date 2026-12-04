@@ -50,7 +50,7 @@ In browser mode, `http://localhost:1420/?open=/dev-samples/File.pdf` opens a git
 Build with test hooks (`window.__workspace`, `__texFake`, `__fsFake`; see `src/main.tsx`, `src/state/tex.ts`, `src/lib/platform.ts`) for Playwright:
 
 ```sh
-VITE_TEST_HOOKS=1 npx vite build
+VITE_TEST_HOOKS=1 npm run build
 ln -s ../dev-samples dist/dev-samples
 npx vite preview --port 1420
 ```
@@ -104,7 +104,7 @@ After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mj
 `src/components/tour/*.webp` are light/dark screenshots of `scripts/tour/` samples. `collab` and `agents` need the standalone relay with MCP on; `extras` needs local `pdflatex` and `npm run plugins`. After a visible change, serve a test build and run `scripts/tour-shots.mjs` (needs `npx playwright install chromium` once):
 
 ```sh
-VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 1420
+VITE_TEST_HOOKS=1 npm run build && npx vite preview --port 1420
 (cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp tour-token --bridge tour-key)
 node scripts/tour-shots.mjs http://localhost:1420/                # every picture
 node scripts/tour-shots.mjs http://localhost:1420/ collab agents  # just some

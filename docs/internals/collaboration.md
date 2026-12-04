@@ -47,7 +47,7 @@ JSON text frames over WebSocket, at `/v1/<session>`. Each message's fields, limi
 - A `join` for someone already here (a `rename`, or an agent's `listen`) replaces what was known about them.
 - `say` goes to every agent that listens and every person, never back to the sender, and is kept for those who join later. `features` in `welcome` says whether a relay has it.
 
-The invite is the relay's address with the token as a query parameter: `ws://192.168.1.20:47811/v1/<session>?token=<token>`. The token is 192 random bits. Anyone with the link can edit while the host's tab is open. In the app nobody sees it: people join with a code, and the app builds the link from what the code finds. Only the browser version, which has no codes, shows the link and takes one in the Join dialog.
+The invite is the relay's address with the token as a query parameter: `ws://192.168.1.20:47811/v1/<session>?token=<token>`. The token is 192 random bits. Anyone with the link can edit while the host's tab is open. In the app nobody sees it: people join with a code, and the app builds the link from what the code finds. The web build joins with a code too ([the web build](web.md#joining)).
 
 ## Over the internet
 

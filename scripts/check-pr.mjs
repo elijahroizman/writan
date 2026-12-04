@@ -83,7 +83,11 @@ export function checkModel(model) {
 
 // The `Created with …` sentence, or null when the description has none (a person wrote it).
 export function modelLine(body) {
-  const line = body.split(/\r?\n/).find((l) => /^\s*Created with\b/i.test(l));
+  let fence = false;
+  const line = body.split(/\r?\n/).find((l) => {
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence;
+    return !fence && /^\s*Created with\b/i.test(l);
+  });
   if (line === undefined) return null;
   const m = /^\s*Created with (.+?)\.(?:\s|$)/i.exec(line);
   return { line: line.trim(), sentence: m ? m[1] : null };
@@ -91,7 +95,9 @@ export function modelLine(body) {
 
 export function checkBody(body) {
   const problems = [];
-  const found = sections(stripComments(body));
+  // Attribution lines close the description; they aren't the last section's content.
+  const ATTRIBUTION = /^\s*(Created with|Reviewed with|🤖 Generated with)\b/i;
+  const found = sections(stripComments(body).split(/\r?\n/).filter((l) => !ATTRIBUTION.test(l)).join('\n'));
   for (const name of SECTIONS) {
     const lines = found.get(name.toLowerCase());
     if (!lines) {
@@ -118,10 +124,9 @@ export function checkBody(body) {
     } else if (!models || models.length === 0) {
       problems.push(`"${ml.line}" doesn't name a model and harness; ${MODEL_LINE_HELP}`);
     } else {
-      for (const model of models) {
-        const problem = checkModel(model);
-        if (problem) problems.push(problem);
-      }
+      // The first model opened the pull request and must be on the list; later ones are credited helpers.
+      const problem = checkModel(models[0]);
+      if (problem) problems.push(problem);
     }
   }
   return problems;
@@ -147,8 +152,8 @@ export function checkCommits(commits, hasModelLine) {
   const problems = [];
   if (hasModelLine) {
     for (const c of commits) {
-      if (c.coauthors.length === 0) {
-        problems.push(`Commit ${c.hash.slice(0, 10)} has no Co-Authored-By trailer. Add one naming the model that wrote it.`);
+      if (!c.coauthors.some((v) => MODEL_COAUTHOR_RE.test(v))) {
+        problems.push(`Commit ${c.hash.slice(0, 10)} has no Co-Authored-By trailer naming a model. Add one for the model that wrote it.`);
       }
     }
   } else {
@@ -171,7 +176,7 @@ export function checkPr({ title, body, only, commits }) {
     if (!p.length) notes.push(`title: ${title}`);
   }
   if (only !== 'title') {
-    if (/^chore\(release\):/.test(title)) {
+    if (/^chore\(release\): v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(title)) {
       notes.push('description: release pull request, not checked');
     } else {
       const p = checkBody(body);

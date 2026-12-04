@@ -31,7 +31,8 @@ const GENERATED_PATHS = new Set([
 ])
 
 function isSkippedMd(file) {
-  return file === 'CHANGELOG.md' || file.startsWith('tests/stress/samples/')
+  // tests/agent-eval/ holds the ablation's audit notes, which quote paths as they were.
+  return file === 'CHANGELOG.md' || file.startsWith('tests/stress/samples/') || file.startsWith('tests/agent-eval/')
 }
 
 function isPathCheckedDoc(file) {

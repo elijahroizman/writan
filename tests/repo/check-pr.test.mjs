@@ -55,6 +55,16 @@ test('release pull requests skip the description', () => {
   assert.deepEqual(problems('', 'chore(release): 1.2.3'), []);
 });
 
+test('only a version title counts as a release', () => {
+  assert.ok(problems('', 'chore(release): tidy notes').length > 0);
+});
+
+test('the attribution line does not fill the last section, and a fenced example is not the model line', () => {
+  failsWith(swap('- None known.', '-') + '\n\nCreated with Claude Opus 5.5 in Claude Code.', /"## Known limitations" is empty/);
+  const fenced = filled.replace('## Evidence', '```\nCreated with Grok 4.7 in Grok build.\n```\n\n## Evidence');
+  assert.deepEqual(problems(fenced), []);
+});
+
 test('sections must exist and be filled in', () => {
   failsWith(filled.replace('## Evidence', '## Proof'), /no "## Evidence" section/);
   failsWith(swap('- None known.', '-'), /"## Known limitations" is empty/);
@@ -94,7 +104,9 @@ test('model lines', () => {
   failsWith(withModel('Created with Muse Spark in Muse.'), /^Muse Spark may not open pull requests/);
   failsWith(withModel('Created with Gemini 4 Neon orchestrator in Devin.'), /Neon orchestrator may not open pull requests/);
   failsWith(withModel('Created with Orchestrator (Neon) in Devin.'), /Orchestrator \(Neon\) may not open pull requests/);
-  failsWith(withModel('Created with Claude Opus 5.5 and Grok 4.7 in T3 Code.'), /^Grok 4.7 may not/);
+  // Only the first model opened the pull request; models credited after it may be any model.
+  assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 and Grok 4.7 in T3 Code.')), []);
+  failsWith(withModel('Created with Grok 4.7 and Claude Opus 5.5 in T3 Code.'), /^Grok 4.7 may not/);
   failsWith(withModel('Created with Claude Code.'), /doesn't name a model and harness/);
   failsWith(withModel('Created with Claude Opus 5.5 in Claude Code'), /doesn't name a model and harness/);
 });
@@ -129,6 +141,14 @@ test('--commits: a model PR needs a Co-Authored-By trailer on each commit', (t) 
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /Commit [0-9a-f]{10} has no Co-Authored-By trailer/);
   assert.equal(r.stdout.match(/has no Co-Authored-By/g).length, 1);
+});
+
+test('--commits: a person as co-author does not stand in for the model', (t) => {
+  const dir = repo([`one${trailer}`, 'two\n\nCo-Authored-By: Ada Lovelace <ada@example.com>']);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = run(dir, withModel('Created with Claude Opus 5.5 in Claude Code.'));
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stdout, /no Co-Authored-By trailer naming a model/);
 });
 
 test('--commits: model co-authors need a model line', (t) => {

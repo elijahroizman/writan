@@ -30,6 +30,7 @@ const bad = {
   'newContext with no options': [`const c = await browser.newContext()`, 'newContext()'],
   'browser.newPage without a scale': [`const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })`, 'newPage()'],
   'session.browser.newPage': [`const page = await session.browser.newPage()`, 'newPage()'],
+  'newContext at an explicit 1x': [`const c = await browser.newContext({ deviceScaleFactor: 1 })`, 'newContext()'],
   'launchPersistentContext without a scale': [`const c = await chromium.launchPersistentContext(dir, {})`, 'launchPersistentContext()'],
 }
 for (const [name, [code, call]] of Object.entries(bad)) {
