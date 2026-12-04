@@ -571,7 +571,7 @@ fn splice(mut root: Element, content: &str) -> Vec<u8> {
 }
 
 /// Streams a plain cell (no origin, not rich text) straight to XML without building an `Element` tree.
-fn write_plain_cell(cell: &SheetCell, row_1: u32, strings: &mut Strings, out: &mut String) {
+fn write_plain_cell(cell: &SheetCell, row_1: u64, strings: &mut Strings, out: &mut String) {
     out.push_str("<c r=\"");
     CellRef::write_column_name(cell.col, out);
     let _ = write!(out, "{row_1}\"");
@@ -676,8 +676,8 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
     let est: usize = sheet.rows.iter().map(|r| 24 + r.cells.len() * 32).sum();
     let mut rows = String::with_capacity(est);
     for row in &sheet.rows {
+        let row_1 = u64::from(row.index) + 1;
         if default_x && row.origin.get().is_none() {
-            let row_1 = row.index + 1;
             if row.cells.is_empty() {
                 let _ = write!(rows, "<row r=\"{row_1}\"/>");
             } else {
@@ -695,11 +695,11 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
         }
         let mut r = origin_as(&row.origin, ns::X, "row").unwrap_or_else(|| Element::new(ns::X, "row"));
         r.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c")));
-        r.set_attr("", "r", (row.index + 1).to_string());
+        r.set_attr("", "r", row_1.to_string());
         // `spans` is an optional hint of the row's first and last columns; keep it right.
         if r.attr("spans").is_some() {
             match (row.cells.first(), row.cells.last()) {
-                (Some(f), Some(l)) => r.set_attr("", "spans", format!("{}:{}", f.col + 1, l.col + 1)),
+                (Some(f), Some(l)) => r.set_attr("", "spans", format!("{}:{}", u64::from(f.col) + 1, u64::from(l.col) + 1)),
                 _ => {
                     r.remove_attr("", "spans");
                 }

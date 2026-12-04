@@ -137,7 +137,7 @@ pub fn read_para_props(ppr: &Element) -> ParaProps {
     let ind = ppr.child(ns::W, "ind");
     let spacing = ppr.child(ns::W, "spacing");
     let auto = |k: &str| spacing.and_then(|s| s.attr_ns(ns::W, k)).and_then(parse_bool).unwrap_or(false);
-    let first_line = twips(ind, "firstLine").or_else(|| twips(ind, "hanging").map(|h| Emu(-h.0)));
+    let first_line = twips(ind, "firstLine").or_else(|| twips(ind, "hanging").map(|h| Emu(h.0.saturating_neg())));
     ParaProps {
         style: ppr.child(ns::W, "pStyle").and_then(val).map(str::to_string),
         align: ppr.child(ns::W, "jc").and_then(val).and_then(|j| {
@@ -162,7 +162,11 @@ pub fn read_para_props(ppr: &Element) -> ParaProps {
                 "exact" => LineSpacing::Exactly(Emu::from_twips(line)),
                 "atLeast" => LineSpacing::AtLeast(Emu::from_twips(line)),
                 // 240ths of a line.
-                _ => LineSpacing::Multiple(Percent((line * Percent::WHOLE as i64 / 240) as i32)),
+                _ => {
+                    let pct =
+                        (i128::from(line) * i128::from(Percent::WHOLE) / 240).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32;
+                    LineSpacing::Multiple(Percent(pct))
+                }
             })
         }),
         rtl: toggle(ppr, "bidi"),
@@ -512,7 +516,7 @@ pub fn patch_para_props(props: &ParaProps, ppr: &mut Element) {
             ind.remove_attr(ns::W, "firstLine");
             ind.remove_attr(ns::W, "hanging");
             match props.indent_first_line {
-                Some(e) if e.0 < 0 => ind.set_attr(ns::W, "hanging", Emu(-e.0).twips().to_string()),
+                Some(e) if e.0 < 0 => ind.set_attr(ns::W, "hanging", Emu(e.0.saturating_neg()).twips().to_string()),
                 Some(e) => ind.set_attr(ns::W, "firstLine", e.twips().to_string()),
                 None => {}
             }

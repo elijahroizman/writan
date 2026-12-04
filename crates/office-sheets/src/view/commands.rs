@@ -1287,8 +1287,12 @@ fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift:
         if !xml.root.is(ns::X, "table") {
             continue;
         }
-        let resized = if shift.local && matches!(shift.axis, Axis::Row) {
-            let Some(resized) = shift_table_rows(&mut xml.root, shift.at, shift.n) else {
+        let resized = if shift.local {
+            let res = match shift.axis {
+                Axis::Row => shift_table_rows(&mut xml.root, shift.at, shift.n),
+                Axis::Col => shift_table_cols(&mut xml.root, shift.at, shift.n),
+            };
+            let Some(resized) = res else {
                 removed.push(id);
                 continue;
             };
@@ -1350,6 +1354,57 @@ fn shift_table_rows(table: &mut Element, at: u32, n: i64) -> Option<bool> {
         if deleted != 0 {
             table.set_attr("", attr, (count - deleted).to_string());
         }
+    }
+    table.set_attr("", "ref", format!("{}:{}", new.start, new.end));
+    shift_table_filters(table, &shifted);
+    Some(true)
+}
+
+fn shift_table_cols(table: &mut Element, at: u32, n: i64) -> Option<bool> {
+    let Some(old) = crate::tables::range(table) else { return Some(false) };
+    let shifted = |mut r: Range| {
+        (r.start.col, r.end.col) = shift_span(r.start.col, r.end.col, at, n, crate::MAX_COLS)?;
+        Some(r)
+    };
+    let new = shifted(old)?;
+    if old == new && (n >= 0 || at > old.end.col) {
+        return Some(false);
+    }
+    if let Some(cols_el) = table.child_mut(ns::X, "tableColumns") {
+        let mut cols: Vec<Element> = cols_el.children_named(ns::X, "tableColumn").cloned().collect();
+        if n < 0 {
+            let del_start = at;
+            let del_end = u32::try_from(i64::from(at) - n).unwrap_or(u32::MAX);
+            let mut idx = 0u32;
+            cols.retain(|_| {
+                let c = old.start.col + idx;
+                idx += 1;
+                !(c >= del_start && c < del_end)
+            });
+        } else if n > 0 && at > old.start.col && at <= old.end.col {
+            let insert_at = ((at - old.start.col) as usize).min(cols.len());
+            let mut next_id = cols.iter().filter_map(|c| c.attr("id")?.parse::<u32>().ok()).max().unwrap_or(0);
+            let mut used_names: std::collections::HashSet<String> =
+                cols.iter().filter_map(|c| c.attr("name").map(|s| s.to_lowercase())).collect();
+            let added = (new.cols() as usize).saturating_sub(cols.len());
+            let mut new_cols = Vec::with_capacity(added);
+            let mut label_n = 1usize;
+            for _ in 0..added {
+                next_id = next_id.saturating_add(1);
+                let name = loop {
+                    let cand = format!("Column{label_n}");
+                    label_n += 1;
+                    if used_names.insert(cand.to_lowercase()) {
+                        break cand;
+                    }
+                };
+                new_cols.push(Element::new(ns::X, "tableColumn").with_attr("", "id", next_id.to_string()).with_attr("", "name", name));
+            }
+            cols.splice(insert_at..insert_at, new_cols);
+        }
+        cols.truncate(new.cols() as usize);
+        cols_el.set_attr("", "count", cols.len().to_string());
+        cols_el.children = cols.into_iter().map(Node::Element).collect();
     }
     table.set_attr("", "ref", format!("{}:{}", new.start, new.end));
     shift_table_filters(table, &shifted);

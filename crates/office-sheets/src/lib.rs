@@ -962,14 +962,16 @@ pub fn names(doc: &Document) -> &[DefinedName] {
 
 /// A column's width in characters of the default font, if the sheet sets one.
 pub fn column_width(doc: &Document, sheet_index: usize, col: u32) -> Option<f64> {
+    let target = col.checked_add(1)?;
     let cols = sheet(doc, sheet_index)?.origin.get()?.child(ns::X, "cols")?;
     cols.children_named(ns::X, "col")
         .find(|c| {
             let n = |k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            (n("min")..=n("max")).contains(&(col + 1))
+            (n("min")..=n("max")).contains(&target)
         })
         .and_then(|c| c.attr("width"))
-        .and_then(|w| w.parse().ok())
+        .and_then(|w| w.parse::<f64>().ok())
+        .filter(|w| w.is_finite() && *w >= 0.0)
 }
 
 /// The children of `worksheet` before `cols`, for putting a new `cols` in its place.
@@ -977,6 +979,7 @@ const BEFORE_COLS: &[&[&str]] = &[&["sheetPr"], &["dimension"], &["sheetViews"],
 
 /// Sets a column's width (in characters), or clears it for `None`.
 pub fn set_column_width(doc: &mut Document, sheet_index: usize, col: u32, width: Option<f64>) {
+    let Some(n) = col.checked_add(1) else { return };
     let Some(s) = sheet_mut(doc, sheet_index) else { return };
     let mut root = s.origin.get().cloned().unwrap_or_else(|| {
         let mut ws = Element::new(ns::X, "worksheet");
@@ -984,7 +987,6 @@ pub fn set_column_width(doc: &mut Document, sheet_index: usize, col: u32, width:
         ws.push(Element::new(ns::X, "sheetData"));
         ws
     });
-    let n = col + 1;
     let mut cols: Vec<Element> = root.child(ns::X, "cols").map(|c| c.children_named(ns::X, "col").cloned().collect()).unwrap_or_default();
     // Split whatever range covers the column, so it can have its own entry.
     let mut kept = Vec::new();
@@ -1001,7 +1003,9 @@ pub fn set_column_width(doc: &mut Document, sheet_index: usize, col: u32, width:
             kept.push(c.clone().with_attr("", "max", (n - 1).to_string()));
         }
         if max > n {
-            kept.push(c.clone().with_attr("", "min", (n + 1).to_string()));
+            if let Some(after) = n.checked_add(1) {
+                kept.push(c.clone().with_attr("", "min", after.to_string()));
+            }
         }
     }
     let mut entry = covering.unwrap_or_else(|| Element::new(ns::X, "col"));
@@ -1031,7 +1035,7 @@ pub fn set_column_width(doc: &mut Document, sheet_index: usize, col: u32, width:
 pub fn row_height(doc: &Document, sheet_index: usize, row: u32) -> Option<f64> {
     let s = sheet(doc, sheet_index)?;
     let r = s.rows.iter().find(|r| r.index == row)?;
-    r.origin.get()?.attr("ht")?.parse().ok()
+    r.origin.get()?.attr("ht")?.parse::<f64>().ok().filter(|h| h.is_finite() && *h >= 0.0)
 }
 
 /// Sets a row's height in points, or clears it for `None`. The row is made if it's empty.

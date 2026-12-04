@@ -68,7 +68,7 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
     if let Some(rest) = text.strip_prefix("sep=") {
         let mut chars = rest.chars();
         if let (Some(d), Some(next)) = (chars.next(), chars.next()) {
-            if next == '\n' || next == '\r' {
+            if !matches!(d, '\r' | '\n' | '"') && (next == '\n' || next == '\r') {
                 delimiter = Some(d);
                 sep_line = true;
                 text = &rest[d.len_utf8()..];
@@ -133,6 +133,12 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
     };
     if dialect.sep_line {
         out.push_str(&format!("sep={}{eol}", dialect.delimiter));
+    }
+    if let Some(sheet) = sheet {
+        if let Some(last) = sheet.rows.last() {
+            let max_col = sheet.rows.iter().filter_map(|r| r.cells.last()).map(|c| c.col).max().unwrap_or(0);
+            sheet.check_laid_out(crate::model::CellRef::new(last.index, max_col))?;
+        }
     }
     let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
     let count = rows.last().map(|r| r.index as usize + 1).unwrap_or(0);
@@ -301,6 +307,9 @@ fn sniff_delimiter(text: &str, tab_hint: bool) -> char {
 
 fn decode(bytes: &[u8]) -> Result<(String, Encoding)> {
     let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<String> {
+        if !b.len().is_multiple_of(2) {
+            return Err(Error::Invalid("truncated UTF-16 text".into()));
+        }
         let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect();
         String::from_utf16(&units).map_err(|e| Error::Invalid(format!("not valid UTF-16 text: {e}")))
     };

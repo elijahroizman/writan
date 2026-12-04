@@ -160,7 +160,15 @@ proptest! {
     }
 
     #[test]
-    fn numfmt_text_at_format_always_shows_finite_numbers(n in -1e15f64..1e15f64) {
+    fn numfmt_text_at_format_always_shows_finite_numbers(
+        n in prop_oneof![
+            -1e15f64..1e15f64,
+            prop::num::f64::NORMAL,
+            prop::num::f64::SUBNORMAL,
+            Just(0.0),
+            Just(-0.0),
+        ]
+    ) {
         // Commit 998b642b: Text format `@` on any finite number must never render blank.
         let out = numfmt::format(&Value::Number(n), "@", DateSystem::From1900);
         prop_assert!(!out.text.is_empty());
@@ -558,19 +566,399 @@ proptest! {
         prop_assert_eq!(val, V::Num(len as f64));
     }
 
-    // ---- Commit 2ddbd4eb: SheetsView refuses non-spreadsheet Office files ----
+    // ---- Commit 2ddbd4eb: SheetsView refuses non-spreadsheet Office files (.docx & .pptx) and huge rows ----
 
     #[test]
-    fn sheets_view_refuses_word_documents(text in "[a-zA-Z0-9 ]{0,20}") {
-        use office_core::model::{Block, Inline, Paragraph, Run};
-        let mut doc = Document::new(Kind::Word);
-        doc.body = Body::Flow {
+    fn sheets_view_refuses_word_and_pptx_documents(text in "[a-zA-Z0-9 ]{0,20}") {
+        use office_core::model::{Block, Frame, Inline, Paragraph, Run, Slide, SlideSize};
+        let mut word = Document::new(Kind::Word);
+        word.body = Body::Flow {
             blocks: vec![Block::Paragraph(Paragraph {
-                content: vec![Inline::Text(Run::new(text))],
+                content: vec![Inline::Text(Run::new(text.clone()))],
                 ..Default::default()
             })],
         };
-        let bytes = Compiler::new().write(&doc, Kind::Word).unwrap();
-        prop_assert!(SheetsView::open(&bytes, "disguised.xlsx").is_err());
+        let word_bytes = Compiler::new().write(&word, Kind::Word).unwrap();
+        prop_assert!(SheetsView::open(&word_bytes, "disguised.xlsx").is_err());
+
+        let mut pptx = Document::new(Kind::Slides);
+        pptx.body = Body::Slides {
+            size: SlideSize::default(),
+            slides: vec![Slide {
+                frames: vec![Frame::text_box(2, Default::default(), vec![Paragraph::text(text)])],
+                ..Default::default()
+            }],
+        };
+        let pptx_bytes = Compiler::new().write(&pptx, Kind::Slides).unwrap();
+        prop_assert!(SheetsView::open(&pptx_bytes, "disguised.xlsx").is_err());
+    }
+
+    #[test]
+    fn sheets_view_clamps_huge_row_numbers_without_oom_or_overflow(
+        huge_row in prop_oneof![
+            1_048_577u32..=2_147_483_648u32,
+            (u32::MAX - 250)..=u32::MAX,
+        ],
+    ) {
+        use office_core::opc::Package;
+        use office_core::xml::ns;
+        let base = SheetsView::blank(Kind::Sheets).save().unwrap();
+        let mut pkg = Package::read(&base).unwrap();
+        let xml = format!(
+            r#"<worksheet xmlns="{}"><sheetData><row r="{huge_row}"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#,
+            ns::X
+        );
+        pkg.replace("xl/worksheets/sheet1.xml", xml.into_bytes()).unwrap();
+        let mut view = SheetsView::open(&pkg.to_bytes().unwrap(), "huge.xlsx").unwrap();
+        let g = view.grid(0);
+        prop_assert_eq!(g.rows, MAX_ROWS);
+        prop_assert!(g.cols <= MAX_COLS);
+        prop_assert!(g.content.0 <= g.rows && g.content.1 <= g.cols);
+    }
+
+    // ---- Commits 5138b18f & d3b50bbe: String formulas with empty `<v>` (`t="str"`) or missing `<v>` ----
+
+    #[test]
+    fn string_formulas_with_empty_or_missing_cache_evaluate_and_preserve_type(
+        prefix in "[a-zA-Z]{1,8}",
+        n in -500i32..500,
+    ) {
+        use office_core::opc::Package;
+        use office_core::xml::ns;
+        let base = SheetsView::blank(Kind::Sheets).save().unwrap();
+        let mut pkg = Package::read(&base).unwrap();
+        // B1: string formula with empty cached <v> under t="str" (POI / ClosedXML pattern)
+        // C1: string formula with no <v> element (openpyxl pattern)
+        // D1: string formula whose true result is empty string "" under t="str"
+        let sheet = format!(
+            r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><v>{n}</v></c><c r="B1" t="str"><f>"{prefix}-"&amp;A1</f><v></v></c><c r="C1"><f>"{prefix}:"&amp;A1</f></c><c r="D1" t="str"><f>IF(A1=A1,"","x")</f><v></v></c></row></sheetData></worksheet>"#,
+            ns::X
+        );
+        pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut view = SheetsView::open_with_now(&bytes, "strings.xlsx", Some(46_000.0)).unwrap();
+        prop_assert_eq!(view.sheets()[0].value(CellRef::new(0, 1)), &Value::Text(format!("{prefix}-{n}").into()));
+        prop_assert_eq!(view.sheets()[0].value(CellRef::new(0, 2)), &Value::Text(format!("{prefix}:{n}").into()));
+        prop_assert_eq!(view.sheets()[0].value(CellRef::new(0, 3)), &Value::Text("".into()));
+
+        // Saving and reopening preserves both evaluated strings and empty-text formula type (`t="str"`).
+        let saved = view.save().unwrap();
+        let saved_pkg = Package::read(&saved).unwrap();
+        let saved_xml = String::from_utf8(saved_pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        prop_assert!(saved_xml.contains(r#"r="B1" t="str""#), "{saved_xml}");
+        prop_assert!(saved_xml.contains(r#"r="C1" t="str""#), "{saved_xml}");
+        prop_assert!(saved_xml.contains(r#"r="D1" t="str""#), "{saved_xml}");
+
+        let reopened = SheetsView::open(&saved, "strings.xlsx").unwrap();
+        prop_assert_eq!(reopened.sheets()[0].value(CellRef::new(0, 1)), &Value::Text(format!("{prefix}-{n}").into()));
+        prop_assert_eq!(reopened.sheets()[0].value(CellRef::new(0, 2)), &Value::Text(format!("{prefix}:{n}").into()));
+    }
+
+    // ---- Commit 6ee717e4: Conditional formatting, data validation, and pictures shift accurately ----
+
+    #[test]
+    fn cf_validation_and_pictures_shift_accurately_on_row_col_edits(
+        r0 in 2u32..7,
+        c0 in 2u32..6,
+        dr in 1u32..3,
+        dc in 1u32..3,
+        horizontal in any::<bool>(),
+        at in 0u32..=4,
+        delta in prop_oneof![1i64..=3, -2i64..=-1],
+    ) {
+        use office_core::opc::content_types::types;
+        use office_core::opc::Package;
+        use office_core::xml::ns;
+
+        let base = SheetsView::blank(Kind::Sheets).save().unwrap();
+        let mut pkg = Package::read(&base).unwrap();
+        // Add a dummy 1x1 PNG and drawing with a twoCellAnchor picture at (r0..=r0+dr, c0..=c0+dc).
+        pkg.put("xl/media/image1.png", vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A], "image/png");
+        let drawing = format!(
+            r#"<xdr:wsDr xmlns:xdr="{}" xmlns:a="{}" xmlns:r="{}"><xdr:twoCellAnchor><xdr:from><xdr:col>{c0}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{r0}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Pic1"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr/></xdr:pic><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#,
+            ns::XDR, ns::A, ns::R, c0 + dc, r0 + dr
+        );
+        pkg.put("xl/drawings/drawing1.xml", drawing.into_bytes(), office_core::formats::xlsx::chart::DRAWING_TYPE);
+        pkg.relate("xl/drawings/drawing1.xml", office_core::opc::rels::kind::IMAGE, "xl/media/image1.png").unwrap();
+        let dr_rid = pkg.relate("xl/worksheets/sheet1.xml", office_core::opc::rels::kind::DRAWING, "xl/drawings/drawing1.xml").unwrap();
+
+        // Add dxf 0 to styles.xml so conditional formatting has a visible fill.
+        let mut styles_xml = pkg.xml("xl/styles.xml").unwrap();
+        let dxf = office_core::xml::parse_element(&format!(
+            r#"<dxfs xmlns="{}" count="1"><dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf></dxfs>"#,
+            ns::X
+        )).unwrap();
+        styles_xml.root.push(dxf);
+        pkg.put_xml("xl/styles.xml", &styles_xml, types::XLSX_STYLES);
+
+        let range = Range { start: CellRef::new(r0, c0), end: CellRef::new(r0 + dr, c0 + dc) };
+        let sqref = range.to_string();
+        let top_left = CellRef::new(r0, c0).to_string();
+        let sheet_xml = format!(
+            r#"<worksheet xmlns="{}" xmlns:r="{}"><sheetData><row r="{}"><c r="{top_left}"><v>99</v></c></row></sheetData><conditionalFormatting sqref="{sqref}"><cfRule type="cellIs" operator="greaterThan" dxfId="0" priority="1"><formula>0</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="{sqref}"><formula1>"Yes,No"</formula1></dataValidation></dataValidations><drawing r:id="{dr_rid}"/></worksheet>"#,
+            ns::X, ns::R, r0 + 1
+        );
+        pkg.replace("xl/worksheets/sheet1.xml", sheet_xml.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut view = SheetsView::open(&bytes, "shift.xlsx").unwrap();
+        let orig_pic = view.sheets()[0].pictures[0].anchor;
+        if horizontal {
+            view.shift_cols(0, at, delta);
+        } else {
+            view.shift_rows(0, at, delta);
+        }
+        assert_sheets_view_invariants(&view);
+
+        // Compute expected shifted span along the edited axis.
+        let shift_coord = |i: u32| -> u32 {
+            if i < at {
+                i
+            } else if delta < 0 && (i as i64) < at as i64 - delta {
+                at
+            } else {
+                (i as i64 + delta).max(0) as u32
+            }
+        };
+        let shift_span = |lo: u32, hi: u32| -> Option<(u32, u32)> {
+            if delta > 0 {
+                let d = delta as u32;
+                if at <= lo {
+                    Some((lo + d, hi + d))
+                } else if at <= hi {
+                    Some((lo, hi + d))
+                } else {
+                    Some((lo, hi))
+                }
+            } else {
+                let del_lo = at;
+                let del_hi = at + (-delta) as u32 - 1;
+                if del_hi < lo {
+                    Some((lo - (-delta) as u32, hi - (-delta) as u32))
+                } else if del_lo > hi {
+                    Some((lo, hi))
+                } else if del_lo <= lo && del_hi >= hi {
+                    None
+                } else if del_lo <= lo {
+                    Some((del_lo, hi - (-delta) as u32))
+                } else if del_hi >= hi {
+                    Some((lo, del_lo - 1))
+                } else {
+                    Some((lo, hi - (-delta) as u32))
+                }
+            }
+        };
+
+        let expected_range = if horizontal {
+            shift_span(c0, c0 + dc).map(|(nc0, nc1)| Range { start: CellRef::new(r0, nc0), end: CellRef::new(r0 + dr, nc1) })
+        } else {
+            shift_span(r0, r0 + dr).map(|(nr0, nr1)| Range { start: CellRef::new(nr0, c0), end: CellRef::new(nr1, c0 + dc) })
+        };
+
+        // Check picture anchor shift.
+        let pic_after = view.sheets()[0].pictures[0].anchor;
+        if horizontal {
+            prop_assert_eq!(pic_after.from.col, shift_coord(orig_pic.from.col));
+            prop_assert_eq!(pic_after.to.unwrap().col, shift_coord(orig_pic.to.unwrap().col));
+            prop_assert_eq!(pic_after.from.row, orig_pic.from.row);
+        } else {
+            prop_assert_eq!(pic_after.from.row, shift_coord(orig_pic.from.row));
+            prop_assert_eq!(pic_after.to.unwrap().row, shift_coord(orig_pic.to.unwrap().row));
+            prop_assert_eq!(pic_after.from.col, orig_pic.from.col);
+        }
+
+        // Check validation & CF after save + reopen!
+        let saved = view.save().unwrap();
+        let reopened = SheetsView::open(&saved, "shift.xlsx").unwrap();
+        prop_assert_eq!(reopened.sheets()[0].pictures[0].anchor, pic_after);
+        if let Some(er) = expected_range {
+            prop_assert!(reopened.cell_info(0, er.start).validation.is_some(), "missing validation at {}", er.start);
+            prop_assert!(reopened.cell_info(0, er.end).validation.is_some(), "missing validation at {}", er.end);
+            // If the cell holding 99 survived inside the shifted range, CF fill must apply there.
+            let cell_pos = if horizontal {
+                if delta < 0 && c0 >= at && (c0 as i64) < at as i64 - delta { None } else { Some(CellRef::new(r0, shift_coord(c0))) }
+            } else if delta < 0 && r0 >= at && (r0 as i64) < at as i64 - delta {
+                None
+            } else {
+                Some(CellRef::new(shift_coord(r0), c0))
+            };
+            if let Some(pos) = cell_pos {
+                if er.contains(pos) {
+                    prop_assert!(office_sheets::conditional::format_at(reopened.doc(), 0, pos, None).fill.fg.is_some());
+                }
+            }
+        }
+        // Undo restores the original picture anchor.
+        prop_assert!(view.undo());
+        prop_assert_eq!(view.sheets()[0].pictures[0].anchor, orig_pic);
+    }
+
+    // ---- Commit 9982d78c: Excel table calculated-column & totals formulas stay aligned on row/col edits ----
+
+    #[test]
+    fn excel_table_formulas_stay_aligned_on_row_col_shifts(
+        op in prop_oneof![
+            // Insert/delete rows on Sheet2 (including deleting the first data row at row 1!)
+            (0u8..1, prop_oneof![Just((1u32, -1i64)), (0u32..=5, 1i64..=3), (3u32..=5, -1i64..=-1)]),
+            // Insert/delete cols on Sheet2 before the table (table is at G1:H3, cols 6..=7)
+            (1u8..2, prop_oneof![(0u32..=5, 1i64..=2), (0u32..=4, -1i64..=-1)]),
+            // Insert/delete rows/cols on Sheet1 (referenced by totals formula Summary!$B$2)
+            (2u8..3, (0u32..=3, 1i64..=2)),
+        ],
+    ) {
+        use office_core::opc::Package;
+        use office_core::xml::{ns, Element, Node};
+        const FIXTURE: &[u8] = include_bytes!("v111-table-row-base.xlsx");
+        const TABLE: &str = "xl/tables/table1.xml";
+
+        let mut pkg = Package::read(FIXTURE).unwrap();
+        let mut xml = pkg.xml(TABLE).unwrap();
+        let col_el = xml.root.child_mut(ns::X, "tableColumns").unwrap().elements_mut().nth(1).unwrap();
+        let first = "SUM(G2,$G$1,Summary!B2,RefTable[@Item])";
+        let second = "SUM(G3,$G$1,Summary!B3,RefTable[@Item])";
+        col_el.child_mut(ns::X, "calculatedColumnFormula").unwrap().children = vec![Node::Text(first.into())];
+        col_el.push(Element::new(ns::X, "totalsRowFormula").with_text("SUM($G$2:G3,Summary!$B$2)"));
+        pkg.replace(TABLE, xml.to_bytes()).unwrap();
+
+        let mut view = SheetsView::open(&pkg.to_bytes().unwrap(), "table.xlsx").unwrap();
+        view.set_input(1, CellRef::parse("H2").unwrap(), &format!("={first}"));
+        view.set_input(1, CellRef::parse("H3").unwrap(), &format!("={second}"));
+
+        let (kind, (at, delta)) = op;
+        match kind {
+            0 => view.shift_rows(1, at, delta),
+            1 => view.shift_cols(1, at, delta),
+            _ => view.shift_rows(0, at, delta),
+        }
+        assert_sheets_view_invariants(&view);
+
+        let saved = view.save().unwrap();
+        let saved_pkg = Package::read(&saved).unwrap();
+        let table = saved_pkg.xml(TABLE).unwrap().root;
+        let tref = Range::parse(table.attr("ref").unwrap()).unwrap();
+        // When a blank row is inserted right at the first data row (row 1), the existing calculated
+        // formula shifts down by `delta` rows; otherwise the first surviving data row sits at `tref.start.row + 1`.
+        let calc_row = if kind == 0 && delta > 0 && at == 1 {
+            tref.start.row + 1 + delta as u32
+        } else {
+            tref.start.row + 1
+        };
+        let calc_cell = CellRef::new(calc_row, tref.end.col);
+        let reopened = SheetsView::open(&saved, "table.xlsx").unwrap();
+        let sheet_formula = reopened.sheets()[1].cell(calc_cell).and_then(|c| c.formula.as_deref()).map(String::as_str);
+        let table_col = table.child(ns::X, "tableColumns").unwrap().children_named(ns::X, "tableColumn").nth(1).unwrap();
+        let table_calc = table_col.child(ns::X, "calculatedColumnFormula").unwrap().text();
+        let table_totals = table_col.child(ns::X, "totalsRowFormula").unwrap().text();
+        prop_assert_eq!(sheet_formula, Some(table_calc.as_str()), "table calculatedColumnFormula diverged from worksheet cell {}", calc_cell);
+        prop_assert!(formula::parse(&table_calc).is_ok(), "unparseable calc formula: {}", table_calc);
+        prop_assert!(formula::parse(&table_totals).is_ok(), "unparseable totals formula: {}", table_totals);
+
+        // Undo restores the original table range and formulas.
+        prop_assert!(view.undo());
+        let undone = view.save().unwrap();
+        let undone_table = Package::read(&undone).unwrap().xml(TABLE).unwrap().root;
+        prop_assert_eq!(undone_table.attr("ref"), Some("G1:H3"));
+        let undone_col = undone_table.child(ns::X, "tableColumns").unwrap().children_named(ns::X, "tableColumn").nth(1).unwrap();
+        prop_assert_eq!(undone_col.child(ns::X, "calculatedColumnFormula").unwrap().text(), first);
+    }
+
+    // ---- Commit f6344be0: Writan.SheetSize never shrinks below cells in use and round-trips ----
+
+    #[test]
+    fn sheet_size_never_shrinks_below_used_cells_and_roundtrips(
+        cell_r in 0u32..40,
+        cell_c in 0u32..25,
+        req_r in 1u32..80,
+        req_c in 1u32..50,
+    ) {
+        use office_core::opc::Package;
+        let mut view = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
+        view.set_input(0, CellRef::new(cell_r, cell_c), "42");
+        view.set_sheet_size(0, req_r, req_c);
+
+        let expected_grid_r = req_r.max(cell_r + 1).min(MAX_ROWS);
+        let expected_grid_c = req_c.max(cell_c + 1).min(MAX_COLS);
+        let expected_saved = (req_r.clamp(1, MAX_ROWS), req_c.clamp(1, MAX_COLS));
+        prop_assert_eq!(view.sheets()[0].size, Some(expected_saved));
+        let g = view.grid(0);
+        prop_assert_eq!((g.rows, g.cols), (expected_grid_r, expected_grid_c));
+        prop_assert!(g.rows > cell_r && g.cols > cell_c);
+
+        let saved = view.save().unwrap();
+        let wb_xml = String::from_utf8(Package::read(&saved).unwrap().part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+        prop_assert!(wb_xml.contains(office_sheets::SIZE_NAME), "missing Writan.SheetSize in {wb_xml}");
+        let mut reopened = SheetsView::open(&saved, "sized.xlsx").unwrap();
+        prop_assert_eq!(reopened.sheets()[0].size, Some(expected_saved));
+        prop_assert_eq!((reopened.grid(0).rows, reopened.grid(0).cols), (expected_grid_r, expected_grid_c));
+    }
+
+    // ---- Audit fixes: move_chart / locate extreme floats never panic ----
+
+    #[test]
+    fn move_chart_never_panics_on_arbitrary_f64_coords(
+        x in arb_extreme_f64(),
+        y in arb_extreme_f64(),
+        w in arb_extreme_f64(),
+        h in arb_extreme_f64(),
+    ) {
+        use office_core::model::ChartKind;
+        let mut view = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
+        view.set_input(0, CellRef::new(0, 0), "A");
+        view.set_input(0, CellRef::new(0, 1), "10");
+        view.set_input(0, CellRef::new(1, 0), "B");
+        view.set_input(0, CellRef::new(1, 1), "20");
+        let idx = view.add_chart(0, Range::parse("A1:B2").unwrap(), ChartKind::Column).unwrap();
+        view.move_chart(0, idx, x, y, w, h);
+        let charts = view.charts(0);
+        prop_assert_eq!(charts.len(), 1);
+        prop_assert!(charts[0].x.is_finite() && charts[0].y.is_finite());
+        prop_assert!(charts[0].w.is_finite() && charts[0].h.is_finite());
+    }
+}
+
+#[test]
+fn office_sheets_audit_bug_regressions() {
+    use office_core::opc::Package;
+    use office_core::xml::{self, ns};
+    use office_sheets::{column_width, row_height, set_column_width, CellFormat, Font, StyleSheet};
+
+    // 1. styles.rs: numFmtId = u32::MAX does not overflow when adding a new custom format, and sz="NaN" is ignored.
+    let styles_xml = format!(
+        r#"<styleSheet xmlns="{}"><numFmts count="1"><numFmt numFmtId="4294967295" formatCode="0.000"/></numFmts><fonts count="1"><font><sz val="NaN"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>"#,
+        ns::X
+    );
+    let mut ss = StyleSheet::parse(xml::parse(styles_xml.as_bytes()).unwrap());
+    assert_eq!(ss.format(0).font.size, None, "NaN font size must be filtered out");
+    let fmt =
+        CellFormat { number_format: "\"€\"#,##0.00".into(), font: Font { size: Some(12.0), ..Default::default() }, ..Default::default() };
+    let idx1 = ss.add(&fmt);
+    let idx2 = ss.add(&fmt);
+    assert_eq!(idx1, idx2, "style deduplication must work cleanly");
+    assert_eq!(ss.format(idx1).number_format, "\"€\"#,##0.00");
+
+    // 2. lib.rs: column_width / set_column_width / row_height at u32::MAX and NaN do not panic.
+    let mut doc = Document::new(Kind::Sheets);
+    assert_eq!(column_width(&doc, 0, u32::MAX), None);
+    set_column_width(&mut doc, 0, u32::MAX, Some(12.0));
+    assert_eq!(row_height(&doc, 0, u32::MAX), None);
+
+    // 3. view/mod.rs: make_grid ignores NaN / negative widths and heights, keeping col_x/row_y finite & monotonic.
+    let base = SheetsView::blank(Kind::Sheets).save().unwrap();
+    let mut pkg = Package::read(&base).unwrap();
+    let xml = format!(
+        r#"<worksheet xmlns="{}"><sheetFormatPr defaultColWidth="NaN" defaultRowHeight="-5"/><cols><col min="1" max="2" width="NaN" customWidth="1"/><col min="3" max="3" width="-10" customWidth="1"/></cols><sheetData><row r="1" ht="NaN" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" ht="-20" customHeight="1"><c r="A2"><v>2</v></c></row></sheetData></worksheet>"#,
+        ns::X
+    );
+    pkg.replace("xl/worksheets/sheet1.xml", xml.into_bytes()).unwrap();
+    let mut view = SheetsView::open(&pkg.to_bytes().unwrap(), "bogus_dims.xlsx").unwrap();
+    assert_eq!(column_width(view.doc(), 0, 0), None);
+    assert_eq!(row_height(view.doc(), 0, 0), None);
+    let g = view.grid(0);
+    assert!(g.default_width.is_finite() && g.default_width > 0.0);
+    assert!(g.default_height.is_finite() && g.default_height > 0.0);
+    for i in 0..20 {
+        assert!(g.x(i).is_finite() && g.x(i) <= g.x(i + 1));
+        assert!(g.y(i).is_finite() && g.y(i) <= g.y(i + 1));
     }
 }
