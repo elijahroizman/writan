@@ -7,6 +7,7 @@ import { PdfiumNative } from '@embedpdf/engines/pdfium'
 import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmarkObject, PdfLinkTarget, PdfWidgetAnnoObject, Rect } from '@embedpdf/models'
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
 import { init } from '@embedpdf/pdfium'
+import { mergeBoxes, overlaps, unionBox } from './boxes'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { searchFold } from './searchText'
@@ -816,31 +817,6 @@ function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; 
     free(matrix)
     free(clip)
   }
-}
-
-const overlaps = (a: Box, b: Box, pad = 0) => a.x - pad < b.x + b.w && b.x - pad < a.x + a.w && a.y - pad < b.y + b.h && b.y - pad < a.y + a.h
-const unionBox = (a: Box, b: Box): Box => {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
-}
-/** Joins boxes that touch (within `pad`) until none do. */
-function mergeBoxes<T extends { box: Box }>(items: T[], pad: number, join: (a: T, b: T) => T): T[] {
-  const out = [...items]
-  for (let merged = true; merged; ) {
-    merged = false
-    for (let i = 0; i < out.length && !merged; i++) {
-      for (let j = i + 1; j < out.length; j++) {
-        if (overlaps(out[i].box, out[j].box, pad)) {
-          out[i] = join(out[i], out[j])
-          out.splice(j, 1)
-          merged = true
-          break
-        }
-      }
-    }
-  }
-  return out
 }
 
 /** Whether text lies in a grid: two rows or more of two cells or more, whose columns line up (left, right or centred). */
