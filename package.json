@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "engine": "node scripts/engine.mjs --force",
     "typecheck": "tsc-rs --noEmit -p . && tsc-rs --noEmit -p plugins",
+    "test:repo": "node scripts/test-repo.mjs",
     "test:browser": "node scripts/test-browser.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",
