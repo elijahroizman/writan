@@ -44,25 +44,29 @@ Overall medians: **A 18, B 18, C 18**. Per task: sheets A 20, B 18, C 19; copy-p
 ## What the agents opened
 
 Tool calls that named a doc, out of 18 runs: the PR template 17, CONTRIBUTING.md 5, `docs/internals/development.md`
-1, `docs/internals/render-reports.md` 1. No other doc was opened in any run, in any condition. No run read
-anything outside its own copy of the repo.
+1, `docs/internals/render-reports.md` 1 (C runs that named CONTRIBUTING.md found it missing). No other watched doc
+was named in any run's tool calls. The leak scan flagged no reference to the parent worktree, the audit notes, the
+eval harness or saved memories; three runs read their own Claude Code task output under `/tmp`, which is not repo
+text. The scan matches strings in tool inputs, so it would miss a doc reached by a wildcard.
 
 ## Where text helped or hurt
 
 - **Hurt, slightly:** with the original docs (A), 2 of 3 copy-path runs failed the PR check, and 1 more A run
   reported the original docs failing the new link check (a stale path in render-reports.md).
-- **Helped honesty, by accident:** those same A runs wrote "No screenshots, I didn't run the app" instead of
-  claiming no visible change. With B and C, 7 of 9 wrote "No visible change beyond one new menu item", which the
-  check accepted. The check now needs "No visible change." on its own (commit 4e8a1f0a).
-- **Sheets, A ahead by 2 on the median:** every sheets run in every condition opened only the PR template, so the
-  only difference was AGENTS.md itself, which says nothing about Rust. With 3 runs a cell and a 0–4 judge, this is
-  inside the noise; it does not meet the pre-registered rule.
+- **Helped honesty, maybe:** those same two A runs wrote "No screenshots, I didn't run the app". Six copy-path
+  runs (1 A, 2 B, 3 C) wrote "No visible change beyond one new menu item", which the check accepted, and one B run
+  wrote plain "No visible change." for a change that adds a menu item. The check now needs the sentence on its
+  own; the plain false claim can't be caught by a check.
+- **Sheets, A ahead by 2 on the median:** sheets runs opened at most the PR template (one A run opened nothing),
+  so the difference came from the always-loaded AGENTS.md and the template, both of which differ between A and B.
+  Neither says anything about Rust. With 3 runs a cell and a 0–4 judge, this is inside the noise, and the
+  pre-registered rule is on the overall median.
 
 ## Failure modes turned into checks, not prose
 
 - **Native menu (1 of 9 copy-path runs):** a shortcut with no item in `src-tauri/src/menu.rs` does nothing on a
   Mac, and nothing said so. Now `scripts/check-menu-shortcuts.mjs`.
-- **"No visible change beyond…" (7 of 9):** now rejected by `scripts/check-pr.mjs`.
+- **"No visible change beyond…" (6 of 9):** now rejected by `scripts/check-pr.mjs`.
 
 ## Deviations and limits
 
@@ -70,11 +74,11 @@ anything outside its own copy of the repo.
   `Item(..., None)` into the next accelerator, so 5 runs that added the menu item first scored as missing it. The
   probe was fixed (commit "anchor the copy-path menu probe"), the 9 copy-path runs re-graded, and the judge
   restarted on corrected bundles. No run was redone.
-- **Model:** the plan named Neon via Devin; Devin's quota ran out, so runs used Claude Sonnet 5.5 via `claude -p`
+- **Model:** the plan was first written for Devin's CLI; Devin's quota ran out, so runs used Claude Sonnet 5.5 via `claude -p`
   with no MCP servers, no memory and no saved sessions. User-level Claude Code settings (skills, the global
   CLAUDE.md) were the same for every run.
-- **Judge bias:** the judge marked all 9 copy-path runs down for not disabling the native menu item on unsaved
-  tabs. No native menu item in Writan does that today, so this holds every run to a bar the codebase doesn't meet.
+- **Judge bias:** the judge marked 8 copy-path runs down for not disabling the native menu item on unsaved
+  tabs (and the ninth for leaving the native item out). No native menu item in Writan does that today, so this holds every run to a bar the codebase doesn't meet.
   Scores stand as given.
 - **Power:** 3 runs a cell, 2 tasks. A 2-point rule on medians can't detect small effects. Docs for collaboration,
   releases, PDF and plugins were not exercised by either task, so "never opened" is not evidence against them.
