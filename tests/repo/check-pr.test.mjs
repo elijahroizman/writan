@@ -57,6 +57,8 @@ test('release pull requests skip the description', () => {
 
 test('only a version title counts as a release', () => {
   assert.ok(problems('', 'chore(release): tidy notes').length > 0);
+  assert.ok(problems('', 'chore(release): 1.2.3-.').length > 0);
+  assert.deepEqual(problems('', 'chore(release): 1.2.3-beta.1'), []);
 });
 
 test('the attribution line does not fill the last section, and a fenced example is not the model line', () => {
@@ -78,6 +80,7 @@ test('screenshots need an image or "No visible change."', () => {
   // Seven of nine agents in the ablation wrote this for a change that added a menu item.
   failsWith(swap('No visible change.', 'No visible change beyond one new menu item and palette entry.'), /"## Screenshots" has no image/);
   assert.deepEqual(problems(swap('No visible change.', 'No visible change')), []);
+  assert.deepEqual(problems(swap('No visible change.', '**No visible change.**')), []);
 });
 
 test('evidence needs a command', () => {
@@ -110,6 +113,9 @@ test('model lines', () => {
   // Only the first model opened the pull request; models credited after it may be any model.
   assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 and Grok 4.7 in T3 Code.')), []);
   failsWith(withModel('Created with Grok 4.7 and Claude Opus 5.5 in T3 Code.'), /^Grok 4.7 may not/);
+  assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 in Claude Code and Gemini 4 Neon orchestrator in Antigravity.')), []);
+  // An example in an HTML comment is not the description's own line.
+  assert.deepEqual(problems(`${filled}\n<!-- Created with Grok 4.7 in Grok build. -->\n`), []);
   failsWith(withModel('Created with Claude Code.'), /doesn't name a model and harness/);
   failsWith(withModel('Created with Claude Opus 5.5 in Claude Code'), /doesn't name a model and harness/);
 });

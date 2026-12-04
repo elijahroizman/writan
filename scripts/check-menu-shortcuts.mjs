@@ -47,15 +47,18 @@ export function menuItems(source) {
 }
 
 const MODS = { '⌘': 'cmdorctrl', '⌥': 'alt', '⇧': 'shift', '⌃': 'ctrl' }
+// Key glyphs and the accelerator names Tauri uses for them.
+const KEYS = { '↩': 'enter', '⇥': 'tab', '⌫': 'backspace', '⌦': 'delete', '⎋': 'escape', return: 'enter' }
 /** A comparable form: sorted modifiers, then the key. "⌥⇧⌘C" and "CmdOrCtrl+Alt+Shift+C" match. */
 export function normalize(keys) {
   if (keys.includes('+') && keys.length > 1) {
     const parts = keys.split('+').map((p) => p.toLowerCase())
     const key = parts.pop()
-    return [...parts.map((p) => (p === 'cmd' || p === 'commandorcontrol' ? 'cmdorctrl' : p)).sort(), key].join('+')
+    return [...parts.map((p) => (p === 'cmd' || p === 'commandorcontrol' ? 'cmdorctrl' : p)).sort(), KEYS[key] ?? key].join('+')
   }
   const mods = [...keys].filter((c) => MODS[c]).map((c) => MODS[c]).sort()
-  const key = [...keys].filter((c) => !MODS[c]).join('').toLowerCase()
+  const rest = [...keys].filter((c) => !MODS[c]).join('')
+  const key = KEYS[rest] ?? rest.toLowerCase()
   return [...mods, key].join('+')
 }
 

@@ -24,6 +24,7 @@ test('normalize matches Mac glyphs and accelerators in any order', () => {
   assert.equal(normalize('⌥⇧⌘C'), normalize('CmdOrCtrl+Alt+Shift+C'))
   assert.equal(normalize('⌥⌘O'), normalize('Alt+CmdOrCtrl+O'))
   assert.notEqual(normalize('⇧⌘C'), normalize('CmdOrCtrl+Alt+Shift+C'))
+  assert.equal(normalize('⌘↩'), normalize('CmdOrCtrl+Enter'))
 })
 
 test('passes Item entries, item() calls, computed keys and accelerators', () => {

@@ -110,7 +110,7 @@ export function checkBody(body) {
       continue;
     }
     // "No visible change." must be the whole section: "No visible change beyond a new menu item" is a visible change.
-    const noChange = /^\s*(?:[-*+]\s*)?No visible change\.?\s*$/i.test(text.trim());
+    const noChange = /^\s*(?:[-*+]\s*)?([*_]{0,2})No visible change\.?\1\s*$/i.test(text.trim());
     if (name === 'Screenshots' && !/!\[[^\]]*\]\([^)]+\)|<img\b/i.test(text) && !noChange) {
       problems.push('"## Screenshots" has no image. Add before and after screenshots, or, only if nothing on screen changed, write just "No visible change."');
     }
@@ -118,11 +118,13 @@ export function checkBody(body) {
       problems.push('"## Evidence" names no command. Put each command you ran in backticks, with what it printed.');
     }
   }
-  const ml = modelLine(body);
+  const ml = modelLine(stripComments(body));
   if (ml) {
     const models = ml.sentence && modelsIn(ml.sentence);
-    if (ml.sentence && /orchestrator/i.test(ml.sentence)) {
-      problems.push(checkModel(ml.sentence.split(' in ')[0]));
+    // The opener is what comes before the first " in "; a later orchestrator credit is fine.
+    const opener = ml.sentence?.split(' in ')[0] ?? '';
+    if (/orchestrator/i.test(opener)) {
+      problems.push(checkModel(opener));
     } else if (!models || models.length === 0) {
       problems.push(`"${ml.line}" doesn't name a model and harness; ${MODEL_LINE_HELP}`);
     } else {
@@ -178,7 +180,7 @@ export function checkPr({ title, body, only, commits }) {
     if (!p.length) notes.push(`title: ${title}`);
   }
   if (only !== 'title') {
-    if (/^chore\(release\): v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(title)) {
+    if (/^chore\(release\): v?\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/.test(title)) {
       notes.push('description: release pull request, not checked');
     } else {
       const p = checkBody(body);
