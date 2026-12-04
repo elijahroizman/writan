@@ -82,8 +82,6 @@ struct Member {
     name: String,
     color: String,
     host: bool,
-    /// Optional secret proving ownership of `client` on a live reconnect; never broadcast.
-    client_key: Option<String>,
     /// Which AI agent, for one that joined through Writan's MCP server (`claude`, `codex`…).
     agent: Option<String>,
     /// For an agent: the name of the person whose app it joined through, so the others can show
@@ -93,6 +91,12 @@ struct Member {
     /// always get them, to show.
     listens: bool,
     presence: Option<Box<RawValue>>,
+}
+
+/// Who owns a client id that has joined this session.
+struct ClaimedOwner {
+    host: bool,
+    key: Option<String>,
 }
 
 struct Session {
@@ -113,6 +117,9 @@ struct Session {
     /// Who was here and left, oldest first: a change in the log names only its client, so
     /// whoever joins later can still tell whose it was.
     gone: VecDeque<GoneMember>,
+    /// Every client id that has joined this session and who owns it, retained across disconnects
+    /// so a departed guest's attribution cannot be impersonated.
+    claimed_clients: HashMap<String, ClaimedOwner>,
 }
 
 struct GoneMember {
@@ -134,6 +141,7 @@ impl Session {
             members: Vec::new(),
             said: VecDeque::new(),
             gone: VecDeque::new(),
+            claimed_clients: HashMap::new(),
         }
     }
 }
@@ -750,20 +758,13 @@ impl Relay {
         }
 
         let mut out = Vec::new();
-        // A live member can only be replaced by an authenticated reconnect (the host with
-        // `hostKey`, or a guest presenting the same non-empty `clientKey`); otherwise another
-        // guest could kick or impersonate them.
-        if let Some(i) = session
-            .members
-            .iter()
-            .position(|m| m.client == hello.client)
-        {
-            let allowed = (host && session.members[i].host)
+        // Once a client id has joined this session, nobody else may claim it — live or after
+        // disconnect — unless they authenticate as the host (`hostKey` for a host-owned id) or
+        // present the same non-empty `clientKey` that claimed it.
+        if let Some(owner) = session.claimed_clients.get(&hello.client) {
+            let allowed = (host && owner.host)
                 || matches!(
-                    (
-                        session.members[i].client_key.as_deref(),
-                        hello.client_key.as_deref(),
-                    ),
+                    (owner.key.as_deref(), hello.client_key.as_deref()),
                     (Some(a), Some(b)) if !a.is_empty() && same(a, b)
                 );
             if !allowed {
@@ -774,11 +775,25 @@ impl Relay {
                     "That client id is already in use.",
                 );
             }
+        }
+        if let Some(i) = session
+            .members
+            .iter()
+            .position(|m| m.client == hello.client)
+        {
             let old = session.members.remove(i);
             self.conns.remove(&old.conn);
             out.push(Outgoing::Close(old.conn));
             broadcast(session, None, &leave(&old.client), &mut out);
         }
+
+        session
+            .claimed_clients
+            .entry(hello.client.clone())
+            .or_insert_with(|| ClaimedOwner {
+                host,
+                key: hello.client_key.filter(|k| !k.is_empty()),
+            });
 
         if host {
             session.host_client = Some(hello.client.clone());
@@ -859,7 +874,6 @@ impl Relay {
             name: hello.name,
             color,
             host,
-            client_key: hello.client_key.filter(|k| !k.is_empty()),
             agent: hello.agent,
             owner,
             listens,

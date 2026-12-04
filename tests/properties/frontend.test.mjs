@@ -350,6 +350,17 @@ property('an edit to a clean file saves in its encoding (C14)', tuple(unicode(20
   assert.ok(decodeText(saved).text.endsWith('x'))
 })
 
+test('truncated UTF-32LE is flagged malformed and refuses silent UTF-16LE lossy save (M5)', () => {
+  const truncated = new Uint8Array([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00])
+  const decoded = decodeText(truncated)
+  assert.equal(decoded.encoding, 'utf-32le')
+  assert.equal(decoded.text, 'A\ufffd')
+  const file = new TextFile(truncated)
+  assert.deepEqual(file.getBytes(), truncated, 'unchanged save must preserve exact original bytes')
+  file.update(ChangeSet.of([{ from: file.text.length, insert: '!' }], file.text.length))
+  assert.throws(() => file.getBytes(), /UTF-32/i, 'editing a truncated UTF-32LE file must refuse silent lossy save')
+})
+
 // ── editors/docx/commentXml.ts (C8)
 
 const commentSet = map(
@@ -384,6 +395,20 @@ test('a two-comment reply cycle keeps both comments', () => {
   assert.equal(threads.length, 1)
   assert.equal(threads[0].id, '0')
   assert.deepEqual(threads[0].replies.map((r) => r.id), ['1'])
+})
+
+test('an 8,000-note Word comment thread resolves in linear time (M6)', () => {
+  const n = 8000
+  const notes = Array.from({ length: n }, (_, i) => ({ id: String(i), author: 'A', date: '', text: `n${i}`, paraId: `p${i}`, inFile: true }))
+  const parentOf = new Map()
+  for (let i = 1; i < n; i++) parentOf.set(`p${i}`, `p${i - 1}`)
+  const start = performance.now()
+  const threads = buildThreads(notes, parentOf, new Set(), () => ({ paraId: '', index: 0, start: 0, text: '' }))
+  const elapsed = performance.now() - start
+  assert.equal(threads.length, 1)
+  assert.equal(threads[0].id, '0')
+  assert.equal(threads[0].replies.length, n - 1)
+  assert.ok(elapsed < 500, `8,000-note chain took ${elapsed.toFixed(1)}ms (expected < 500ms)`)
 })
 
 // ── state/shortcuts.ts (C9)

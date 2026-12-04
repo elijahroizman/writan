@@ -17,15 +17,21 @@ function decodeUtf32(bytes: Uint8Array, littleEndian: boolean): string {
 }
 
 /**
- * Whether `bytes`, after their UTF-32 byte-order mark, are whole UTF-32 characters. A UTF-16LE file
- * whose text starts with U+0000 also begins FF FE 00 00; it's read as UTF-16LE unless it is valid
- * UTF-32LE too.
+ * Whether `bytes` beginning with `FF FE 00 00` should be treated as UTF-32LE (either valid
+ * UTF-32LE, or truncated/malformed UTF-32LE rather than a UTF-16LE file starting with U+0000).
+ * A truncated UTF-32LE file like `FF FE 00 00 41 00 00 00 42 00` has a zero upper 16-bit half-word
+ * on its first scalar after the BOM (`b[6] === 0 && b[7] === 0`); decoding it as UTF-32LE lets
+ * `TextFile` detect the truncation as malformed and block a silent lossy save.
  */
-function isUtf32(bytes: Uint8Array, littleEndian: boolean): boolean {
+function isUtf32Le(bytes: Uint8Array): boolean {
+  if (bytes.byteLength === 4) return true
+  if (bytes.byteLength >= 8 && bytes[6] === 0x00 && bytes[7] === 0x00 && (bytes[4] !== 0x00 || bytes[5] !== 0x00)) {
+    return true
+  }
   if (bytes.byteLength % 4 !== 0) return false
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   for (let i = 4; i < bytes.byteLength; i += 4) {
-    const cp = view.getUint32(i, littleEndian)
+    const cp = view.getUint32(i, true)
     if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false
   }
   return true
@@ -35,7 +41,7 @@ export function decodeText(bytes: Uint8Array): { text: string; encoding: TextEnc
   const b = bytes
   if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(b.subarray(3)), encoding: 'utf-8-bom' }
   // UTF-32LE (FF FE 00 00) starts with the same two bytes as UTF-16LE (FF FE), so check it first.
-  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xfe && b[2] === 0x00 && b[3] === 0x00 && isUtf32(b, true)) return { text: decodeUtf32(b, true), encoding: 'utf-32le' }
+  if (b.length >= 4 && b[0] === 0xff && b[1] === 0xfe && b[2] === 0x00 && b[3] === 0x00 && isUtf32Le(b)) return { text: decodeUtf32(b, true), encoding: 'utf-32le' }
   if (b.length >= 4 && b[0] === 0x00 && b[1] === 0x00 && b[2] === 0xfe && b[3] === 0xff) return { text: decodeUtf32(b, false), encoding: 'utf-32be' }
   if (b.length >= 2 && b[0] === 0xff && b[1] === 0xfe) return { text: new TextDecoder('utf-16le', { ignoreBOM: true }).decode(b.subarray(2)), encoding: 'utf-16le' }
   if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) return { text: new TextDecoder('utf-16be', { ignoreBOM: true }).decode(b.subarray(2)), encoding: 'utf-16be' }

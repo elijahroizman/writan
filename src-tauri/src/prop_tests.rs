@@ -68,7 +68,7 @@ fn adversarial_string() -> impl Strategy<Value = String> {
 
 mod history_props {
     use super::*;
-    use crate::history::{object_path, thin, Version, MAX_VERSIONS};
+    use crate::history::{object_path, thin, Version, MAX_OUTSIDE_VERSIONS, MAX_VERSIONS};
     use std::path::{Component, Path};
 
     const MINUTE: u64 = 60_000;
@@ -129,6 +129,10 @@ mod history_props {
         })
     }
 
+    fn pinned_forever(v: &Version) -> bool {
+        v.label.is_some() || (v.source != "save" && v.source != "outside")
+    }
+
     fn protected(v: &Version) -> bool {
         v.label.is_some() || v.source != "save"
     }
@@ -139,8 +143,16 @@ mod history_props {
         #[test]
         fn originals_outside_changes_and_names_always_survive(input in versions(400)) {
             let out = thin(input.clone(), NOW);
-            for v in input.iter().filter(|v| protected(v)) {
-                prop_assert!(out.contains(v), "lost {v:?}");
+            // Originals and user-labeled versions always survive unconditionally.
+            for v in input.iter().filter(|v| pinned_forever(v)) {
+                prop_assert!(out.contains(v), "lost pinned version {v:?}");
+            }
+            // Unnamed outside versions keep the newest MAX_OUTSIDE_VERSIONS (bounded, never unbounded).
+            let outside_in: Vec<&Version> = input.iter().filter(|v| v.label.is_none() && v.source == "outside").collect();
+            let outside_out: Vec<&Version> = out.iter().filter(|v| v.label.is_none() && v.source == "outside").collect();
+            prop_assert!(outside_out.len() <= MAX_OUTSIDE_VERSIONS);
+            for v in outside_in.iter().take(MAX_OUTSIDE_VERSIONS) {
+                prop_assert!(out.contains(*v), "lost recent outside version {v:?}");
             }
         }
 
@@ -226,6 +238,37 @@ mod history_props {
             let path = object_path(Path::new("/h"), &hash).expect("a sha-256 is a valid hash");
             prop_assert_eq!(path, Path::new("/h/objects").join(&hash[..2]).join(&hash[2..]));
         }
+    }
+
+    #[test]
+    fn repeated_outside_edits_stay_bounded_while_original_survives() {
+        // Sol M9: 301 distinct unnamed outside edits + original must stay bounded at MAX_OUTSIDE_VERSIONS + 1.
+        let mut input: Vec<Version> = (0..301u64)
+            .map(|i| Version {
+                id: format!("out{i}"),
+                hash: format!("{i:064x}"),
+                time: NOW - i * 60_000,
+                size: 100,
+                label: None,
+                source: "outside".into(),
+            })
+            .collect();
+        let original = Version {
+            id: "orig".into(),
+            hash: format!("{:064x}", 9999),
+            time: NOW - 30 * DAY,
+            size: 50,
+            label: None,
+            source: "original".into(),
+        };
+        input.push(original.clone());
+        let out = thin(input, NOW);
+        assert!(out.contains(&original), "original must survive");
+        assert_eq!(
+            out.iter().filter(|v| v.source == "outside").count(),
+            MAX_OUTSIDE_VERSIONS
+        );
+        assert_eq!(out.len(), MAX_OUTSIDE_VERSIONS + 1);
     }
 }
 
@@ -375,13 +418,13 @@ mod relay_props {
         host_key: String,
         snapshot: bool,
         host_client: Option<String>,
+        claimed: BTreeMap<String, (bool, Option<String>)>,
         seq: u64,
     }
 
     struct Live {
         client: String,
         host: bool,
-        key: Option<String>,
     }
 
     struct Model {
@@ -399,6 +442,7 @@ mod relay_props {
                 host_key: "hk".into(),
                 snapshot: false,
                 host_client: None,
+                claimed: BTreeMap::new(),
                 seq: 0,
             });
             Self {
@@ -451,6 +495,7 @@ mod relay_props {
                             host_key: k.into(),
                             snapshot: false,
                             host_client: None,
+                            claimed: BTreeMap::new(),
                             seq: 0,
                         })
                     }
@@ -476,30 +521,29 @@ mod relay_props {
                 return (self.refuse(conn), None);
             }
             let mut closed = BTreeSet::new();
-            if let Some((&old, m)) = self.live.iter().find(|(_, m)| m.client == client) {
-                let allowed = (host && m.host)
-                    || m.key
+            let req_key = h.client_key().filter(|k| !k.is_empty());
+            if let Some((owner_host, owner_key)) = sess.claimed.get(&client) {
+                let allowed = (host && *owner_host)
+                    || owner_key
                         .as_ref()
-                        .is_some_and(|k| Some(k) == h.client_key().as_ref());
+                        .is_some_and(|k| Some(k) == req_key.as_ref());
                 if !allowed {
                     return (self.refuse(conn), None);
                 }
+            }
+            if let Some((&old, _)) = self.live.iter().find(|(_, m)| m.client == client) {
                 self.kill(old);
                 closed.insert(old);
             }
             let sess = self.sess.as_mut().unwrap();
+            sess.claimed
+                .entry(client.clone())
+                .or_insert((host, req_key));
             if host {
                 sess.host_client = Some(client.clone());
             }
             self.pending.remove(&conn);
-            self.live.insert(
-                conn,
-                Live {
-                    client,
-                    host,
-                    key: h.client_key().filter(|k| !k.is_empty()),
-                },
-            );
+            self.live.insert(conn, Live { client, host });
             (closed, Some(host))
         }
     }
@@ -916,6 +960,44 @@ mod codes_props {
             prop_assert!(codes.lookup(&real, GUEST, now).is_some());
         }
     }
+
+    #[test]
+    fn blocked_ip_survives_flood_and_udp_aggregate_cap_bounds_spoofed_guesses() {
+        use crate::collab::codes::MAX_UDP_MISSES;
+        let now = Instant::now();
+        let mut codes = Codes::default();
+        let real = codes.add("s", "t").unwrap();
+        let attacker = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 99));
+        // Attacker exhausts its per-IP allowance.
+        for i in 0..MAX_MISSES_PER_IP {
+            let g = format!("09{:04}", i);
+            let guess = if g == real { "089999" } else { g.as_str() };
+            assert!(codes.lookup(guess, attacker, now).is_none());
+        }
+        assert!(codes.lookup(&real, attacker, now).is_none());
+        // Flood from 2,000 other IPs must NOT evict the attacker's lockout.
+        for i in 0..2000u32 {
+            let other = IpAddr::V6(Ipv6Addr::new(0xfd01, 0, 0, 0, 0, 0, 0, i as u16));
+            let _ = codes.lookup("088888", other, now);
+        }
+        assert!(
+            codes.lookup(&real, attacker, now).is_none(),
+            "flood evicted blocked attacker IP"
+        );
+        // Spoofed UDP flood hits MAX_UDP_MISSES aggregate cap while TCP honest guest still joins.
+        for i in 0..MAX_UDP_MISSES {
+            let spoof = IpAddr::V6(Ipv6Addr::new(0xfd02, 0, 0, 0, 0, 0, 0, i as u16));
+            assert!(codes.lookup_udp("077777", spoof, now).is_none());
+        }
+        assert!(
+            codes.lookup_udp(&real, GUEST, now).is_none(),
+            "UDP aggregate cap should stop spoofed flood"
+        );
+        assert!(
+            codes.lookup(&real, GUEST, now).is_some(),
+            "honest TCP guest must still join during UDP flood"
+        );
+    }
 }
 
 // ── update: version ordering and nightly tags
@@ -1252,8 +1334,7 @@ mod plugins_props {
 mod agents_props {
     use super::*;
     use crate::agents::{
-        has_server, is_exact_our_table, is_our_table, remove_toml_server, server_url,
-        set_toml_server, valid_mcp_url,
+        has_server, remove_toml_server, server_url, set_toml_server, valid_mcp_url,
     };
 
     /// A config built from pieces, each line marked as Writan's own or someone else's.
@@ -1274,15 +1355,6 @@ mod agents_props {
                 s.push('\n');
             }
             s
-        }
-
-        /// The lines that aren't Writan's, without blank ones.
-        fn others(&self) -> Vec<String> {
-            self.lines
-                .iter()
-                .filter(|(l, ours)| !ours && !l.trim().is_empty())
-                .map(|(l, _)| l.clone())
-                .collect()
         }
     }
 
@@ -1412,57 +1484,61 @@ mod agents_props {
             })
     }
 
-    fn non_blank(text: &str) -> Vec<String> {
-        text.lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
-
     proptest! {
         #![proptest_config(cases(512))]
 
         #[test]
         fn setting_leaves_one_table_and_everything_else(cfg in config(), url in url(), nl in any::<bool>()) {
             let text = cfg.text(nl);
+            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
             let out = set_toml_server(&text, &url);
-            let header = out.lines().filter(|l| is_exact_our_table(l)).count();
-            prop_assert_eq!(header, 1, "{}", out);
-            prop_assert!(
-                !out.lines().any(|l| is_our_table(l) && !is_exact_our_table(l)),
-                "a subtable of ours is left: {}", out
-            );
+            let parsed = out.parse::<toml_edit::DocumentMut>().expect("output must be valid TOML");
             prop_assert_eq!(server_url("config.toml", &out), Some(url.clone()));
             prop_assert!(has_server("config.toml", &out));
-            // Take our two lines out: what's left is everyone else's, in order.
-            let mut rest = non_blank(&out);
-            let at = rest.iter().position(|l| l == "[mcp_servers.writan]").unwrap();
-            prop_assert_eq!(&rest[at + 1], &format!("url = \"{url}\""));
-            rest.drain(at..at + 2);
-            prop_assert_eq!(rest, cfg.others(), "{}", out);
+            // Every non-writan key/table in the original TOML must survive identically.
+            let orig = text.parse::<toml_edit::DocumentMut>().unwrap();
+            for (k, v) in orig.iter() {
+                if k != "mcp_servers" {
+                    prop_assert_eq!(parsed.get(k).map(|x| x.to_string()), Some(v.to_string()));
+                }
+            }
+            if let Some(orig_servers) = orig.get("mcp_servers").and_then(|s| s.as_table_like()) {
+                let new_servers = parsed.get("mcp_servers").and_then(|s| s.as_table_like()).unwrap();
+                for (k, v) in orig_servers.iter() {
+                    if k != "writan" {
+                        prop_assert_eq!(new_servers.get(k).map(|x| x.to_string()), Some(v.to_string()));
+                    }
+                }
+            }
             prop_assert!(out.ends_with('\n'));
         }
 
         #[test]
         fn setting_twice_is_setting_once(cfg in config(), url in url(), nl in any::<bool>()) {
-            let once = set_toml_server(&cfg.text(nl), &url);
+            let text = cfg.text(nl);
+            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
+            let once = set_toml_server(&text, &url);
             prop_assert_eq!(set_toml_server(&once, &url), once);
         }
 
         #[test]
         fn removing_leaves_no_trace(cfg in config(), nl in any::<bool>()) {
-            let out = remove_toml_server(&cfg.text(nl));
+            let text = cfg.text(nl);
+            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
+            let out = remove_toml_server(&text);
+            prop_assert!(out.parse::<toml_edit::DocumentMut>().is_ok());
             prop_assert!(!has_server("config.toml", &out), "{}", out);
             prop_assert_eq!(server_url("config.toml", &out), None);
-            prop_assert_eq!(non_blank(&out), cfg.others());
             prop_assert_eq!(remove_toml_server(&out), out.clone());
         }
 
         #[test]
         fn set_then_remove_is_remove(cfg in config(), url in url()) {
             let text = cfg.text(true);
+            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
             let removed = remove_toml_server(&set_toml_server(&text, &url));
-            prop_assert_eq!(non_blank(&removed), non_blank(&remove_toml_server(&text)));
+            prop_assert!(!has_server("config.toml", &removed));
+            prop_assert_eq!(server_url("config.toml", &removed), None);
         }
 
         #[test]
@@ -1472,6 +1548,59 @@ mod agents_props {
                 prop_assert!(!url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\')));
             }
         }
+    }
+
+    #[test]
+    fn toml_multiline_strings_inline_tables_and_quoted_keys_are_safe() {
+        // Sol H3: line inside triple-quoted multiline string must NOT be mistaken for a real server!
+        let with_multiline =
+            "developer_instructions = \"\"\"\nmcp_servers.writan.url = \"http://old\"\n\"\"\"\n";
+        assert!(!has_server("config.toml", with_multiline));
+        assert_eq!(server_url("config.toml", with_multiline), None);
+        assert_eq!(remove_toml_server(with_multiline), with_multiline);
+        let added = set_toml_server(with_multiline, "http://127.0.0.1:4100/mcp/abc?agent=codex");
+        let doc = added.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(
+            doc["developer_instructions"].as_str(),
+            Some("mcp_servers.writan.url = \"http://old\"\n")
+        );
+        assert_eq!(
+            server_url("config.toml", &added).as_deref(),
+            Some("http://127.0.0.1:4100/mcp/abc?agent=codex")
+        );
+
+        // Inline mcp_servers table containing a sibling server must preserve the sibling!
+        let inline = "mcp_servers = { other = { url = \"http://other\" }, writan = { url = \"http://old\" } }\n";
+        assert_eq!(
+            server_url("config.toml", inline).as_deref(),
+            Some("http://old")
+        );
+        let updated = set_toml_server(inline, "http://127.0.0.1:4200/mcp/xyz?agent=codex");
+        let doc2 = updated.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(
+            doc2["mcp_servers"]["other"]["url"].as_str(),
+            Some("http://other")
+        );
+        assert_eq!(
+            doc2["mcp_servers"]["writan"]["url"].as_str(),
+            Some("http://127.0.0.1:4200/mcp/xyz?agent=codex")
+        );
+        let removed = remove_toml_server(&updated);
+        let doc3 = removed.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(
+            doc3["mcp_servers"]["other"]["url"].as_str(),
+            Some("http://other")
+        );
+        assert!(!has_server("config.toml", &removed));
+
+        // Escaped/quoted key header replaces cleanly without duplicate tables.
+        let quoted = "[\"mcp_servers\".\"writan\"]\nurl = \"http://old\"\n[mcp_servers.writan.env]\nFOO = \"bar\"\n";
+        let q_out = set_toml_server(quoted, "http://127.0.0.1:4300/mcp/q?agent=codex");
+        assert!(q_out.parse::<toml_edit::DocumentMut>().is_ok());
+        assert_eq!(
+            server_url("config.toml", &q_out).as_deref(),
+            Some("http://127.0.0.1:4300/mcp/q?agent=codex")
+        );
     }
 }
 

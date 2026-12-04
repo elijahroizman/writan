@@ -212,7 +212,8 @@ function fromBase64(text: string) {
 
 function newLink(name: string): Link {
   const client = newClient()
-  return { tabId: '', role: 'guest', client, name, transport: null, engine: null, queue: [], welcomed: false, live: false, closed: false, presence: null, presenceTimer: null, invite: null, features: [], inbox: [], chat: [], comings: [], gone: new Map(), seq: 0, queuedSeq: 0 }
+  const clientKey = newClient()
+  return { tabId: '', role: 'guest', client, clientKey, name, transport: null, engine: null, queue: [], welcomed: false, live: false, closed: false, presence: null, presenceTimer: null, invite: null, features: [], inbox: [], chat: [], comings: [], gone: new Map(), seq: 0, queuedSeq: 0 }
 }
 
 /** One shared tab's connection. */
@@ -220,6 +221,7 @@ interface Link {
   tabId: string
   role: 'host' | 'guest'
   client: string
+  clientKey: string
   name: string
   transport: Transport | null
   session?: string
@@ -275,7 +277,7 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   // The color asked for, from the name so a person tends to keep theirs from one document to
   // the next; the relay gives another if someone has it. An agent asks for its own.
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
-  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, token, client: link.client, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner, listens: !!link.listens } : {}) }))
+  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner, listens: !!link.listens } : {}) }))
 }
 
 /** Sends what changed here, then where the caret is if that changed. */
