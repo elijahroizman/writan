@@ -33,13 +33,19 @@ pub struct History<S, Sel> {
     /// The last entry takes no more steps of its kind (the caret moved, or time passed).
     sealed: bool,
     group: Option<Entry<S, Sel>>,
+    /// How many [`History::begin_group`] calls are still open: a command that groups its own
+    /// steps can run inside a caller's group without closing it.
+    group_depth: usize,
+    /// The version showing when every entry left is undone: 0 until the limit drops the oldest
+    /// entry, then that entry's, since the state before it can't be reached any more.
+    floor: u64,
     next_version: u64,
     limit: usize,
 }
 
 impl<S: Step, Sel: Clone> Default for History<S, Sel> {
     fn default() -> Self {
-        History { undo: Vec::new(), redo: Vec::new(), sealed: true, group: None, next_version: 1, limit: 500 }
+        History { undo: Vec::new(), redo: Vec::new(), sealed: true, group: None, group_depth: 0, floor: 0, next_version: 1, limit: 500 }
     }
 }
 
@@ -54,12 +60,13 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         if steps.is_empty() {
             return;
         }
+        // A new change: what was undone can't be redone on top of it.
+        self.redo.clear();
         if let Some(group) = &mut self.group {
             push_steps(&mut group.steps, steps);
             group.after = after;
             return;
         }
-        self.redo.clear();
         if !self.sealed && kind.is_some() {
             if let Some(last) = self.undo.last_mut() {
                 if last.kind == kind {
@@ -75,7 +82,8 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.next_version += 1;
         self.undo.push(Entry { steps, before, after, kind, version });
         if self.undo.len() > self.limit {
-            self.undo.remove(0);
+            let dropped = self.undo.remove(0);
+            self.floor = dropped.version;
         }
         self.sealed = kind.is_none();
     }
@@ -85,14 +93,25 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.sealed = true;
     }
 
-    /// Starts collecting changes into one entry, until [`History::end_group`].
+    /// Starts collecting changes into one entry, until the matching [`History::end_group`].
+    /// Groups nest: only the outermost one's end makes the entry.
     pub fn begin_group(&mut self, before: Sel) {
+        self.group_depth += 1;
         if self.group.is_none() {
             self.group = Some(Entry { steps: Vec::new(), before: before.clone(), after: before, kind: None, version: 0 });
         }
     }
 
     pub fn end_group(&mut self) {
+        self.group_depth = self.group_depth.saturating_sub(1);
+        if self.group_depth == 0 {
+            self.close_group();
+        }
+    }
+
+    /// Ends every open group at once.
+    fn close_group(&mut self) {
+        self.group_depth = 0;
         if let Some(g) = self.group.take() {
             self.record(g.steps, g.before, g.after, None);
             self.sealed = true;
@@ -102,7 +121,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     /// Takes the last change off the undo stack for the layer to reverse (its steps in reverse
     /// order), and keeps it for redo.
     pub fn undo(&mut self) -> Option<Entry<S, Sel>> {
-        self.end_group();
+        self.close_group();
         let e = self.undo.pop()?;
         self.redo.push(e.clone());
         self.sealed = true;
@@ -110,6 +129,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     }
 
     pub fn redo(&mut self) -> Option<Entry<S, Sel>> {
+        self.close_group();
         let e = self.redo.pop()?;
         self.undo.push(e.clone());
         self.sealed = true;
@@ -126,7 +146,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
 
     /// Which version of the document is showing: compare with the version when it was saved.
     pub fn version(&self) -> u64 {
-        self.undo.last().map(|e| e.version).unwrap_or(0)
+        self.undo.last().map_or(self.floor, |e| e.version)
     }
 }
 
@@ -187,5 +207,30 @@ mod tests {
         h.end_group();
         let e = h.undo().unwrap();
         assert_eq!((e.steps.len(), e.before, e.after), (2, 0, 2));
+    }
+
+    #[test]
+    fn nested_groups_close_with_the_outermost() {
+        let mut h: History<Add, u8> = History::new();
+        h.begin_group(0);
+        h.record(vec![Add(1)], 0, 1, None);
+        h.begin_group(1);
+        h.record(vec![Add(2)], 1, 2, None);
+        h.end_group();
+        h.record(vec![Add(3)], 2, 3, None);
+        h.end_group();
+        let e = h.undo().unwrap();
+        assert_eq!((e.steps.len(), e.before, e.after), (3, 0, 3));
+        assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn undoing_past_the_limit_stays_unsaved() {
+        let mut h: History<Add, ()> = History::new();
+        for i in 0..501 {
+            h.record(vec![Add(i)], (), (), None);
+        }
+        while h.undo().is_some() {}
+        assert_ne!(h.version(), 0, "the first edit can't be undone, so the document isn't the saved one");
     }
 }

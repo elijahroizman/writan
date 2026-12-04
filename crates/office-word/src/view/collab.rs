@@ -214,8 +214,9 @@ impl WordView {
             return None;
         }
         let mut container: Vec<u32> = serde_json::from_value(step["at"].clone()).ok()?;
-        let mut index = step["index"].as_u64()? as i64;
-        let n = step["n"].as_u64()? as usize;
+        // From another copy, so not trusted: numbers past any list's length are malformed.
+        let mut index = i64::from(u32::try_from(step["index"].as_u64()?).ok()?);
+        let n = u32::try_from(step["n"].as_u64()?).ok()? as usize;
         let before = step["before"].as_str()?;
         // Past what others changed before it, in the same list or a list above. A splice over the
         // same blocks, or over a table they're in, means this one comes second and is dropped.
@@ -244,7 +245,10 @@ impl WordView {
             }
         }
         let list = pos::blocks_at(self.blocks(story), &container)?;
-        let fits = |i: i64| i >= 0 && (i as usize) + n <= list.len() && blocks_fingerprint(&list[i as usize..i as usize + n]) == before;
+        let fits = |i: i64| {
+            let Ok(i) = usize::try_from(i) else { return false };
+            i.checked_add(n).is_some_and(|end| end <= list.len()) && blocks_fingerprint(&list[i..i + n]) == before
+        };
         let index = if n == 0 {
             index.clamp(0, list.len() as i64)
         } else if known {
@@ -271,7 +275,17 @@ impl WordView {
     }
 
     fn take_origin(&mut self, step: &Value) -> Option<WStep> {
-        let block = step["block"].as_u64().map(|b| b as u32);
+        let block = match &step["block"] {
+            Value::Null => None,
+            b => Some(u32::try_from(b.as_u64()?).ok()?),
+        };
+        // A paragraph's origin: there has to be one there.
+        if let Some(b) = block {
+            let Body::Flow { blocks } = &self.doc.body else { return None };
+            if !matches!(blocks.get(b as usize), Some(Block::Paragraph(_))) {
+                return None;
+            }
+        }
         let now = self.origin_of(block);
         if fingerprint(&origin_xml(&now)) != step["before"].as_str()? {
             return None;
