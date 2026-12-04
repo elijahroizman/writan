@@ -55,6 +55,9 @@ pub(crate) struct CalcEngine {
     /// Formula cells whose last evaluated `V` was `V::Empty` (stored as `0.0` in `SheetCell::value`,
     /// but visible as `V::Empty` to `COUNTA`/`ISBLANK` etc. during full recalculation).
     empty_results: FxHashSet<CellKey>,
+    /// Reopened formula cells whose stored XML value is `0.0`, which could represent either a
+    /// numeric `0` or a blank `V::Empty`. Resolved lazily if a dirty formula ever reads them.
+    unverified_zeros: FxHashSet<CellKey>,
     /// Whether the static reference graph had any strongly connected component at build/update
     /// time (or `dynamic_count > 0`), meaning open/set_now must run dynamic cycle detection.
     may_have_cycles: bool,
@@ -88,6 +91,7 @@ impl CalcEngine {
             sheet_names,
             tables,
             empty_results: FxHashSet::default(),
+            unverified_zeros: FxHashSet::default(),
             may_have_cycles: false,
         };
         let mut uncached = Vec::new();
@@ -119,6 +123,8 @@ impl CalcEngine {
                         sheet_formulas[si].push((row.index, c.col));
                         if c.value.is_empty() {
                             uncached.push(key);
+                        } else if c.value == office_core::model::Value::Number(0.0) {
+                            engine.unverified_zeros.insert(key);
                         }
                     }
                 }
@@ -140,6 +146,7 @@ impl CalcEngine {
             sheet_names: FxHashMap::default(),
             tables: Vec::new(),
             empty_results: FxHashSet::default(),
+            unverified_zeros: FxHashSet::default(),
             may_have_cycles: false,
         }
     }
@@ -181,6 +188,7 @@ impl CalcEngine {
         self.parsed.remove(&key);
         self.always_dirty.remove(&key);
         self.empty_results.remove(&key);
+        self.unverified_zeros.remove(&key);
         if let Some(old) = self.forward.remove(&key) {
             if old.dynamic_ref {
                 self.dynamic_count = self.dynamic_count.saturating_sub(1);
@@ -338,6 +346,7 @@ impl CalcEngine {
             &dirty,
             Some(&dirty_set),
             Some(&self.empty_results),
+            Some(&self.unverified_zeros),
             Some(&self.tables),
         );
 
@@ -349,6 +358,15 @@ impl CalcEngine {
 
         for k in &dirty {
             self.empty_results.remove(k);
+            self.unverified_zeros.remove(k);
+        }
+        for (k, is_empty) in ev.resolved_zeros {
+            self.unverified_zeros.remove(&k);
+            if is_empty {
+                self.empty_results.insert(k);
+            } else {
+                self.empty_results.remove(&k);
+            }
         }
         self.empty_results.extend(ev.empties);
         apply_results(doc, ev.results);
@@ -362,8 +380,9 @@ impl CalcEngine {
         }
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, None, None, Some(&self.tables));
+        let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, None, None, None, Some(&self.tables));
         self.empty_results.clear();
+        self.unverified_zeros.clear();
         self.empty_results.extend(ev.empties);
         apply_results(doc, ev.results);
         ev.circular
@@ -382,10 +401,12 @@ impl CalcEngine {
             keys,
             Some(&subset),
             Some(&self.empty_results),
+            None,
             Some(&self.tables),
         );
         for k in keys {
             self.empty_results.remove(k);
+            self.unverified_zeros.remove(k);
         }
         self.empty_results.extend(ev.empties);
         let count = ev.results.len();
@@ -393,68 +414,97 @@ impl CalcEngine {
         count
     }
 
-    /// Sound iterative DFS over the static formula reference graph: returns `true` iff any
-    /// formula can statically reach itself (including through range references).
+    /// Sound iterative DFS over the static formula reference graph with lazy range cursors and a
+    /// step budget: returns `false` only when the graph is proven acyclic within the budget;
+    /// returns `true` if a static cycle is found or the budget is exhausted (triggering exact
+    /// runtime cycle verification).
     fn has_static_cycle(&self, sheet_formulas: &[Vec<(u32, u32)>]) -> bool {
+        const MAX_STEPS: usize = 250_000;
+        struct Frame {
+            node: CellKey,
+            cell_idx: usize,
+            range_idx: usize,
+            sf_idx: Option<usize>,
+        }
         // 0 = unvisited, 1 = on current DFS stack, 2 = finished (proven acyclic)
         let mut state: FxHashMap<CellKey, u8> = FxHashMap::with_capacity_and_hasher(self.parsed.len(), FxBuildHasher);
-        let mut stack: Vec<(CellKey, Vec<CellKey>)> = Vec::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut steps = 0usize;
 
         for &root in self.parsed.keys() {
             if state.contains_key(&root) {
                 continue;
             }
             state.insert(root, 1);
-            stack.push((root, self.static_formula_precedents(root, sheet_formulas)));
+            stack.push(Frame { node: root, cell_idx: 0, range_idx: 0, sf_idx: None });
 
-            while let Some((node, neighbors)) = stack.last_mut() {
-                if let Some(next) = neighbors.pop() {
+            while let Some(frame) = stack.last_mut() {
+                let mut next_neighbor: Option<CellKey> = None;
+                if let Some(deps) = self.forward.get(&frame.node) {
+                    while frame.cell_idx < deps.cells.len() {
+                        let cell = deps.cells[frame.cell_idx];
+                        frame.cell_idx += 1;
+                        steps += 1;
+                        if steps > MAX_STEPS {
+                            return true;
+                        }
+                        if self.parsed.contains_key(&cell) {
+                            next_neighbor = Some(cell);
+                            break;
+                        }
+                    }
+                    if next_neighbor.is_none() {
+                        'ranges: while frame.range_idx < deps.ranges.len() {
+                            let (s, (r0, r1, c0, c1)) = deps.ranges[frame.range_idx];
+                            let Some(sf) = sheet_formulas.get(s) else {
+                                frame.range_idx += 1;
+                                frame.sf_idx = None;
+                                continue;
+                            };
+                            if sf.is_empty() {
+                                frame.range_idx += 1;
+                                frame.sf_idx = None;
+                                continue;
+                            }
+                            let mut idx = *frame.sf_idx.get_or_insert_with(|| sf.partition_point(|&(r, _)| r < r0));
+                            while idx < sf.len() {
+                                let (r, c) = sf[idx];
+                                if r > r1 {
+                                    break;
+                                }
+                                idx += 1;
+                                steps += 1;
+                                if steps > MAX_STEPS {
+                                    return true;
+                                }
+                                if c >= c0 && c <= c1 {
+                                    frame.sf_idx = Some(idx);
+                                    next_neighbor = Some((s, r, c));
+                                    break 'ranges;
+                                }
+                            }
+                            frame.range_idx += 1;
+                            frame.sf_idx = None;
+                        }
+                    }
+                }
+                if let Some(next) = next_neighbor {
                     match state.get(&next).copied().unwrap_or(0) {
                         1 => return true,
                         2 => {}
                         _ => {
                             state.insert(next, 1);
-                            let next_neighbors = self.static_formula_precedents(next, sheet_formulas);
-                            stack.push((next, next_neighbors));
+                            stack.push(Frame { node: next, cell_idx: 0, range_idx: 0, sf_idx: None });
                         }
                     }
                 } else {
-                    let finished = *node;
+                    let finished = frame.node;
                     state.insert(finished, 2);
                     stack.pop();
                 }
             }
         }
         false
-    }
-
-    /// Returns all formula cells statically referenced by `key` (both point refs and range refs).
-    fn static_formula_precedents(&self, key: CellKey, sheet_formulas: &[Vec<(u32, u32)>]) -> Vec<CellKey> {
-        let Some(deps) = self.forward.get(&key) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for &cell in &deps.cells {
-            if self.parsed.contains_key(&cell) {
-                out.push(cell);
-            }
-        }
-        for &(s, (r0, r1, c0, c1)) in &deps.ranges {
-            let Some(sf) = sheet_formulas.get(s) else { continue };
-            if sf.is_empty() {
-                continue;
-            }
-            let start = sf.partition_point(|&(r, _)| r < r0);
-            for &(r, c) in &sf[start..] {
-                if r > r1 {
-                    break;
-                }
-                if c >= c0 && c <= c1 {
-                    out.push((s, r, c));
-                }
-            }
-        }
-        out
     }
 }
 

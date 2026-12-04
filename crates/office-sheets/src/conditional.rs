@@ -18,7 +18,7 @@ use crate::dates::DateSystem;
 use crate::eval::{self, Book, V};
 use crate::formula::{self, Expr, RefPart, Reference};
 use crate::styles::{read_dxf, CellFormat, Dxf};
-use crate::{DefinedName, LookupKey};
+use crate::{DefinedName, FxHashSet, LookupKey};
 
 /// What the rules that apply to a cell change about how it's drawn.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,8 +67,10 @@ enum PreparsedFormula {
     Const(V),
     /// Parsed expression with no relative references: evaluate directly without shifting.
     Fixed(Expr),
-    /// Parsed expression with relative references: shift the AST in memory without re-lexing.
+    /// Parsed expression with relative references and bounded tree depth: shift AST in memory.
     Relative(Expr),
+    /// Deep expression with relative references: use token-based `formula::shift` to avoid deep recursion.
+    DeepRelative(String),
     /// Failed to parse at top-left (always evaluates to `#NAME?`).
     Invalid,
 }
@@ -83,9 +85,40 @@ impl PreparsedFormula {
             Expr::Text(t) => Self::Const(V::Text(t.as_str().into())),
             Expr::Bool(b) => Self::Const(V::Bool(*b)),
             _ if !expr_has_relative_ref(&expr) => Self::Fixed(expr),
+            _ if expr_depth_exceeds(&expr, 64) => Self::DeepRelative(src.to_string()),
             _ => Self::Relative(expr),
         }
     }
+}
+
+fn expr_depth_exceeds(expr: &Expr, limit: usize) -> bool {
+    let mut stack: Vec<(&Expr, usize)> = vec![(expr, 1)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > limit {
+            return true;
+        }
+        match node {
+            Expr::Neg(e) | Expr::Percent(e) => stack.push((e, depth + 1)),
+            Expr::Binary(_, a, b) => {
+                stack.push((a, depth + 1));
+                stack.push((b, depth + 1));
+            }
+            Expr::Call(_, args) => {
+                for a in args {
+                    stack.push((a, depth + 1));
+                }
+            }
+            Expr::Array(rows) => {
+                for row in rows {
+                    for e in row {
+                        stack.push((e, depth + 1));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn part_has_relative(p: &RefPart) -> bool {
@@ -384,6 +417,16 @@ impl Rules {
                 } else {
                     let shifted = shift_expr(e, dr, dc);
                     scalar(eval::eval(&shifted, book))
+                }
+            }
+            Some(PreparsedFormula::DeepRelative(src)) => {
+                let tl = rule.top_left();
+                let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {
+                    return V::Err("#REF!");
+                };
+                match formula::parse(&text) {
+                    Ok(e) => scalar(eval::eval(&e, book)),
+                    Err(_) => V::Err("#NAME?"),
                 }
             }
             Some(PreparsedFormula::Invalid) => V::Err("#NAME?"),
@@ -705,8 +748,11 @@ pub(crate) fn compare(a: &V, b: &V) -> Option<std::cmp::Ordering> {
     }
 }
 
+const MAX_STORED_CACHE_ENTRIES: usize = 250_000;
+
+type StoredLookupKey = (usize, u32, u32, u32, bool);
 type StoredLookupEntry = (FxHashMap<LookupKey, usize>, Option<(usize, &'static str)>);
-type StoredLookupCache = FxHashMap<(usize, u32, u32, u32, bool), StoredLookupEntry>;
+type StoredLookupCache = FxHashMap<StoredLookupKey, StoredLookupEntry>;
 type StoredEqAggCache = FxHashMap<crate::EqAggKey, FxHashMap<LookupKey, (u64, f64, usize)>>;
 
 /// The workbook as last calculated: rules read stored results rather than working formulas out again.
@@ -717,7 +763,10 @@ pub(crate) struct Stored<'a> {
     parsed_names: Vec<OnceCell<Option<Expr>>>,
     extents: Vec<OnceCell<Option<(u32, u32)>>>,
     lookup_caches: StoredLookupCache,
+    lookup_seen: FxHashSet<StoredLookupKey>,
     eq_agg_caches: StoredEqAggCache,
+    eq_agg_seen: FxHashSet<crate::EqAggKey>,
+    cache_entries: usize,
     here: usize,
     dates: DateSystem,
     now: Option<f64>,
@@ -741,7 +790,10 @@ impl<'a> Stored<'a> {
             parsed_names: vec![OnceCell::new(); names.len()],
             extents: vec![OnceCell::new(); sheet_list.len()],
             lookup_caches: FxHashMap::default(),
+            lookup_seen: FxHashSet::default(),
             eq_agg_caches: FxHashMap::default(),
+            eq_agg_seen: FxHashSet::default(),
+            cache_entries: 0,
             here: sheet,
             dates: x.map(|x| x.date_system).unwrap_or_default(),
             now,
@@ -859,7 +911,14 @@ impl Book for Stored<'_> {
         };
         let (cache_key, len) =
             if horizontal { ((si, c0, c1, r0, true), (c1 - c0 + 1) as usize) } else { ((si, r0, r1, c0, false), (r1 - r0 + 1) as usize) };
-        let (map, first_err) = self.lookup_caches.entry(cache_key).or_insert_with(|| {
+        if !self.lookup_caches.contains_key(&cache_key) {
+            let repeated = !self.lookup_seen.insert(cache_key);
+            if !repeated && len > 4096 {
+                return None;
+            }
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+                return None;
+            }
             let mut map = FxHashMap::default();
             let mut first_err: Option<(usize, &'static str)> = None;
             let mut first_empty = None;
@@ -919,8 +978,23 @@ impl Book for Stored<'_> {
             if let Some(i) = first_empty {
                 map.entry(LookupKey::Empty).and_modify(|at| *at = (*at).min(i)).or_insert(i);
             }
-            (map, first_err)
-        });
+            let entries = map.len();
+            let found = map.get(&lk).copied();
+            if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
+                self.cache_entries += entries;
+                self.lookup_caches.insert(cache_key, (map, first_err));
+            } else {
+                if propagate_err {
+                    if let Some((ei, err)) = first_err {
+                        if found.is_none_or(|fi| ei < fi) {
+                            return Some(Err(err));
+                        }
+                    }
+                }
+                return Some(Ok(found));
+            }
+        }
+        let (map, first_err) = &self.lookup_caches[&cache_key];
         let found = map.get(&lk).copied();
         if propagate_err {
             if let Some((ei, err)) = *first_err {
@@ -953,7 +1027,14 @@ impl Book for Stored<'_> {
             Some((ss, vr0, vr1, vc0, vc1)) => Some((self.index(ss)?, vr0, vr1, vc0, vc1)),
         };
         let cache_key: crate::EqAggKey = (csi, cr0, cr1, cc0, cc1, resolved_sum);
-        let map = self.eq_agg_caches.entry(cache_key).or_insert_with(|| {
+        if !self.eq_agg_caches.contains_key(&cache_key) {
+            let repeated = !self.eq_agg_seen.insert(cache_key);
+            if !repeated && (cr1 - cr0) > 4096 {
+                return None;
+            }
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+                return None;
+            }
             let mut map: FxHashMap<LookupKey, (u64, f64, usize)> = FxHashMap::default();
             let rows = &self.sheets[csi].rows;
             let mut ri = rows.partition_point(|row| row.index < cr0);
@@ -992,8 +1073,16 @@ impl Book for Stored<'_> {
                 }
                 ri += 1;
             }
-            map
-        });
+            let entries = map.len();
+            let ans = map.get(&lk).copied().unwrap_or((0, 0.0, 0));
+            if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
+                self.cache_entries += entries;
+                self.eq_agg_caches.insert(cache_key, map);
+            } else {
+                return Some(Ok(ans));
+            }
+        }
+        let map = &self.eq_agg_caches[&cache_key];
         Some(Ok(map.get(&lk).copied().unwrap_or((0, 0.0, 0))))
     }
 }

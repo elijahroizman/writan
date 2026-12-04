@@ -523,10 +523,13 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                 Tok::Op(op)
             }
             '0'..='9' | '.' => {
-                // Only probe for a whole-row range (1:3) when digits are immediately followed by ':'.
+                // Only probe for a whole-row range (1:3 or 1 : 3) when digits are followed by ':'.
                 let is_row_range = c != '.' && {
                     let mut d = i;
                     while d < b.len() && b[d].is_ascii_digit() {
+                        d += 1;
+                    }
+                    while d < b.len() && b[d].is_ascii_whitespace() {
                         d += 1;
                     }
                     b.get(d) == Some(&b':')
