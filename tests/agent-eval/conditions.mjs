@@ -84,7 +84,7 @@ export function applyCondition(repo, cond, repoRoot) {
       if (!existsSync(p)) continue
       const filtered = readFileSync(p, 'utf8')
         .split('\n')
-        .filter((line) => !/(CONTRIBUTING\.md|docs\/internals\/)/.test(line))
+        .filter((line) => !/(CONTRIBUTING\.md|(?:docs\/)?internals\/|plugins\/README\.md|tests\/stress\/)/.test(line))
         .join('\n')
       writeFileSync(p, filtered)
     }
