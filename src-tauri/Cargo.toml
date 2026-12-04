@@ -82,6 +82,9 @@ gtk = "0.18"
 # Spelling in Word documents and presentations with the system's Hunspell dictionaries (spelling.rs).
 spellbook = "0.4"
 
+[dev-dependencies]
+proptest = "1"
+
 # No LTO across crates, and the default codegen units: the app compiles in 40s instead of 106s
 # with thin LTO (measured on Linux, and the Mac release compiles it once per architecture), for a
 # binary 1.7% bigger (18.8 MB instead of 18.5). Thin or full LTO with codegen-units = 1 is
