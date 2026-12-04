@@ -85,6 +85,9 @@ pub trait Book {
     /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
     /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
     /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
+    /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
+    /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
+    /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
     #[allow(clippy::too_many_arguments)]
     fn exact_lookup(
         &mut self,
@@ -98,6 +101,22 @@ pub trait Book {
         _allow_wildcards: bool,
         _propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
+        None
+    }
+    /// Indexed equality aggregation `(count, sum, num_count)` for `COUNTIF`/`SUMIF`/`AVERAGEIF`
+    /// over `crit_range` (and optional `sum_range`) when the criterion is a non-wildcard `=` match
+    /// that does not match `V::Empty`.
+    #[allow(clippy::too_many_arguments)]
+    fn eq_aggregate(
+        &mut self,
+        _crit_sheet: Option<&str>,
+        _cr0: u32,
+        _cr1: u32,
+        _cc0: u32,
+        _cc1: u32,
+        _sum_range: Option<(Option<&str>, u32, u32, u32, u32)>,
+        _key: &V,
+    ) -> Option<Result<(u64, f64, usize), &'static str>> {
         None
     }
 }
@@ -154,6 +173,18 @@ impl Book for Context<'_> {
         propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
         self.book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, key, allow_wildcards, propagate_err)
+    }
+    fn eq_aggregate(
+        &mut self,
+        crit_sheet: Option<&str>,
+        cr0: u32,
+        cr1: u32,
+        cc0: u32,
+        cc1: u32,
+        sum_range: Option<(Option<&str>, u32, u32, u32, u32)>,
+        key: &V,
+    ) -> Option<Result<(u64, f64, usize), &'static str>> {
+        self.book.eq_aggregate(crit_sheet, cr0, cr1, cc0, cc1, sum_range, key)
     }
 }
 
@@ -632,6 +663,23 @@ impl CompiledCriterion {
             _ => None,
         };
         Self { op, operand, text_lower }
+    }
+
+    /// Returns `Some(&operand)` if this criterion is a simple non-wildcard equality match that
+    /// does not match `V::Empty`, suitable for O(1) indexed equality aggregation.
+    fn plain_eq_key(&self) -> Option<&V> {
+        if self.op != "=" {
+            return None;
+        }
+        if let Some((_, has_wildcard, _)) = &self.text_lower {
+            if *has_wildcard {
+                return None;
+            }
+        }
+        if self.matches(&V::Empty) {
+            return None;
+        }
+        Some(&self.operand)
     }
 
     fn matches(&self, v: &V) -> bool {
@@ -1467,6 +1515,25 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             let sum_arg = (args.len() > 2 && name != "COUNTIF").then(|| &args[2]);
             if let Expr::Ref(r) = first {
                 if r.end.is_some() {
+                    if let Some(eq_key) = criterion.plain_eq_key() {
+                        let sum_bounds = match sum_arg {
+                            None => Some(None),
+                            Some(Expr::Ref(vr)) if vr.end.is_some() => Some(Some(ref_bounds(vr, book)?)),
+                            _ => None,
+                        };
+                        if let Some(sb) = sum_bounds {
+                            let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                            if let Some(res) = book.eq_aggregate(sheet, r0, r1, c0, c1, sb, eq_key) {
+                                let (count, sum, num_count) = res?;
+                                return Ok(match name {
+                                    "COUNTIF" => V::Num(count as f64),
+                                    "SUMIF" => V::Num(sum),
+                                    _ if num_count == 0 => return Err("#DIV/0!"),
+                                    _ => V::Num(sum / num_count as f64),
+                                });
+                            }
+                        }
+                    }
                     if let Some(Expr::Ref(vr)) = sum_arg {
                         if vr.end.is_some() && !criterion.matches(&V::Empty) {
                             let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;

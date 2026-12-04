@@ -660,6 +660,9 @@ impl SheetsView {
         let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
         let excel_opt = crate::excel(doc);
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
+        // Reuse a single Stored evaluation context across all visible cells so conditional
+        // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
+        let mut cf_book = (!rules.is_empty()).then(|| rules.book(doc));
         for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
@@ -680,7 +683,10 @@ impl SheetsView {
                 let style_id = style_of(doc, styles, measure, &fmt);
                 CachedStyle { fmt, fill, style_id }
             });
-            let look = if rules.is_empty() { None } else { rules.look(doc, at) };
+            let look = match &mut cf_book {
+                Some(book) => rules.look_with_book(doc, book, at),
+                None => None,
+            };
             let has_dxf = look.is_some();
             let mut dxf_fmt: Option<CellFormat> = None;
             let f: &CellFormat = if let Some(look) = &look {

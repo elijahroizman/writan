@@ -277,6 +277,8 @@ fn exact_lookup_scans_sparsely_and_indexes_only_ranges_worth_keeping() {
         extents: vec![Default::default(); 2],
         lookup_caches: FxHashMap::default(),
         lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
 
@@ -334,6 +336,8 @@ fn an_untouched_blank_before_a_stored_one_is_the_first_blank() {
         extents: vec![Default::default(); 1],
         lookup_caches: FxHashMap::default(),
         lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
     // Down B1:B2, the untouched B1 is the first blank.
