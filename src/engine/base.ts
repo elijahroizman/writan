@@ -2,7 +2,7 @@
 // media cache, font-change subscription, listener notifications, save and teardown.
 
 import { onFontsChanged } from './host'
-import { holdEngine } from './load'
+import { holdEngine, type EngineKind } from './load'
 import { MediaCache, StyleSheet } from './paint'
 
 export interface WasmDocBase {
@@ -104,11 +104,12 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   }
 }
 
-/** Holds the shared WASM engine while opening a document, cleaning up on any failure. */
+/** Holds a format's WASM module while opening a document of it, cleaning up on any failure. */
 export async function openHeldEngine<T extends { dispose(): void }>(
+  kind: EngineKind,
   build: (release: () => void, track: (engine: T) => T, trackDoc: <D extends { free(): void }>(doc: D) => D) => Promise<T>,
 ): Promise<T> {
-  const release = holdEngine()
+  const release = holdEngine(kind)
   let engine: T | undefined
   let rawDoc: { free(): void } | undefined
   try {

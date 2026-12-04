@@ -10,125 +10,58 @@
 // from the internet through an iroh connection between the apps (transport.ts). Nothing here
 // depends on which: a cloud relay speaking the same messages only changes the invite's address.
 
-import { useMemo } from 'react'
-import { create } from 'zustand'
 import { stripExtension } from '../lib/kinds'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type JoinRequest, type Published, type Transport } from './transport'
+import {
+  colorFor,
+  collabRuntime,
+  displayName,
+  engineTabs,
+  keeperOf,
+  seenChat,
+  setDisplayName,
+  SHAREABLE,
+  useArrivals,
+  useChat,
+  useCollab,
+  usePlaces,
+  usePresence,
+  type Arrival,
+  type CollabDoc,
+  type CollabEngine,
+  type JoinRequest,
+  type Peer,
+  type Place,
+  type Said,
+  type Share,
+} from './state'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport } from './transport'
 
-export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
-
-/** What an engine's WebAssembly document offers for sharing. */
-export interface CollabDoc {
-  collabStart(client: string): void
-  collabStop(): void
-  collabTake(): string | undefined
-  collabReceive(op: string): boolean
-  collabPending(): boolean
+export {
+  colorFor,
+  displayName,
+  keeperOf,
+  seenChat,
+  setDisplayName,
+  SHAREABLE,
+  useArrivals,
+  useChat,
+  useCollab,
+  usePlaces,
+  usePresence,
+  type Arrival,
+  type CollabDoc,
+  type CollabEngine,
+  type JoinRequest,
+  type Peer,
+  type Place,
+  type Said,
+  type Share,
 }
-
-/** An open document's engine, as sharing sees it. */
-export interface CollabEngine {
-  readonly doc: CollabDoc
-  /** Set while shared: told after every change, selection included, to send it. */
-  collab: { changed(): void } | null
-  refresh(): void
-  /** Where the caret or selection is, as JSON, for the others to draw. */
-  presence(): string
-}
-
-export interface Peer {
-  client: string
-  name: string
-  color: string
-  /** The person sharing, who keeps the file. */
-  host?: boolean
-  /** For an AI agent: which (`claude`, `codex`…; see agents/identity.ts), or `ai` for another. */
-  agent?: string
-  /** For an AI agent: the person whose app it joined through. `name` already says so (“Yoav’s
-   * Claude”), except for this app's own agents, which are just “Claude” here. */
-  owner?: string
-  /** For an AI agent: whether it gets other agents' messages (its person allows them). */
-  listens?: boolean
-}
-
-/** A message in a document's chat, from an agent, as a copy here got it. */
-export interface Said {
-  /** The sender's copy. */
-  client: string
-  /** The sender as people here see it (“Yoav’s Claude”), when it arrived. */
-  name: string
-  /** Which agent sent it (`claude`, `codex`…, or `ai`). */
-  agent: string
-  text: string
-  /** When it arrived here (Unix ms). */
-  at: number
-  /** Said before this agent joined. */
-  earlier?: boolean
-  /** Said by this agent's copy itself. */
-  mine?: boolean
-}
-
-/** Where someone else is in a document: what their engine's `presence` gave. */
-export interface Place {
-  peer: Peer
-  /** Parsed `presence`. */
-  at: unknown
-  /** Goes up each time they move, so a name tag can show again. */
-  moves: number
-}
-
-export interface Share {
-  role: 'host' | 'guest'
-  status: 'connecting' | 'live' | 'ended' | 'disconnected'
-  /** This copy as the others see it, once the relay has welcomed it. */
-  you: Peer | null
-  /** The link others join with (the host's to hand out; a guest's to rejoin). */
-  invite: string | null
-  /** The six digits guests join with, for the host to hand out. */
-  code: string | null
-  /** The host's addresses on the network. */
-  addresses: string[]
-  /** The others in the document. */
-  peers: Peer[]
-  /** Why it ended or what went wrong. */
-  message: string | null
-  /** For the host: whether the code works over the internet (else on the network only). */
-  internet?: boolean
-  /** For the host: who from the internet is waiting to be let in. */
-  waiting?: JoinRequest[]
-  /** For the host: why sharing over the internet didn't start. */
-  internetError?: string | null
-  /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
-  private?: boolean
-}
-
-/** Shared tabs, by tab id. */
-export const useCollab = create<Record<string, Share>>(() => ({}))
-
-/** A shared tab's chat: what the agents in the document said to each other, oldest first, and
- * how many of those the person has seen. People don't get a note for each: they look when they
- * want to (AgentChat.tsx). A relay before Writan 0.15.3 sends people none. */
-export const useChat = create<Record<string, { said: Said[]; seen: number }>>(() => ({}))
 
 /** A tab's chat keeps at most this many messages. */
 const CHAT_KEPT = 200
 
-/** The person has seen a tab's chat up to now. */
-export function seenChat(tabId: string) {
-  const c = useChat.getState()[tabId]
-  if (c && c.seen !== c.said.length) useChat.setState({ [tabId]: { ...c, seen: c.said.length } })
-}
-
-/** Someone arriving in or leaving a shared tab, for the note in the corner (Arrivals.tsx). */
-export interface Arrival {
-  id: number
-  tabId: string
-  peer: Peer
-  joined: boolean
-}
-
-export const useArrivals = create<Arrival[]>(() => [])
 let arrivals = 0
 
 /** Shows that someone came or went, for a few seconds. Not for an agent's own copies. */
@@ -139,58 +72,12 @@ function arrive(tabId: string, peer: Peer, joined: boolean) {
   window.setTimeout(() => useArrivals.setState((now) => now.filter((x) => x.id !== a.id), true), 6500)
 }
 
-/** Where everyone else is, by tab id and then client. Apart from `useCollab`, so the title bar
- * doesn't draw again every time someone moves their caret. */
-export const usePresence = create<Record<string, Record<string, Place>>>(() => ({}))
-
-/** The tab each attached engine belongs to. */
-const engineTabs = new WeakMap<object, string>()
-
-/** Everyone else's place in the document an engine has open, while it's shared. */
-export function usePlaces(engine: object | null): Place[] {
-  // Looked up on each change: the engine is attached after the editor first draws.
-  const places = usePresence((s) => {
-    const tabId = engine ? engineTabs.get(engine) : undefined
-    return tabId ? s[tabId] : undefined
-  })
-  return useMemo(() => (places ? Object.values(places) : NO_PLACES), [places])
-}
-const NO_PLACES: Place[] = []
-
 function setPlaces(tabId: string, f: (now: Record<string, Place>) => Record<string, Place> | null) {
   usePresence.setState((s) => {
     const next = f(s[tabId] ?? {})
     const { [tabId]: _old, ...rest } = s
     return next ? { ...rest, [tabId]: next } : rest
   }, true)
-}
-
-/** The relay hands these out so no two people match (src-tauri/src/collab/relay.rs, `COLORS`). */
-const COLORS = ['#e5484d', '#3e63dd', '#30a46c', '#f76b15', '#8e4ec6', '#12a594', '#d6409f', '#ad7f58']
-
-export function colorFor(client: string) {
-  let h = 0
-  for (const c of client) h = (h * 31 + c.charCodeAt(0)) | 0
-  return COLORS[Math.abs(h) % COLORS.length]
-}
-
-const NAME_KEY = 'workspace.collabName'
-
-/** The name others see, as last typed. */
-export function displayName(): string {
-  try {
-    return localStorage.getItem(NAME_KEY) || ''
-  } catch {
-    return ''
-  }
-}
-
-export function setDisplayName(name: string) {
-  try {
-    localStorage.setItem(NAME_KEY, name.trim())
-  } catch {
-    // Not remembered; it's asked again next time.
-  }
 }
 
 function newClient() {
@@ -1047,18 +934,7 @@ export function attach(tabId: string, engine: CollabEngine): () => void {
     }
   }
 }
-
-/** Who keeps the file of a tab following someone else's shared document, while it follows. */
-export function keeperOf(tabId: string): string | null {
-  const share = useCollab.getState()[tabId]
-  if (share?.role !== 'guest' || (share.status !== 'live' && share.status !== 'connecting')) return null
-  return share.peers.find((p) => p.host)?.name || 'The person sharing'
-}
-collabHooks.keeper = keeperOf
-collabHooks.hosting = (tabId) => {
-  const share = useCollab.getState()[tabId]
-  return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
-}
+collabRuntime.attach = attach
 
 /** For a tab following someone else's shared document: waits up to a few seconds for every
  * change made here to reach the relay, which sends it on to them. True once none is left. */

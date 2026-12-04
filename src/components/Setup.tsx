@@ -14,7 +14,8 @@ import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/an
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSetup } from '../state/setup'
 import { keysFor } from '../state/shortcuts'
-import { INSTALL_CHOICES, useTex } from '../state/tex'
+import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
+import { useTex } from '../state/tex'
 import type { UpdateChannel } from '../state/updateChannel'
 import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
 import { useWorkspace } from '../state/workspace'
@@ -364,7 +365,7 @@ function LatexRow() {
   const plugin = PLUGINS.find((p) => p.services?.includes('tex'))
   const on = !!(plugin && enabled[plugin.id])
   useEffect(() => {
-    if (on) void useTex.getState().refresh()
+    if (on) void refreshTex()
   }, [on])
   if (!plugin) return null
   return (
@@ -378,7 +379,7 @@ function LatexRow() {
           {installing ? (
             <Button onClick={() => useTex.setState({ offer: true })}>Show progress</Button>
           ) : (
-            INSTALL_CHOICES.length > 0 && <Button onClick={() => void useTex.getState().offerInstall()}>Install TeX…</Button>
+            INSTALL_CHOICES.length > 0 && <Button onClick={() => void offerTexInstall()}>Install TeX…</Button>
           )}
         </span>
       )}

@@ -15,7 +15,7 @@ mod templates;
 mod text;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
-use office_core::Compiler;
+use office_core::{Compiler, Pptx};
 use office_engine::display::{self, Item};
 use office_engine::flow;
 use office_engine::history::{History, Step};
@@ -155,10 +155,7 @@ impl SlidesView {
 
     /// Opens a PowerPoint file whose bytes are already shared, without copying its zip again.
     pub fn open_arc(bytes: std::sync::Arc<[u8]>) -> office_core::Result<SlidesView> {
-        let doc = Compiler::new().with_layer(Decks).read_arc(bytes, Some("deck.pptx"))?;
-        if doc.kind != Kind::Slides {
-            return Err(office_core::Error::Invalid(format!("this is {}, not a PowerPoint presentation", doc.kind.described())));
-        }
+        let doc = Compiler::new().with_layer(Decks).read_arc_as::<Pptx>(bytes, Some("deck.pptx"))?;
         Ok(SlidesView::from_document(doc))
     }
 
@@ -169,7 +166,7 @@ impl SlidesView {
         let title = templates::initial_slide("title", templates::plain_title(1.0, 1.0));
         let content = templates::initial_slide("titleAndContent", templates::plain_content(1.0, 1.0));
         doc.body = Body::Slides { size, slides: vec![title, content] };
-        let bytes = Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).expect("a new deck writes");
+        let bytes = Compiler::new().with_layer(Decks).write_as::<Pptx>(&doc).expect("a new deck writes");
         SlidesView::open(&bytes).expect("a new deck reads")
     }
 
@@ -206,7 +203,7 @@ impl SlidesView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Decks).write(&self.doc, Kind::Slides)
+        Compiler::new().with_layer(Decks).write_as::<Pptx>(&self.doc)
     }
 
     pub fn mark_saved(&mut self) {

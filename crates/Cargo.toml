@@ -3,7 +3,21 @@
 # See docs/internals/office-compiler.md.
 [workspace]
 resolver = "2"
-members = ["office-core", "office-engine", "office-pdf", "office-pdf-wasm", "office-ppt-wasm", "office-sheets", "office-slides", "office-wasm", "office-word"]
+members = [
+  "office-convert-wasm",
+  "office-core",
+  "office-engine",
+  "office-pdf",
+  "office-pdf-wasm",
+  "office-ppt-wasm",
+  "office-sheets",
+  "office-sheets-wasm",
+  "office-slides",
+  "office-slides-wasm",
+  "office-wasm",
+  "office-word",
+  "office-word-wasm",
+]
 
 [workspace.package]
 edition = "2021"
@@ -40,6 +54,12 @@ unicode-script = "0.5"
 jpeg-decoder = { version = "0.3", default-features = false }
 csscolorparser = { version = "0.8", default-features = false, features = ["named-colors"] }
 proptest = "1"
+office-wasm = { path = "office-wasm" }
+office-ppt-wasm = { path = "office-ppt-wasm" }
+# Exact versions: scripts/engine.mjs runs the wasm-bindgen CLI, which must be the same version
+# (`cargo install wasm-bindgen-cli --version 0.2.129`). Every WebAssembly crate uses these.
+wasm-bindgen = "=0.2.129"
+js-sys = { version = "=0.3.106", default-features = false }
 
 # Optimize for compact WebAssembly size by default so V8/WebKit compile and instantiate the
 # engines faster, while keeping the hot parsing, compression and text-layout crates at -O3.

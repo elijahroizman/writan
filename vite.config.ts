@@ -61,6 +61,8 @@ export default defineConfig({
     alias: {
       // Joining over the internet from a browser: iroh in WebAssembly, built only for the web build.
       'virtual:collab-wasm': resolve(import.meta.dirname, web ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
+      // The web build has its own shell, so desktop App.tsx is never bundled into dist-web.
+      'virtual:app-shell': resolve(import.meta.dirname, web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
     },
   },
   server: {

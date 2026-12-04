@@ -6,7 +6,7 @@
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerBox, PeerCaret, PeerSelection, together } from '../../collab/cursors'
-import { usePlaces } from '../../collab/session'
+import { usePlaces } from '../../collab/state'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { isMac } from '../../lib/platform'

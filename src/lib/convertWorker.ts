@@ -1,12 +1,16 @@
 /// <reference lib="webworker" />
 
-import initWasm, { convertDocument, toMarkdown } from '../engine/wasm/office_wasm'
+import initWasm, { convertDocument, ocrToDocx, pdfToDocx, toMarkdown } from '../engine/wasm/office_convert_wasm'
 import { isLegacyPpt, legacyPptToPptx } from '../engine/ppt/load'
-import wasmUrl from '../engine/wasm/office_wasm_bg.wasm?url'
+import wasmUrl from '../engine/wasm/office_convert_wasm_bg.wasm?url'
 
 export type ConvertWorkerRequest =
   | { id: number; kind: 'toMarkdown'; bytes: Uint8Array; name: string }
   | { id: number; kind: 'convertDocument'; bytes: Uint8Array; name: string; target: string }
+  /** `json`: the OCR results (`OcrDocumentInput` in ocr/toDocx.ts). */
+  | { id: number; kind: 'ocrToDocx'; json: string }
+  /** `json`: the PDF's page layout; `media`: its pictures' bytes, at the offsets the layout gives. */
+  | { id: number; kind: 'pdfToDocx'; json: string; media: Uint8Array }
 
 export type ConvertWorkerResponse =
   | { id: number; kind: 'text'; text: string }
@@ -16,14 +20,24 @@ export type ConvertWorkerResponse =
 let ready: Promise<unknown> | null = null
 
 function ensureReady(): Promise<unknown> {
-  ready ??= initWasm({ module_or_path: wasmUrl })
+  ready ??= initWasm({ module_or_path: wasmUrl }).catch((err) => {
+    ready = null
+    throw err
+  })
   return ready
+}
+
+function replyBytes(id: number, bytes: Uint8Array) {
+  const reply: ConvertWorkerResponse = { id, kind: 'bytes', bytes }
+  self.postMessage(reply, [bytes.buffer])
 }
 
 self.onmessage = async (event: MessageEvent<ConvertWorkerRequest>) => {
   const msg = event.data
   try {
     await ensureReady()
+    if (msg.kind === 'ocrToDocx') return replyBytes(msg.id, ocrToDocx(msg.json))
+    if (msg.kind === 'pdfToDocx') return replyBytes(msg.id, pdfToDocx(msg.json, msg.media))
     let bytes = msg.bytes
     let name = msg.name
     if (isLegacyPpt(bytes)) {
@@ -35,9 +49,7 @@ self.onmessage = async (event: MessageEvent<ConvertWorkerRequest>) => {
       self.postMessage(reply)
       return
     }
-    bytes = convertDocument(bytes, name, msg.target)
-    const reply: ConvertWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
-    self.postMessage(reply, [bytes.buffer])
+    replyBytes(msg.id, convertDocument(bytes, name, msg.target))
   } catch (err) {
     const reply: ConvertWorkerResponse = { id: msg.id, kind: 'error', message: err instanceof Error ? err.message : String(err) }
     self.postMessage(reply)

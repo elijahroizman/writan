@@ -13,8 +13,9 @@ import {
   useVersionHistory,
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
-import { useCollab } from './collab/session'
-import { FocusMode } from './components/FocusMode'
+import { LazyBoundary } from './components/LazyBoundary'
+import { resetNative, useArrivals, useCollab } from './collab/state'
+import { useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
 import { canShare } from './components/ShareButton'
@@ -25,13 +26,11 @@ import { TitleBar } from './components/TitleBar'
 import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
 import type { DocKind } from './lib/kinds'
 import { kindFromPath } from './lib/kinds'
+import { engineKindOf, type EngineKind } from './engine/kind'
 import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
-import { resetNative } from './collab/transport'
-import { Arrivals } from './collab/Arrivals'
 import { useAi } from './state/ai'
-import { discardRecovery, resumeRecovery, startRecovery } from './lib/recovery'
-import { installUpdate, openUpdatePanel, startUpdateChecks } from './lib/updater'
+import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
@@ -58,6 +57,27 @@ const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ de
 const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
+const FocusMode = lazy(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
+const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
+
+let recoveryPromise: Promise<typeof import('./lib/recovery')> | null = null
+const loadRecovery = () =>
+  (recoveryPromise ??= import('./lib/recovery').catch((err) => {
+    recoveryPromise = null
+    throw err
+  }))
+
+/** Mounts the corner arrivals/join-requests overlay only when there is something to show. */
+function ArrivalsHost() {
+  const hasArrivals = useArrivals((s) => s.length > 0)
+  const hasWaiting = useCollab((s) => Object.values(s).some((x) => x.role === 'host' && (x.status === 'live' || x.status === 'connecting') && (x.waiting?.length ?? 0) > 0))
+  if (!hasArrivals && !hasWaiting) return null
+  return (
+    <LazyBoundary>
+      <Arrivals />
+    </LazyBoundary>
+  )
+}
 
 type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
 
@@ -85,36 +105,44 @@ function LinuxResizeHandles() {
 export type { EditorProps } from './components/EditorSlot'
 
 
+/** The editor each format's engine module serves (CSV opens in the same editor as Excel). */
+const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx', sheets: 'xlsx' }
+
 /**
- * Warms the office editors and engine the session is likely to need, once the app is idle.
- * Recent and open office files are the predictor; a session whose files are all Markdown or text
- * does not compile the 8 MB engine in the background. A new install, with no files, warms it. Called after the startup opens so it doesn't compete with them.
+ * Warms the office editors and engine modules the session is likely to need, once the app is
+ * idle. Recent and open office files are the predictor, per format: each format's module is its
+ * own download (about 2.6 MB), so a session of spreadsheets doesn't compile Word's. A session whose
+ * files are all Markdown or text warms none, and a new install, with no files, warms Word's.
+ * Called after the startup opens so it doesn't compete with them.
  */
 function preloadOfficeEditors() {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
     const { tabs, recents } = useWorkspace.getState()
-    const likely = new Set<string>()
-    for (const tab of tabs) if (OFFICE_KINDS.has(tab.kind)) likely.add(tab.kind === 'csv' ? 'xlsx' : tab.kind)
-    // Someone whose session and recent files are all Markdown or plain text should not compile an
-    // 8 MB Office engine or decode its fonts in the background. Recent files are the predictor.
-    for (const recent of recents.slice(0, 12)) {
-      const kind = kindFromPath(recent.path)
-      if (kind && OFFICE_KINDS.has(kind)) likely.add(kind === 'csv' ? 'xlsx' : kind)
+    const likely = new Set<EngineKind>()
+    const add = (kind: string | null) => {
+      const engine = kind && engineKindOf(kind)
+      if (engine) likely.add(engine)
     }
-    // Nothing to go on (a new install): warm them all, since a first file is most often Office.
-    if (!tabs.length && !recents.length) for (const kind of ['docx', 'pptx', 'xlsx']) likely.add(kind)
+    for (const tab of tabs) add(tab.kind)
+    // Someone whose session and recent files are all Markdown or plain text should not compile an
+    // Office module or decode its fonts in the background. Recent files are the predictor.
+    for (const recent of recents.slice(0, 12)) add(kindFromPath(recent.path))
+    // Nothing to go on (a new install): a first file is most often a Word document. Warming every
+    // format would fetch and compile all three modules up front.
+    if (!tabs.length && !recents.length) likely.add('word')
     if (!likely.size) return
+    const kinds = (['word', 'slides', 'sheets'] as const).filter((kind) => likely.has(kind))
     void (async () => {
-      await Promise.all(['docx', 'pptx', 'xlsx'].filter((kind) => likely.has(kind)).map((kind) => loadEditor(kind).catch(() => {})))
+      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind], { warmEngine: false }).catch(() => {})))
       await yieldStep()
-      // An office document on screen has loaded and compiled the engine. Warming it up again would
-      // only hold up that document's first edits.
+      // An office document on screen has loaded and compiled its module. Warming modules up now
+      // would only hold up that document's first edits.
       const { tabs, activeId } = useWorkspace.getState()
       if (tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))) return
       const m = await import('./engine/preload').catch(() => null)
-      await m?.preloadEngine().catch(() => {})
+      await m?.preloadEngine(kinds).catch(() => {})
     })()
   })
 }
@@ -525,10 +553,15 @@ export async function runCommand(id: string) {
       break
     case 'install-update':
       if (await confirmDiscardAll()) {
-        await installUpdate({ restart: true })
-        // Still here, so the install failed: keep saving the session.
-        sessionFrozen = false
-        resumeRecovery()
+        try {
+          await installUpdate({ restart: true })
+        } finally {
+          // Still here, so the install or relaunch didn't exit the app: keep saving the session.
+          sessionFrozen = false
+          await loadRecovery()
+            .then((m) => m.resumeRecovery())
+            .catch((err) => console.error('Failed to resume crash recovery:', err))
+        }
       }
       break
   }
@@ -538,24 +571,31 @@ export async function runCommand(id: string) {
 async function confirmDiscardAll(): Promise<boolean> {
   persistSession()
   sessionFrozen = true
-  // Autosaved tabs just save; only the rest need asking about.
-  await flushAutosave()
-  for (const tab of useWorkspace.getState().tabs) {
-    // Someone else's shared document: theirs to save, once they have what was done here, even
-    // when nothing looks unsaved (an undo back to the start can still be on its way).
-    const guest = collabHooks.keeper(tab.id) !== null
-    if (guest && (await collabHooks.settled(tab.id))) continue
-    if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
-    useWorkspace.getState().activate(tab.id)
-    const choice = await platform.askSaveChanges(tab.title)
-    if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) {
-      sessionFrozen = false
-      return false
+  try {
+    // Autosaved tabs just save; only the rest need asking about.
+    await flushAutosave()
+    for (const tab of useWorkspace.getState().tabs) {
+      // Someone else's shared document: theirs to save, once they have what was done here, even
+      // when nothing looks unsaved (an undo back to the start can still be on its way).
+      const guest = collabHooks.keeper(tab.id) !== null
+      if (guest && (await collabHooks.settled(tab.id))) continue
+      if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
+      useWorkspace.getState().activate(tab.id)
+      const choice = await platform.askSaveChanges(tab.title)
+      if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) {
+        sessionFrozen = false
+        return false
+      }
     }
+    // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
+    await loadRecovery()
+      .then((m) => m.discardRecovery())
+      .catch((err) => console.error('Failed to discard crash recovery:', err))
+    return true
+  } catch (err) {
+    sessionFrozen = false
+    throw err
   }
-  // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
-  await discardRecovery()
-  return true
 }
 
 let sessionFrozen = false
@@ -671,11 +711,20 @@ export default function App() {
       clearTimeout(drainTimer)
       drainTimer = setTimeout(() => void drainPending(), 300)
     }
+    let disposed = false
+    let stopRecovery: (() => void) | undefined
+    const recoveryReady = loadRecovery()
+      .then((m) => {
+        if (!disposed) stopRecovery = m.startRecovery()
+      })
+      .catch((err) => {
+        console.error('Failed to start crash recovery:', err)
+      })
     if (!started.current) {
       started.current = true
       void (async () => {
-        // Plugins first: a restored tab may need one.
-        await startPlugins()
+        // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
+        await Promise.all([startPlugins(), recoveryReady])
         await restoreSession()
         appLaunched()
         restored.current = true
@@ -704,14 +753,35 @@ export default function App() {
     const stopUpdateChecks = startUpdateChecks()
     void resetNative()
     // AI agents connect through Writan's MCP server when Settings › AI lets them.
-    let disposed = false
     let stopAgents: (() => void) | undefined
-    void import('./collab/agents/bridge').then((m) => {
-      if (!disposed) stopAgents = m.followAiSettings(useAi)
+    let loadingAgents = false
+    let stopAiWatch: (() => void) | undefined
+    const loadAgents = () => {
+      if (stopAgents || loadingAgents || disposed) return
+      loadingAgents = true
+      void import('./collab/agents/bridge')
+        .then((m) => {
+          loadingAgents = false
+          if (disposed) return
+          stopAgents = m.followAiSettings(useAi)
+          stopAiWatch?.()
+          stopAiWatch = undefined
+        })
+        .catch((err) => {
+          loadingAgents = false
+          if (disposed || !useAi.getState().agents) return
+          useAgentsStatus.setState({ state: 'error', local: null, network: [], message: err instanceof Error ? err.message : String(err) })
+        })
+    }
+    stopAiWatch = useAi.subscribe((s) => {
+      if (s.agents) loadAgents()
+      else if (!stopAgents && useAgentsStatus.getState().state === 'error') {
+        useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
+      }
     })
+    if (useAi.getState().agents) loadAgents()
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
-    const stopRecovery = startRecovery()
     const stopFolderPalette = startFolderPalette()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
@@ -723,10 +793,11 @@ export default function App() {
       window.clearInterval(pruneTimer)
       stopPruneOnChange()
       stopUpdateChecks()
+      stopAiWatch?.()
       stopAgents?.()
       stopAnalytics()
       stopAutosave()
-      stopRecovery()
+      stopRecovery?.()
       stopFolderPalette()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
@@ -872,18 +943,22 @@ export default function App() {
           <TexRemove />
         </Suspense>
       )}
-      <FocusMode />
+      {(focus || dim || typewriter) && (
+        <LazyBoundary>
+          <FocusMode />
+        </LazyBoundary>
+      )}
       {shareJoining && (
-        <Suspense fallback={null}>
+        <LazyBoundary onError={() => useSharePanel.setState({ joining: false })}>
           <JoinDialog />
-        </Suspense>
+        </LazyBoundary>
       )}
       {renderReportOpen && (
         <Suspense fallback={null}>
           <RenderReportDialog />
         </Suspense>
       )}
-      <Arrivals />
+      <ArrivalsHost />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

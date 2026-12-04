@@ -1,5 +1,8 @@
-// Builds the document and PDF engines for WebAssembly. The editors load the PDF module on
-// demand. The wasm-bindgen CLI version must match the pins in the two wrappers' Cargo.toml.
+// Builds the document and PDF engines for WebAssembly: one module for each Office format's editor
+// (Word, PowerPoint, Excel and CSV), so opening a document loads only its own format's code, one
+// for the conversion worker, which reads and writes them all, and the PDF and legacy PowerPoint
+// modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
+// crates/Cargo.toml.
 //
 // With --web, also builds crates/collab-wasm, the iroh client the web build joins shared documents
 // with (docs/internals/web.md). Its crypto library has C code, so that needs a C compiler that
@@ -7,7 +10,7 @@
 // (CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang).
 
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -69,20 +72,29 @@ function onPath(name) {
   return null
 }
 
-// The reset function lets src/engine/load.ts drop the document engine's memory once no
-// document uses it, and start a fresh instance from the compiled code.
-const stales = [
-  ...stale('office-wasm', 'src/engine/wasm', ['office-core', 'office-engine', 'office-sheets', 'office-slides', 'office-wasm', 'office-word'], ['--experimental-reset-state-function']),
-  ...stale('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm']),
-  ...stale('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm']),
+// What each Office module is made of: the shared crates, and its format's. office-word draws
+// SmartArt diagrams with office-slides' code, so the Word module is built from it too.
+const sharedCrates = ['office-core', 'office-engine', 'office-wasm']
+const word = ['office-slides', 'office-word', 'office-word-wasm']
+const slides = ['office-slides', 'office-slides-wasm']
+const sheets = ['office-sheets', 'office-sheets-wasm']
+const convert = ['office-sheets', 'office-slides', 'office-word', 'office-convert-wasm']
+// The reset function lets src/engine/load.ts drop an editor's module's memory once no document of
+// its format uses it, and start a fresh instance from the compiled code. The conversion worker
+// is ended instead (src/lib/workerRpc.ts), so its module doesn't need one.
+const reset = ['--experimental-reset-state-function']
+const modules = [
+  ['office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset],
+  ['office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset],
+  ['office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset],
+  ['office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []],
+  ['office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []],
+  ['office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []],
 ]
-// All three or none: built together, their shared dependencies get the same features (a
-// PDF-only build would pick another compressor), so the output never depends on which one changed.
-const engines = stales.length ? [
-  ...stale('office-wasm', 'src/engine/wasm', [], ['--experimental-reset-state-function'], crates, env.CARGO_TARGET_DIR, true),
-  ...stale('office-pdf-wasm', 'src/lib/pdf/wasm', [], [], crates, env.CARGO_TARGET_DIR, true),
-  ...stale('office-ppt-wasm', 'src/engine/ppt/wasm', [], [], crates, env.CARGO_TARGET_DIR, true),
-] : []
+const stales = modules.flatMap(([pkg, output, sources, flags]) => stale(pkg, output, sources, flags))
+// All or none: built together, their shared dependencies get the same features (a PDF-only
+// build would pick another compressor), so the output never depends on which one changed.
+const engines = stales.length ? modules.flatMap(([pkg, output, , flags]) => stale(pkg, output, [], flags, crates, env.CARGO_TARGET_DIR, true)) : []
 
 let web = []
 if (process.argv.includes('--web')) {
@@ -98,3 +110,15 @@ if (process.argv.includes('--web')) {
 
 // The two workspaces build at once: each spends a while linking on one core.
 await Promise.all([build(engines), build(web)])
+
+// The single module the Office formats were built into before they were split. Left behind, it
+// would let an import of it that was missed keep working here and fail in a clean build.
+const engineOut = join(root, 'src/engine/wasm')
+if (existsSync(engineOut)) {
+  for (const file of readdirSync(engineOut)) {
+    if (/^office_wasm(_bg)?\.(js|d\.ts|wasm|wasm\.d\.ts)$/.test(file)) {
+      rmSync(join(engineOut, file))
+      console.log(`Removed the old ${join('src/engine/wasm', file)}`)
+    }
+  }
+}

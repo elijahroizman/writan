@@ -1,4 +1,6 @@
-//! Workbooks and CSV files.
+//! Excel workbooks and CSV files in the app, as WebAssembly: `SheetsDoc` opens bytes, draws
+//! blocks of cells as display lists (JSON), takes editing commands and saves. Only Excel's and
+//! CSV's readers and writers are linked.
 
 use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
@@ -6,7 +8,7 @@ use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use crate::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct SheetsDoc {
@@ -256,4 +258,4 @@ impl SheetsDoc {
     }
 }
 
-crate::impl_wasm_doc_common!(SheetsDoc);
+office_wasm::impl_wasm_doc_common!(SheetsDoc);

@@ -10,7 +10,7 @@ import { BASE_FONTS } from '../preload'
 import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { renderLazyLatexTag } from '../../math/lazyLatex'
-import type { SlidesDoc } from '../wasm/office_wasm'
+import type { SlidesDoc } from '../wasm/office_slides_wasm'
 
 export interface Transition {
   kind: string
@@ -257,8 +257,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static open(bytes: Uint8Array | null): Promise<SlidesEngine> {
-    return openHeldEngine<SlidesEngine>(async (release, track, trackDoc) => {
-      const engineReady = loadEngine()
+    return openHeldEngine<SlidesEngine>('slides', async (release, track, trackDoc) => {
+      const engineReady = loadEngine('slides')
       expectKind(bytes, 'slides')
       if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
       const engine = await engineReady

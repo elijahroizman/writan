@@ -99,7 +99,7 @@ jobs:
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          # wasm32 for the document engine (crates/office-wasm), which npm run build compiles.
+          # wasm32 for the document engine (crates/office-*-wasm), which npm run build compiles.
           targets: ${{ matrix.target && format('{0},wasm32-unknown-unknown', matrix.target) || 'wasm32-unknown-unknown' }}
       # Tag runs can only read caches saved on main, so these two come from the Release cache
       # workflow (release-cache.yml), which builds the same way on main. Saving them here would
@@ -126,7 +126,7 @@ jobs:
           workspaces: |
             src-tauri
             crates
-      # The CLI's version must match the wasm-bindgen crate's (crates/office-wasm/Cargo.toml).
+      # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@0.2.129

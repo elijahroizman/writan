@@ -104,6 +104,8 @@ try {
   check('a Writan theme file is added and used', /Added “Probe”/.test(note ?? ''), note)
   const [accent, panel] = await vars('--accent', '--panel')
   check('its accent and its own panel color apply', accent === '#ff00aa' && panel === '#203040', `${accent} ${panel}`)
+  // A theme's CSS goes on once its checker (src/lib/themeCss.ts) has loaded, a moment after the colors.
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.titlebar')).outlineColor === 'rgb(1, 2, 3)', null, { timeout: 5_000 }).catch(() => {})
   const titlebar = await page.locator('.titlebar').evaluate((el) => ({ outline: getComputedStyle(el).outlineColor, image: getComputedStyle(el).backgroundImage }))
   check('its CSS applies', titlebar.outline === 'rgb(1, 2, 3)', titlebar.outline)
   check('but not the parts that load files', titlebar.image === 'none' && !(await page.evaluate(() => [...document.adoptedStyleSheets].some((s) => [...s.cssRules].some((r) => r.cssText.includes('example.invalid'))))), titlebar.image)

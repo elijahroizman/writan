@@ -1,0 +1,166 @@
+// The system's TeX, for the LaTeX plugin: checking whether it's installed, compiling, and
+// installing it (src-tauri/src/tex.rs). Writan doesn't ship TeX; it offers to install it (MacTeX,
+// MiKTeX or TeX Live, through Homebrew, winget or apt where those are there) when the plugin is
+// turned on and there's none, and to remove it again when the plugin is turned off. What's showing
+// is in src/state/tex.ts, which the app needs at startup; this loads when TeX is needed.
+
+import type { TexResult, TexService, TexStatus } from '../plugins/api'
+import { track } from '../state/analytics'
+import { texTestHook, useTex, type InstallProgress, type InstallVariant } from '../state/tex'
+import { isLinux, isMac, isTauri, isWindows, listen } from './platform'
+
+const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+
+const NONE: TexStatus = { installed: false, engines: [] }
+let closed: ((status: TexStatus) => void)[] = []
+let turnOff: ((proceed: boolean) => void) | null = null
+
+/** Asks whether TeX is installed, and which engines it has. */
+export async function refreshTex(): Promise<TexStatus> {
+  const hook = texTestHook()
+  const status = hook ? await hook.status() : isTauri ? await invoke<TexStatus>('tex_status').catch(() => NONE) : NONE
+  useTex.setState({ status })
+  return status
+}
+
+/** Shows the install offer; resolves with the status once it closes. */
+export function offerTexInstall(): Promise<TexStatus> {
+  useTex.setState({ offer: true, error: null })
+  return new Promise((resolve) => closed.push(resolve))
+}
+
+export async function installTex(variant: InstallVariant): Promise<void> {
+  if (useTex.getState().installing) return
+  useTex.setState({ installing: { stage: 'download', received: 0, total: 0 }, error: null })
+  let stop = () => {}
+  try {
+    stop = await listen<InstallProgress>('tex-progress', (payload) => useTex.setState({ installing: payload }))
+    const status = await invoke<TexStatus>('tex_install', { variant })
+    useTex.setState({ status })
+    if (status.installed) closeTexOffer()
+    // If the offer was hidden while installing, it comes back to say what went wrong.
+    else useTex.setState({ error: 'TeX installed, but Writan can’t find it. Restart Writan and try again.', offer: true })
+  } catch (err) {
+    useTex.setState({ error: String(err), offer: true })
+  } finally {
+    stop()
+    useTex.setState({ installing: null })
+  }
+}
+
+/** Hides the install offer. */
+export function closeTexOffer(): void {
+  // An install that's under way carries on; Settings › General shows how it's going.
+  useTex.setState({ offer: false })
+  const status = useTex.getState().status ?? NONE
+  for (const resolve of closed) resolve(status)
+  closed = []
+}
+
+/**
+ * Called when the LaTeX plugin is turned off. Asks to confirm and, if Writan can take TeX off
+ * the computer, whether to do that too (it's off unless they tick it). Resolves false if they
+ * cancel turning the plugin off.
+ */
+export function confirmTexTurnOff(): Promise<boolean> {
+  // The question shows at once. Finding out how TeX was installed can take a while (winget is
+  // slow to list packages), and turning LaTeX off never waits for it.
+  useTex.setState({ removal: { method: null, checking: true, busy: false, error: null } })
+  void (async () => {
+    const hook = texTestHook()
+    const status = await refreshTex()
+    const method = !status.installed
+      ? null
+      : hook
+        ? (hook.uninstallMethod?.() ?? null)
+        : isTauri
+          ? await invoke<string | null>('tex_uninstall_method').catch(() => null)
+          : null
+    const removal = useTex.getState().removal
+    if (removal?.checking) useTex.setState({ removal: { ...removal, method, checking: false } })
+  })()
+  return new Promise((resolve) => (turnOff = resolve))
+}
+
+/** Answer the question `confirmTexTurnOff` is asking. */
+export async function answerTexTurnOff(proceed: boolean, remove: boolean): Promise<void> {
+  const removal = useTex.getState().removal
+  if (!removal || removal.busy) return
+  const finish = (value: boolean) => {
+    useTex.setState({ removal: null })
+    turnOff?.(value)
+    turnOff = null
+  }
+  if (!proceed) return finish(false)
+  // After a failed removal the button says "Turn off anyway": the plugin goes off, the TeX stays.
+  if (!remove || removal.error || !removal.method) return finish(true)
+  useTex.setState({ removal: { ...removal, busy: true, error: null } })
+  let stop = () => {}
+  try {
+    const hook = texTestHook()
+    if (hook?.uninstall) useTex.setState({ status: await hook.uninstall() })
+    else {
+      stop = await listen<InstallProgress>('tex-progress', () => {})
+      useTex.setState({ status: await invoke<TexStatus>('tex_uninstall') })
+    }
+    finish(true)
+  } catch (err) {
+    useTex.setState({ removal: { ...removal, busy: false, error: String(err) } })
+  } finally {
+    stop()
+  }
+}
+
+/** What the install offer suggests on this system. */
+export const INSTALL_CHOICES: { variant: InstallVariant; name: string; size: string; hint: string }[] = isMac
+  ? [
+      { variant: 'mactex', name: 'MacTeX', size: '6.9 GB', hint: 'All of TeX Live. Any document compiles.' },
+      { variant: 'basictex', name: 'BasicTeX', size: '140 MB', hint: 'The common packages. Others need adding with tlmgr.' },
+    ]
+  : isWindows
+    ? [{ variant: 'miktex', name: 'MiKTeX', size: '140 MB', hint: 'Installs packages as documents need them. Just for you, no administrator needed.' }]
+    : isLinux
+      ? [
+          { variant: 'texlive', name: 'TeX Live', size: 'about 1 GB', hint: 'Installed with apt. What documents commonly need, with XeTeX and LuaTeX. Asks for your password.' },
+          { variant: 'texlive-basic', name: 'TeX Live, basics', size: 'about 400 MB', hint: 'Installed with apt. Just the basic packages; add others with apt.' },
+        ]
+      : []
+
+/** Compiles one at a time per tab; asking again while one runs replaces the waiting request. */
+export function texService(tabId: string, folder: () => string | null, job: () => string): TexService {
+  let running: Promise<unknown> = Promise.resolve()
+  // Compiles run after each pause in typing: count the first one per document.
+  let counted = false
+  return {
+    status: () => refreshTex(),
+    install: async () => {
+      const status = await refreshTex()
+      return status.installed ? status : offerTexInstall()
+    },
+    compile: (source, { engine }) => {
+      if (!counted) {
+        counted = true
+        track('feature_used', { feature: 'latex_compile', kind: 'latex' })
+      }
+      const next = running.then(async (): Promise<TexResult> => {
+        const hook = texTestHook()
+        if (hook) return hook.compile(source, { engine })
+        const reply = await invoke<ArrayBuffer>('tex_compile', { key: tabId, source, dir: folder(), engine, job: job() })
+        const bytes = new Uint8Array(reply)
+        const data = new DataView(reply)
+        const pdfLength = data.getUint32(0, true)
+        const fileLength = data.getUint32(4 + pdfLength, true)
+        const text = new TextDecoder()
+        return {
+          pdf: pdfLength ? bytes.slice(4, 4 + pdfLength) : null,
+          file: text.decode(bytes.subarray(8 + pdfLength, 8 + pdfLength + fileLength)),
+          log: text.decode(bytes.subarray(8 + pdfLength + fileLength)),
+        }
+      })
+      running = next.catch(() => {})
+      return next
+    },
+  }
+}
+
+export const forgetTexBuild = (tabId: string) => void (isTauri && invoke('tex_forget', { key: tabId }).catch(() => {}))

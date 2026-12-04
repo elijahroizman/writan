@@ -45,10 +45,22 @@ crates/
   office-word/           Word-only layer, and its view
   office-slides/         PowerPoint-only layer, and its view
   office-sheets/         Excel-only layer, and its view
-  office-wasm/           the WebAssembly bindings the app loads
+  office-wasm/           what the WebAssembly modules share (exports nothing)
+  office-word-wasm/      the Word editor's WebAssembly module
+  office-slides-wasm/    the PowerPoint editor's
+  office-sheets-wasm/    the Excel and CSV editor's
+  office-convert-wasm/   the conversion worker's: every format, Markdown, PDF and OCR to Word
 ```
 
-The app loads `office-wasm`, built into `src/engine/wasm` by `scripts/engine.mjs`. `src-tauri` doesn't depend on the crates: the editors run them in the web view.
+The app loads each editor's module when a document of its format first opens, and the conversion module in its worker. `scripts/engine.mjs` builds them into `src/engine/wasm`. `src-tauri` doesn't depend on the crates: the editors run them in the web view.
+
+### One format at a time
+
+`Compiler::read_arc` and `Compiler::write` take any format, so they link every format's reader and writer. An editor only ever opens its own format, so the views call `Compiler::read_arc_as::<F>` and `Compiler::write_as::<F>` with a `Format`: `Docx`, `Pptx`, `Xlsx` or `Csv`. Each links only `F`'s reader or writer, which keeps the other formats out of each editor's WebAssembly module.
+
+- `read_arc_as` reads exactly as `read_arc` does when the bytes are `F`. A zip is still read once, both to tell its kind and for the reader. Bytes that are another kind of document fail with what they are: "this is an Excel workbook, not a Word document". Bytes no format reads fail as they do in `read_arc`.
+- `write_as` writes exactly what `write` does as `F`'s kind, converting a document of another kind the same way. The Excel editor saves a CSV file with `write_as::<Csv>`.
+- CSV isn't a zip, so `Format` has two readers: `read_package` for the zip formats and `read_bytes` for CSV. Each format implements the one that applies. The Excel editor picks `Xlsx` for a zip and `Csv` for anything else (`office_core::is_zip`).
 
 ## The core, module by module
 

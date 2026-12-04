@@ -10,4 +10,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 office_oxide.workspace = true
-wasm-bindgen = "=0.2.129"
+wasm-bindgen.workspace = true

@@ -5,7 +5,7 @@
 
 import { MessagesSquare } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { useChat, useCollab } from '../collab/session'
+import { useChat, useCollab } from '../collab/state'
 import { useWorkspace } from '../state/workspace'
 
 const ChatPanel = lazy(() => import('./AgentChatPanel').then((m) => ({ default: m.ChatPanel })))

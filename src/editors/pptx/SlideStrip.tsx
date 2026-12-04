@@ -1,7 +1,7 @@
 import { Sparkles } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
-import { usePlaces } from '../../collab/session'
+import { usePlaces } from '../../collab/state'
 import { isMac } from '../../lib/platform'
 import { transitionLabel } from './transitions'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'

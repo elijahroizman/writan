@@ -8,7 +8,7 @@ import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { renderLazyLatexTag } from '../../math/lazyLatex'
-import type { WordDoc } from '../wasm/office_wasm'
+import type { WordDoc } from '../wasm/office_word_wasm'
 
 export interface WordState {
   bold: boolean
@@ -148,9 +148,9 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
    * finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
    */
   static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
-    return openHeldEngine<WordEngine>(async (release, track, trackDoc) => {
+    return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
-      const engine = await loadEngine()
+      const engine = await loadEngine('word')
       expectKind(bytes, 'word')
       t('engine')
       await preloadFonts(BASE_FONTS)

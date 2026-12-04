@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { PluginInfo } from '../plugins/catalog'
 import { PLUGINS, isBuiltIn, pluginById, pluginForKind } from '../plugins/catalog'
 import { isTauri, isWindows } from '../lib/platform'
-import { texTestHook, useTex } from './tex'
+import { texTestHook } from './tex'
 import { track } from './analytics'
 import { pluginOf } from '../lib/analytics/events'
 
@@ -84,7 +84,7 @@ export const usePlugins = create<PluginsState>((set, get) => {
       if (!get().enabled[id]) track('plugin_enabled', { plugin: pluginOf(id) })
       set({ enabled: { ...get().enabled, [id]: true } })
       save()
-      if (plugin.services?.includes('tex') && (isTauri || texTestHook())) void offerTex()
+      if (plugin.services?.includes('tex') && (isTauri || texTestHook())) void offerTex(id).catch((err) => console.error(err))
       return true
     },
 
@@ -129,9 +129,12 @@ export const usePlugins = create<PluginsState>((set, get) => {
 })
 
 /** The LaTeX plugin compiles with the system's TeX: offer to install it if there's none. */
-async function offerTex() {
-  const status = await useTex.getState().refresh()
-  if (!status.installed) await useTex.getState().offerInstall()
+async function offerTex(id: string) {
+  const { offerTexInstall, refreshTex } = await import('../lib/tex')
+  if (!usePlugins.getState().enabled[id]) return
+  const status = await refreshTex()
+  if (!usePlugins.getState().enabled[id]) return
+  if (!status.installed) await offerTexInstall()
 }
 
 /** Resolves once no download of this plugin is in flight (at once if none is). */
