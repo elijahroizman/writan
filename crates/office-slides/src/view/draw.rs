@@ -1,6 +1,8 @@
 //! Drawing slides: backgrounds, the layout's and master's shapes, and each frame (its shape's
 //! outline, fill and line, its text, a picture, a table, a group's frames) as display items.
 
+use std::collections::HashSet;
+
 use office_core::drawing::{Color, Fill, Line, Xfrm};
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::xml::{ns, Element};
@@ -10,9 +12,9 @@ use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
-use super::art::ArtSet;
+use super::art::{Art, ArtSet};
 use super::table_style::{self, TableStyles};
-use super::text::{self, emu_px, Body, Paint};
+use super::text::{self, emu_px, Body, Cascade, Paint};
 
 /// A frame's box on the slide, in pixels.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -107,11 +109,31 @@ pub struct Look {
     pub text_color: Option<Color>,
 }
 
+/// Per-slide resolved context shared across every frame drawn on that slide.
+pub(crate) struct SlideCtx<'a> {
+    pub paint: Paint<'a>,
+    pub art_layout: Option<&'a Art>,
+    pub art_master: Option<&'a Art>,
+    pub tpl_layout: Option<&'a crate::Template>,
+    pub tpl_master: Option<&'a crate::Template>,
+    pub animated_text: HashSet<u32>,
+}
+
+impl<'a> SlideCtx<'a> {
+    pub(crate) fn new(doc: &'a Document, art: &'a ArtSet, slide: &'a Slide) -> Self {
+        let (tpl_layout, tpl_master) = crate::slide_templates(doc, slide);
+        let (art_layout, art_master) = art.chain(slide.layout.as_deref());
+        let paint = Paint::with_templates(doc, slide, tpl_layout, tpl_master);
+        let animated_text = crate::animated_text_frames(slide);
+        Self { paint, art_layout, art_master, tpl_layout, tpl_master, animated_text }
+    }
+}
+
 impl Drawer<'_, '_, '_> {
     /// Everything on a slide: background, template shapes, then the slide's own frames.
     pub fn slide(&mut self, slide: &Slide, out: &mut Vec<Item>, w: f64, h: f64) {
-        let paint = Paint::new(self.doc, slide);
-        let (layout, master) = self.art.chain(slide.layout.as_deref());
+        let sctx = SlideCtx::new(self.doc, self.art, slide);
+        let (layout, master) = (sctx.art_layout, sctx.art_master);
         let (bg, bg_part) = slide
             .origin
             .get()
@@ -120,7 +142,13 @@ impl Drawer<'_, '_, '_> {
             .or_else(|| layout.and_then(|l| l.background.as_ref().map(|b| (b, Some(l.part.as_str())))))
             .or_else(|| master.and_then(|m| m.background.as_ref().map(|b| (b, Some(m.part.as_str())))))
             .map_or((None, None), |(b, p)| (Some(b), p));
-        out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(background(&paint, bg).unwrap_or_else(|| "#ffffff".into())) });
+        out.push(Item::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: r(w),
+            h: r(h),
+            fill: Some(background(&sctx.paint, bg).unwrap_or_else(|| "#ffffff".into())),
+        });
         if let Some(pic) =
             bg.and_then(|b| b.descendant(ns::A, "blip")).and_then(|b| b.attr_ns(ns::R, "embed")).and_then(|id| self.bg_media(bg_part, id))
         {
@@ -132,18 +160,18 @@ impl Drawer<'_, '_, '_> {
         if show_master {
             if let Some(m) = master {
                 for f in &m.frames {
-                    self.frame(slide, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
+                    self.frame(&sctx, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
                 }
             }
         }
         if let Some(l) = layout {
             for f in &l.frames {
-                self.frame(slide, slide.layout.as_deref(), f, Map::IDENTITY, None, &mut art_items);
+                self.frame(&sctx, slide.layout.as_deref(), f, Map::IDENTITY, None, &mut art_items);
             }
         }
         out.extend(art_items);
         for f in &slide.frames {
-            self.frame(slide, slide.relationship_part(), f, Map::IDENTITY, Some(f.id), out);
+            self.frame(&sctx, slide.relationship_part(), f, Map::IDENTITY, Some(f.id), out);
         }
     }
 
@@ -151,7 +179,7 @@ impl Drawer<'_, '_, '_> {
     fn bg_media(&self, part: Option<&str>, rid: &str) -> Option<String> {
         let pkg = self.doc.package.as_ref()?;
         let part = part?;
-        let rels = pkg.rels(part).ok()?;
+        let rels = pkg.rels_shared(part).ok()?;
         let rel = rels.get(rid)?;
         pkg.target(part, rel)
     }
@@ -162,17 +190,26 @@ impl Drawer<'_, '_, '_> {
         map.apply(Boxed::of(&x))
     }
 
+    pub(crate) fn boxed_with(&self, tpl_layout: Option<&crate::Template>, tpl_master: Option<&crate::Template>, f: &Frame, map: Map) -> Boxed {
+        let x = crate::resolve_xfrm_with_templates(tpl_layout, tpl_master, f).unwrap_or_default();
+        map.apply(Boxed::of(&x))
+    }
+
     /// How a frame's fill, line and text color resolve.
     pub fn look(&self, slide: &Slide, f: &Frame) -> Look {
         let paint = Paint::new(self.doc, slide);
         let c = text::cascade(self.doc, self.art, slide, f);
+        self.look_with(&paint, f, &c)
+    }
+
+    pub(crate) fn look_with(&self, paint: &Paint<'_>, f: &Frame, c: &Cascade<'_>) -> Look {
         let style = f.origin.get().and_then(|o| o.child(ns::P, "style")).or_else(|| c.styles.last().copied());
         let style_color = |r: &str| {
             style.and_then(|s| s.child(ns::A, r)).filter(|e| e.attr("idx").is_none_or(|i| i != "0")).and_then(Color::in_drawingml)
         };
         let inherited_fill = || c.sp_prs.iter().rev().find_map(|s| Fill::in_children(s));
         let fill = match f.shape.fill.clone().or_else(inherited_fill) {
-            Some(fill) => fill_css(&paint, &fill),
+            Some(fill) => fill_css(paint, &fill),
             None => style_color("fillRef").map(|c| paint.color(&c).css()),
         };
         let inherited_line = || c.sp_prs.iter().rev().find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
@@ -188,7 +225,7 @@ impl Drawer<'_, '_, '_> {
                 .map(|w| w / 9525.0)
         };
         let line = match f.shape.line.clone().or_else(inherited_line) {
-            Some(l) => line_css(&paint, &l, style_color("lnRef")),
+            Some(l) => line_css(paint, &l, style_color("lnRef")),
             None => style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0")).and_then(|lr| {
                 let color = Color::in_drawingml(lr)?;
                 let idx = lr.attr("idx").and_then(|i| i.parse().ok()).unwrap_or(1);
@@ -200,11 +237,11 @@ impl Drawer<'_, '_, '_> {
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
-    fn frame(&mut self, slide: &Slide, part: Option<&str>, f: &Frame, map: Map, id: Option<u32>, out: &mut Vec<Item>) {
+    fn frame(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, f: &Frame, map: Map, id: Option<u32>, out: &mut Vec<Item>) {
         if f.hidden {
             return;
         }
-        let b = self.boxed(slide, f, map);
+        let b = self.boxed_with(sctx.tpl_layout, sctx.tpl_master, f, map);
         let mut items = Vec::new();
         match &f.content {
             FrameContent::Group { frames } => {
@@ -213,7 +250,7 @@ impl Drawer<'_, '_, '_> {
                 // The children are placed in slide coordinates; the group item only rotates.
                 let mut kids = Vec::new();
                 for c in frames {
-                    self.frame(slide, part, c, child, None, &mut kids);
+                    self.frame(sctx, part, c, child, None, &mut kids);
                 }
                 for k in &mut kids {
                     shift(k, -b.x, -b.y);
@@ -221,9 +258,10 @@ impl Drawer<'_, '_, '_> {
                 items.extend(kids);
             }
             FrameContent::Shape { text, connector } => {
+                let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
+                let look = self.look_with(&sctx.paint, f, &c);
                 if let Some(tag) = super::commands::frame_math_tag(f) {
                     items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: tag.to_string(), crop: None, id: None });
-                    let look = self.look(slide, f);
                     if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {
                         items.push(Item::Path {
                             x: 0.0,
@@ -236,37 +274,39 @@ impl Drawer<'_, '_, '_> {
                         });
                     }
                 } else {
-                    let look = self.look(slide, f);
                     let tr = self.outline(f, &b, &look, *connector, &mut items);
                     if let Some(body) = text {
-                        self.text_with_rect(slide, f, body, &b, &look, tr, &mut items);
+                        self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut items);
                     }
                 }
             }
             FrameContent::Picture { image } => {
                 let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect);
                 items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
-                let look = self.look(slide, f);
-                if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {
-                    items.push(Item::Path {
-                        x: 0.0,
-                        y: 0.0,
-                        d: format!("M0 0H{0}V{1}H0Z", r(b.w), r(b.h)),
-                        fill: None,
-                        stroke: Some(color),
-                        sw: r(w),
-                        dash,
-                    });
+                if f.shape.line.is_some() {
+                    let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
+                    let look = self.look_with(&sctx.paint, f, &c);
+                    if let Some((color, w, dash)) = look.line {
+                        items.push(Item::Path {
+                            x: 0.0,
+                            y: 0.0,
+                            d: format!("M0 0H{0}V{1}H0Z", r(b.w), r(b.h)),
+                            fill: None,
+                            stroke: Some(color),
+                            sw: r(w),
+                            dash,
+                        });
+                    }
                 }
             }
-            FrameContent::Table { table } => self.table(slide, table, &b, &mut items),
+            FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
             FrameContent::Raw { xml, chart_part } => {
                 let target =
                     chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
-                if let Some(chart) = target.and_then(|target| super::chart::draw(self.ctx, self.doc, slide, &target, b)) {
+                if let Some(chart) = target.and_then(|target| super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, b)) {
                     items.push(chart);
                 } else {
-                    self.raw(slide, part, xml, &b, &mut items);
+                    self.raw(sctx, part, xml, &b, &mut items);
                 }
             }
         }
@@ -350,22 +390,24 @@ impl Drawer<'_, '_, '_> {
         b: &Boxed,
         look: &Look,
     ) -> (f64, f64, Body, FlowLayout) {
-        self.text_flow_with_rect(slide, f, body, b, look, None)
+        let sctx = SlideCtx::new(self.doc, self.art, slide);
+        let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
+        self.text_flow_with_rect(&sctx, f, body, b, look, &c, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn text_flow_with_rect(
         &mut self,
-        slide: &Slide,
+        sctx: &SlideCtx<'_>,
         f: &Frame,
         body: &office_core::model::TextBody,
         b: &Boxed,
         look: &Look,
+        c: &Cascade<'_>,
         rect: Option<(f64, f64, f64, f64)>,
     ) -> (f64, f64, Body, FlowLayout) {
-        let paint = Paint::new(self.doc, slide);
-        let c = text::cascade(self.doc, self.art, slide, f);
         let settings = c.body();
-        let resolved = crate::resolve(self.doc, slide, f).paragraphs;
+        let resolved = crate::resolve_with_templates(self.doc, sctx.tpl_layout, sctx.tpl_master, f).paragraphs;
         let (l, t, rr, bb) = rect.unwrap_or_else(|| self.text_rect(f, b));
         let vertical = settings.vertical != 0;
         let (bw, bh) = if vertical { (bb - t, rr - l) } else { (rr - l, bb - t) };
@@ -374,8 +416,8 @@ impl Drawer<'_, '_, '_> {
         let flow = text::layout_body(
             self.ctx,
             self.cache,
-            &paint,
-            &c,
+            &sctx.paint,
+            c,
             &settings,
             &body.paragraphs,
             &resolved,
@@ -395,18 +437,19 @@ impl Drawer<'_, '_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn text_with_rect(
         &mut self,
-        slide: &Slide,
+        sctx: &SlideCtx<'_>,
         f: &Frame,
         body: &office_core::model::TextBody,
         b: &Boxed,
         look: &Look,
+        c: &Cascade<'_>,
         rect: Option<(f64, f64, f64, f64)>,
         out: &mut Vec<Item>,
     ) {
-        let (x, y, settings, flow) = self.text_flow_with_rect(slide, f, body, b, look, rect);
+        let (x, y, settings, flow) = self.text_flow_with_rect(sctx, f, body, b, look, c, rect);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
-        if crate::animates_paragraphs(slide, f.id) {
+        if sctx.animated_text.contains(&f.id) {
             // Each paragraph in a group of its own, for the slideshow to build one at a time.
             for (i, block) in flow.blocks.iter().enumerate() {
                 let office_engine::flow::BlockBox::Para(p) = block else { continue };
@@ -462,30 +505,29 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    fn table(&mut self, slide: &Slide, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
-        let paint = Paint::new(self.doc, slide);
+    fn table(&mut self, paint: &Paint<'_>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
         let style = table_style::style_for(self.tables, t);
-        let mut resolver = CellText { paint: &paint, style: &style, table: t };
-        let flow = flow::layout(self.ctx, self.cache, &mut resolver, &[office_core::model::Block::Table(t.clone())], &[], b.w);
+        let mut resolver = CellText { paint, style, table: t };
+        let flow = flow::layout_table(self.ctx, self.cache, &mut resolver, t, Path::top(0), b.w);
         let links = |_: &Path, _: u32| None;
         display::paint_flow(self.ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut Sink { objects: &mut NoObjects, links: &links, out });
     }
 
     /// Objects the model keeps whole (charts, diagrams, embedded objects): a SmartArt diagram's
     /// shapes, else their fallback picture if they have one, else a quiet box where they are.
-    fn raw(&mut self, slide: &Slide, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
+    fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
         if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {
             let size = xml.child(ns::P, "xfrm").map(Xfrm::parse).map(|x| (x.width, x.height)).unwrap_or_default();
             let frames = office_core::formats::pptx::diagram_frames(pkg, part, data, size);
             if !frames.is_empty() {
-                self.diagram(slide, Some(part), &frames, size, b, out);
+                self.diagram(sctx, Some(part), &frames, size, b, out);
                 return;
             }
         }
         let blip = xml.descendant(ns::A, "blip").and_then(|bl| bl.attr_ns(ns::R, "embed"));
         if let (Some(rid), Some(pkg), Some(part)) = (blip, self.doc.package.as_ref(), part) {
-            if let Some(media) = pkg.rels(part).ok().and_then(|rels| rels.get(rid).and_then(|rel| pkg.target(part, rel))) {
+            if let Some(media) = pkg.rels_shared(part).ok().and_then(|rels| rels.get(rid).and_then(|rel| pkg.target(part, rel))) {
                 out.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media, crop: None, id: None });
                 return;
             }
@@ -509,7 +551,7 @@ impl Drawer<'_, '_, '_> {
     /// own coordinates.
     fn diagram(
         &mut self,
-        slide: &Slide,
+        sctx: &SlideCtx<'_>,
         part: Option<&str>,
         frames: &[Frame],
         size: (office_core::units::Emu, office_core::units::Emu),
@@ -519,7 +561,7 @@ impl Drawer<'_, '_, '_> {
         let scale = |box_px: f64, emu: office_core::units::Emu| if emu.0 > 0 { box_px / emu_px(emu) } else { 1.0 };
         let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1) };
         for f in frames {
-            self.frame(slide, part, f, map, None, out);
+            self.frame(sctx, part, f, map, None, out);
         }
     }
 }
@@ -544,8 +586,9 @@ pub fn paint_diagram(
     }
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
+    let sctx = SlideCtx::new(doc, &art, &slide);
     let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, caret: None };
-    d.diagram(&slide, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
+    d.diagram(&sctx, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
     out
 }
 
@@ -661,5 +704,9 @@ impl Resolver for CellText<'_> {
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> TableLook {
         table_style::look(self.paint, t, self.style, width)
+    }
+
+    fn ephemeral_specs(&self) -> bool {
+        true
     }
 }

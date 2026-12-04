@@ -98,10 +98,10 @@ fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
                 for p in b.children_named(ns::A, "p") {
                     if let Some(ppr) = p.child(ns::A, "pPr") {
                         let lvl = ppr.attr("lvl").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(8);
-                        let name = format!("lvl{}pPr", lvl + 1);
-                        if lst.child(ns::A, &name).is_none() {
+                        let name = super::text::LVL_NAMES[lvl];
+                        if lst.child(ns::A, name).is_none() {
                             let mut copy = ppr.clone();
-                            copy.local = name;
+                            copy.local = name.to_string();
                             lst.push(copy);
                         }
                     }
