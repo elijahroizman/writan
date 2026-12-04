@@ -101,6 +101,11 @@ pub struct Document {
     pub theme: Option<Theme>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<Media>,
+    /// `media[i].id -> i`, kept in sync when items are added via [`Document::push_media`].
+    #[serde(skip)]
+    media_index: HashMap<String, usize>,
+    #[serde(skip)]
+    media_indexed: usize,
     pub body: Body,
     /// The package the document was read from. Saving in the same format starts from it, so
     /// everything the model doesn't read comes along.
@@ -195,6 +200,8 @@ impl Document {
             properties: Properties::default(),
             theme: None,
             media: Vec::new(),
+            media_index: HashMap::new(),
+            media_indexed: 0,
             body,
             package: None,
             extensions: Extensions::default(),
@@ -203,7 +210,24 @@ impl Document {
     }
 
     pub fn media(&self, id: &str) -> Option<&Media> {
+        if self.media_indexed == self.media.len() {
+            return self.media_index.get(id).and_then(|&i| self.media.get(i)).filter(|m| m.id == id);
+        }
         self.media.iter().find(|m| m.id == id)
+    }
+
+    /// Registers a media item, maintaining the O(1) lookup index.
+    pub fn push_media(&mut self, media: Media) {
+        if self.media_indexed != self.media.len() {
+            self.media_index.clear();
+            for (i, m) in self.media.iter().enumerate() {
+                self.media_index.entry(m.id.clone()).or_insert(i);
+            }
+        }
+        let idx = self.media.len();
+        self.media_index.entry(media.id.clone()).or_insert(idx);
+        self.media.push(media);
+        self.media_indexed = self.media.len();
     }
 
     /// A media item's bytes, from the package or from memory.
@@ -229,7 +253,7 @@ impl Document {
     /// Adds a picture and returns its id, for an [`Image`] to use.
     pub fn add_media(&mut self, content_type: &str, data: Vec<u8>) -> String {
         let id = (1..).map(|n| format!("new:{n}")).find(|id| self.media(id).is_none()).unwrap();
-        self.media.push(Media { id: id.clone(), content_type: content_type.to_string(), data: MediaData::Bytes(Arc::from(data)) });
+        self.push_media(Media { id: id.clone(), content_type: content_type.to_string(), data: MediaData::Bytes(Arc::from(data)) });
         id
     }
 }
