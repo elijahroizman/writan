@@ -52,6 +52,8 @@ struct Part {
     data: Arc<OnceLock<Vec<u8>>>,
     /// The bytes parsed, once something asks for them shared (see [`Package::xml_shared`]).
     parsed: Arc<OnceLock<Arc<XmlDoc>>>,
+    /// Parsed relationships for a `.rels` part, invalidated when the part changes.
+    rels: Arc<OnceLock<Arc<Relationships>>>,
 }
 
 impl std::fmt::Debug for Package {
@@ -96,7 +98,13 @@ impl Package {
                 let bucket: &mut Vec<usize> = index.entry(name_hash(&name)).or_default();
                 if !bucket.iter().any(|&at| parts[at].name.eq_ignore_ascii_case(&name)) {
                     bucket.push(parts.len());
-                    parts.push(Part { name, entry: Some(i), data: Arc::new(OnceLock::new()), parsed: Arc::default() });
+                    parts.push(Part {
+                        name,
+                        entry: Some(i),
+                        data: Arc::new(OnceLock::new()),
+                        parsed: Arc::default(),
+                        rels: Arc::default(),
+                    });
                 }
             }
         }
@@ -111,7 +119,8 @@ impl Package {
     /// The package as a zip. Unchanged parts are copied from the source still compressed.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let mut source = self.source.clone();
         // Under the part's own name, which is the entry's unless the entry's used `\`.
         let mut copy = |zip: &mut ZipWriter<_>, entry: usize, name: &str| -> Result<()> {
@@ -128,7 +137,7 @@ impl Package {
         match self.content_types_entry {
             Some(entry) => copy(&mut zip, entry, content_types::PART)?,
             None => {
-                zip.start_file(content_types::PART, options)?;
+                zip.start_file(content_types::PART, deflated)?;
                 write_all(&mut zip, &self.content_types.to_xml().to_bytes())?;
             }
         }
@@ -136,6 +145,7 @@ impl Package {
             match (part.entry, part.data.get()) {
                 (Some(entry), _) => copy(&mut zip, entry, &part.name)?,
                 (None, Some(data)) => {
+                    let options = if is_precompressed(&part.name) { stored } else { deflated };
                     zip.start_file(part.name.as_str(), options)?;
                     write_all(&mut zip, data)?;
                 }
@@ -254,13 +264,24 @@ impl Package {
         self.content_types.get(name)
     }
 
+    /// The relationships owned by `source` (`""` for the package's own), parsed once and shared.
+    pub fn rels_shared(&self, source: &str) -> Result<Arc<Relationships>> {
+        static EMPTY: OnceLock<Arc<Relationships>> = OnceLock::new();
+        let name = names::rels_part(source);
+        let Some(i) = self.find(&name) else {
+            return Ok(EMPTY.get_or_init(|| Arc::new(Relationships::default())).clone());
+        };
+        let part = &self.parts[i];
+        if let Some(rels) = part.rels.get() {
+            return Ok(rels.clone());
+        }
+        let rels = Arc::new(Relationships::parse(&self.xml(&name)?));
+        Ok(part.rels.get_or_init(|| rels).clone())
+    }
+
     /// The relationships owned by `source` (`""` for the package's own). None is an empty list.
     pub fn rels(&self, source: &str) -> Result<Relationships> {
-        let name = names::rels_part(source);
-        if !self.has(&name) {
-            return Ok(Relationships::default());
-        }
-        Ok(Relationships::parse(&self.xml(&name)?))
+        Ok((*self.rels_shared(source)?).clone())
     }
 
     /// The part a relationship of `source`'s points at, if it's internal.
@@ -270,13 +291,13 @@ impl Package {
 
     /// The parts `source` relates to with relationships of type `kind`, in relationship order.
     pub fn related(&self, source: &str, kind: &str) -> Result<Vec<(Relationship, String)>> {
-        let rels = self.rels(source)?;
+        let rels = self.rels_shared(source)?;
         Ok(rels.of_kind(kind).filter_map(|r| Some((r.clone(), self.target(source, r)?))).collect())
     }
 
     /// The document's main part: `word/document.xml`, `ppt/presentation.xml` or `xl/workbook.xml`.
     pub fn main_part(&self) -> Result<String> {
-        let rels = self.rels("")?;
+        let rels = self.rels_shared("")?;
         let rel = rels.first(rels::kind::OFFICE_DOCUMENT).ok_or_else(|| Error::MissingPart("main document part".into()))?;
         Ok(names::resolve("", &rel.target))
     }
@@ -299,10 +320,17 @@ impl Package {
                 part.entry = None;
                 part.data = data;
                 part.parsed = Arc::default();
+                part.rels = Arc::default();
             }
             None => {
                 self.index.entry(name_hash(name)).or_default().push(self.parts.len());
-                self.parts.push(Part { name: name.to_string(), entry: None, data, parsed: Arc::default() });
+                self.parts.push(Part {
+                    name: name.to_string(),
+                    entry: None,
+                    data,
+                    parsed: Arc::default(),
+                    rels: Arc::default(),
+                });
             }
         }
         if self.content_types.get(name) != Some(media_type) {
@@ -321,6 +349,7 @@ impl Package {
         self.parts[i].entry = None;
         self.parts[i].data = Arc::new(OnceLock::from(data));
         self.parts[i].parsed = Arc::default();
+        self.parts[i].rels = Arc::default();
         Ok(())
     }
 
@@ -347,8 +376,11 @@ impl Package {
         let name = names::rels_part(source);
         if rels.0.is_empty() {
             self.remove(&name);
-        } else if self.rels(source).ok().as_ref() != Some(rels) {
+        } else if self.rels_shared(source).ok().as_deref() != Some(rels) {
             self.put_xml(&name, &rels.to_xml(), content_types::types::RELS);
+            if let Some(i) = self.find(&name) {
+                let _ = self.parts[i].rels.set(Arc::new(rels.clone()));
+            }
         }
     }
 
@@ -377,12 +409,79 @@ impl Package {
     }
 }
 
+fn is_precompressed(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else { return false };
+    ["png", "jpg", "jpeg", "gif", "webp", "wdp", "mp4", "m4a", "mp3", "woff2"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
 fn write_all(zip: &mut ZipWriter<Cursor<Vec<u8>>>, data: &[u8]) -> Result<()> {
     zip.write_all(data).map_err(|e| Error::Zip(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod perf_tests {
+    use super::content_types::types;
+    use super::rels::kind;
+    use super::*;
+    use crate::xml::{ns, Element};
+
+    #[test]
+    fn rels_cache_hits_and_invalidates_on_mutations() {
+        let mut pkg = Package::new();
+        pkg.put_xml("word/document.xml", &XmlDoc::new(Element::new(ns::W, "document")), types::DOCX_MAIN);
+        pkg.relate("", kind::OFFICE_DOCUMENT, "word/document.xml").unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut pkg = Package::read(&bytes).unwrap();
+        let a = pkg.rels_shared("").unwrap();
+        let b = pkg.rels_shared("").unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "repeated rels_shared calls reuse cached Relationships");
+
+        // Replacing the .rels part invalidates the cached Relationships.
+        let mut updated = (*a).clone();
+        updated.add(kind::CORE_PROPERTIES, "docProps/core.xml", false);
+        pkg.replace("_rels/.rels", updated.to_xml().to_bytes()).unwrap();
+        let c = pkg.rels_shared("").unwrap();
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert_eq!(c.0.len(), 2);
+
+        // put() also invalidates the cache.
+        pkg.put("_rels/.rels", a.to_xml().to_bytes(), types::RELS);
+        let d = pkg.rels_shared("").unwrap();
+        assert!(!Arc::ptr_eq(&c, &d));
+        assert_eq!(d.0.len(), 1);
+
+        // remove() clears the rels part.
+        pkg.remove("_rels/.rels");
+        assert!(pkg.rels_shared("").unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn precompressed_media_uses_stored_and_xml_uses_deflated() {
+        let mut pkg = Package::new();
+        pkg.put_xml("ppt/presentation.xml", &XmlDoc::new(Element::new(ns::P, "presentation")), types::PPTX_MAIN);
+        pkg.put("ppt/media/photo.JPG", vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4], "image/jpeg");
+        pkg.put("ppt/media/icon.png", vec![0x89, b'P', b'N', b'G', 5, 6, 7, 8], "image/png");
+        pkg.put("ppt/media/clip.mp4", vec![0, 0, 0, 24, b'f', b't', b'y', b'p'], "video/mp4");
+        pkg.put("ppt/fonts/font.woff2", vec![b'w', b'O', b'F', b'2', 0, 1], "font/woff2");
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(archive.by_name("ppt/presentation.xml").unwrap().compression(), CompressionMethod::Deflated);
+        assert_eq!(archive.by_name("ppt/media/photo.JPG").unwrap().compression(), CompressionMethod::Stored);
+        assert_eq!(archive.by_name("ppt/media/icon.png").unwrap().compression(), CompressionMethod::Stored);
+        assert_eq!(archive.by_name("ppt/media/clip.mp4").unwrap().compression(), CompressionMethod::Stored);
+        assert_eq!(archive.by_name("ppt/fonts/font.woff2").unwrap().compression(), CompressionMethod::Stored);
+
+        // Round-trip preserves bytes cleanly.
+        let back = Package::read(&bytes).unwrap();
+        assert_eq!(back.part("ppt/media/photo.JPG").unwrap(), &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]);
+        assert_eq!(back.part("ppt/media/icon.png").unwrap(), &[0x89, b'P', b'N', b'G', 5, 6, 7, 8]);
+    }
+}
 
 #[cfg(test)]
 thread_local! {

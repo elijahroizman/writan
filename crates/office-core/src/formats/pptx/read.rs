@@ -74,15 +74,18 @@ fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
         let kept = shell(tree, |e| !is_tree_props(e));
         *tree = kept.get().unwrap().clone();
     }
-    Ok(Slide {
+    let mut slide = Slide {
         frames,
         name: c_sld.and_then(|c| c.attr("name")).filter(|n| !n.is_empty()).map(str::to_string),
         hidden: root.attr("show").and_then(parse_bool) == Some(false),
         part: Some(part.to_string()),
         relationship_source: None,
-        layout: pkg.related(part, crate::opc::rels::kind::SLIDE_LAYOUT)?.into_iter().next().map(|(_, l)| l),
+        layout: rels.rels.first(crate::opc::rels::kind::SLIDE_LAYOUT).and_then(|r| pkg.target(part, r)),
         origin: crate::model::Origin::new(origin),
-    })
+        read_as: crate::model::Fingerprint::default(),
+    };
+    slide.read_as = crate::model::Fingerprint(Some(slide.fingerprint()));
+    Ok(slide)
 }
 
 fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
