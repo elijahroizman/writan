@@ -35,6 +35,7 @@ mod tables;
 pub mod validation;
 pub mod view;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -43,6 +44,9 @@ use office_core::opc::Package;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
 use office_core::{Layer, Result};
+use office_engine::{FxBuildHasher, FxHashMap};
+
+pub(crate) type FxHashSet<T> = HashSet<T, FxBuildHasher>;
 
 pub use dates::{DateSystem, DateTime};
 pub use styles::{Alignment, Border, BorderSide, CellFormat, Fill, Font, StyleSheet};
@@ -131,6 +135,9 @@ impl Layer for Sheets {
             for row in &sheet.rows {
                 for cell in &row.cells {
                     if let Some(f) = &cell.formula {
+                        if !formula::may_need_file_text(f) {
+                            continue;
+                        }
                         let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
                         if original.is_none_or(|old| old.text() != **f) && formula::file_text(f) != **f {
                             return true;
@@ -149,6 +156,9 @@ impl Layer for Sheets {
                     for row in &mut sheet.rows {
                         for cell in &mut row.cells {
                             if let Some(f) = &mut cell.formula {
+                                if !formula::may_need_file_text(f) {
+                                    continue;
+                                }
                                 // Keep imported shared leaders and their markup intact.
                                 let original = cell.origin.get().and_then(|c| c.child(ns::X, "f"));
                                 if original.is_none_or(|old| old.text() != **f) {
@@ -353,9 +363,13 @@ impl<'a> SheetFormulas<'a> {
         Self { sheet, leaders: None }
     }
 
-    pub(crate) fn read(&mut self, at: CellRef, cell: &SheetCell) -> Option<String> {
+    pub(crate) fn read(&mut self, at: CellRef, cell: &'a SheetCell) -> Option<String> {
+        self.read_cow(at, cell).map(Cow::into_owned)
+    }
+
+    pub(crate) fn read_cow(&mut self, at: CellRef, cell: &'a SheetCell) -> Option<Cow<'a, str>> {
         if let Some(text) = &cell.formula {
-            return Some((**text).clone());
+            return Some(Cow::Borrowed(text.as_str()));
         }
         let (group, _) = shared(&cell.origin)?;
         let leaders = self.leaders.get_or_insert_with(|| {
@@ -372,7 +386,9 @@ impl<'a> SheetFormulas<'a> {
                 .collect()
         });
         let (leader, text) = leaders.get(group)?;
-        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col)).ok()
+        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col))
+            .ok()
+            .map(Cow::Owned)
     }
 }
 
@@ -458,8 +474,9 @@ impl LookupKey {
 }
 
 struct LookupIndex {
-    map: HashMap<LookupKey, usize>,
+    map: FxHashMap<LookupKey, usize>,
     deps: Vec<CellKey>,
+    first_err: Option<(usize, &'static str)>,
 }
 
 /// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
@@ -498,12 +515,12 @@ pub(crate) fn open_evaluate(doc: &mut Document, now: Option<f64>) -> (bool, Vec<
 /// Works out the formulas of the cells `include` picks; the rest keep their stored results.
 fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bool) -> Evaluated {
     let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
-    let mut formulas = HashMap::new();
+    let mut formulas: FxHashMap<CellKey, Rc<Expr>> = FxHashMap::default();
     for (si, s) in sheets.iter().enumerate() {
         let mut reader = SheetFormulas::new(s);
         for row in &s.rows {
             for c in row.cells.iter().filter(|c| include(c)) {
-                if let Some(text) = reader.read(CellRef::new(row.index, c.col), c) {
+                if let Some(text) = reader.read_cow(CellRef::new(row.index, c.col), c) {
                     let expr = formula::parse(&text).unwrap_or(Expr::Error("#NAME?".into()));
                     formulas.insert((si, row.index, c.col), Rc::new(expr));
                 }
@@ -513,48 +530,83 @@ fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bo
     if formulas.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
-    let x = excel(doc);
-    let names = x.map(|x| x.names.as_slice()).unwrap_or(&[]);
     let mut keys: Vec<CellKey> = formulas.keys().copied().collect();
     keys.sort_unstable();
+    evaluate_parsed(doc, now, &formulas, &keys, None)
+}
+
+pub(crate) fn evaluate_parsed(
+    doc: &Document,
+    now: Option<f64>,
+    formulas: &FxHashMap<CellKey, Rc<Expr>>,
+    keys: &[CellKey],
+    tables_cached: Option<&[Table]>,
+) -> Evaluated {
+    let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
+    if keys.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let owned_tables;
+    let tables: &[Table] = match tables_cached {
+        Some(t) => t,
+        None => {
+            owned_tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
+            &owned_tables
+        }
+    };
+    let x = excel(doc);
+    let names = x.map(|x| x.names.as_slice()).unwrap_or(&[]);
+    let mut sheet_names: FxHashMap<String, usize> = FxHashMap::with_capacity_and_hasher(sheets.len(), FxBuildHasher);
+    for (i, s) in sheets.iter().enumerate() {
+        sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
+    }
     let mut book = Workbook {
         sheets,
-        tables: &tables,
+        sheet_names: &sheet_names,
+        tables,
         names,
         date_system: x.map(|x| x.date_system).unwrap_or_default(),
         now,
-        formulas: &formulas,
-        done: HashMap::new(),
-        working: HashSet::new(),
+        formulas,
+        done: FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher),
+        working: FxHashSet::default(),
         path: Vec::new(),
-        reads: HashMap::new(),
+        reads: FxHashMap::default(),
+        record_reads: false,
+        saw_cycle: false,
         current: vec![0],
         deep: None,
         extents: vec![Default::default(); sheets.len()],
-        lookup_caches: HashMap::new(),
-        lookup_seen: HashSet::new(),
+        lookup_caches: FxHashMap::default(),
+        lookup_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
-    book.work_out_keys(&keys);
+    book.work_out_keys(keys);
     // A formula is in a circular reference when, through the formulas it reads, it comes back
-    // to itself. What the loop got to depends on where it was entered, so the loop's formulas
-    // come to 0, as in Excel, and everything is worked out again with that.
-    // A loop at 0 can send a formula down another branch (an IF) into a loop of its own, so
-    // this goes on until no new one turns up.
-    let mut circular = HashSet::new();
-    loop {
-        let found = loops(&book.reads);
-        if found.is_subset(&circular) {
-            break;
-        }
-        circular.extend(found);
-        book.done = circular.iter().map(|&k| (k, V::Num(0.0))).collect();
+    // to itself. If the fast acyclic pass encountered no back-edge or depth cutoff, there are
+    // guaranteed to be no cycles and Tarjan's SCC pass can be skipped completely.
+    let mut circular: FxHashSet<CellKey> = FxHashSet::default();
+    if book.saw_cycle {
+        book.done.clear();
         book.reads.clear();
         book.lookup_caches.clear();
         book.lookup_seen.clear();
         book.lookup_entries = 0;
-        book.work_out_keys(&keys);
+        book.record_reads = true;
+        book.work_out_keys(keys);
+        loop {
+            let found = loops(&book.reads);
+            if found.is_subset(&circular) {
+                break;
+            }
+            circular.extend(found);
+            book.done = circular.iter().map(|&k| (k, V::Num(0.0))).collect();
+            book.reads.clear();
+            book.lookup_caches.clear();
+            book.lookup_seen.clear();
+            book.lookup_entries = 0;
+            book.work_out_keys(keys);
+        }
     }
     let results = keys.iter().map(|k| (*k, book.done.get(k).map(V::to_value).unwrap_or(Value::Number(0.0)))).collect();
     let mut circular: Vec<CellKey> = circular.into_iter().collect();
@@ -564,19 +616,19 @@ fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bo
 
 /// The formulas that, through the formulas they read, come back to themselves: every
 /// strongly connected component of more than one formula, and each formula that reads itself.
-fn loops(reads: &HashMap<CellKey, HashSet<CellKey>>) -> HashSet<CellKey> {
+fn loops(reads: &FxHashMap<CellKey, FxHashSet<CellKey>>) -> FxHashSet<CellKey> {
     // Tarjan's algorithm, without recursion: a chain of formulas can be thousands long.
     #[derive(Default)]
     struct Search {
         /// Each formula's (index, lowlink).
-        index: HashMap<CellKey, (usize, usize)>,
+        index: FxHashMap<CellKey, (usize, usize)>,
         stack: Vec<CellKey>,
-        on_stack: HashSet<CellKey>,
+        on_stack: FxHashSet<CellKey>,
         /// The formulas being searched, each with the reads it has left to follow.
         work: Vec<(CellKey, Vec<CellKey>)>,
     }
     impl Search {
-        fn visit(&mut self, k: CellKey, reads: &HashMap<CellKey, HashSet<CellKey>>) {
+        fn visit(&mut self, k: CellKey, reads: &FxHashMap<CellKey, FxHashSet<CellKey>>) {
             let n = self.index.len();
             self.index.insert(k, (n, n));
             self.stack.push(k);
@@ -585,7 +637,7 @@ fn loops(reads: &HashMap<CellKey, HashSet<CellKey>>) -> HashSet<CellKey> {
         }
     }
     let mut search = Search::default();
-    let mut found = HashSet::new();
+    let mut found = FxHashSet::default();
     let mut roots: Vec<CellKey> = reads.keys().copied().collect();
     roots.sort_unstable();
     for root in roots {
@@ -658,19 +710,22 @@ impl Workbook<'_> {
 /// The workbook as formulas see it while they're worked out.
 struct Workbook<'a> {
     sheets: &'a [Sheet],
+    sheet_names: &'a FxHashMap<String, usize>,
     tables: &'a [Table],
     names: &'a [DefinedName],
     date_system: DateSystem,
     now: Option<f64>,
     /// Shared, so working one out doesn't copy its tree: a copy recurses, and a sum of a
     /// hundred thousand terms overflowed the stack.
-    formulas: &'a HashMap<CellKey, Rc<Expr>>,
-    done: HashMap<CellKey, V>,
-    working: HashSet<CellKey>,
+    formulas: &'a FxHashMap<CellKey, Rc<Expr>>,
+    done: FxHashMap<CellKey, V>,
+    working: FxHashSet<CellKey>,
     /// The formulas being worked out, outermost first.
     path: Vec<CellKey>,
-    /// The formulas each formula reads, as found while working them out.
-    reads: HashMap<CellKey, HashSet<CellKey>>,
+    /// The formulas each formula reads, as found while working them out (only filled when `record_reads`).
+    reads: FxHashMap<CellKey, FxHashSet<CellKey>>,
+    record_reads: bool,
+    saw_cycle: bool,
     /// The sheet of the formula being worked out, innermost last.
     current: Vec<usize>,
     /// The cell where a chain of formulas got too deep to follow; nothing worked out on the
@@ -678,10 +733,10 @@ struct Workbook<'a> {
     deep: Option<CellKey>,
     /// Each sheet's last used row and column, once asked for.
     extents: Vec<std::cell::OnceCell<Option<(u32, u32)>>>,
-    lookup_caches: HashMap<(usize, u32, u32, u32, bool), LookupIndex>,
+    lookup_caches: FxHashMap<(usize, u32, u32, u32, bool), LookupIndex>,
     /// Exact ranges already scanned once. A large range is indexed when asked about again, so a
     /// moving range filled down a sheet does not leave thousands of overlapping indexes behind.
-    lookup_seen: HashSet<(usize, u32, u32, u32, bool)>,
+    lookup_seen: FxHashSet<(usize, u32, u32, u32, bool)>,
     /// Keys and dependencies indexed across `lookup_caches`, held under [`MAX_LOOKUP_ENTRIES`].
     lookup_entries: usize,
 }
@@ -697,7 +752,14 @@ impl Workbook<'_> {
     fn sheet_index(&self, name: Option<&str>) -> Option<usize> {
         match name {
             None => self.current.last().copied(),
-            Some(n) => self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(n)),
+            Some(n) => {
+                if n.is_ascii() {
+                    if let Some(&i) = self.sheet_names.get(&n.to_ascii_lowercase()) {
+                        return Some(i);
+                    }
+                }
+                self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(n))
+            }
         }
     }
 
@@ -706,8 +768,10 @@ impl Workbook<'_> {
         let Some(expr) = self.formulas.get(&key) else {
             return V::from_value(self.sheets[s].value(CellRef::new(r, c)));
         };
-        if let Some(&from) = self.path.last() {
-            self.reads.entry(from).or_default().insert(key);
+        if self.record_reads {
+            if let Some(&from) = self.path.last() {
+                self.reads.entry(from).or_default().insert(key);
+            }
         }
         if let Some(v) = self.done.get(&key) {
             return v.clone();
@@ -717,11 +781,13 @@ impl Workbook<'_> {
         }
         if !self.working.insert(key) {
             // A circular reference, found in `reads` afterwards.
+            self.saw_cycle = true;
             return V::Num(0.0);
         }
         if self.working.len() > MAX_DEPTH || eval::depth() >= 64 {
             self.working.remove(&key);
             self.deep = Some(key);
+            self.saw_cycle = true;
             return V::Empty;
         }
         let expr = Rc::clone(expr);
@@ -832,10 +898,14 @@ impl Book for Workbook<'_> {
         c1: u32,
         horizontal: bool,
         key: &V,
+        allow_wildcards: bool,
+        propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
-        if let V::Text(k) = key {
-            if k.contains(['*', '?', '~']) {
-                return None;
+        if allow_wildcards {
+            if let V::Text(k) = key {
+                if k.contains(['*', '?', '~']) {
+                    return None;
+                }
             }
         }
         let Some(lk) = LookupKey::from_v(key) else {
@@ -848,9 +918,10 @@ impl Book for Workbook<'_> {
         let (cache_key, len) =
             if horizontal { ((si, c0, c1, r0, true), (c1 - c0 + 1) as usize) } else { ((si, r0, r1, c0, false), (r1 - r0 + 1) as usize) };
         if !self.lookup_caches.contains_key(&cache_key) {
-            let mut map = HashMap::new();
+            let mut map = FxHashMap::default();
             let mut deps = Vec::new();
             let mut hit_working = false;
+            let mut first_err: Option<(usize, &'static str)> = None;
             // Sheets are sparse, so even a full column is scanned through its stored cells. Blank
             // slots all have the same lookup key; only the first can ever be found, as `or_insert`
             // keeps the earliest match.
@@ -885,7 +956,11 @@ impl Book for Workbook<'_> {
                             deps.push((si, r0, cc));
                         }
                         let v = self.value(si, r0, cc);
-                        if let Some(item_key) = LookupKey::from_v(&v) {
+                        if let V::Err(e) = v {
+                            if first_err.is_none() {
+                                first_err = Some((i, e));
+                            }
+                        } else if let Some(item_key) = LookupKey::from_v(&v) {
                             map.entry(item_key).or_insert(i);
                         }
                         ci += 1;
@@ -910,7 +985,11 @@ impl Book for Workbook<'_> {
                             deps.push((si, rr, c0));
                         }
                         let v = self.value(si, rr, c0);
-                        if let Some(item_key) = LookupKey::from_v(&v) {
+                        if let V::Err(e) = v {
+                            if first_err.is_none() {
+                                first_err = Some((i, e));
+                            }
+                        } else if let Some(item_key) = LookupKey::from_v(&v) {
                             map.entry(item_key).or_insert(i);
                         }
                     }
@@ -925,10 +1004,22 @@ impl Book for Workbook<'_> {
             if let Some(i) = first_empty {
                 map.entry(LookupKey::Empty).and_modify(|at| *at = (*at).min(i)).or_insert(i);
             }
+            let answer = |map: &FxHashMap<LookupKey, usize>, first_err: Option<(usize, &'static str)>| {
+                let found = map.get(&lk).copied();
+                if propagate_err {
+                    if let Some((ei, err)) = first_err {
+                        if found.is_none_or(|fi| ei < fi) {
+                            return Err(err);
+                        }
+                    }
+                }
+                Ok(found)
+            };
             // A cell still being worked out, or one past the depth limit (answered Empty for now,
             // worked out properly on the retry), would leave a wrong index behind: use it once.
             if hit_working || self.deep.is_some() {
-                return Some(Ok(map.get(&lk).copied()));
+                self.saw_cycle = true;
+                return Some(answer(&map, first_err));
             }
             let entries = map.len() + deps.len();
             let repeated = !self.lookup_seen.insert(cache_key);
@@ -938,18 +1029,26 @@ impl Book for Workbook<'_> {
             // down a sheet scan sparsely instead of accumulating overlapping copies.
             if (entries <= 4096 || repeated) && fits {
                 self.lookup_entries += entries;
-                self.lookup_caches.insert(cache_key, LookupIndex { map, deps });
+                self.lookup_caches.insert(cache_key, LookupIndex { map, deps, first_err });
             } else {
-                return Some(Ok(map.get(&lk).copied()));
+                return Some(answer(&map, first_err));
             }
         }
         let index = &self.lookup_caches[&cache_key];
-        if !index.deps.is_empty() {
+        if self.record_reads && !index.deps.is_empty() {
             if let Some(&from) = self.path.last() {
                 self.reads.entry(from).or_default().extend(index.deps.iter().copied());
             }
         }
-        Some(Ok(index.map.get(&lk).copied()))
+        let found = index.map.get(&lk).copied();
+        if propagate_err {
+            if let Some((ei, err)) = index.first_err {
+                if found.is_none_or(|fi| ei < fi) {
+                    return Some(Err(err));
+                }
+            }
+        }
+        Some(Ok(found))
     }
 }
 

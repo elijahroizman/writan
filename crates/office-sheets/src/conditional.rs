@@ -558,7 +558,7 @@ pub(crate) fn truthy(v: &V) -> bool {
 pub(crate) fn text_of(v: &V) -> String {
     match v {
         V::Num(n) => format_number(*n),
-        V::Text(s) => s.clone(),
+        V::Text(s) => s.to_string(),
         V::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         V::Err(e) => (*e).into(),
         _ => String::new(),
@@ -574,12 +574,16 @@ pub(crate) fn compare(a: &V, b: &V) -> Option<std::cmp::Ordering> {
         (V::Empty, V::Empty) => Some(Equal),
         (V::Empty, V::Num(n)) => 0.0f64.partial_cmp(n),
         (V::Num(n), V::Empty) => n.partial_cmp(&0.0),
-        (V::Empty, V::Text(s)) => "".cmp(&s.to_lowercase()).into(),
-        (V::Text(s), V::Empty) => s.to_lowercase().as_str().cmp("").into(),
+        (V::Empty, V::Text(s)) => Some("".cmp(s.as_ref())),
+        (V::Text(s), V::Empty) => Some(s.as_ref().cmp("")),
         (V::Empty, V::Bool(b)) => false.cmp(b).into(),
         (V::Bool(b), V::Empty) => b.cmp(&false).into(),
         (V::Num(x), V::Num(y)) => x.partial_cmp(y),
-        (V::Text(x), V::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()).into(),
+        (V::Text(x), V::Text(y)) => Some(if x.is_ascii() && y.is_ascii() {
+            x.bytes().map(|b| b.to_ascii_lowercase()).cmp(y.bytes().map(|b| b.to_ascii_lowercase()))
+        } else {
+            x.to_lowercase().cmp(&y.to_lowercase())
+        }),
         (V::Bool(x), V::Bool(y)) => x.cmp(y).into(),
         (V::Num(_), _) => Some(Less),
         (_, V::Num(_)) => Some(Greater),

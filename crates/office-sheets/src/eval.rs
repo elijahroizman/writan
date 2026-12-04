@@ -2,6 +2,7 @@
 //! through a [`Book`], and the functions people use most.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use office_core::model::{format_number, Value};
 
@@ -12,7 +13,7 @@ use crate::formula::{Expr, Op, RefPart, Reference, TableReference};
 #[derive(Clone, Debug, PartialEq)]
 pub enum V {
     Num(f64),
-    Text(String),
+    Text(Arc<str>),
     Bool(bool),
     Err(&'static str),
     Empty,
@@ -25,7 +26,8 @@ impl V {
         match v {
             Value::Empty => V::Empty,
             Value::Number(n) => V::Num(*n),
-            Value::Text(_) | Value::Rich(_) => V::Text(v.display()),
+            Value::Text(s) => V::Text(Arc::clone(s)),
+            Value::Rich(_) => V::Text(v.display().into()),
             Value::Bool(b) => V::Bool(*b),
             Value::Error(e) => V::Err(error_name(e)),
         }
@@ -36,7 +38,7 @@ impl V {
     pub fn to_value(&self) -> Value {
         match self {
             V::Num(n) => Value::Number(*n),
-            V::Text(t) => Value::Text(t.as_str().into()),
+            V::Text(t) => Value::Text(Arc::clone(t)),
             V::Bool(b) => Value::Bool(*b),
             V::Err(e) => Value::Error((*e).into()),
             // A formula that comes to an empty cell shows 0.
@@ -81,6 +83,8 @@ pub trait Book {
         None
     }
     /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
+    /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
+    /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
     #[allow(clippy::too_many_arguments)]
     fn exact_lookup(
         &mut self,
@@ -91,6 +95,8 @@ pub trait Book {
         _c1: u32,
         _horizontal: bool,
         _key: &V,
+        _allow_wildcards: bool,
+        _propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
         None
     }
@@ -102,7 +108,7 @@ type R = Result<V, &'static str>;
 /// guard is shared by nested evaluators on this thread as well.
 struct Context<'a> {
     book: &'a mut dyn Book,
-    names: HashSet<String>,
+    names: Vec<String>,
 }
 
 impl Book for Context<'_> {
@@ -144,8 +150,10 @@ impl Book for Context<'_> {
         c1: u32,
         horizontal: bool,
         key: &V,
+        allow_wildcards: bool,
+        propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
-        self.book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, key)
+        self.book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, key, allow_wildcards, propagate_err)
     }
 }
 
@@ -178,7 +186,7 @@ impl Drop for Depth {
 
 /// Works out `expr`.
 pub fn eval(expr: &Expr, book: &mut dyn Book) -> V {
-    eval_inner(expr, &mut Context { book, names: HashSet::new() }).unwrap_or_else(V::Err)
+    eval_inner(expr, &mut Context { book, names: Vec::new() }).unwrap_or_else(V::Err)
 }
 
 fn eval_inner(expr: &Expr, book: &mut Context<'_>) -> R {
@@ -193,21 +201,21 @@ fn eval_inner(expr: &Expr, book: &mut Context<'_>) -> R {
 fn eval_unchecked(expr: &Expr, book: &mut Context<'_>) -> R {
     Ok(match expr {
         Expr::Number(n) => V::Num(*n),
-        Expr::Text(t) => V::Text(t.clone()),
+        Expr::Text(t) => V::Text(t.as_str().into()),
         Expr::Bool(b) => V::Bool(*b),
         Expr::Error(e) => V::Err(error_name(e)),
         Expr::Missing => V::Empty,
         Expr::Ref(r) => reference(r, book)?,
         Expr::Name(n) => {
-            let key = n.to_uppercase();
-            if !book.names.insert(key.clone()) {
+            if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(n)) {
                 return Err("#REF!");
             }
+            book.names.push(n.to_uppercase());
             let value = match book.name(n) {
                 Some(e) => eval_inner(&e, book),
                 None => table_name(n, book).ok_or("#NAME?").and_then(|r| range_values(r?, book)),
             };
-            book.names.remove(&key);
+            book.names.pop();
             value?
         }
         Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => range_values(references(expr, book)?, book)?,
@@ -231,6 +239,12 @@ fn eval_unchecked(expr: &Expr, book: &mut Context<'_>) -> R {
 /// still skips every operand to its right. Range, intersection and union stay
 /// on the recursive path.
 fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>) -> R {
+    // Fast path: single binary op avoids heap-allocating `spine`.
+    if !matches!(left, Expr::Binary(next, _, _) if !matches!(next, Op::Range | Op::Intersect | Op::Union)) {
+        let lhs = scalar(eval_inner(left, book)?);
+        let rhs = scalar(eval_inner(right, book)?);
+        return binary(op, &lhs, &rhs);
+    }
     let mut spine = vec![(op, right)];
     let mut left = left;
     while let Expr::Binary(next, lower, rhs) = left {
@@ -314,7 +328,7 @@ fn percent_text(t: &str) -> Option<f64> {
 pub fn text(v: &V) -> Result<String, &'static str> {
     match v {
         V::Num(n) => Ok(crate::numfmt::general(*n)),
-        V::Text(t) => Ok(t.clone()),
+        V::Text(t) => Ok(t.to_string()),
         V::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.into()),
         V::Empty => Ok(String::new()),
         V::Err(e) => Err(e),
@@ -351,9 +365,12 @@ pub(crate) fn compare(a: &V, b: &V) -> Result<std::cmp::Ordering, &'static str> 
         return Err(e);
     }
     // An empty cell compares as whatever it's compared with: 0, "" or FALSE.
+    match (a, b) {
+        (V::Empty, V::Text(y)) => return Ok("".cmp(y.as_ref())),
+        (V::Text(x), V::Empty) => return Ok(x.as_ref().cmp("")),
+        _ => {}
+    }
     let (a, b) = match (a, b) {
-        (V::Empty, V::Text(_)) => (&V::Text(String::new()), b),
-        (V::Text(_), V::Empty) => (a, &V::Text(String::new())),
         (V::Empty, V::Bool(_)) => (&V::Bool(false), b),
         (V::Bool(_), V::Empty) => (a, &V::Bool(false)),
         _ => (a, b),
@@ -375,7 +392,7 @@ pub(crate) fn compare(a: &V, b: &V) -> Result<std::cmp::Ordering, &'static str> 
 fn binary(op: Op, a: &V, b: &V) -> R {
     use std::cmp::Ordering::*;
     Ok(match op {
-        Op::Concat => V::Text(text(a)? + &text(b)?),
+        Op::Concat => V::Text((text(a)? + &text(b)?).into()),
         Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
             let o = compare(a, b)?;
             V::Bool(match op {
@@ -431,15 +448,15 @@ fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Reference>, &'s
         Expr::Ref(r) => Ok(vec![r.clone()]),
         Expr::Table(r) => book.table(r).ok_or(if r.table.is_some() { "#NAME?" } else { "#VALUE!" })?,
         Expr::Name(n) => {
-            let key = n.to_uppercase();
-            if !book.names.insert(key.clone()) {
+            if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(n)) {
                 return Err("#REF!");
             }
+            book.names.push(n.to_uppercase());
             let result = match book.name(n) {
                 Some(e) => references(&e, book),
                 None => table_name(n, book).ok_or("#NAME?").and_then(|r| r),
             };
-            book.names.remove(&key);
+            book.names.pop();
             result
         }
         Expr::Binary(op @ (Op::Range | Op::Intersect | Op::Union), a, b) => {
@@ -591,14 +608,14 @@ impl CompiledCriterion {
     fn parse(criterion: &V) -> Self {
         let (op, operand) = match criterion {
             V::Text(t) => {
-                let t = t.as_str();
+                let t = t.as_ref();
                 let op = ["<=", ">=", "<>", "<", ">", "="].into_iter().find(|o| t.starts_with(o)).unwrap_or("");
                 let rest = &t[op.len()..];
                 let operand = match rest.parse::<f64>() {
                     Ok(n) => V::Num(n),
                     Err(_) if rest.eq_ignore_ascii_case("TRUE") => V::Bool(true),
                     Err(_) if rest.eq_ignore_ascii_case("FALSE") => V::Bool(false),
-                    Err(_) => V::Text(rest.to_string()),
+                    Err(_) => V::Text(rest.into()),
                 };
                 (if op.is_empty() { "=" } else { op }, operand)
             }
@@ -620,7 +637,7 @@ impl CompiledCriterion {
     fn matches(&self, v: &V) -> bool {
         if let Some((pattern_lower, has_wildcard, ascii)) = &self.text_lower {
             let s = match v {
-                V::Text(s) => s.as_str(),
+                V::Text(s) => s.as_ref(),
                 V::Empty => "",
                 _ => return self.op == "<>",
             };
@@ -736,18 +753,70 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if let V::Err(e) = key {
                 return Err(e);
             }
-            let lookup = grid(&args[1], book)?;
-            let width = lookup.first().map_or(0, Vec::len);
-            if lookup.is_empty() || width == 0 || (lookup.len() > 1 && width > 1) {
-                return Err("#VALUE!");
-            }
-            let list: Vec<V> = lookup.iter().flatten().cloned().collect();
             let mode_at = if name == "XLOOKUP" { 4 } else { 2 };
             let mode = optional_num(mode_at, 0.0, book)?;
             let search = optional_num(mode_at + 1, 1.0, book)?;
             if ![-1.0, 0.0, 1.0, 2.0].contains(&mode) || ![-1.0, 1.0].contains(&search) {
                 return Err("#VALUE!");
             }
+            // Fast path: indexed exact lookup on Ref ranges without materializing full grids.
+            let empty_like_key = matches!(&key, V::Empty)
+                || matches!(&key, V::Num(n) if *n == 0.0)
+                || matches!(&key, V::Text(s) if s.is_empty());
+            if mode == 0.0 && search == 1.0 && !empty_like_key {
+                if let Expr::Ref(r) = &args[1] {
+                    if r.end.is_some() {
+                        let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                        let rows = (r1 - r0 + 1) as usize;
+                        let cols = (c1 - c0 + 1) as usize;
+                        if rows > 1 && cols > 1 {
+                            return Err("#VALUE!");
+                        }
+                        let horizontal = rows == 1 && cols > 1;
+                        let ret_ref = if name == "XLOOKUP" {
+                            if let Expr::Ref(rr) = &args[2] {
+                                if rr.end.is_some() {
+                                    let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
+                                    let rrows = (rr1 - rr0 + 1) as usize;
+                                    let rcols = (rc1 - rc0 + 1) as usize;
+                                    if (rows == 1 && rcols != cols) || (rows > 1 && rrows != rows) {
+                                        return Err("#VALUE!");
+                                    }
+                                    Some((rs, rr0, rc0))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if name == "XMATCH" || ret_ref.is_some() {
+                            if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, false, true) {
+                                return match res? {
+                                    Some(i) => match ret_ref {
+                                        Some((rs, rr0, rc0)) => Ok(if rows == 1 {
+                                            book.cell(rs, rr0, rc0 + i as u32)
+                                        } else {
+                                            book.cell(rs, rr0 + i as u32, rc0)
+                                        }),
+                                        None => Ok(V::Num((i + 1) as f64)),
+                                    },
+                                    None if name == "XLOOKUP" && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) => arg(3, book),
+                                    None => Err("#N/A"),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            let lookup = grid(&args[1], book)?;
+            let width = lookup.first().map_or(0, Vec::len);
+            if lookup.is_empty() || width == 0 || (lookup.len() > 1 && width > 1) {
+                return Err("#VALUE!");
+            }
+            let list: Vec<V> = lookup.iter().flatten().cloned().collect();
             let returns = if name == "XLOOKUP" {
                 let g = grid(&args[2], book)?;
                 if (lookup.len() == 1 && g.first().map_or(0, Vec::len) != width) || (lookup.len() > 1 && g.len() != lookup.len()) {
@@ -1131,7 +1200,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "CLEAN" => {
             need(1, 1)?;
-            V::Text(text(&arg(0, book)?)?.chars().filter(|&c| c as u32 >= 32).collect())
+            V::Text(text(&arg(0, book)?)?.chars().filter(|&c| c as u32 >= 32).collect::<String>().into())
         }
         "NUMBERVALUE" => {
             need(1, 3)?;
@@ -1160,7 +1229,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if name == "DOLLAR" {
                 out = if rounded < 0.0 { format!("(${out})") } else { format!("${out}") };
             }
-            V::Text(out)
+            V::Text(out.into())
         }
         "TEXTBEFORE" | "TEXTAFTER" => {
             need(2, 6)?;
@@ -1173,13 +1242,13 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             if s.is_empty() {
-                return Ok(V::Text(String::new()));
+                return Ok(V::Text(Arc::from("")));
             }
             if instance.abs() > s.chars().count() as f64 {
                 return Err("#VALUE!");
             }
             if delimiter.is_empty() {
-                return Ok(V::Text(if (name == "TEXTAFTER") == (instance > 0.0) { s } else { String::new() }));
+                return Ok(V::Text(if (name == "TEXTAFTER") == (instance > 0.0) { s.into() } else { Arc::from("") }));
             }
             let hits = delimiter_hits(&s, &delimiter, mode != 0.0, instance < 0.0);
             let hit = hits.get(instance.abs() as usize - 1).copied().or_else(|| {
@@ -1541,17 +1610,17 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             for (v, _) in flatten(args, book)? {
                 s.push_str(&text(&v)?);
             }
-            V::Text(s)
+            V::Text(s.into())
         }
         "TEXTJOIN" => {
             let sep = text(&arg(0, book)?)?;
             let skip_empty = truthy(&arg(1, book)?)?;
             let parts: Vec<String> = flatten(&args[2.min(args.len())..], book)?.iter().map(|(v, _)| text(v)).collect::<Result<_, _>>()?;
-            V::Text(parts.into_iter().filter(|p| !(skip_empty && p.is_empty())).collect::<Vec<_>>().join(&sep))
+            V::Text(parts.into_iter().filter(|p| !(skip_empty && p.is_empty())).collect::<Vec<_>>().join(&sep).into())
         }
         "LEN" => V::Num(text(&arg(0, book)?)?.chars().count() as f64),
-        "UPPER" => V::Text(text(&arg(0, book)?)?.to_uppercase()),
-        "LOWER" => V::Text(text(&arg(0, book)?)?.to_lowercase()),
+        "UPPER" => V::Text(text(&arg(0, book)?)?.to_uppercase().into()),
+        "LOWER" => V::Text(text(&arg(0, book)?)?.to_lowercase().into()),
         "PROPER" => {
             let s = text(&arg(0, book)?)?;
             let mut out = String::new();
@@ -1560,10 +1629,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 out.extend(if start { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() });
                 start = !c.is_alphabetic();
             }
-            V::Text(out)
+            V::Text(out.into())
         }
         // Excel's TRIM also squeezes runs of spaces inside.
-        "TRIM" => V::Text(text(&arg(0, book)?)?.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")),
+        "TRIM" => V::Text(text(&arg(0, book)?)?.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").into()),
         "LEFT" | "RIGHT" => {
             let s: Vec<char> = text(&arg(0, book)?)?.chars().collect();
             let n = if args.len() > 1 { n_arg(1, book)? } else { 1.0 };
@@ -1571,7 +1640,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let n = (n as usize).min(s.len());
-            V::Text(if name == "LEFT" { s[..n].iter().collect() } else { s[s.len() - n..].iter().collect() })
+            V::Text(if name == "LEFT" { s[..n].iter().collect::<String>().into() } else { s[s.len() - n..].iter().collect::<String>().into() })
         }
         "MID" => {
             let s: Vec<char> = text(&arg(0, book)?)?.chars().collect();
@@ -1580,7 +1649,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let from = (start as usize - 1).min(s.len());
-            V::Text(s[from..from.saturating_add(len as usize).min(s.len())].iter().collect())
+            V::Text(s[from..from.saturating_add(len as usize).min(s.len())].iter().collect::<String>().into())
         }
         "FIND" | "SEARCH" => {
             let (needle, hay) = (text(&arg(0, book)?)?, text(&arg(1, book)?)?);
@@ -1601,15 +1670,15 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "SUBSTITUTE" => {
             let (s, old, new) = (text(&arg(0, book)?)?, text(&arg(1, book)?)?, text(&arg(2, book)?)?);
             if old.is_empty() {
-                V::Text(s)
+                V::Text(s.into())
             } else if args.len() > 3 {
                 let nth = n_arg(3, book)? as usize;
                 match s.match_indices(&old).nth(nth.saturating_sub(1)) {
-                    Some((i, _)) => V::Text(format!("{}{}{}", &s[..i], new, &s[i + old.len()..])),
-                    None => V::Text(s),
+                    Some((i, _)) => V::Text(format!("{}{}{}", &s[..i], new, &s[i + old.len()..]).into()),
+                    None => V::Text(s.into()),
                 }
             } else {
-                V::Text(s.replace(&old, &new))
+                V::Text(s.replace(&old, &new).into())
             }
         }
         "REPT" => {
@@ -1618,20 +1687,20 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if s.chars().count().saturating_mul(n) > 32_767 {
                 return Err("#VALUE!");
             }
-            V::Text(s.repeat(n))
+            V::Text(s.repeat(n).into())
         }
-        "VALUE" => V::Num(num(&V::Text(text(&arg(0, book)?)?))?),
+        "VALUE" => V::Num(num(&V::Text(text(&arg(0, book)?)?.into()))?),
         "TEXT" => {
             let v = arg(0, book)?;
             let code = text(&arg(1, book)?)?;
             let value = match &v {
-                V::Text(t) => t.trim().parse::<f64>().map(Value::Number).unwrap_or_else(|_| Value::Text(t.as_str().into())),
+                V::Text(t) => t.trim().parse::<f64>().map(Value::Number).unwrap_or_else(|_| Value::Text(Arc::clone(t))),
                 other => other.to_value(),
             };
-            V::Text(crate::numfmt::format(&value, &code, sys).text)
+            V::Text(crate::numfmt::format(&value, &code, sys).text.into())
         }
         "CHAR" => {
-            V::Text(char::from_u32(n_arg(0, book)? as u32).filter(|c| (1..=255).contains(&(*c as u32))).ok_or("#VALUE!")?.to_string())
+            V::Text(char::from_u32(n_arg(0, book)? as u32).filter(|c| (1..=255).contains(&(*c as u32))).ok_or("#VALUE!")?.to_string().into())
         }
         "CODE" => V::Num(text(&arg(0, book)?)?.chars().next().ok_or("#VALUE!")? as u32 as f64),
         "EXACT" => V::Bool(text(&arg(0, book)?)? == text(&arg(1, book)?)?),
@@ -1650,7 +1719,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
                     }
                     if !approximate {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key) {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
                             let offset = res?.ok_or("#N/A")? as u32;
                             return Ok(if horizontal {
                                 book.cell(sheet, r0 + index as u32 - 1, c0 + offset)
@@ -1694,7 +1763,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                     let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
                     let horizontal = r0 == r1 && c1 > c0;
                     if kind == 0 {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key) {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
                             let offset = res?.ok_or("#N/A")?;
                             return Ok(V::Num((offset + 1) as f64));
                         }
@@ -1716,7 +1785,28 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             V::Num((lookup(&key, &list, kind)? + 1) as f64)
         }
         "INDEX" => {
-            let g = grid(args.first().ok_or("#VALUE!")?, book)?;
+            let first = args.first().ok_or("#VALUE!")?;
+            if let Expr::Ref(r) = first {
+                if r.end.is_some() {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let rows = (r1 - r0 + 1) as usize;
+                    let cols = (c1 - c0 + 1) as usize;
+                    let (ri, ci) = (
+                        if args.len() > 1 { n_arg(1, book)? as usize } else { 1 },
+                        if args.len() > 2 { n_arg(2, book)? as usize } else { 0 },
+                    );
+                    let (ri, ci) = match (rows, ci) {
+                        (1, 0) => (1, ri),
+                        (_, 0) => (ri, 1),
+                        _ => (ri, ci),
+                    };
+                    if ri == 0 || ci == 0 || ri > rows || ci > cols {
+                        return Err("#REF!");
+                    }
+                    return Ok(book.cell(sheet, r0 + (ri - 1) as u32, c0 + (ci - 1) as u32));
+                }
+            }
+            let g = grid(first, book)?;
             let (r, c) =
                 (if args.len() > 1 { n_arg(1, book)? as usize } else { 1 }, if args.len() > 2 { n_arg(2, book)? as usize } else { 0 });
             // INDEX(column, n) and INDEX(row, n) both pick the nth.
@@ -1735,7 +1825,14 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             arg(i, book)?
         }
         "ROWS" | "COLUMNS" => {
-            let g = grid(args.first().ok_or("#VALUE!")?, book)?;
+            let first = args.first().ok_or("#VALUE!")?;
+            if let Expr::Ref(r) = first {
+                if r.end.is_some() {
+                    let (_, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
+                }
+            }
+            let g = grid(first, book)?;
             V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
         }
         // ---- dates ----
@@ -1765,6 +1862,107 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
     let offset = usize::from(name != "COUNTIFS");
     if args.len() < offset + 2 || !(args.len() - offset).is_multiple_of(2) || args.len() > offset + 254 {
         return Err("#VALUE!");
+    }
+    // Fast sparse path when all range arguments are direct Ref ranges and at least one criterion
+    // excludes Empty cells: avoids materializing full Vec<Vec<V>> grids for every range.
+    if let Expr::Ref(val_ref) = &args[0] {
+        if val_ref.end.is_some()
+            && args[offset..].as_chunks::<2>().0.iter().all(|pair| matches!(&pair[0], Expr::Ref(r) if r.end.is_some()))
+        {
+            let (vs, vr0, vr1, vc0, vc1) = ref_bounds(val_ref, book)?;
+            let shape = (vr1 - vr0 + 1, vc1 - vc0 + 1);
+            let mut cond_refs = Vec::with_capacity((args.len() - offset) / 2);
+            let mut driver = None;
+            let mut shape_ok = true;
+            for (idx, pair) in args[offset..].as_chunks::<2>().0.iter().enumerate() {
+                let Expr::Ref(cr) = &pair[0] else { unreachable!() };
+                let (cs, cr0, cr1, cc0, cc1) = ref_bounds(cr, book)?;
+                if (cr1 - cr0 + 1, cc1 - cc0 + 1) != shape {
+                    shape_ok = false;
+                    break;
+                }
+                let criterion = scalar(eval_inner(&pair[1], book)?);
+                if let V::Err(e) = criterion {
+                    return Err(e);
+                }
+                let compiled = CompiledCriterion::parse(&criterion);
+                if driver.is_none() && !compiled.matches(&V::Empty) {
+                    driver = Some(idx);
+                }
+                cond_refs.push((cs, cr0, cr1, cc0, cc1, compiled));
+            }
+            if !shape_ok {
+                return Err("#VALUE!");
+            }
+            if let Some(d_idx) = driver {
+                let (ds, dr0, dr1, dc0, dc1, _) = &cond_refs[d_idx];
+                let (ds, dr0, dr1, dc0, dc1) = (*ds, *dr0, *dr1, *dc0, *dc1);
+                let mut hits: Vec<(u32, u32)> = Vec::new();
+                if let Some(res) = book.visit_range(ds, dr0, dr1, dc0, dc1, &mut |r, c, v| {
+                    if cond_refs[d_idx].5.matches(&v) {
+                        hits.push((r - dr0, c - dc0));
+                    }
+                    Ok(())
+                }) {
+                    if res.is_ok() {
+                        let mut count = 0usize;
+                        let mut sum = 0.0f64;
+                        let mut num_count = 0usize;
+                        let mut min_v = f64::INFINITY;
+                        let mut max_v = f64::NEG_INFINITY;
+                        for (dr, dc) in hits {
+                            let mut all_match = true;
+                            for (idx, (cs, cr0, _, cc0, _, crit)) in cond_refs.iter().enumerate() {
+                                if idx == d_idx {
+                                    continue;
+                                }
+                                let cv = book.cell(*cs, cr0 + dr, cc0 + dc);
+                                if !crit.matches(&cv) {
+                                    all_match = false;
+                                    break;
+                                }
+                            }
+                            if all_match {
+                                count += 1;
+                                if name != "COUNTIFS" {
+                                    match book.cell(vs, vr0 + dr, vc0 + dc) {
+                                        V::Err(e) => return Err(e),
+                                        V::Num(n) => {
+                                            sum += n;
+                                            num_count += 1;
+                                            if n < min_v {
+                                                min_v = n;
+                                            }
+                                            if n > max_v {
+                                                max_v = n;
+                                            }
+                                        }
+                                        V::Empty if name == "MINIFS" || name == "MAXIFS" => {
+                                            num_count += 1;
+                                            if 0.0 < min_v {
+                                                min_v = 0.0;
+                                            }
+                                            if 0.0 > max_v {
+                                                max_v = 0.0;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        return Ok(V::Num(match name {
+                            "COUNTIFS" => count as f64,
+                            "SUMIFS" => sum,
+                            "MAXIFS" => if num_count == 0 { 0.0 } else { max_v },
+                            "MINIFS" => if num_count == 0 { 0.0 } else { min_v },
+                            _ if num_count == 0 => return Err("#DIV/0!"),
+                            _ => sum / num_count as f64,
+                        }));
+                    }
+                }
+            }
+        }
     }
     let values = grid(&args[0], book)?;
     let shape = (values.len(), values.first().map_or(0, Vec::len));
@@ -2127,7 +2325,7 @@ mod tests {
         // A1:A5 = 1..5, B1:B5 = fruit, C1 = "3", D1 = TRUE.
         for (r, fruit) in ["apple", "banana", "cherry", "apple", "date"].iter().enumerate() {
             b.cells.insert((r as u32, 0), V::Num(r as f64 + 1.0));
-            b.cells.insert((r as u32, 1), V::Text(fruit.to_string()));
+            b.cells.insert((r as u32, 1), V::Text((*fruit).into()));
         }
         b.cells.insert((0, 2), V::Text("3".into()));
         b.cells.insert((0, 3), V::Bool(true));
@@ -2576,7 +2774,7 @@ mod tests {
         assert_eq!(ev(&triangle), V::Num((200 * 201 / 2) as f64));
 
         let cat = std::iter::repeat_n("\"ab\"", 130).collect::<Vec<_>>().join("&");
-        assert_eq!(ev(&cat), V::Text("ab".repeat(130)));
+        assert_eq!(ev(&cat), V::Text("ab".repeat(130).into()));
     }
 
     #[test]
