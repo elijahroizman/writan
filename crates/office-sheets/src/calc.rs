@@ -73,10 +73,15 @@ impl CalcEngine {
         }
         let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
 
+        let est_formulas: usize = sheets
+            .iter()
+            .map(|s| s.rows.iter().map(|r| r.cells.iter().filter(|c| cell_has_formula(c)).count()).sum::<usize>())
+            .sum();
+
         let mut engine = Self {
-            parsed: FxHashMap::default(),
-            forward: FxHashMap::default(),
-            cell_deps: FxHashMap::default(),
+            parsed: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
+            forward: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
+            cell_deps: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
             range_deps: vec![FxHashMap::default(); sheets.len()],
             always_dirty: FxHashSet::default(),
             dynamic_count: 0,
@@ -87,6 +92,9 @@ impl CalcEngine {
         };
         let mut uncached = Vec::new();
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
+        // Deduplicate identical formula text across sheets (common in multi-sheet models)
+        // so identical formulas parse once and share one immutable Rc<Expr>.
+        let mut parse_cache: FxHashMap<String, Rc<Expr>> = FxHashMap::default();
 
         for (si, s) in sheets.iter().enumerate() {
             let mut reader = SheetFormulas::new(s);
@@ -98,7 +106,15 @@ impl CalcEngine {
                     let at = CellRef::new(row.index, c.col);
                     if let Some(text) = reader.read_cow(at, c) {
                         let key = (si, row.index, c.col);
-                        let expr = Rc::new(formula::parse(&text).unwrap_or_else(|_| Expr::Error("#NAME?".into())));
+                        let expr = if let Some(cached) = parse_cache.get(text.as_ref()) {
+                            Rc::clone(cached)
+                        } else {
+                            let parsed = Rc::new(formula::parse(&text).unwrap_or_else(|_| Expr::Error("#NAME?".into())));
+                            if parse_cache.len() < 16_384 {
+                                parse_cache.insert(text.into_owned(), Rc::clone(&parsed));
+                            }
+                            parsed
+                        };
                         engine.insert_formula(key, expr);
                         sheet_formulas[si].push((row.index, c.col));
                         if c.value.is_empty() {
