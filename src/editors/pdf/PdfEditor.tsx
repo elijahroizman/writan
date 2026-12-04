@@ -267,12 +267,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
     const STATS_BATCH = 16
     void (async () => {
-      for (let i = 0; i < unchecked.length; i += STATS_BATCH) {
+      // The worker answers for as many of a batch as it does quickly; the rest go in the next one.
+      for (let i = 0; i < unchecked.length; ) {
         if (job.signal.aborted) return
         const chunk = unchecked.slice(i, i + STATS_BATCH)
         try {
           const stats = await store.engine.call('pageTextStatsBatch', [chunk], { priority: Priority.thumbnails + 5, signal: job.signal })
           if (job.signal.aborted) return
+          i += Math.max(1, stats.length)
           let added = false
           for (let j = 0; j < stats.length; j++) {
             const p = currentPages[stats[j].index]
@@ -955,30 +957,38 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       setFindAt(null)
       const order = s.pages.map((_, i) => (i + page) % s.pages.length)
       let lastFlush = performance.now()
-      const SEARCH_BATCH = 16
+      // Pages the worker has their text for are ruled out quickly, so a batch can be long; the
+      // worker answers for as many as it does in a short time, and the rest go in the next one.
+      const SEARCH_BATCH = 64
       void (async () => {
-        for (let start = 0; start < order.length; start += SEARCH_BATCH) {
+        for (let start = 0; start < order.length; ) {
           if (job.signal.aborted) return
           const batchIndices = order.slice(start, start + SEARCH_BATCH)
           const batchPages: PageInfo[] = []
           const batchKeys: number[] = []
-          for (const idx of batchIndices) {
+          /** For each page in the batch, how far along `order` it is, counted from `start`. */
+          const batchEnds: number[] = []
+          batchIndices.forEach((idx, at) => {
             const p = s.pages[idx]
             if (p) {
               batchPages.push(p)
               batchKeys.push(p.key)
+              batchEnds.push(at + 1)
             }
-          }
+          })
           if (!batchKeys.length) break
           const ownByKey = new Map<number, Box[][]>()
+          let searched = batchKeys.length
           try {
             const res = await s.engine.call('searchBatch', [batchKeys, query, false], { priority: Priority.search, signal: job.signal })
-            for (const item of res) ownByKey.set(item.key, item.boxes)
+            for (const item of res.hits) ownByKey.set(item.key, item.boxes)
+            searched = Math.max(1, Math.min(batchKeys.length, res.searched))
           } catch {
             // A page batch that couldn't be searched still has any text recognized on it.
             if (job.signal.aborted) return
           }
-          for (const p of batchPages) {
+          start += searched === batchKeys.length ? batchIndices.length : batchEnds[searched - 1]
+          for (const p of batchPages.slice(0, searched)) {
             const own = ownByKey.get(p.key) ?? []
             const recognized = s.ocrText(p)
             const found = recognized ? [...own, ...searchPageText(recognized, query)] : own
@@ -1492,6 +1502,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // Scans still being read can add matches.
         count={find ? ((find.done && !ocrProgress) || matchList.length ? matchList.length : null) : null}
         current={matchList.length ? Math.max(0, findIndex) : null}
+        searching={!!find && !find.done}
         placeholder="Find in PDF"
       />
       {store && (

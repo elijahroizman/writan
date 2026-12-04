@@ -14,7 +14,9 @@ use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::text;
 
-use super::art::ArtSet;
+use super::art::{Art, ArtSet};
+
+pub(crate) const LVL_NAMES: [&str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"];
 
 pub fn emu_px(e: Emu) -> f64 {
     e.0 as f64 / 9525.0
@@ -89,14 +91,18 @@ pub struct Cascade<'a> {
 
 pub fn cascade<'a>(doc: &'a Document, art: &'a ArtSet, slide: &Slide, frame: &'a Frame) -> Cascade<'a> {
     let (layout, master) = art.chain(slide.layout.as_deref());
+    cascade_with(doc, layout, master, frame)
+}
+
+pub fn cascade_with<'a>(doc: &'a Document, layout: Option<&'a Art>, master: Option<&'a Art>, frame: &'a Frame) -> Cascade<'a> {
     let mut c = Cascade { lists: Vec::new(), bodies: Vec::new(), sp_prs: Vec::new(), styles: Vec::new() };
-    let ph = frame.placeholder.as_ref().map(|p| (p.kind.clone().unwrap_or_else(|| "obj".into()), p.index));
-    match &ph {
+    let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
+    match ph {
         Some((kind, index)) => {
-            let from_layout = layout.and_then(|l| l.matching(kind, *index));
-            let master_kind = from_layout.map(|p| p.kind.clone()).unwrap_or_else(|| kind.clone());
-            let from_master = master.and_then(|m| m.matching(&master_kind, None));
-            let fam = super::art::family(&master_kind);
+            let from_layout = layout.and_then(|l| l.matching(kind, index));
+            let master_kind = from_layout.map(|p| p.kind.as_str()).unwrap_or(kind);
+            let from_master = master.and_then(|m| m.matching(master_kind, None));
+            let fam = super::art::family(master_kind);
             let style_name = match fam {
                 "title" => "titleStyle",
                 "other" => "otherStyle",
@@ -118,7 +124,6 @@ pub fn cascade<'a>(doc: &'a Document, art: &'a ArtSet, slide: &Slide, frame: &'a
             }
         }
     }
-    let _ = (layout, master);
     if let FrameContent::Shape { text: Some(body), .. } = &frame.content {
         if let Some(o) = body.origin.get() {
             c.lists.extend(o.child(ns::A, "lstStyle"));
@@ -139,8 +144,8 @@ impl Cascade<'_> {
 
     /// The paragraph-property elements a paragraph at `level` inherits, then its own.
     fn levels<'b>(&'b self, level: usize, own: Option<&'b Element>) -> Vec<&'b Element> {
-        let name = format!("lvl{}pPr", level + 1);
-        let mut out: Vec<&Element> = self.lists.iter().filter_map(|l| l.child(ns::A, &name)).collect();
+        let name = LVL_NAMES[level.min(8)];
+        let mut out: Vec<&Element> = self.lists.iter().filter_map(|l| l.child(ns::A, name)).collect();
         out.extend(own);
         out
     }
@@ -280,8 +285,25 @@ impl<'a> Paint<'a> {
         Self { doc, colors: crate::SlideColorMap::new(doc, slide) }
     }
 
+    pub(crate) fn with_templates(
+        doc: &'a Document,
+        slide: &'a Slide,
+        layout: Option<&'a crate::Template>,
+        master: Option<&'a crate::Template>,
+    ) -> Self {
+        Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
+    }
+
     pub fn color(&self, c: &Color) -> Rgba {
         self.colors.resolve(c)
+    }
+
+    pub(crate) fn color_with_override(&self, c: &Color, override_map: Option<&Element>) -> Rgba {
+        self.colors.resolve_with_override(c, override_map)
+    }
+
+    pub(crate) fn theme(&self) -> Option<&'a office_core::drawing::Theme> {
+        self.colors.theme()
     }
 
     /// The theme's minor (body) font: what text without a font is in.
@@ -335,9 +357,8 @@ pub fn layout_body(
             i == 0,
             caret == Some(i),
         );
-        let spec = Arc::new(spec);
-        let layout = cache.layout(ctx, &spec, if body.wrap { width.max(1.0) } else { 100_000.0 });
-        blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec, layout, keep: Keep::default(), y: 0.0 }));
+        let layout = cache.layout_by_key(ctx, &spec, if body.wrap { width.max(1.0) } else { 100_000.0 });
+        blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
     }
     let height = office_engine::flow::restack(&mut blocks);
     FlowLayout { blocks, height }

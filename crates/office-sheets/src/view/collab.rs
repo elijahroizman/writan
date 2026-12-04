@@ -160,6 +160,7 @@ impl SheetsView {
         }
         if changed {
             self.pending_cut = None;
+            self.calc = None;
             self.recalculate();
             self.changed(None);
         }

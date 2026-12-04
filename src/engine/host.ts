@@ -10,7 +10,7 @@ const metricsCache = new Map<string, [number, number, number]>()
 // them across documents too: the Rust engine's cache is per document, so opening a second file
 // otherwise pays the same canvas measurements again. Keyed by face -> word (no string concat).
 const widthsByFace = new Map<string, Map<string, number>>()
-const fontInfoCache = new Map<string, { face: Map<string, number>; scale: number; measureFont: string }>()
+const fontInfoCache = new Map<string, { face: Map<string, number>; size: number; scale: number; measureFont: string }>()
 let totalCachedWidths = 0
 const MAX_WIDTH_CACHE = 100_000
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
@@ -28,7 +28,7 @@ function fontInfo(font: string) {
   const size = scaled ? Number(scaled[3]) : 0
   const scale = scaled ? size / 100 : 1
   const measureFont = scaled && size !== 100 ? `${scaled[1] ? 'italic ' : ''}${scaled[2] ? 'bold ' : ''}100px ${scaled[4]}` : font
-  info = { face, scale, measureFont }
+  info = { face, size, scale, measureFont }
   fontInfoCache.set(font, info)
   return info
 }
@@ -109,12 +109,14 @@ export const host = {
   metrics(font: string): number[] {
     const hit = metricsCache.get(font)
     if (hit) return hit
+    const info = fontInfo(font)
     setFont(font)
     const m = ctx.measureText('Hg')
-    const px = parseFloat(font.replace(/^(italic |bold )*/, '')) || 16
+    const px = info.size || parseFloat(font.replace(/^(italic |bold )*/, '')) || 16
     const ascent = m.fontBoundingBoxAscent || px * 0.8
     const descent = m.fontBoundingBoxDescent || px * 0.2
-    const gap = Math.max(0, normalLineHeight(ctx.font) - ascent - descent)
+    const normalHeight = normalLineHeight(ctx.font)
+    const gap = Math.max(0, normalHeight - ascent - descent)
     const v: [number, number, number] = [ascent, descent, gap < 0.05 ? 0 : gap]
     metricsCache.set(font, v)
     return v

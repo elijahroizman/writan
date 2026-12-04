@@ -1334,3 +1334,260 @@ fn doc_mut_formula_addition_is_not_bypassed() {
     v.set_input(0, CellRef::new(0, 0), "7");
     assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "21");
 }
+
+#[test]
+fn incremental_recalc_matches_full_recalculate_across_sheets_and_undo() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_now(46000.5);
+    v.add_sheet(); // Sheet2 = Lookup
+    v.add_sheet(); // Sheet3 = Summary
+    v.rename_sheet(0, "Dept");
+    v.rename_sheet(1, "Lookup");
+    v.rename_sheet(2, "Summary");
+
+    // Populate Lookup
+    v.set_input(1, CellRef::new(0, 0), "SKU1");
+    v.set_input(1, CellRef::new(0, 1), "10");
+    v.set_input(1, CellRef::new(1, 0), "SKU2");
+    v.set_input(1, CellRef::new(1, 1), "25");
+
+    // Populate Dept with formulas using VLOOKUP, INDEX/MATCH, XLOOKUP, SUMIFS, IF
+    v.set_input(0, CellRef::new(0, 0), "SKU1");
+    v.set_input(0, CellRef::new(0, 1), "North");
+    v.set_input(0, CellRef::new(0, 2), "4");
+    v.set_input(0, CellRef::new(0, 3), "=VLOOKUP(A1,Lookup!$A$1:$B$2,2,FALSE)*C1");
+    v.set_input(0, CellRef::new(0, 4), "=INDEX(Lookup!$B$1:$B$2,MATCH(A1,Lookup!$A$1:$A$2,0))");
+    v.set_input(0, CellRef::new(0, 5), "=XLOOKUP(A1,Lookup!$A$1:$A$2,Lookup!$B$1:$B$2)");
+    v.set_input(0, CellRef::new(1, 0), "SKU2");
+    v.set_input(0, CellRef::new(1, 1), "South");
+    v.set_input(0, CellRef::new(1, 2), "3");
+    v.set_input(0, CellRef::new(1, 3), "=VLOOKUP(A2,Lookup!$A$1:$B$2,2,FALSE)*C2");
+    v.set_input(0, CellRef::new(2, 3), "=SUMIFS(D1:D2,B1:B2,\"North\",C1:C2,\">2\")");
+
+    // Summary cross-sheet
+    v.set_input(2, CellRef::new(0, 0), "=SUM(Dept!D1:D2)");
+    v.set_input(2, CellRef::new(0, 1), "=Dept!D3");
+    v.set_input(2, CellRef::new(0, 2), "=IF(A1>100,\"High\",\"Low\")");
+
+    let assert_matches_full = |v: &SheetsView| {
+        let mut full = v.doc().clone();
+        let report = crate::recalculate_with_report(&mut full, Some(46000.5));
+        assert_eq!(v.circular(), report.circular.as_slice());
+        let Body::Workbook { sheets: inc_sheets } = &v.doc().body else { unreachable!() };
+        let Body::Workbook { sheets: full_sheets } = &full.body else { unreachable!() };
+        for (si, (a, b)) in inc_sheets.iter().zip(full_sheets.iter()).enumerate() {
+            for r in &a.rows {
+                for c in &r.cells {
+                    let at = CellRef::new(r.index, c.col);
+                    assert_eq!(&c.value, b.value(at), "mismatch at sheet {si} {at}");
+                }
+            }
+        }
+    };
+
+    assert_matches_full(&v);
+
+    // Local edit
+    v.set_input(0, CellRef::new(0, 2), "10");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 0)).display, "175");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 2)).display, "High");
+    assert_matches_full(&v);
+
+    // Lookup edit cascading across sheets
+    v.set_input(1, CellRef::new(0, 1), "5");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "50");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "5");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 5)).display, "5");
+    assert_eq!(v.cell_info(2, CellRef::new(0, 0)).display, "125");
+    assert_matches_full(&v);
+
+    // Introduce and then undo a circular reference
+    v.set_input(2, CellRef::new(1, 0), "=B2+1");
+    v.set_input(2, CellRef::new(1, 1), "=A2+1");
+    assert_eq!(v.circular().len(), 2);
+    assert_matches_full(&v);
+
+    assert!(v.undo());
+    assert!(v.circular().is_empty());
+    assert_matches_full(&v);
+
+    assert!(v.undo());
+    assert!(v.undo());
+    assert_matches_full(&v);
+    assert!(v.redo());
+    assert_matches_full(&v);
+}
+
+#[test]
+fn indexed_eq_aggregate_matches_sumif_countif_averageif() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (r, (cat, val)) in [("North", "10"), ("south", "20"), ("NORTH", "30"), ("East", "text"), ("North", "50")].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), cat);
+        v.set_input(0, CellRef::new(r as u32, 1), val);
+    }
+    v.set_input(0, CellRef::new(0, 3), "=COUNTIF($A$1:$A$5,\"north\")");
+    v.set_input(0, CellRef::new(1, 3), "=SUMIF($A$1:$A$5,\"NORTH\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(2, 3), "=AVERAGEIF($A$1:$A$5,\"North\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(3, 3), "=SUMIF($A$1:$A$5,\"East\",$B$1:$B$5)");
+    v.set_input(0, CellRef::new(4, 3), "=COUNTIF($A$1:$A$5,\"Missing\")");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "3");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "90");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "30");
+    assert_eq!(v.cell_info(0, CellRef::new(3, 3)).display, "0");
+    assert_eq!(v.cell_info(0, CellRef::new(4, 3)).display, "0");
+    // Edit a matching row and verify incremental recalc updates all three aggregates.
+    v.set_input(0, CellRef::new(0, 1), "40");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "120");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "40");
+}
+
+#[test]
+fn sol_review_excel_regressions() {
+    // Finding #1: SUMIF / AVERAGEIF must not falsely mark self circular when unrelated row overlaps sum_range.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "y");
+        v.set_input(0, CellRef::new(1, 0), "x");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,\"x\",B1:B2)");
+        assert!(v.circular().is_empty(), "SUMIF must not report false circular: {:?}", v.circular());
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        v.set_input(0, CellRef::new(0, 2), "=AVERAGEIF(A1:A2,\"x\",B1:B2)");
+        assert!(v.circular().is_empty());
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "7");
+    }
+
+    // Finding #3: Reopening a saved blank formula (=D1) and reading ISBLANK/COUNTA incrementally.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "=D1");
+        let saved = v.save().unwrap();
+        let mut reopened = SheetsView::open_with_now(&saved, "blank.xlsx", Some(46000.0)).unwrap();
+        reopened.set_input(0, CellRef::new(0, 1), "=ISBLANK(A1)");
+        reopened.set_input(0, CellRef::new(0, 2), "=COUNTA(A1)");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 2)).display, "0");
+    }
+
+    // Finding #4: XLOOKUP/XMATCH with FALSE matches a blank cell just like the fallback evaluator.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(1, 0), "FALSE");
+        v.set_input(0, CellRef::new(0, 1), "10");
+        v.set_input(0, CellRef::new(1, 1), "20");
+        v.set_input(0, CellRef::new(0, 2), "=XLOOKUP(FALSE,A1:A2,B1:B2)");
+        v.set_input(0, CellRef::new(1, 2), "=XMATCH(FALSE,A1:A2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "10");
+        assert_eq!(v.cell_info(0, CellRef::new(1, 2)).display, "1");
+    }
+
+    // Finding #12: Spaced whole-row ranges like SUM(1 : 3) parse and evaluate identically to SUM(1:3).
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "4");
+        v.set_input(0, CellRef::new(1, 0), "5");
+        v.set_input(0, CellRef::new(2, 0), "6");
+        v.set_input(0, CellRef::new(4, 0), "=SUM(1:3)");
+        v.set_input(0, CellRef::new(5, 0), "=SUM(1 : 3)");
+        assert_eq!(v.cell_info(0, CellRef::new(4, 0)).display, "15");
+        assert_eq!(v.cell_info(0, CellRef::new(5, 0)).display, "15");
+    }
+
+    // Finding #5: Deep flat conditional formatting formula shifts across rows without stack overflow.
+    {
+        let deep_expr = format!("A1+{}", vec!["1"; 4000].join("+"));
+        let doc = crate::conditional::tests::book(
+            r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#,
+            &format!(
+                r#"<conditionalFormatting sqref="A1:A2"><cfRule type="expression" dxfId="0" priority="1"><formula>{deep_expr}</formula></cfRule></conditionalFormatting>"#
+            ),
+            "",
+            r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#,
+        );
+        let rules = crate::conditional::Rules::read(&doc, 0, None);
+        assert!(rules.look(&doc, CellRef::new(0, 0)).is_some());
+        assert!(rules.look(&doc, CellRef::new(1, 0)).is_some());
+    }
+
+    // Finding #2: progressive prefix formulas (A2=SUM(A$1:A1), ..., A5000=SUM(A$1:A4999))
+    // must open in linear time without exhausting the static cycle budget or reporting false cycles.
+    {
+        let mut rows = String::from(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
+        let mut running = 1.0_f64;
+        for r in 2..=5000 {
+            rows.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><f>SUM(A$1:A{})</f><v>{running}</v></c></row>"#, r - 1));
+            running += running;
+            if !running.is_finite() {
+                running = 1.0;
+            }
+        }
+        let mut doc = crate::conditional::tests::book(&rows, "", "", "");
+        let (has_formulas, circular, engine) = crate::open_evaluate_with_engine(&mut doc, Some(46000.0));
+        assert!(has_formulas);
+        assert!(circular.is_empty(), "progressive prefix column must not report false cycles");
+        assert!(
+            !engine.expect("calc engine").may_have_cycles(),
+            "5000-row acyclic prefix column must be proven acyclic statically without budget exhaustion"
+        );
+    }
+
+    // Re-review #4: XLOOKUP(FALSE, A1:A2, B1:B2) where A1=1, A2=FALSE, B2=7 must not falsely mark B1 circular.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(1, 0), "FALSE");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=XLOOKUP(FALSE,A1:A2,B1:B2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        assert!(v.circular().is_empty(), "XLOOKUP fallback must not read unmatched B1: {:?}", v.circular());
+    }
+
+    // Re-review #1: SUMIF with blank-matching criterion (0) must not read unmatched B1.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,0,B1:B2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        assert!(v.circular().is_empty(), "SUMIF fallback must not read unmatched B1: {:?}", v.circular());
+    }
+
+    // Re-review #3a: Stale cached 0 on disk stays order-independent across repeated references.
+    {
+        let doc = crate::conditional::tests::book(r#"<row r="1"><c r="A1"><f>B1</f><v>0</v></c><c r="B1"><v>2</v></c></row>"#, "", "", "");
+        let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
+        let mut v = SheetsView::open_with_now(&bytes, "stale_zero.xlsx", Some(46000.0)).unwrap();
+        v.set_input(0, CellRef::new(0, 2), "=A1");
+        v.set_input(0, CellRef::new(0, 3), "=A1");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "0");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "0");
+    }
+
+    // Re-review #3b: Uncached ISBLANK(A1) evaluated on open agrees with ISBLANK(A1) entered after open.
+    {
+        let doc = crate::conditional::tests::book(
+            r#"<row r="1"><c r="A1"><f>Z1</f><v>0</v></c><c r="B1"><f>ISBLANK(A1)</f></c></row>"#,
+            "",
+            "",
+            "",
+        );
+        let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
+        let mut v = SheetsView::open_with_now(&bytes, "open_isblank.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
+        v.set_input(0, CellRef::new(0, 2), "=ISBLANK(A1)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "TRUE");
+    }
+
+    // Final check: single-cell return/sum references in XLOOKUP, SUMIF, and AVERAGEIF keep working.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(0, 1), "7");
+        v.set_input(0, CellRef::new(0, 2), "=XLOOKUP(1,A1,B1)");
+        v.set_input(0, CellRef::new(0, 3), "=SUMIF(A1,1,B1)");
+        v.set_input(0, CellRef::new(0, 4), "=AVERAGEIF(A1,1,B1)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "7");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "7");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
+    }
+}

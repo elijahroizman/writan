@@ -46,14 +46,14 @@ export const TextLayer = memo(function TextLayer({ store, index, page, recognize
     () => store.ocrRev(page.key),
   )
   useEffect(() => {
-    let live = true
+    // A page scrolled away before its text came stops waiting, which drops the request from the
+    // worker's queue if nothing else wants it.
+    const job = new AbortController()
     store
-      .getText(indexRef.current)
-      .then((r) => live && setRuns(r))
+      .getText(indexRef.current, job.signal)
+      .then((r) => !job.signal.aborted && setRuns(r))
       .catch(() => {})
-    return () => {
-      live = false
-    }
+    return () => job.abort()
   }, [store, page.key, page.rotation, recognized, ocrRev])
 
   const children = useMemo(() => {
@@ -399,14 +399,12 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   )
 
   useEffect(() => {
-    let live = true
+    const job = new AbortController()
     store
-      .getAnnotations(indexRef.current)
-      .then((a) => live && setAnnots(a))
+      .getAnnotations(indexRef.current, job.signal)
+      .then((a) => !job.signal.aborted && setAnnots(a))
       .catch(() => {})
-    return () => {
-      live = false
-    }
+    return () => job.abort()
   }, [store, page.key, page.rotation, rev, liveRev])
 
   // Highlights sit on text, so a plain click (not a drag that selects text) picks them.

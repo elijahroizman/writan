@@ -58,7 +58,7 @@ impl<'a> PartRels<'a> {
         }
         if doc.media(&part).is_none() {
             let content_type = self.pkg.content_type(&part).unwrap_or("application/octet-stream").to_string();
-            doc.media.push(Media { id: part.clone(), content_type, data: MediaData::InPackage });
+            doc.push_media(Media { id: part.clone(), content_type, data: MediaData::InPackage });
         }
         Some(part)
     }
@@ -132,11 +132,14 @@ impl<'a> Out<'a> {
 pub struct PartCtx {
     pub part: String,
     pub rels: Relationships,
+    /// `(kind_suffix, resolved_target_part) -> rId` for O(1) internal target lookups in `relate`.
+    targets: std::collections::HashMap<(String, String), String>,
+    targets_len: usize,
 }
 
 impl PartCtx {
     pub fn load(pkg: &Package, part: &str) -> crate::Result<PartCtx> {
-        Ok(PartCtx { part: part.to_string(), rels: pkg.rels(part)? })
+        Ok(PartCtx { part: part.to_string(), rels: pkg.rels(part)?, targets: Default::default(), targets_len: usize::MAX })
     }
 
     pub fn finish(self, pkg: &mut Package) {
@@ -152,13 +155,35 @@ impl PartCtx {
         self.rels.link(url)
     }
 
+    fn sync_targets(&mut self) {
+        if self.targets_len == self.rels.0.len() {
+            return;
+        }
+        self.targets.clear();
+        for r in &self.rels.0 {
+            if !r.external {
+                if let Some(kind_suffix) = r.rel_type.rsplit('/').next() {
+                    let resolved = crate::opc::names::resolve(&self.part, &r.target);
+                    self.targets.entry((kind_suffix.to_string(), resolved)).or_insert_with(|| r.id.clone());
+                }
+            }
+        }
+        self.targets_len = self.rels.0.len();
+    }
+
     /// The id of a relationship of type `kind_` to `part`, made if there isn't one.
     pub fn relate(&mut self, kind_: &str, part: &str) -> String {
-        let me = self.part.clone();
-        if let Some(r) = self.rels.of_kind(kind_).find(|r| !r.external && crate::opc::names::resolve(&me, &r.target) == part) {
-            return r.id.clone();
+        self.sync_targets();
+        let key = (kind_.to_string(), part.to_string());
+        if let Some(id) = self.targets.get(&key) {
+            if self.rels.get(id).is_some_and(|r| !r.external && r.is(kind_) && crate::opc::names::resolve(&self.part, &r.target) == part) {
+                return id.clone();
+            }
         }
-        self.rels.add(kind_, crate::opc::names::relative(&me, part), false)
+        let id = self.rels.add(kind_, crate::opc::names::relative(&self.part, part), false);
+        self.targets.insert(key, id.clone());
+        self.targets_len = self.rels.0.len();
+        id
     }
 
     /// The id to use for picture `media`, from this part.
