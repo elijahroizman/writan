@@ -63,41 +63,74 @@ fn checked_coordinates<const N: usize>(coordinates: [f64; N]) -> Result<[f32; N]
     Ok(coordinates.map(|v| v as f32))
 }
 
-pub(crate) fn path(content: &mut Content, d: &str) -> Result<(), String> {
+pub(crate) enum PathOp {
+    MoveTo([f32; 2]),
+    LineTo([f32; 2]),
+    CubicTo([f32; 6]),
+    ClosePath,
+}
+
+fn compile_path(d: &str) -> Result<Vec<PathOp>, String> {
     use SimplePathSegment::*;
     let (mut prev, mut start) = ([0., 0.], [0., 0.]);
     let segments = SimplifyingPathParser::from(d).collect::<Result<Vec<_>, _>>().map_err(|e| format!("Invalid SVG path: {e}"))?;
+    let mut ops = Vec::with_capacity(segments.len());
     for item in segments {
         match item {
             MoveTo { x, y } => {
                 let [fx, fy] = checked_coordinates([x, y])?;
-                content.move_to(fx, fy);
+                ops.push(PathOp::MoveTo([fx, fy]));
                 start = [x, y];
                 prev = start;
             }
             LineTo { x, y } => {
                 let [fx, fy] = checked_coordinates([x, y])?;
-                content.line_to(fx, fy);
+                ops.push(PathOp::LineTo([fx, fy]));
                 prev = [x, y];
             }
             CurveTo { x1, y1, x2, y2, x, y } => {
                 let [x1, y1, x2, y2, fx, fy] = checked_coordinates([x1, y1, x2, y2, x, y])?;
-                content.cubic_to(x1, y1, x2, y2, fx, fy);
+                ops.push(PathOp::CubicTo([x1, y1, x2, y2, fx, fy]));
                 prev = [x, y];
             }
             Quadratic { x1, y1, x, y } => {
                 let [px, py] = prev;
                 let [x1, y1, x2, y2, fx, fy] =
                     checked_coordinates([(px + 2. * x1) / 3., (py + 2. * y1) / 3., (x + 2. * x1) / 3., (y + 2. * y1) / 3., x, y])?;
-                content.cubic_to(x1, y1, x2, y2, fx, fy);
+                ops.push(PathOp::CubicTo([x1, y1, x2, y2, fx, fy]));
                 prev = [x, y];
             }
             ClosePath => {
-                content.close_path();
+                ops.push(PathOp::ClosePath);
                 prev = start;
             }
         }
     }
+    Ok(ops)
+}
+
+fn write_ops(content: &mut Content, ops: &[PathOp]) {
+    for op in ops {
+        match *op {
+            PathOp::MoveTo([x, y]) => {
+                content.move_to(x, y);
+            }
+            PathOp::LineTo([x, y]) => {
+                content.line_to(x, y);
+            }
+            PathOp::CubicTo([x1, y1, x2, y2, x, y]) => {
+                content.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            PathOp::ClosePath => {
+                content.close_path();
+            }
+        }
+    }
+}
+
+pub(crate) fn path(content: &mut Content, d: &str) -> Result<(), String> {
+    let ops = compile_path(d)?;
+    write_ops(content, &ops);
     Ok(())
 }
 
@@ -253,7 +286,7 @@ impl SvgStyle {
         if let Some(value) = node.get("stroke-opacity").and_then(opacity) {
             self.stroke_opacity = value;
         }
-        if let Some(value) = node.get("stroke-width").and_then(number) {
+        if let Some(value) = node.get("stroke-width").and_then(number).filter(|v| *v >= 0.) {
             self.stroke_width = value;
         }
         if let Some(value) = node.get("stroke-dasharray") {
@@ -299,7 +332,7 @@ impl SvgStyle {
 }
 
 pub(crate) enum Geometry {
-    Path(String),
+    Path(Vec<PathOp>),
     Rect([f64; 4], f64, f64),
     Line([f64; 4]),
     Ellipse(f64, f64, f64, f64),
@@ -309,7 +342,7 @@ pub(crate) enum Geometry {
 impl Geometry {
     pub fn write_path(&self, content: &mut Content) -> Result<(), String> {
         match self {
-            Self::Path(d) => path(content, d)?,
+            Self::Path(ops) => write_ops(content, ops),
             Self::Rect([x, y, w, h], rx, ry) => {
                 let [x, y, w, h] = [*x, *y, *w, *h];
                 let (rx, ry) = (rx.max(0.).min(w / 2.), ry.max(0.).min(h / 2.));
@@ -317,7 +350,8 @@ impl Geometry {
                     return Ok(());
                 }
                 if rx == 0. || ry == 0. {
-                    content.rect(x as f32, y as f32, w as f32, h as f32);
+                    let [fx, fy, fw, fh] = checked_coordinates([x, y, w, h])?;
+                    content.rect(fx, fy, fw, fh);
                 } else {
                     let d = format!("M {} {y} H {} A {rx} {ry} 0 0 1 {} {} V {} A {rx} {ry} 0 0 1 {} {} H {} A {rx} {ry} 0 0 1 {x} {} V {} A {rx} {ry} 0 0 1 {} {y} Z",
                         x+rx, x+w-rx, x+w, y+ry, y+h-ry, x+w-rx, y+h, x+rx, y+h-ry, y+ry, x+rx);
@@ -325,7 +359,8 @@ impl Geometry {
                 }
             }
             Self::Line([x1, y1, x2, y2]) => {
-                content.move_to(*x1 as f32, *y1 as f32).line_to(*x2 as f32, *y2 as f32);
+                let [x1, y1, x2, y2] = checked_coordinates([*x1, *y1, *x2, *y2])?;
+                content.move_to(x1, y1).line_to(x2, y2);
             }
             Self::Ellipse(x, y, rx, ry) if *rx > 0. && *ry > 0. => {
                 let d = format!("M {} {y} A {rx} {ry} 0 1 0 {} {y} A {rx} {ry} 0 1 0 {} {y} Z", x + rx, x - rx, x + rx);
@@ -388,7 +423,7 @@ impl Svg<'_> {
                 }
                 return Ok(());
             }
-            "path" => node.get("d").map(|d| Geometry::Path(d.to_owned())),
+            "path" => node.get("d").map(compile_path).transpose()?.map(Geometry::Path),
             "rect" => {
                 let rx = node.get("rx").and_then(number);
                 let ry = node.get("ry").and_then(number);
@@ -421,6 +456,9 @@ impl Svg<'_> {
 }
 
 pub(crate) fn translate(svg: &str, width: f64, height: f64) -> Result<Vec<SvgDraw>, String> {
+    if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+        return Ok(Vec::new());
+    }
     let nodes = parse(svg)?;
     let [root] = nodes[0].children.as_slice() else {
         return Err("SVG must have one root".into());

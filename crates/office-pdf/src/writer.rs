@@ -263,8 +263,11 @@ impl<'a> Engine<'a> {
                         } else if style.line_join.as_deref() == Some("bevel") {
                             page.content.set_line_join(LineJoinStyle::BevelJoin);
                         }
-                        geometry.write_path(&mut page.content)?;
-                        paint_path(&mut page.content, fill, stroke, style.even_odd);
+                        if geometry.write_path(&mut page.content).is_ok() {
+                            paint_path(&mut page.content, fill, stroke, style.even_odd);
+                        } else {
+                            page.content.end_path();
+                        }
                     }
                 }
             }
@@ -580,10 +583,18 @@ fn valid_coords<const N: usize>(vals: [f64; N]) -> Result<(), String> {
 }
 
 fn cropped_rect([x, y, w, h]: [f64; 4], crop: Option<[f64; 4]>) -> [f64; 4] {
-    let [l, t, r, b] = crop.unwrap_or([0.; 4]);
+    let [l, t, r, b] = match crop {
+        Some(c) if c.iter().all(|v| v.is_finite() && v.abs() <= 100.) => c,
+        _ => [0.; 4],
+    };
     let iw = w / (1. - l - r).max(0.01);
     let ih = h / (1. - t - b).max(0.01);
-    [x - l * iw, y - t * ih, iw, ih]
+    let out = [x - l * iw, y - t * ih, iw, ih];
+    if out.iter().all(|v| finite_f32(*v)) {
+        out
+    } else {
+        [x, y, w, h]
+    }
 }
 
 fn visible(color: Option<Color>) -> Option<Color> {

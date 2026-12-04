@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use lopdf::{Document, Object};
 use office_pdf::{
-    images_to_pdf, inject_ocr_text_layer, render_document_to_pdf, shape_fast_vs_slow, ImagePdfPageInput, OcrPageLayer, OcrWordBox,
-    PdfDocumentInput,
+    images_to_pdf, inject_ocr_text_layer, render_document_to_pdf, shape_fast_vs_slow, unpack_blob_slices, unpack_blobs, ImagePdfPageInput,
+    OcrPageLayer, OcrWordBox, PdfDocumentInput,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -403,5 +403,110 @@ proptest! {
             ocr_layer: None,
         };
         let _ = images_to_pdf(&[bad_page], &bad_media, &HashMap::new());
+    }
+
+    #[test]
+    fn unpack_blobs_roundtrips_and_never_panics_on_arbitrary_bytes(
+        entries in prop::collection::btree_map("[a-zA-Z0-9_:/.-]{0,16}", prop::collection::vec(any::<u8>(), 0..32), 0..10),
+        trailing in prop::collection::vec(any::<u8>(), 1..8),
+        fuzz in prop::collection::vec(any::<u8>(), 0..128),
+    ) {
+        let mut packed = Vec::new();
+        packed.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (k, v) in &entries {
+            packed.extend_from_slice(&(k.len() as u32).to_le_bytes());
+            packed.extend_from_slice(k.as_bytes());
+            packed.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            packed.extend_from_slice(v);
+        }
+        let unpacked = unpack_blobs(&packed).unwrap();
+        prop_assert_eq!(unpacked.len(), entries.len());
+        for (k, v) in &entries {
+            prop_assert_eq!(unpacked.get(k), Some(v));
+        }
+        let slices = unpack_blob_slices(&packed).unwrap();
+        prop_assert_eq!(slices.len(), entries.len());
+
+        // Trailing garbage must be rejected.
+        let mut with_trailing = packed.clone();
+        with_trailing.extend_from_slice(&trailing);
+        prop_assert!(unpack_blob_slices(&with_trailing).is_err());
+
+        // Duplicate key must be rejected.
+        if let Some((k, v)) = entries.iter().next() {
+            let mut dup = Vec::new();
+            dup.extend_from_slice(&2u32.to_le_bytes());
+            for _ in 0..2 {
+                dup.extend_from_slice(&(k.len() as u32).to_le_bytes());
+                dup.extend_from_slice(k.as_bytes());
+                dup.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                dup.extend_from_slice(v);
+            }
+            prop_assert!(unpack_blob_slices(&dup).is_err());
+        }
+
+        // Arbitrary byte stream must never panic.
+        let _ = unpack_blob_slices(&fuzz);
+    }
+
+    #[test]
+    fn embedded_svg_and_cropped_image_never_fail_document_or_emit_non_finite(
+        svg_variant in 0u8..6,
+        bad_path in "[a-zA-Z0-9 .,-]{0,40}",
+        stroke_w in -10.0f64..20.0,
+        valid_crop in prop::option::of([0.0f64..0.45, 0.0f64..0.45, 0.0f64..0.45, 0.0f64..0.45]),
+        extreme_crop in [arb_extreme_f64(), arb_extreme_f64(), arb_extreme_f64(), arb_extreme_f64()],
+    ) {
+        let svg = match svg_variant {
+            0 => format!(r#"<svg viewBox="0 0 100 100"><path d="{bad_path}" stroke="red" stroke-width="{stroke_w}" fill="blue"/></svg>"#),
+            1 => r##"<svg viewBox="0 0 10 10"><g id="a"><use href="#a"/></g></svg>"##.to_string(),
+            2 => format!(r#"<svg><rect x="0" y="0" width="1e12" height="1e12" rx="10" fill="green" stroke-width="{stroke_w}"/></svg>"#),
+            3 => r#"<svg viewBox="0 0 1e-320 1e-320"><circle cx="1" cy="1" r="1"/></svg>"#.to_string(),
+            4 => r#"<svg viewBox="0 0 100 100"><path d="M 0 0 L 10 10 Z"/><path d="M 0 0 L 1e309 10"/></svg>"#.to_string(),
+            _ => format!("<svg>{bad_path}"),
+        };
+        let media = HashMap::from([("s".to_string(), svg.into_bytes()), ("p".to_string(), minimal_png())]);
+        let mut img_item = json!({ "t": "image", "x": 10.0, "y": 10.0, "w": 100.0, "h": 80.0, "media": "s" });
+        let mut png_item = json!({ "t": "image", "x": 120.0, "y": 10.0, "w": 40.0, "h": 40.0, "media": "p" });
+        if let Some(c) = valid_crop {
+            img_item["crop"] = json!(c);
+            png_item["crop"] = json!(c);
+        }
+        let input: PdfDocumentInput = serde_json::from_value(json!({
+            "pages": [{
+                "widthPt": 612.0,
+                "heightPt": 792.0,
+                "scaleX": 1.0,
+                "scaleY": 1.0,
+                "offsetXPt": 0.0,
+                "offsetYPt": 0.0,
+                "items": [img_item, png_item]
+            }],
+            "styles": [],
+            "metadata": {}
+        }))
+        .unwrap();
+        let bytes = render_document_to_pdf(&input, &media, &HashMap::new())
+            .expect("unreadable SVG with valid crop must be skipped, never abort document export");
+        assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
+
+        // Extreme crop must either succeed with finite PDF output or return a clean Err.
+        let extreme_input: PdfDocumentInput = serde_json::from_value(json!({
+            "pages": [{
+                "widthPt": 612.0,
+                "heightPt": 792.0,
+                "scaleX": 1.0,
+                "scaleY": 1.0,
+                "offsetXPt": 0.0,
+                "offsetYPt": 0.0,
+                "items": [{ "t": "image", "x": 10.0, "y": 10.0, "w": 40.0, "h": 40.0, "media": "p", "crop": extreme_crop }]
+            }],
+            "styles": [],
+            "metadata": {}
+        }))
+        .unwrap();
+        if let Ok(bytes) = render_document_to_pdf(&extreme_input, &media, &HashMap::new()) {
+            assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
+        }
     }
 }
