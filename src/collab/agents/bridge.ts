@@ -4,8 +4,8 @@
 // shared document's, so in the browser it reaches the standalone relay the same way.
 
 import { isTauri } from '../../lib/platform'
-import { browserRelay, connect, resetNative, type Transport } from '../transport'
-import { agentFrom } from './identity'
+import { browserRelay, connect, type Transport } from '../connect'
+import { resetNative } from '../state'
 import { track } from '../../state/analytics'
 import { agentOf } from '../../lib/analytics/events'
 import { useAgentsStatus, type AgentsStatus } from './status'
@@ -15,6 +15,8 @@ export { useAgentsStatus, type AgentsStatus }
 
 let toolsPromise: Promise<typeof import('./tools')> | null = null
 const loadTools = () => (toolsPromise ??= import('./tools'))
+let identityPromise: Promise<typeof import('./identity')> | null = null
+const loadIdentity = () => (identityPromise ??= import('./identity'))
 
 let bridge: Transport | null = null
 /** Bumped by every start and stop, so a start that a later one overtook lets its connection go. */
@@ -34,7 +36,7 @@ interface Call {
 }
 
 async function answer(call: Call): Promise<unknown> {
-  const { AgentSession, listTools, RENAMED, runTool, ToolError, TOOLS } = await loadTools()
+  const [{ AgentSession, listTools, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
   if (call.method === 'tools/list') return { tools: listTools() }
   let session = sessions.get(call.session)
   if (!session) {

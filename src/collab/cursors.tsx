@@ -4,7 +4,7 @@
 import { Bot } from 'lucide-react'
 import type { CSSProperties, ReactNode } from 'react'
 import { logoOf } from './agents/identity'
-import type { Peer, Place } from './session'
+import type { Peer, Place } from './state'
 import './cursors.css'
 
 const nameOf = (peer: Peer) => peer.name || 'Someone'

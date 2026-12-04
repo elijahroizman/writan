@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
-import { usePlaces } from '../../collab/session'
+import { usePlaces } from '../../collab/state'
 import { isMac } from '../../lib/platform'
 import { ChartSvg } from './Chart'
 import type { ChartView, SheetsEngine } from './engine'
