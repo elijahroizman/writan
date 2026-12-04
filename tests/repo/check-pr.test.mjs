@@ -61,7 +61,7 @@ test('only a version title counts as a release', () => {
 
 test('the attribution line does not fill the last section, and a fenced example is not the model line', () => {
   failsWith(swap('- None known.', '-') + '\n\nCreated with Claude Opus 5.5 in Claude Code.', /"## Known limitations" is empty/);
-  const fenced = filled.replace('## Evidence', '```\nCreated with Grok 4.7 in Grok build.\n```\n\n## Evidence');
+  const fenced = filled.replace('## Evidence', '## Evidence\n\n```\nCreated with Grok 4.7 in Grok build.\n```');
   assert.deepEqual(problems(fenced), []);
 });
 
@@ -75,6 +75,9 @@ test('screenshots need an image or "No visible change."', () => {
   failsWith(swap('No visible change.', 'Looks better.'), /"## Screenshots" has no image/);
   assert.deepEqual(problems(swap('No visible change.', '![after](https://x/a.png)')), []);
   assert.deepEqual(problems(swap('No visible change.', '<img src="https://x/a.png" width="400">')), []);
+  // Seven of nine agents in the ablation wrote this for a change that added a menu item.
+  failsWith(swap('No visible change.', 'No visible change beyond one new menu item and palette entry.'), /"## Screenshots" has no image/);
+  assert.deepEqual(problems(swap('No visible change.', 'No visible change')), []);
 });
 
 test('evidence needs a command', () => {
