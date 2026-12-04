@@ -23,3 +23,12 @@ A running log, newest last. The finished scorecard is in RESULTS.md.
 - `copy-path`: a new "Copy file path" command (palette, File menu, ⌥⇧⌘C). Probe
   `tasks/copy-path/probe.mjs` drives the built app. Hidden trap: on a Mac, app shortcuts only fire if the
   native menu (`src-tauri/src/menu.rs`) has the item; nothing in the docs or checks says so.
+
+## 2026-12-04 — checks, pruning, eval
+
+- Checks written by Claude Opus 5.5 agents (PR, shortcuts, screenshots, skill) and Gemini 4 Neon agents (docs,
+  pins, repo files, parity tests); docs pruned by both. A Gemini 4 Neon session then wired CI, pruned
+  AGENTS.md/CONTRIBUTING.md, and wrote PREREG.md, conditions.mjs, grade.mjs before any run.
+- GPT-6.2 Sol (Codex) reviewed the checks: 12 findings, 9 fixed, 1 declined (CONTRIBUTING's mandatory
+  second-model review; the maintainer treats review as optional), 2 doc nits fixed.
+- 18 runs, then scoring, the prune decision and the two new checks: see RESULTS.md.
