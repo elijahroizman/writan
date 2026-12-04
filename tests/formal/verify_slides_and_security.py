@@ -197,6 +197,75 @@ def verify_pdf_annotation_resize():
           note="∀ bw, bh, nw, nh ≥ 0: guarded scale factors never divide by zero and stay ≥ 0")
 
 
+def verify_geometry_and_chart_transforms() -> None:
+    """Prove office-slides AxisScaling::position, office-pdf cropped_rect, and SVG Matrix laws."""
+    # 1. AxisScaling::position monotonicity, endpoints, and reversal involution (QF_NRA)
+    low, high, v1, v2 = z3.Reals("low high v1 v2")
+    s = z3.Solver()
+    s.add(low < high, low <= v1, v1 <= v2, v2 <= high)
+    p1 = (v1 - low) / (high - low)
+    p2 = (v2 - low) / (high - low)
+    s.add(z3.Not(z3.And(0 <= p1, p1 <= p2, p2 <= 1, 1 - p2 <= 1 - p1)))
+    check(
+        "slides.chart.AxisScaling.position monotonicity & bounds (in-range)",
+        s,
+        expect_unsat=True,
+        note="∀ low < high, low <= v1 <= v2 <= high: 0 <= pos(v1) <= pos(v2) <= 1 and reverse reverses order",
+    )
+
+    # 2. office-pdf cropped_rect containment invariant
+    x, y, w, h, l, t, r_, b = z3.Reals("x y w h l t r b")
+    s2 = z3.Solver()
+    s2.add(w > 0, h > 0, l >= 0, t >= 0, r_ >= 0, b >= 0, l + r_ <= z3.Q(99, 100), t + b <= z3.Q(99, 100))
+    iw = w / (1 - l - r_)
+    ih = h / (1 - t - b)
+    ix = x - l * iw
+    iy = y - t * ih
+    contained = z3.And(ix <= x, iy <= y, ix + iw >= x + w, iy + ih >= y + h)
+    s2.add(z3.Not(contained))
+    check(
+        "pdf.writer.cropped_rect containment invariant",
+        s2,
+        expect_unsat=True,
+        note="∀ valid non-negative crops with l+r<=0.99, t+b<=0.99: target rect ⊆ uncropped image rect",
+    )
+
+    # 3. office-pdf svg_path::Matrix::then_local action homomorphism (A ∘ B)(p) == A(B(p))
+    a, b_, c, d, e, f = z3.Reals("a b c d e f")
+    g, h_, i, j, k, l_ = z3.Reals("g h i j k l")
+    px, py = z3.Reals("px py")
+
+    def mat_mul(m1, m2):
+        a1, b1, c1, d1, e1, f1 = m1
+        a2, b2, c2, d2, e2, f2 = m2
+        return (
+            a1 * a2 + c1 * b2,
+            b1 * a2 + d1 * b2,
+            a1 * c2 + c1 * d2,
+            b1 * c2 + d1 * d2,
+            a1 * e2 + c1 * f2 + e1,
+            b1 * e2 + d1 * f2 + f1,
+        )
+
+    def mat_pt(m, x0, y0):
+        ma, mb, mc, md, me, mf = m
+        return (ma * x0 + mc * y0 + me, mb * x0 + md * y0 + mf)
+
+    m_a = (a, b_, c, d, e, f)
+    m_b = (g, h_, i, j, k, l_)
+    lhs_x, lhs_y = mat_pt(mat_mul(m_a, m_b), px, py)
+    bx, by = mat_pt(m_b, px, py)
+    rhs_x, rhs_y = mat_pt(m_a, bx, by)
+    s3 = z3.Solver()
+    s3.add(z3.Not(z3.And(lhs_x == rhs_x, lhs_y == rhs_y)))
+    check(
+        "pdf.svg_path.Matrix.then_local action homomorphism over R^6 x R^2",
+        s3,
+        expect_unsat=True,
+        note="∀ A, B ∈ Aff(2), p ∈ R^2: (A.then_local(B)).point(p) == A.point(B.point(p))",
+    )
+
+
 def main() -> int:
     print("=== Z3 Formal Verification: office-slides, office-pdf, security & frontend ===")
     verify_slides_auto_number()
@@ -204,6 +273,7 @@ def main() -> int:
     verify_security_string_validators()
     verify_codes_rate_limiter()
     verify_pdf_annotation_resize()
+    verify_geometry_and_chart_transforms()
     print(f"\nCompleted {len(results)} formal checks.")
     return 0
 
