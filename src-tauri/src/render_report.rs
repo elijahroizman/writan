@@ -7,7 +7,7 @@ use tauri::ipc::{InvokeBody, Request};
 /// Matches the frontend's per-document cap, plus the zip and screenshot around it.
 const MAX_BODY: usize = 45 * 1024 * 1024;
 
-fn endpoint(url: &str) -> Result<String, String> {
+pub(crate) fn endpoint(url: &str) -> Result<String, String> {
     let url = url.trim();
     let (secure, rest) = if let Some(rest) = url.strip_prefix("https://") {
         (true, rest)

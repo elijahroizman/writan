@@ -323,7 +323,7 @@ impl SlidesView {
             }
         };
         let Some(i) = added else { return };
-        let to = (after + 1).min(self.slides().len() - 1);
+        let to = after.saturating_add(1).min(self.slides().len() - 1);
         let s = self.slides_mut().remove(i);
         self.slides_mut().insert(to, s);
         let rev = self.next_revision;
@@ -340,7 +340,10 @@ impl SlidesView {
         idx.sort_unstable();
         idx.dedup();
         idx.retain(|&i| i < self.slides().len());
-        let last = idx.last().copied().unwrap_or(0);
+        if idx.is_empty() {
+            return;
+        }
+        let last = *idx.last().unwrap();
         // A copy is a new slide: its own part when saved, written from the model, named now
         // when it takes its original's speaker notes.
         let seed = self.new_part_seed();
@@ -357,7 +360,7 @@ impl SlidesView {
                     ..slides[i].clone()
                 })
                 .collect();
-            let at = (last + 1).min(slides.len());
+            let at = last.saturating_add(1).min(slides.len());
             inserted_at = at;
             for (k, s) in copies.into_iter().enumerate() {
                 slides.insert(at + k, s);
@@ -367,8 +370,9 @@ impl SlidesView {
             Some(at)
         });
         let _ = inserted_at;
-        self.sel.active = last + 1;
+        self.sel.active = last.saturating_add(1).min(self.slides().len().saturating_sub(1));
         self.sel.frames.clear();
+        self.sel.editing = None;
     }
 
     /// Deletes slides; a deck keeps at least one (deleting them all leaves a blank one).
@@ -376,8 +380,12 @@ impl SlidesView {
         let mut idx: Vec<usize> = indexes.to_vec();
         idx.sort_unstable();
         idx.dedup();
+        idx.retain(|&i| i < self.slides().len());
+        if idx.is_empty() {
+            return;
+        }
         let blank_layout = crate::layout(&self.doc, "blank").map(|t| t.part.clone());
-        let first_removed = idx.first().copied().unwrap_or(0);
+        let first_removed = idx[0];
         self.change_deck_with_revs(|slides, revs, next_rev| {
             for &i in idx.iter().rev() {
                 if i < slides.len() {
@@ -394,7 +402,7 @@ impl SlidesView {
             }
             Some(first_removed)
         });
-        self.sel = Sel { active: idx.first().copied().unwrap_or(0).min(self.slides().len() - 1), frames: Vec::new(), editing: None };
+        self.sel = Sel { active: first_removed.min(self.slides().len().saturating_sub(1)), frames: Vec::new(), editing: None };
     }
 
     pub fn move_slide(&mut self, from: usize, to: usize) {
@@ -415,7 +423,10 @@ impl SlidesView {
     }
 
     pub fn toggle_hidden(&mut self, indexes: &[usize]) {
-        let all_hidden = indexes.iter().all(|&i| self.slides().get(i).is_some_and(|s| s.hidden));
+        if !indexes.iter().any(|&i| i < self.slides().len()) {
+            return;
+        }
+        let all_hidden = indexes.iter().filter(|&&i| i < self.slides().len()).all(|&i| self.slides()[i].hidden);
         self.change_deck_with_revs(|slides, revs, next_rev| {
             for &i in indexes {
                 if let Some(s) = slides.get_mut(i) {
@@ -650,19 +661,33 @@ impl SlidesView {
     pub fn duplicate_frames(&mut self) {
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
+        let resolved: BTreeMap<u32, Xfrm> = self
+            .slides()
+            .get(active)
+            .map(|s| {
+                s.frames
+                    .iter()
+                    .filter(|f| ids.contains(&f.id) && f.shape.xfrm.is_none())
+                    .filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut new_ids = Vec::new();
         self.change_slide(active, None, |s| {
-            let mut next = free_id(&s.frames);
+            let mut ids_alloc = IdAlloc::from_frames(&s.frames);
             let copies: Vec<Frame> = s
                 .frames
                 .iter()
                 .filter(|f| ids.contains(&f.id))
                 .cloned()
                 .map(|mut f| {
-                    renumber(&mut f, &mut next);
+                    if f.shape.xfrm.is_none() {
+                        f.shape.xfrm = resolved.get(&f.id).cloned();
+                    }
+                    renumber(&mut f, &mut ids_alloc);
                     if let Some(x) = &mut f.shape.xfrm {
-                        x.x = Emu(x.x.0 + 182_880);
-                        x.y = Emu(x.y.0 + 182_880);
+                        x.x = Emu(x.x.0.saturating_add(182_880));
+                        x.y = Emu(x.y.0.saturating_add(182_880));
                     }
                     f.placeholder = None;
                     new_ids.push(f.id);
@@ -671,7 +696,10 @@ impl SlidesView {
                 .collect();
             s.frames.extend(copies);
         });
-        self.sel.frames = new_ids;
+        if !new_ids.is_empty() {
+            self.sel.frames = new_ids;
+            self.sel.editing = None;
+        }
     }
 
     /// The selected frames, for the clipboard (JSON).
@@ -728,6 +756,10 @@ impl SlidesView {
         let Some(media) = media else { return "[]".into() };
         let mut origins = Vec::new();
         for f in &mut frames {
+            if f.shape.xfrm.is_none() && f.placeholder.is_some() {
+                f.shape.xfrm = crate::resolve_xfrm(&self.doc, s, f);
+            }
+            strip_raw_rel_attrs(f);
             for_each_origin(f, &mut |o| {
                 origins.push(o.get().filter(|el| !names_parts(el)).map(Element::to_xml_string));
             });
@@ -798,11 +830,18 @@ impl SlidesView {
         for f in &mut frames {
             for_each_picture(f, &mut |image| image.media = remap[&image.media].clone());
         }
+        if let Some(slide) = self.slides().get(active) {
+            for f in &mut frames {
+                if f.shape.xfrm.is_none() && f.placeholder.is_some() {
+                    f.shape.xfrm = crate::resolve_xfrm(&self.doc, slide, f);
+                }
+            }
+        }
         let mut new_ids = Vec::new();
         self.change_slide(active, None, |s| {
-            let mut next = free_id(&s.frames);
+            let mut ids_alloc = IdAlloc::from_frames(&s.frames);
             for mut f in frames {
-                renumber(&mut f, &mut next);
+                renumber(&mut f, &mut ids_alloc);
                 f.placeholder = None;
                 new_ids.push(f.id);
                 s.frames.push(f);
@@ -974,17 +1013,34 @@ impl SlidesView {
             let Some(i) = s.frames.iter().position(|f| f.id == id) else { return };
             let FrameContent::Group { frames } = s.frames[i].content.clone() else { return };
             let gx = s.frames[i].shape.xfrm.clone().unwrap_or_default();
+            let gb = Boxed::of(&gx);
+            let (gcx, gcy) = (gb.x + gb.w / 2.0, gb.y + gb.h / 2.0);
+            let g_rot = gb.rot;
+            let (sin, cos) = g_rot.to_radians().sin_cos();
+            let odd_flip = gx.flip_h ^ gx.flip_v;
             let map = Map::IDENTITY.child(&gx);
             let kids: Vec<Frame> = frames
                 .into_iter()
                 .map(|mut f| {
                     if let Some(x) = &f.shape.xfrm {
                         let b = map.apply(Boxed::of(x));
+                        let (mut dx, mut dy) = (b.x + b.w / 2.0 - gcx, b.y + b.h / 2.0 - gcy);
+                        if gx.flip_h {
+                            dx = -dx;
+                        }
+                        if gx.flip_v {
+                            dy = -dy;
+                        }
+                        let (rx, ry) = (dx * cos - dy * sin, dx * sin + dy * cos);
                         let mut nx = x.clone();
-                        nx.x = px_emu(b.x);
-                        nx.y = px_emu(b.y);
+                        nx.x = px_emu(gcx + rx - b.w / 2.0);
+                        nx.y = px_emu(gcy + ry - b.h / 2.0);
                         nx.width = px_emu(b.w);
                         nx.height = px_emu(b.h);
+                        let rot = if odd_flip { g_rot - b.rot } else { g_rot + b.rot };
+                        nx.rotation = Angle::from_degrees(rot.rem_euclid(360.0));
+                        nx.flip_h = b.flip_h ^ gx.flip_h;
+                        nx.flip_v = b.flip_v ^ gx.flip_v;
                         f.shape.xfrm = Some(nx);
                     }
                     out_ids.push(f.id);
@@ -2228,15 +2284,15 @@ impl SlidesView {
 
     /// Frames whose text holds `query` (any case): (slide, frame id).
     pub fn find(&self, query: &str) -> Vec<(usize, u32)> {
-        let q = query.trim().to_lowercase();
+        let q = query.trim();
         let mut out = Vec::new();
         if q.is_empty() {
             return out;
         }
         for (i, s) in self.slides().iter().enumerate() {
             for f in &s.frames {
-                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n").to_lowercase();
-                if t.contains(&q) {
+                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n");
+                if office_engine::text::contains_ci(&t, q) {
                     out.push((i, f.id));
                 }
             }
@@ -2294,15 +2350,82 @@ fn xfrm_of(b: &Boxed) -> Xfrm {
     }
 }
 
-/// Gives a frame (and a group's frames) new ids from `next` on.
-fn renumber(f: &mut Frame, next: &mut u32) {
-    f.id = *next;
-    *next += 1;
+struct IdAlloc {
+    used: BTreeSet<u32>,
+    next: u32,
+}
+
+impl IdAlloc {
+    fn from_frames(frames: &[Frame]) -> Self {
+        fn collect(frames: &[Frame], used: &mut BTreeSet<u32>) {
+            for f in frames {
+                used.insert(f.id);
+                if let FrameContent::Group { frames } = &f.content {
+                    collect(frames, used);
+                }
+            }
+        }
+        let mut used = BTreeSet::new();
+        collect(frames, &mut used);
+        let next = free_id(frames);
+        Self { used, next }
+    }
+
+    fn alloc(&mut self) -> u32 {
+        let mut candidate = self.next;
+        while candidate == 0 || !self.used.insert(candidate) {
+            candidate = candidate.checked_add(1).unwrap_or(2);
+        }
+        self.next = candidate.checked_add(1).unwrap_or(2);
+        candidate
+    }
+}
+
+/// Gives a frame (and a group's frames) new ids that don't collide with existing ones.
+fn renumber(f: &mut Frame, ids: &mut IdAlloc) {
+    f.id = ids.alloc();
     f.origin = strip_ids(&f.origin);
     if let FrameContent::Group { frames } = &mut f.content {
         for c in frames {
-            renumber(c, next);
+            renumber(c, ids);
         }
+    }
+}
+
+fn strip_rel_attrs(el: &mut Element) {
+    el.attrs.retain(|a| a.is_ns_decl() || !a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R)));
+    el.elements_mut().for_each(strip_rel_attrs);
+}
+
+/// Removes `r:*` relationship attributes from raw XML inside a copied frame (except chart parts
+/// already validated by `visit_clipboard_charts`).
+fn strip_raw_rel_attrs(f: &mut Frame) {
+    fn para(p: &mut Paragraph) {
+        for i in &mut p.content {
+            if let Inline::Raw { xml } = i {
+                strip_rel_attrs(xml);
+            }
+        }
+    }
+    fn table(t: &mut Table) {
+        for row in &mut t.rows {
+            for cell in &mut row.cells {
+                for b in &mut cell.blocks {
+                    match b {
+                        Block::Paragraph(p) => para(p),
+                        Block::Table(t) => table(t),
+                        Block::Raw { xml, .. } => strip_rel_attrs(xml),
+                    }
+                }
+            }
+        }
+    }
+    match &mut f.content {
+        FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter_mut().for_each(para),
+        FrameContent::Table { table: t } => table(t),
+        FrameContent::Group { frames } => frames.iter_mut().for_each(strip_raw_rel_attrs),
+        FrameContent::Raw { xml, .. } => strip_rel_attrs(xml),
+        FrameContent::Shape { text: None, .. } | FrameContent::Picture { .. } => {}
     }
 }
 
@@ -2621,14 +2744,58 @@ fn for_each_shape(frame: &mut Frame, cb: &mut dyn FnMut(&mut Frame)) {
     }
 }
 
-/// Whether the frames (and the frames in their groups) still have the origins they had.
+/// Whether the frames (and everything inside them) still have the origins they had.
 fn same_origins(a: &[Frame], b: &[Frame]) -> bool {
+    fn same_inline(x: &Inline, y: &Inline) -> bool {
+        match (x, y) {
+            (Inline::Text(a), Inline::Text(b)) => a.origin.id() == b.origin.id(),
+            (Inline::Break { origin: a, .. }, Inline::Break { origin: b, .. }) => a.id() == b.id(),
+            (Inline::Image(a), Inline::Image(b)) => a.origin.id() == b.origin.id(),
+            (Inline::Raw { .. }, Inline::Raw { .. }) => true,
+            _ => false,
+        }
+    }
+    fn same_para(a: &Paragraph, b: &Paragraph) -> bool {
+        a.origin.id() == b.origin.id()
+            && a.content.len() == b.content.len()
+            && a.content.iter().zip(&b.content).all(|(x, y)| same_inline(x, y))
+    }
+    fn same_block(x: &Block, y: &Block) -> bool {
+        match (x, y) {
+            (Block::Paragraph(a), Block::Paragraph(b)) => same_para(a, b),
+            (Block::Table(a), Block::Table(b)) => same_table(a, b),
+            (Block::Raw { .. }, Block::Raw { .. }) => true,
+            _ => false,
+        }
+    }
+    fn same_table(a: &Table, b: &Table) -> bool {
+        a.origin.id() == b.origin.id()
+            && a.rows.len() == b.rows.len()
+            && a.rows.iter().zip(&b.rows).all(|(ra, rb)| {
+                ra.origin.id() == rb.origin.id()
+                    && ra.cells.len() == rb.cells.len()
+                    && ra.cells.iter().zip(&rb.cells).all(|(ca, cb)| {
+                        ca.origin.id() == cb.origin.id()
+                            && ca.blocks.len() == cb.blocks.len()
+                            && ca.blocks.iter().zip(&cb.blocks).all(|(ba, bb)| same_block(ba, bb))
+                    })
+            })
+    }
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
             x.origin.id() == y.origin.id()
                 && match (&x.content, &y.content) {
+                    (FrameContent::Shape { text: Some(a), .. }, FrameContent::Shape { text: Some(b), .. }) => {
+                        a.origin.id() == b.origin.id()
+                            && a.paragraphs.len() == b.paragraphs.len()
+                            && a.paragraphs.iter().zip(&b.paragraphs).all(|(pa, pb)| same_para(pa, pb))
+                    }
+                    (FrameContent::Shape { text: None, .. }, FrameContent::Shape { text: None, .. }) => true,
+                    (FrameContent::Picture { image: a }, FrameContent::Picture { image: b }) => a.origin.id() == b.origin.id(),
+                    (FrameContent::Table { table: a }, FrameContent::Table { table: b }) => same_table(a, b),
                     (FrameContent::Group { frames: fx }, FrameContent::Group { frames: fy }) => same_origins(fx, fy),
-                    _ => true,
+                    (FrameContent::Raw { .. }, FrameContent::Raw { .. }) => true,
+                    _ => false,
                 }
         })
 }

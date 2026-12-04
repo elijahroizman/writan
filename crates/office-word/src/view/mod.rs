@@ -441,6 +441,10 @@ impl WordView {
             _ => &[],
         };
         let dirty_snapshot = if self.unrecorded { Dirty::Full } else { self.dirty.clone() };
+        // Styles or lists may have changed, and with them what list a paragraph's style puts it in.
+        if matches!(dirty_snapshot, Dirty::Full) {
+            self.list_memo.clear();
+        }
         let moved = !matches!(dirty_snapshot, Dirty::Clean | Dirty::Blocks { delta: 0, .. });
         let skip_labels = match &dirty_snapshot {
             Dirty::Clean if !self.last_lists.is_empty() || body_now.is_empty() => true,
@@ -820,7 +824,7 @@ impl WordView {
             _ => &[],
         };
         let section_of = |path: &Path| {
-            let b = path.0[0];
+            let b = *path.0.first()?;
             let i = sections.partition_point(|s| s.last < b);
             sections.get(i).filter(|s| b >= s.first).map(|_| i)
         };
@@ -1489,13 +1493,17 @@ fn section_ends(doc: &Document) -> Vec<Option<usize>> {
     out
 }
 
-/// Which list each paragraph is in, remembered by what decides it: its markup, style and level.
-pub(crate) type ListMemo = HashMap<(usize, u64, Option<u8>), Option<(String, u8)>>;
+/// Which list each paragraph is in, remembered by what decides it: the list its markup names,
+/// its style and its level. By what they say, not where its markup is in memory: a paragraph's
+/// new markup can be where another's freed markup was.
+pub(crate) type ListMemo = HashMap<(u64, Option<u8>), Option<(String, u8)>>;
 
-fn list_key(p: &Paragraph) -> (usize, u64, Option<u8>) {
+fn list_key(p: &Paragraph) -> (u64, Option<u8>) {
     let mut h = fingerprint::Fnv::default();
+    let own = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr", "numId"])).and_then(office_core::formats::docx::val);
+    std::hash::Hash::hash(&own, &mut h);
     std::hash::Hash::hash(&p.props.style, &mut h);
-    (p.origin.id(), std::hash::Hasher::finish(&h), p.props.level)
+    (std::hash::Hasher::finish(&h), p.props.level)
 }
 
 /// List labels for the body's paragraphs, by path. Answers `None` when every paragraph is in the

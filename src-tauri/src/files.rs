@@ -324,7 +324,7 @@ pub async fn walk_dir(
 }
 
 /// "file2" before "file10", ignoring case.
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (a.peek().copied(), b.peek().copied()) {
@@ -463,9 +463,17 @@ pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|e| e.to_string())?;
-            out.push(u8::from_str_radix(hex, 16).map_err(|_| "Invalid path encoding")?);
+        if bytes[i] == b'%' {
+            // Exactly two hex digits follow, or it isn't an encoded path: `from_str_radix` alone
+            // would take `%+1`, and a `%` cut off at the end would go through as itself.
+            let hex = |b: u8| char::from(b).to_digit(16);
+            let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            ) else {
+                return Err("Invalid path encoding".into());
+            };
+            out.push((hi * 16 + lo) as u8);
             i += 3;
         } else {
             out.push(bytes[i]);

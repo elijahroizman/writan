@@ -10,6 +10,7 @@ import type { Annot, Box, PageInfo, TextRun } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { wordPart } from '../ocr'
 import { isWebLink } from '../../../lib/platform'
+import { resizeScale } from './layout'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -532,18 +533,15 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
     let last = { dx: 0, dy: 0, sw: 1, sh: 1 }
     const keepRatio = annot.type === PdfAnnotationSubtype.STAMP || annot.type === PdfAnnotationSubtype.INK
     const move = (ev: PointerEvent) => {
+      if (!(unit > 0)) return
       const dx = (ev.clientX - sx) / unit
       const dy = (ev.clientY - sy) / unit
       if (mode === 'move') {
         last = { dx: clamp(dx, -b.x, page.width - b.x - b.w), dy: clamp(dy, -b.y, page.height - b.y - b.h), sw: 1, sh: 1 }
       } else {
-        let sw = Math.max(8 / b.w, (b.w + dx) / b.w)
-        let sh = Math.max(8 / b.h, (b.h + dy) / b.h)
-        if (keepRatio) sw = sh = Math.max(sw, sh)
-        sw = Math.min(sw, (page.width - b.x) / b.w)
-        sh = Math.min(sh, (page.height - b.y) / b.h)
-        if (keepRatio) sw = sh = Math.min(sw, sh)
-        last = { dx: 0, dy: 0, sw, sh }
+        const scale = resizeScale(b, page, dx, dy, keepRatio)
+        if (!scale) return
+        last = { dx: 0, dy: 0, ...scale }
       }
       setDrag(last)
     }

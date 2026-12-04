@@ -170,8 +170,10 @@ fn bullet_of(levels: &[&Element]) -> Bullet {
             b.auto = None;
         }
         if let Some(a) = el.child(ns::A, "buAutoNum") {
-            b.auto =
-                Some((a.attr("type").unwrap_or("arabicPeriod").to_string(), a.attr("startAt").and_then(|v| v.parse().ok()).unwrap_or(1)));
+            b.auto = Some((
+                a.attr("type").unwrap_or("arabicPeriod").to_string(),
+                a.attr("startAt").and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0).unwrap_or(1),
+            ));
             b.char = None;
         }
         if let Some(f) = el.child(ns::A, "buFont") {
@@ -210,6 +212,9 @@ fn spacing_pct(levels: &[&Element], local: &str) -> Option<f64> {
 /// An automatic number in one of PowerPoint's schemes.
 pub fn auto_number(n: u32, scheme: &str) -> String {
     let roman = |mut n: u32| {
+        if n == 0 || n > 3999 {
+            return n.to_string();
+        }
         let table = [
             (1000, "m"),
             (900, "cm"),
@@ -235,7 +240,10 @@ pub fn auto_number(n: u32, scheme: &str) -> String {
         s
     };
     let alpha = |n: u32| {
-        let n = n.max(1) - 1;
+        if n == 0 || n > 18_278 {
+            return n.to_string();
+        }
+        let n = n - 1;
         let c = (b'a' + (n % 26) as u8) as char;
         c.to_string().repeat(n as usize / 26 + 1)
     };
@@ -458,8 +466,8 @@ fn para_spec(
         props.bold = None;
         Some(Label { text: symbol_bullet(ch), style: style_of(ctx, &props, false) })
     } else if let Some((scheme, start)) = &bullet.auto {
-        counters[level] += 1;
-        let n = start + counters[level] - 1;
+        counters[level] = counters[level].saturating_add(1);
+        let n = start.saturating_add(counters[level] - 1);
         let mut props = first_props.clone();
         if let Some(c) = &bullet.color {
             props.color = Some(c.clone());

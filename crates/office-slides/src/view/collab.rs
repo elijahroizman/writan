@@ -147,6 +147,9 @@ impl SlidesView {
         }
         let before = self.slides().to_vec();
         let after: Vec<Slide> = take_content(&before, &step["after"])?;
+        if after.is_empty() {
+            return None;
+        }
         *self.slides_mut() = after.clone();
         self.touch_all();
         Some(SStep::Deck { before, after })

@@ -135,6 +135,18 @@ export function scopesOverlap(a: Scope, b: Scope) {
 
 const KEY = 'workspace.shortcuts'
 
+/** Whether a shortcut definition's keys (`defKeys`, including ranges like `⌘1–9`) cover `keys`. */
+export function matchesShortcutKeys(defKeys: string, keys: string): boolean {
+  if (!defKeys || !keys) return false
+  if (defKeys === keys) return true
+  if (defKeys === '⌘1–9') return /^⌘[1-9]$/.test(keys)
+  return false
+}
+
+function clashesWithFixed(scope: Scope, keys: string): boolean {
+  return SHORTCUTS.some((s) => s.fixed && scopesOverlap(s.scope, scope) && matchesShortcutKeys(s.keys, keys))
+}
+
 function load(): Record<string, string> {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(KEY) || '{}')
@@ -142,7 +154,7 @@ function load(): Record<string, string> {
     const out: Record<string, string> = {}
     for (const [id, keys] of Object.entries(parsed)) {
       const def = BY_ID.get(id)
-      if (def && !def.fixed && typeof keys === 'string' && (keys === '' || isValidKeys(keys))) out[id] = keys
+      if (def && !def.fixed && typeof keys === 'string' && (keys === '' || (isValidKeys(keys) && !clashesWithFixed(def.scope, keys)))) out[id] = keys
     }
     return out
   } catch {
@@ -164,8 +176,9 @@ export const useShortcuts = create<ShortcutState>((_set, get) => ({
   assign: (id, keys) => {
     const def = BY_ID.get(id)
     if (!def || def.fixed) return []
-    const custom = { ...get().custom }
     const losers = keys ? clashes(id, keys) : []
+    if (losers.some((other) => other.fixed)) return []
+    const custom = { ...get().custom }
     for (const other of losers) custom[other.id] = ''
     custom[id] = keys
     for (const s of [def, ...losers]) if (custom[s.id] === s.keys) delete custom[s.id]
@@ -173,11 +186,12 @@ export const useShortcuts = create<ShortcutState>((_set, get) => ({
     return losers
   },
   reset: (id) => {
+    const def = BY_ID.get(id)
+    if (!def || def.fixed) return
     const custom = { ...get().custom }
     delete custom[id]
-    // Taking the default back may take it from whatever has it now.
-    const def = BY_ID.get(id)
-    if (def?.keys) for (const other of clashes(id, def.keys)) custom[other.id] = ''
+    // Taking the default back may take it from whatever has it now, never a fixed shortcut.
+    if (def.keys) for (const other of clashes(id, def.keys)) if (!other.fixed) custom[other.id] = ''
     save(custom)
   },
   resetAll: () => save({}),
@@ -185,13 +199,19 @@ export const useShortcuts = create<ShortcutState>((_set, get) => ({
 
 function save(custom: Record<string, string>) {
   useShortcuts.setState({ custom })
-  localStorage.setItem(KEY, JSON.stringify(custom))
+  try {
+    localStorage.setItem(KEY, JSON.stringify(custom))
+  } catch {
+    /* non-browser or restricted storage */
+  }
   void syncMenu()
 }
 
 /** The keys a shortcut has now, Mac style ('' when it has none). */
 export function keysFor(id: string, custom = useShortcuts.getState().custom): string {
-  return custom[id] ?? BY_ID.get(id)?.keys ?? ''
+  const def = BY_ID.get(id)
+  if (!def) return ''
+  return def.fixed ? def.keys : (custom[id] ?? def.keys)
 }
 
 /** "Label (⌘K)", or just the label when the shortcut has no keys. */
@@ -201,10 +221,10 @@ export function withKeys(label: string, id: string): string {
 }
 
 /** Other shortcuts, seen from the same place, that already use these keys. */
-export function clashes(id: string, keys: string): ShortcutDef[] {
+export function clashes(id: string, keys: string, custom = useShortcuts.getState().custom): ShortcutDef[] {
   const def = BY_ID.get(id)
-  if (!def) return []
-  return SHORTCUTS.filter((s) => s.id !== id && scopesOverlap(s.scope, def.scope) && keysFor(s.id) === keys)
+  if (!def || !keys) return []
+  return SHORTCUTS.filter((s) => s.id !== id && scopesOverlap(s.scope, def.scope) && matchesShortcutKeys(keysFor(s.id, custom), keys))
 }
 
 /** The shortcut the keys run where the user is (app shortcuts first). */

@@ -32,7 +32,7 @@ pub fn read_color(el: &Element) -> Option<Color> {
     } else {
         return None;
     };
-    if let Some(tint) = el.attr("tint").and_then(|t| t.parse::<f64>().ok()).filter(|t| *t != 0.0) {
+    if let Some(tint) = el.attr("tint").and_then(|t| t.parse::<f64>().ok()).filter(|t| t.is_finite() && *t != 0.0) {
         let whole = Percent::WHOLE as f64;
         if tint < 0.0 {
             c = c.with("lumMod", ((1.0 + tint) * whole).round() as i32);

@@ -6,6 +6,8 @@
 //! Text the same author inserted and hasn't been accepted yet goes when it's deleted, as in
 //! Word. Every mark is part of the edit's splices, so undo, redo and sharing carry them.
 
+use std::collections::BTreeSet;
+
 use office_core::formats::docx::{patch_run_props, RPR};
 use office_core::model::{Block, Change, Inline, Origin, Paragraph, Tracked};
 use office_core::xml::{ns, Element, Node};
@@ -166,17 +168,29 @@ fn join_around(p: &mut Paragraph, lo: usize, hi: usize) {
 pub(crate) struct ChangeIds {
     next: u64,
     site: Option<u64>,
+    /// Ids in use past [`ID_CEILING`], which new ids can reach and mustn't take.
+    high: BTreeSet<u64>,
     author: String,
     date: Option<String>,
 }
 
+/// The highest id Word itself writes (a 32-bit number). Ids past it in a file don't move where
+/// new ids start, so a file can't push them to the end of the numbers.
+const ID_CEILING: u64 = i32::MAX as u64;
+
 impl ChangeIds {
     pub(crate) fn take(&mut self) -> Change {
         let mut id = self.next.max(1);
-        if let Some(site) = self.site {
-            id = if id <= site { site } else { (id - site).div_ceil(1000) * 1000 + site };
+        loop {
+            if let Some(site) = self.site {
+                id = if id <= site { site } else { (id - site).div_ceil(1000).saturating_mul(1000).saturating_add(site) };
+            }
+            if !self.high.contains(&id) || id == u64::MAX {
+                break;
+            }
+            id += 1;
         }
-        self.next = id + 1;
+        self.next = id.saturating_add(1);
         Change { id: id.to_string(), author: self.author.clone(), date: self.date.clone() }
     }
 }
@@ -374,64 +388,84 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
     changed
 }
 
-/// The highest revision id in use, counting marks in markup and on runs.
-fn max_id(blocks: &[Block]) -> u64 {
-    fn el(e: &Element, max: &mut u64) {
+/// The highest revision id in use up to [`ID_CEILING`], counting marks in markup and on runs,
+/// and the ids in use past it.
+fn max_id(blocks: &[Block]) -> (u64, BTreeSet<u64>) {
+    let mut ids = Ids::default();
+    ids.walk(blocks);
+    (ids.max, ids.high)
+}
+
+#[derive(Default)]
+struct Ids {
+    max: u64,
+    high: BTreeSet<u64>,
+}
+
+impl Ids {
+    fn note(&mut self, n: u64) {
+        if n > ID_CEILING {
+            self.high.insert(n);
+        } else {
+            self.max = self.max.max(n);
+        }
+    }
+
+    fn el(&mut self, e: &Element) {
         let revision = e.in_ns(ns::W)
             && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo")
                 || e.local.ends_with("Change")
                 || e.local.ends_with("RangeStart"));
         if revision {
             if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.parse::<u64>().ok()) {
-                *max = (*max).max(n);
+                self.note(n);
             }
         }
         for c in e.elements() {
-            el(c, max);
+            self.el(c);
         }
     }
-    fn origin(o: &Origin, max: &mut u64) {
+
+    fn origin(&mut self, o: &Origin) {
         if let Some(e) = o.get() {
-            el(e, max);
+            self.el(e);
         }
     }
-    fn walk(blocks: &[Block], max: &mut u64) {
+
+    fn walk(&mut self, blocks: &[Block]) {
         for b in blocks {
             match b {
                 Block::Paragraph(p) => {
-                    origin(&p.origin, max);
+                    self.origin(&p.origin);
                     for i in &p.content {
                         match i {
                             Inline::Text(r) => {
                                 for c in [&r.tracked.inserted, &r.tracked.deleted].into_iter().flatten() {
                                     if let Ok(n) = c.id.parse::<u64>() {
-                                        *max = (*max).max(n);
+                                        self.note(n);
                                     }
                                 }
-                                origin(&r.origin, max);
+                                self.origin(&r.origin);
                             }
-                            Inline::Raw { xml } => el(xml, max),
+                            Inline::Raw { xml } => self.el(xml),
                             _ => {}
                         }
                     }
                 }
                 Block::Table(t) => {
-                    origin(&t.origin, max);
+                    self.origin(&t.origin);
                     for row in &t.rows {
-                        origin(&row.origin, max);
+                        self.origin(&row.origin);
                         for cell in &row.cells {
-                            origin(&cell.origin, max);
-                            walk(&cell.blocks, max);
+                            self.origin(&cell.origin);
+                            self.walk(&cell.blocks);
                         }
                     }
                 }
-                Block::Raw { xml, .. } => el(xml, max),
+                Block::Raw { xml, .. } => self.el(xml),
             }
         }
     }
-    let mut max = 0;
-    walk(blocks, &mut max);
-    max
 }
 
 impl WordView {
@@ -515,15 +549,19 @@ impl WordView {
     /// add changes of their own.
     pub(crate) fn change_ids(&self) -> ChangeIds {
         let mut next = self.next_change_id.get();
-        if next == 0 || self.replica.is_some() {
-            next = next.max(max_id(self.blocks(StoryId::Body)) + 1);
+        let mut high = BTreeSet::new();
+        // Past the ceiling, new ids could meet ids of the file's: look at them again.
+        if next == 0 || self.replica.is_some() || next > ID_CEILING {
+            let (max, h) = max_id(self.blocks(StoryId::Body));
+            next = next.max(max + 1);
+            high = h;
         }
         let site = self.replica.as_ref().map(|r| {
             let mut h = super::fingerprint::Fnv::default();
             std::hash::Hash::hash(r.client(), &mut h);
             std::hash::Hasher::finish(&h) % 999 + 1
         });
-        ChangeIds { next, site, author: self.author_name(), date: self.now.clone() }
+        ChangeIds { next, site, high, author: self.author_name(), date: self.now.clone() }
     }
 
     /// Keeps where `ids` got to, for the next edit.
@@ -603,6 +641,14 @@ impl WordView {
         let mut ids = self.change_ids();
         let root = self.blocks_mut(StoryId::Body);
         let paths = pos::paras_between(root, &from.path, &to.path);
+        // The paragraph the edit split keeps its markup, but its mark now ends the last
+        // paragraph: a change already on that mark (an earlier insertion of it) goes there too.
+        let carried = match (paths.first(), paths.last()) {
+            (Some(first), Some(last)) if paths.len() > 1 && first.container() == last.container() => {
+                pos::para(root, first).map(mark_changes).filter(|(ins, del)| ins.is_some() || del.is_some())
+            }
+            _ => None,
+        };
         let mut splices = Vec::new();
         for (k, path) in paths.iter().enumerate() {
             let Some(len) = pos::para(root, path).map(text::len) else { continue };
@@ -614,6 +660,12 @@ impl WordView {
                 insert_in_para(p, a, b, &mut ids);
                 if ends {
                     set_mark_change(p, Some(("ins", &ids.take())));
+                }
+                if let (true, Some((ins, del))) = (last, &carried) {
+                    set_mark_change(p, ins.as_ref().map(|c| ("ins", c)));
+                    if let Some(del) = del {
+                        delete_mark(p, del);
+                    }
                 }
             }) {
                 edit::push(&mut splices, s);

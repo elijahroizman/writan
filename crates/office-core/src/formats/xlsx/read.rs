@@ -213,13 +213,40 @@ fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], 
             }
         };
     let root = &hollow.doc.root;
-    // Files are meant to list rows and cells in order; not every writer does.
+    // Files are meant to list rows and cells in order without duplicates; not every writer does.
     if !rows.is_sorted_by_key(|r| r.index) {
         rows.sort_by_key(|r| r.index);
+    }
+    // Merge any duplicate row indices so `Sheet::cell`'s binary search always sees every cell.
+    if rows.windows(2).any(|w| w[0].index == w[1].index) {
+        let mut merged: Vec<SheetRow> = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(prev) = merged.last_mut().filter(|p| p.index == row.index) {
+                prev.cells.extend(row.cells);
+                if row.origin.get().is_some() {
+                    prev.origin = row.origin;
+                }
+            } else {
+                merged.push(row);
+            }
+        }
+        rows = merged;
     }
     for r in &mut rows {
         if !r.cells.is_sorted_by_key(|c| c.col) {
             r.cells.sort_by_key(|c| c.col);
+        }
+        if r.cells.windows(2).any(|w| w[0].col == w[1].col) {
+            // Keep the last cell for any duplicate column (stable sort preserves file order).
+            let mut deduped: Vec<SheetCell> = Vec::with_capacity(r.cells.len());
+            for cell in r.cells.drain(..) {
+                if let Some(prev) = deduped.last_mut().filter(|p| p.col == cell.col) {
+                    *prev = cell;
+                } else {
+                    deduped.push(cell);
+                }
+            }
+            r.cells = deduped;
         }
     }
     let merges = root
@@ -342,8 +369,8 @@ fn cell_value(t: &str, v: Option<Cow<str>>, strings: &[Value], budget: &mut Text
         // Strict files can store dates as ISO text.
         ("d", Some(v)) => Value::Text(Arc::from(v.as_ref())),
         (_, Some(v)) => match fast_float2::parse::<f64, _>(v.trim()) {
-            Ok(n) => Value::Number(n),
-            Err(_) => Value::Text(Arc::from(v.as_ref())),
+            Ok(n) if n.is_finite() => Value::Number(n),
+            _ => Value::Text(Arc::from(v.as_ref())),
         },
     })
 }
@@ -383,7 +410,7 @@ fn read_rows(
             }
             let spent = budget.0;
             if let Some((row, next_pos)) = try_scan_plain_row(content, byte_pos, next_row, prev_cols, &table, budget) {
-                next_row = row.index + 1;
+                next_row = row.index.saturating_add(1);
                 prev_cols = row.cells.len();
                 rows.push(row);
                 byte_pos = next_pos;
@@ -440,7 +467,7 @@ fn read_rows(
         }
         match fast {
             Some(row) => {
-                next_row = row.index + 1;
+                next_row = row.index.saturating_add(1);
                 prev_cols = row.cells.len();
                 rows.push(row);
                 byte_pos = c.pos();
@@ -450,7 +477,7 @@ fn read_rows(
                 for row in stream::parse_all_in(&content[start..end], scope)? {
                     if row.is(ns::X, "row") {
                         let row = slow_row(&row, next_row, strings, duplicate, budget)?;
-                        next_row = row.index + 1;
+                        next_row = row.index.saturating_add(1);
                         prev_cols = row.cells.len();
                         rows.push(row);
                     }
@@ -475,14 +502,16 @@ fn try_scan_plain_row(
 ) -> Option<(SheetRow, usize)> {
     let b = content.as_bytes();
     let len = b.len();
-    if !b[start..].starts_with(b"<row") {
+    if !b[start..].starts_with(b"<row") || start + 4 >= len || !matches!(b[start + 4], b' ' | b'>' | b'/') {
         return None;
     }
     let mut p = start + 4;
     let mut row_index: Option<u32> = None;
     let mut seen_r = false;
+    let mut seen_spans = false;
     let mut empty_row = false;
     loop {
+        let ws = p;
         while p < len && b[p] == b' ' {
             p += 1;
         }
@@ -499,7 +528,7 @@ fn try_scan_plain_row(
                 empty_row = true;
                 break;
             }
-            b'r' if p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r => {
+            b'r' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r => {
                 seen_r = true;
                 p += 3;
                 let vs = p;
@@ -512,7 +541,8 @@ fn try_scan_plain_row(
                 row_index = Some(parse_u32_ascii(&b[vs..p])?.saturating_sub(1));
                 p += 1;
             }
-            b's' if b[p..].starts_with(b"spans=\"") => {
+            b's' if p > ws && !seen_spans && b[p..].starts_with(b"spans=\"") => {
+                seen_spans = true;
                 p += 7;
                 let vs = p;
                 while p < len && b[p].is_ascii_digit() {
@@ -562,6 +592,7 @@ fn try_scan_plain_row(
         let mut seen_t_attr = false;
         let mut empty_cell = false;
         loop {
+            let ws = p;
             while p < len && b[p] == b' ' {
                 p += 1;
             }
@@ -578,7 +609,7 @@ fn try_scan_plain_row(
                     empty_cell = true;
                     break;
                 }
-                b'r' if p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r_attr => {
+                b'r' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r_attr => {
                     seen_r_attr = true;
                     p += 3;
                     let mut c = 0u32;
@@ -607,7 +638,7 @@ fn try_scan_plain_row(
                     col = Some(c - 1);
                     p += 1;
                 }
-                b's' if p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_s_attr => {
+                b's' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_s_attr => {
                     seen_s_attr = true;
                     p += 3;
                     let vs = p;
@@ -620,7 +651,7 @@ fn try_scan_plain_row(
                     style = Some(parse_u32_ascii(&b[vs..p])?);
                     p += 1;
                 }
-                b't' if p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_t_attr => {
+                b't' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_t_attr => {
                     seen_t_attr = true;
                     p += 3;
                     let vs = p;
@@ -649,7 +680,7 @@ fn try_scan_plain_row(
             if kind == b'I' {
                 return None;
             }
-            next_col = col + 1;
+            next_col = col.saturating_add(1);
             cells.push(SheetCell {
                 col,
                 value: Value::Empty,
@@ -677,7 +708,7 @@ fn try_scan_plain_row(
                 return None;
             }
             p += 13;
-            next_col = col + 1;
+            next_col = col.saturating_add(1);
             cells.push(SheetCell {
                 col,
                 value: Value::Text(Arc::from(text)),
@@ -731,8 +762,8 @@ fn try_scan_plain_row(
                     Value::Number(n)
                 } else {
                     match fast_float2::parse::<f64, _>(v.trim()) {
-                        Ok(n) => Value::Number(n),
-                        Err(_) => Value::Text(Arc::from(v)),
+                        Ok(n) if n.is_finite() => Value::Number(n),
+                        _ => Value::Text(Arc::from(v)),
                     }
                 }
             }
@@ -750,7 +781,7 @@ fn try_scan_plain_row(
             (b'S', Some(v)) => Value::Text(if v.contains("_x") { Arc::from(super::props::unescape(v)) } else { Arc::from(v) }),
             _ => return None,
         };
-        next_col = col + 1;
+        next_col = col.saturating_add(1);
         cells.push(SheetCell { col, value, formula, style, origin: Origin::default(), inline_str: InlineFlag(false) });
     }
 }
@@ -793,7 +824,7 @@ fn slow_row(row: &Element, next_row: u32, strings: &[Value], duplicate: &[bool],
     let mut next_col = 0u32;
     for c in row.children_named(ns::X, "c") {
         let col = c.attr("r").and_then(CellRef::parse).map(|r| r.col).unwrap_or(next_col);
-        next_col = col + 1;
+        next_col = col.saturating_add(1);
         cells.push(read_cell(c, col, strings, duplicate, budget)?);
     }
     let origin = if row_needs_origin(row) { shell(row, |e| e.is(ns::X, "c")) } else { Origin::default() };
@@ -862,7 +893,7 @@ fn fast_row(
                             read_cell(&el, col, table.strings, table.duplicate, budget)?
                         }
                     };
-                    next_col = cell.col + 1;
+                    next_col = cell.col.saturating_add(1);
                     cells.push(cell);
                 }
                 Event::End(e) if e.name().as_ref() == "row" => break,

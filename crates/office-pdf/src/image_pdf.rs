@@ -37,8 +37,8 @@ fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, K
     for page in pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
         let bytes = media.get(page.media_key.as_str()).map(AsRef::as_ref).ok_or_else(|| format!("Missing image: {}", page.media_key))?;
-        let mime = page.mime.split(';').next().unwrap_or("").trim();
-        let valid_mime = match mime {
+        let mime = page.mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let valid_mime = match mime.as_str() {
             "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8]),
             "image/png" => is_png(bytes),
             _ => false,

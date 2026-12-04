@@ -417,7 +417,14 @@ impl WordView {
             return Err("all");
         }
         let removed: Vec<Block> = list.drain(from as usize..=to as usize).collect();
-        let splice = Splice { container: container.to_vec(), index: from, removed, inserted: Vec::new() };
+        // A story and a cell end with a paragraph: one after a table that's now last takes the
+        // place of what's deleted.
+        let mut inserted = Vec::new();
+        if from as usize == list.len() && matches!(list.last(), Some(Block::Table(_))) {
+            list.push(Block::Paragraph(Paragraph::default()));
+            inserted.push(Block::Paragraph(Paragraph::default()));
+        }
+        let splice = Splice { container: container.to_vec(), index: from, removed, inserted };
         // The caret goes where the blocks were.
         let mut at = container.to_vec();
         at.push(from.min(list.len() as u32 - 1));
@@ -693,6 +700,8 @@ impl WordView {
         let e = edit::delete(self.blocks_mut(StoryId::Body), &marker);
         self.apply_edit(e, None);
         self.list(Some(kind));
+        self.end_group();
+        self.history.seal();
     }
 
     /// The flat offsets of the current note's own marks (`w:footnoteRef`/`w:endnoteRef`): one
@@ -1259,22 +1268,33 @@ impl WordView {
         // Lists change paragraphs' markup (numPr), which the layer writes into their origins.
         self.begin_group();
         for path in paths {
-            let Some(index) = body_index(&blocks, &path) else { continue };
-            let Some(before) = pos::para(self.blocks(StoryId::Body), &path).cloned() else { continue };
-            let level = before.props.level.unwrap_or(0);
-            crate::set_list(&mut self.doc, index, num.as_deref().map(|n| (n, level)));
-            if let Some(after) = pos::para(self.blocks(StoryId::Body), &path).cloned() {
-                let s = Splice {
-                    container: path.container().to_vec(),
-                    index: path.block(),
-                    removed: vec![Block::Paragraph(before)],
-                    inserted: vec![Block::Paragraph(after)],
-                };
-                self.record(vec![s], None, None);
-            }
+            let Some(level) = pos::para(self.blocks(StoryId::Body), &path).map(|p| p.props.level.unwrap_or(0)) else { continue };
+            self.set_list_at(&path, num.as_deref().map(|n| (n, level)));
         }
         self.end_group();
         self.stale = true;
+    }
+
+    /// Puts the paragraph at `path` in the current story in a list (or takes it out), as one
+    /// recorded step, so undo and the people editing with you get its new markup too.
+    fn set_list_at(&mut self, path: &Path, list: Option<(&str, u8)>) {
+        let base = crate::list_paragraph_base(&self.doc);
+        let story = self.story;
+        let Some(before) = pos::para(self.blocks(story), path).cloned() else { return };
+        let mut after = before.clone();
+        crate::set_paragraph_list(&mut after, base, list);
+        if after == before && after.origin.get().map(Element::to_xml_string) == before.origin.get().map(Element::to_xml_string) {
+            return;
+        }
+        let Some(p) = pos::para_mut(self.blocks_mut(story), path) else { return };
+        *p = after.clone();
+        let s = Splice {
+            container: path.container().to_vec(),
+            index: path.block(),
+            removed: vec![Block::Paragraph(before)],
+            inserted: vec![Block::Paragraph(after)],
+        };
+        self.record(vec![s], None, None);
     }
 
     fn list_kind(&self, num: &str) -> Option<ListKind> {
@@ -1288,6 +1308,7 @@ impl WordView {
         let doc = &self.doc;
         let in_list = pos::para(&blocks, &self.sel.focus.path).is_some_and(|p| crate::list_of(doc, p).is_some_and(|(n, _)| n != "0"));
         if in_list {
+            self.begin_group();
             self.para_change(&move |p| {
                 let l = p.props.level.unwrap_or(0) as i32 + delta;
                 p.props.level = Some(l.clamp(0, 8) as u8);
@@ -1295,16 +1316,14 @@ impl WordView {
             // The level lives in numPr too.
             let (from, to) = self.sel.ordered();
             let paths = pos::paras_between(self.blocks(self.story), &from.path, &to.path);
-            let blocks = self.blocks(StoryId::Body).to_vec();
             for path in paths {
-                if let (Some(i), Some(p)) = (body_index(&blocks, &path), pos::para(&blocks, &path)) {
-                    if let Some((n, _)) = crate::list_of(&self.doc, p) {
-                        crate::set_list(&mut self.doc, i, Some((&n, p.props.level.unwrap_or(0))));
-                    }
+                let list = pos::para(self.blocks(self.story), &path)
+                    .and_then(|p| crate::list_of(&self.doc, p).map(|(n, _)| (n, p.props.level.unwrap_or(0))));
+                if let Some((n, level)) = list {
+                    self.set_list_at(&path, Some((&n, level)));
                 }
             }
-            self.dirty = super::Dirty::Full;
-            self.stale = true;
+            self.end_group();
         } else {
             let step = Emu::from_inches(0.5).0;
             self.para_change(&move |p| {
@@ -1457,11 +1476,21 @@ impl WordView {
         while let Some(path) = at {
             if let Some(p) = pos::para(blocks, &path) {
                 let flat = text::flat(p);
+                // Text deleted with tracking on is still in the paragraph, struck through; it isn't
+                // there to find (or to replace again).
+                let deleted: Vec<(u32, u32)> = p
+                    .content
+                    .iter()
+                    .zip(&flat.spans)
+                    .filter(|(inline, _)| matches!(inline, Inline::Text(r) if r.tracked.deleted.is_some()))
+                    .map(|(_, &span)| span)
+                    .collect();
+                let live = |a: usize, b: usize| !deleted.iter().any(|&(da, db)| (da as usize) < b && a < db as usize);
                 let t = flat.text.as_bytes();
                 let mut i = 0;
                 while i + q.len() <= t.len() {
                     let hit = if match_case { &t[i..i + q.len()] == q } else { t[i..i + q.len()].eq_ignore_ascii_case(q) };
-                    if hit && flat.text.is_char_boundary(i) && flat.text.is_char_boundary(i + q.len()) {
+                    if hit && flat.text.is_char_boundary(i) && flat.text.is_char_boundary(i + q.len()) && live(i, i + q.len()) {
                         let word_ok = !whole_word || {
                             let before = flat.text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
                             let after = flat.text[i + q.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
@@ -1481,12 +1510,9 @@ impl WordView {
         out
     }
 
-    /// Replaces each `(path, start, end)` with `by`, last first so earlier offsets hold.
+    /// Replaces each `(path, start, end)` with `by`, last first so earlier offsets hold. The
+    /// matches are [`WordView::find`]'s, in the story being edited (a header, a note or the body).
     pub fn replace(&mut self, matches: &[(Path, u32, u32)], by: &str) {
-        // Matches are found in the body.
-        if self.story != StoryId::Body {
-            self.exit_header_footer();
-        }
         self.begin_group();
         for (path, a, b) in matches.iter().rev() {
             let sel = Selection { anchor: Pos::new(path.clone(), *a), focus: Pos::new(path.clone(), *b) };
@@ -1699,8 +1725,10 @@ impl WordView {
                 if at > 0 && at < t.rows.len() {
                     for (c, cell) in new.cells.iter_mut().enumerate() {
                         if t.rows[at].cells.get(c).is_some_and(|x| x.covered) {
-                            if let Some((r0, c0)) = t.owner(at, c) {
-                                if r0 < at && c0 == c {
+                            // Only a cell from a row above spans across the new row; one merged
+                            // across row `at` alone ends above it.
+                            if let Some((r0, c0)) = t.owner(at, c).filter(|&(r0, _)| r0 < at) {
+                                if c0 == c {
                                     t.rows[r0].cells[c0].row_span += 1;
                                 }
                                 *cell = Cell { covered: true, ..Default::default() };
@@ -1737,13 +1765,16 @@ impl WordView {
                 let at = if right { col + t.rows[row].cells[col].col_span.max(1) as usize } else { col };
                 let width = t.columns.get(col).copied().unwrap_or(Emu::from_inches(1.0));
                 t.columns.insert(at.min(t.columns.len()), width);
+                // Inside a cell spanning across, the new column is covered in every row the cell
+                // spans, and its span grows. Owners are those of the table before the insert.
+                let before = t.clone();
                 for r in 0..t.rows.len() {
-                    let covered = at > 0
-                        && at < t.rows[r].cells.len()
-                        && t.rows[r].cells[at].covered
-                        && t.owner(r, at).is_some_and(|(r0, c0)| r0 == r && c0 < at);
-                    if covered {
-                        if let Some((r0, c0)) = t.owner(r, at) {
+                    let owner = (at > 0 && before.rows[r].cells.get(at).is_some_and(|x| x.covered))
+                        .then(|| before.owner(r, at))
+                        .flatten()
+                        .filter(|&(_, c0)| c0 < at);
+                    if let Some((r0, c0)) = owner {
+                        if r0 == r {
                             t.rows[r0].cells[c0].col_span += 1;
                         }
                         t.rows[r].cells.insert(at, Cell { covered: true, ..Default::default() });
@@ -1850,9 +1881,9 @@ impl WordView {
         let (r0, r1) = (row.min(other.0) as usize, row.max(other.0) as usize);
         let (c0, c1) = (col.min(other.1) as usize, col.max(other.1) as usize);
         let mut out = Vec::new();
-        let row_end = r1.min(t.rows.len() - 1) + 1;
+        let row_end = r1.min(t.rows.len().saturating_sub(1)) + 1;
         for (r, row) in t.rows.iter().enumerate().take(row_end).skip(r0) {
-            let col_end = c1.min(row.cells.len() - 1) + 1;
+            let col_end = c1.min(row.cells.len().saturating_sub(1)) + 1;
             for (c, cell) in row.cells.iter().enumerate().take(col_end).skip(c0) {
                 if !cell.covered {
                     out.push((r, c));
@@ -2394,21 +2425,6 @@ fn step_char(blocks: &[Block], at: &Pos, forward: bool) -> Pos {
             })
             .unwrap_or_else(|| at.clone())
     }
-}
-
-/// The index of a body paragraph among all body paragraphs in reading order (what the layer's
-/// list functions number them by).
-fn body_index(blocks: &[Block], path: &Path) -> Option<usize> {
-    let mut at = pos::story_start(blocks).map(|p| p.path);
-    let mut i = 0;
-    while let Some(p) = at {
-        if &p == path {
-            return Some(i);
-        }
-        i += 1;
-        at = pos::next_para(blocks, &p);
-    }
-    None
 }
 
 fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut Element> {

@@ -413,13 +413,13 @@ impl SheetsView {
             .map(|a| a.to.unwrap_or(a.from))
             .fold((0, 0), |a, p| (a.0.max(p.row), a.1.max(p.col)));
         let content = (
-            used.map(|u| u.end.row + 1).unwrap_or(0).max(merges_end.0 + 1).max(charts_end.0 + 1),
-            used.map(|u| u.end.col + 1).unwrap_or(0).max(merges_end.1 + 1).max(charts_end.1 + 1),
+            used.map(|u| u.end.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
+            used.map(|u| u.end.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
         );
         // A size someone set, but never cutting off what's there; otherwise room to carry on.
         let (rows, cols) = match s.size {
             Some((r, c)) => (r.max(content.0), c.max(content.1)),
-            None => (content.0 + 200, content.1.max(26) + 26),
+            None => (content.0.saturating_add(200), content.1.max(26).saturating_add(26)),
         };
         // No further than Excel's last row and column: a row numbered in the billions (a damaged
         // file) would otherwise ask for gigabytes of row positions.
@@ -431,19 +431,25 @@ impl SheetsView {
         let default_width = fmt
             .and_then(|f| f.attr("defaultColWidth"))
             .and_then(|v| v.parse::<f64>().ok())
-            .map(|w| (w * 7.0).round())
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map(|w| (w * 7.0).round().max(1.0))
             .unwrap_or_else(|| chars(8.43));
         let default_height = fmt
             .and_then(|f| f.attr("defaultRowHeight"))
             .and_then(|v| v.parse::<f64>().ok())
-            .map(|pt| (pt * 96.0 / 72.0).round())
+            .filter(|pt| pt.is_finite() && *pt > 0.0)
+            .map(|pt| (pt * 96.0 / 72.0).round().max(1.0))
             .unwrap_or(20.0);
         let mut widths = Vec::new();
         if let Some(cols_el) = origin.and_then(|o| o.child(ns::X, "cols")) {
             for c in cols_el.children_named(ns::X, "col") {
                 let n = |k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
                 let hidden = c.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false);
-                let w = if hidden { Some(0.0) } else { c.attr("width").and_then(|v| v.parse::<f64>().ok()).map(chars) };
+                let w = if hidden {
+                    Some(0.0)
+                } else {
+                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0).map(chars)
+                };
                 if let Some(w) = w {
                     if hidden || (w - default_width).abs() > 0.01 {
                         for col in n("min").max(1)..=n("max").min(cols) {
@@ -458,7 +464,7 @@ impl SheetsView {
             let Some(o) = row.origin.get() else { continue };
             if o.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false) {
                 heights.push((row.index, 0.0));
-            } else if let Some(h) = o.attr("ht").and_then(|v| v.parse::<f64>().ok()) {
+            } else if let Some(h) = o.attr("ht").and_then(|v| v.parse::<f64>().ok()).filter(|h| h.is_finite() && *h >= 0.0) {
                 if o.attr("customHeight").is_some() || (h - default_height * 0.75).abs() > 0.1 {
                     heights.push((row.index, (h * 96.0 / 72.0).round()));
                 }
