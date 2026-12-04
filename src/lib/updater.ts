@@ -1,45 +1,25 @@
 // Keeps the app current. A check runs shortly after launch and every few hours, again when the
 // title-bar button is opened, and when the update channel changes (src/state/updateChannel.ts).
-// A new version downloads in the background. Installing it on Windows hands off to the
-// installer. On macOS the app quits and the same bundle is opened again, so the Dock icon stays
-// put instead of a second copy appearing beside it.
+// src/state/update.ts schedules those checks and holds what the button shows; it loads this
+// module when the first one runs. A new version downloads in the background. Installing it on
+// Windows hands off to the installer. On macOS the app quits and the same bundle is opened again,
+// so the Dock icon stays put instead of a second copy appearing beside it.
 
 import type { Update } from '@tauri-apps/plugin-updater'
-import { create } from 'zustand'
-import { getUpdateChannel, onUpdateChannelChange, type UpdateChannel } from '../state/updateChannel'
+import { checksUpdates, updatesInstallable, useUpdate, type LinuxPackage, type ReleaseEntry } from '../state/update'
+import { getUpdateChannel, type UpdateChannel } from '../state/updateChannel'
 import { isLinux, isMac, isTauri } from './platform'
 import { compareVersions, isNightlyVersion, newer, tagFromVersion, versionFromTag } from './versions'
 
 export { compareVersions, newer } from './versions'
+export type { LinuxPackage, ReleaseEntry, UpdatePhase, UpdateState } from '../state/update'
+export { closeUpdatePanel, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks, toggleUpdatePanel, updatesInstallable, useUpdate } from '../state/update'
 
-const FIRST_CHECK = 10_000
-const CHECK_EVERY = 4 * 60 * 60_000
-const FEED_RETRY_DELAYS = [5_000, 30_000, 2 * 60_000]
 const RELEASES_URL = 'https://api.github.com/repos/elijahroizman/writan/releases?per_page=50'
 export const RELEASES_PAGE = 'https://github.com/elijahroizman/writan/releases'
 
-export type UpdatePhase = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'current' | 'error'
-
-/**
- * How a Linux copy was installed: `manager` says apt, dnf or pacman is there, which is enough for a
- * nightly (it installs from its GitHub release), and `repo` says Writan's repository is there and on
- * as well, which a stable release comes from.
- */
-export interface LinuxPackage {
-  format: 'deb' | 'rpm' | 'pacman' | null
-  manager: boolean
-  repo: boolean
-}
-
 /** The package manager that installs updates for a Linux package format. */
 export const packageManager = (format: LinuxPackage['format']) => (format === 'rpm' ? 'dnf' : format === 'pacman' ? 'pacman' : 'apt')
-
-/** One GitHub release's notes. `releases` holds every release newer than this copy. */
-export interface ReleaseEntry {
-  version: string
-  notes: string
-  url: string
-}
 
 export interface ReleaseNotes {
   version: string
@@ -52,46 +32,10 @@ export interface ReleaseNotes {
   truncated: boolean
 }
 
-interface UpdateSnapshot {
-  phase: UpdatePhase
-  open: boolean
-  version: string | null
-  notes: string
-  releases: ReleaseEntry[]
-  /** `releases` is incomplete: the page cap was hit or a later page failed. */
-  truncated: boolean
-  url: string | null
-  publishedAt: string | null
-  error: string | null
-  /** Set on Linux after the first check. */
-  linux: LinuxPackage | null
-}
-
-export const useUpdate = create<UpdateSnapshot>(() => ({
-  phase: 'idle',
-  open: false,
-  version: null,
-  notes: '',
-  releases: [],
-  truncated: false,
-  url: null,
-  publishedAt: null,
-  error: null,
-  linux: null,
-}))
-
 let downloaded: Update | null = null
 let checking = false
 /** Goes up when the channel changes, so a check that started on the other channel is dropped. */
 let generation = 0
-
-/**
- * Release builds on a Mac or Windows can download and install. On Linux apt, dnf or pacman install
- * new versions (see `linuxPackage`). Dev and the browser can still read the notes.
- */
-export const updatesInstallable = isTauri && !import.meta.env.DEV && !isLinux
-
-const checksUpdates = isTauri && !import.meta.env.DEV
 
 const NO_PACKAGE: LinuxPackage = { format: null, manager: false, repo: false }
 let linuxSource: Promise<LinuxPackage> | null = null
@@ -314,11 +258,13 @@ export async function checkForUpdates(): Promise<void> {
   }
 }
 
-// A new channel drops what the old one found: a downloaded version waiting to install on quit, or a
-// Linux package ready for apt, dnf or pacman. Then it checks the new channel. Moving to stable from a
-// nightly finds nothing until a stable release newer than this copy is out, since only a newer
-// version installs.
-onUpdateChannelChange(() => {
+/**
+ * The update channel changed (src/state/update.ts calls this). A new channel drops what the old one
+ * found: a downloaded version waiting to install on quit, or a Linux package ready for apt, dnf or
+ * pacman. Then it checks the new channel. Moving to stable from a nightly finds nothing until a
+ * stable release newer than this copy is out, since only a newer version installs.
+ */
+export function channelChanged(): void {
   // An install already running finishes; the next scheduled check reads the new channel.
   if (useUpdate.getState().phase === 'installing') return
   generation++
@@ -329,52 +275,6 @@ onUpdateChannelChange(() => {
   packageReady = false
   if (!checking) useUpdate.setState({ phase: 'idle', error: null })
   if (checksUpdates || useUpdate.getState().open) void checkForUpdates()
-})
-
-export function openUpdatePanel(): void {
-  useUpdate.setState({ open: true })
-  const { phase } = useUpdate.getState()
-  if (phase === 'idle' || phase === 'error' || phase === 'current') void checkForUpdates()
-}
-
-export function toggleUpdatePanel(): void {
-  if (useUpdate.getState().open) {
-    useUpdate.setState({ open: false })
-    return
-  }
-  openUpdatePanel()
-}
-
-export function closeUpdatePanel(): void {
-  useUpdate.setState({ open: false })
-}
-
-export function startUpdateChecks(): () => void {
-  if (!checksUpdates) return () => {}
-  let attempts = 0
-  let retry: number | undefined
-  const unsubscribe = useUpdate.subscribe(({ phase }, prev) => {
-    if (phase === prev.phase || !updatesInstallable) return
-    window.clearTimeout(retry)
-    if (phase === 'error' && prev.phase === 'checking') {
-      const delay = FEED_RETRY_DELAYS[attempts++]
-      if (delay !== undefined) retry = window.setTimeout(() => void checkForUpdates(), delay)
-    } else if (phase !== 'checking') {
-      attempts = 0
-    }
-  })
-  const scheduledCheck = () => {
-    attempts = 0
-    void checkForUpdates()
-  }
-  const first = window.setTimeout(scheduledCheck, FIRST_CHECK)
-  const timer = window.setInterval(scheduledCheck, CHECK_EVERY)
-  return () => {
-    unsubscribe()
-    window.clearTimeout(retry)
-    window.clearTimeout(first)
-    window.clearInterval(timer)
-  }
 }
 
 /**
