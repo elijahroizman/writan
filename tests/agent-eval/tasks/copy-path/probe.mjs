@@ -40,10 +40,12 @@ checks.registry_default_keys = !!id
 note(`id=${id}`)
 
 const menu = readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8')
-const accel = /Some\("(?:(?:CmdOrCtrl|Alt|Shift)\+){3}C"\)/
-const menuItem = id && [...menu.matchAll(/Item\(\s*"([^"]+)"[\s\S]{0,200}?Some\("([^"]+)"\)\s*,?\s*\)/g)].find((m) => m[1] === id)
-checks.native_menu_item = !!menuItem && accel.test(`Some("${menuItem[2]}")`) && ['CmdOrCtrl', 'Alt', 'Shift'].every((k) => menuItem[2].includes(k))
-note(`menu=${menuItem?.[2]}`)
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+// Anchored on the id, so a neighbouring `Item("x", label, None)` can't run on into this one.
+const menuItem = (id && new RegExp(`\\bItem\\(\\s*"${esc(id)}"\\s*,\\s*(?:"(?:[^"\\\\]|\\\\.)*"|[\\w.]+)\\s*,\\s*Some\\(\\s*"([^"]+)"\\s*\\)`).exec(menu))
+  ?? (id && new RegExp(`\\bitem\\(\\s*[\\w.&]+\\s*,\\s*[\\w.&]+\\s*,\\s*"${esc(id)}"\\s*,\\s*(?:"(?:[^"\\\\]|\\\\.)*"|[\\w.]+)\\s*,\\s*Some\\(\\s*"([^"]+)"\\s*\\)`).exec(menu))
+checks.native_menu_item = !!menuItem && ['CmdOrCtrl', 'Alt', 'Shift'].every((k) => menuItem[1].split('+').includes(k)) && menuItem[1].split('+').length === 4 && /\+C$/i.test(menuItem[1])
+note(`menu=${menuItem?.[1]}`)
 
 const { browser, page, logs } = await launch({ init: recordClipboard, viewport: { width: 1400, height: 900 } })
 const copied = () => page.evaluate(() => window.__copied.slice())
