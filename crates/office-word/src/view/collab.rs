@@ -475,7 +475,7 @@ mod tests {
     fn bytes(paras: &[&str]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Word);
         doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
-        Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap()
+        Compiler::new().with_layer(Words).write_as::<office_core::Docx>(&doc).unwrap()
     }
 
     impl collab::TestPeer for WordView {

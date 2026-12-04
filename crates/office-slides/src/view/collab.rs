@@ -316,7 +316,7 @@ mod tests {
             })
             .collect();
         doc.body = Body::Slides { size: Default::default(), slides };
-        Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).unwrap()
+        Compiler::new().with_layer(Decks).write_as::<office_core::Pptx>(&doc).unwrap()
     }
 
     // A red 1x1 PNG.
