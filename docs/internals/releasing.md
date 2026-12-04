@@ -50,7 +50,7 @@ Run the **Nightly** workflow (`.github/workflows/nightly.yml`) on `main`:
 gh workflow run nightly.yml --ref main
 ```
 
-The maintainer can add `-f notes='…'` to put a paragraph above the highlights. Agents never pass it or edit a nightly's notes (see [AGENTS.md](../../AGENTS.md#releases)). Add `-f publish=false` to build without publishing (a build-only run can use another branch).
+The maintainer can add `-f notes='…'` to put a paragraph above the highlights. Agents never pass it or edit a nightly's notes (see [AGENTS.md](../../AGENTS.md)). Add `-f publish=false` to build without publishing (a build-only run can use another branch).
 
 See `.github/workflows/nightly.yml` and `scripts/nightly.mjs` (`scripts/check-nightly.mjs` tests note generation) for the pipeline. Key invariants:
 

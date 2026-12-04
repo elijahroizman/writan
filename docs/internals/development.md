@@ -57,6 +57,11 @@ npx vite preview --port 1420
 
 Fake `window.__TAURI_INTERNALS__` in `addInitScript` to exercise native-only paths (saving, autosave).
 
+## Fonts and screenshots on Linux
+
+- Linux lacks Arial, Times New Roman, Courier New, Georgia, Verdana, and Trebuchet MS (falling back to Liberation or unrelated fonts); install `ttf-mscorefonts-installer` for accurate visual checks. Calibri and Cambria always map to Carlito and Caladea (same metrics; not a bug). Monospace falls back to Nimbus Mono without `fonts-dejavu-core`.
+- Crop screenshots to the changed area (2x scale and viewport clipping are checked by `scripts/check-screenshot-scale.mjs` and `tests/stress/ui/harness.mjs`). Linux screenshots still differ slightly from macOS (FreeType weight and Inter vs San Francisco).
+
 ## CI and browser tests
 
 See `.github/workflows/ci.yml` for what CI runs per component.
