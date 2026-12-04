@@ -18,7 +18,7 @@ MAX_COLS = 16_384
 EPOCH_1900 = -25_569
 EPOCH_1904 = -24_107
 
-results: list[tuple[str, str, str]] = []
+results: list[tuple[str, str, str, bool]] = []
 
 
 def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "") -> bool:
@@ -36,7 +36,7 @@ def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "
         status = "UNKNOWN"
         detail = solver.reason_unknown()
         ok = False
-    results.append((name, status, detail))
+    results.append((name, status, detail, ok))
     mark = "PASS" if ok else "FAIL"
     print(f"[{mark}] {name}: {status}", flush=True)
     if detail:
@@ -462,8 +462,9 @@ def main() -> int:
     verify_sparse_exact_lookup()
     verify_formula_shift()
     verify_opc_path_traversal()
-    print(f"\nCompleted {len(results)} formal checks.")
-    return 0
+    failed = sum(1 for _, _, _, ok in results if not ok)
+    print(f"\nCompleted {len(results)} formal checks ({failed} failed).")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

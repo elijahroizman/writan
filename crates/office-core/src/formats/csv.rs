@@ -134,13 +134,22 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
     if dialect.sep_line {
         out.push_str(&format!("sep={}{eol}", dialect.delimiter));
     }
-    if let Some(sheet) = sheet {
-        if let Some(last) = sheet.rows.last() {
-            let max_col = sheet.rows.iter().filter_map(|r| r.cells.last()).map(|c| c.col).max().unwrap_or(0);
-            sheet.check_laid_out(crate::model::CellRef::new(last.index, max_col))?;
+    let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
+    if let Some(last) = rows.last() {
+        const MAX_CSV_EMITTED: u64 = 4_000_000;
+        let line_count = u64::from(last.index) + 1;
+        let mut emitted = line_count;
+        for row in rows {
+            let width = row.cells.last().map(|c| u64::from(c.col) + 1).unwrap_or(0);
+            emitted = emitted.saturating_add(width);
+            if emitted > MAX_CSV_EMITTED {
+                return Err(Error::Invalid(format!("sheet exceeds CSV export size limit ({emitted} cells/lines > {MAX_CSV_EMITTED})")));
+            }
+        }
+        if line_count > MAX_CSV_EMITTED {
+            return Err(Error::Invalid(format!("sheet exceeds CSV export line limit ({line_count} lines > {MAX_CSV_EMITTED})")));
         }
     }
-    let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
     let count = rows.last().map(|r| r.index as usize + 1).unwrap_or(0);
     let mut next = rows.iter().peekable();
     for r in 0..count {

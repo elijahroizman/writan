@@ -27,7 +27,7 @@ fn tricky_string(max: usize) -> impl Strategy<Value = String> {
 }
 
 fn lower(s: &str) -> String {
-    s.chars().flat_map(char::to_lowercase).collect()
+    s.chars().flat_map(char::to_lowercase).map(|lc| if lc == 'ς' { 'σ' } else { lc }).collect()
 }
 
 /// Character by character: at each character of `text` (left to right, after the last match),
@@ -66,7 +66,9 @@ proptest! {
 
     #[test]
     fn replace_ci_matches_the_reference(text in tricky_string(24), query in tricky_string(4), by in tricky_string(3)) {
-        prop_assert_eq!(text::replace_ci(&text, &query, &by), replace_reference(&text, &query, &by));
+        let expected = replace_reference(&text, &query, &by);
+        prop_assert_eq!(text::contains_ci(&text, &query), expected.1);
+        prop_assert_eq!(text::replace_ci(&text, &query, &by), expected);
     }
 
     #[test]

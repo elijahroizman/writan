@@ -2284,15 +2284,15 @@ impl SlidesView {
 
     /// Frames whose text holds `query` (any case): (slide, frame id).
     pub fn find(&self, query: &str) -> Vec<(usize, u32)> {
-        let q = query.trim().to_lowercase();
+        let q = query.trim();
         let mut out = Vec::new();
         if q.is_empty() {
             return out;
         }
         for (i, s) in self.slides().iter().enumerate() {
             for f in &s.frames {
-                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n").to_lowercase();
-                if t.contains(&q) {
+                let t: String = f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n");
+                if office_engine::text::contains_ci(&t, q) {
                     out.push((i, f.id));
                 }
             }

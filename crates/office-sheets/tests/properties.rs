@@ -962,3 +962,70 @@ fn office_sheets_audit_bug_regressions() {
         assert!(g.y(i).is_finite() && g.y(i) <= g.y(i + 1));
     }
 }
+
+#[test]
+fn sol_review_regressions_boundary_shift_filters_greek_find_and_subsecond() {
+    use office_core::opc::Package;
+    use office_core::xml::{ns, Element};
+    use office_sheets::dates::DateSystem;
+
+    // H1: Inserting a column/row must NOT silently drop occupied data at XFD1 or row 1_048_576.
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let xfd1 = CellRef::new(0, MAX_COLS - 1);
+    let a_last = CellRef::new(MAX_ROWS - 1, 0);
+    v.set_input(0, xfd1, "edge-col");
+    v.set_input(0, a_last, "edge-row");
+    v.shift_cols(0, 0, 1);
+    v.shift_rows(0, 0, 1);
+    let saved = v.save().unwrap();
+    let reopened = SheetsView::open(&saved, "edge.xlsx").unwrap();
+    assert_eq!(reopened.cell_info(0, xfd1).input, "edge-col", "XFD1 data was dropped on insert col");
+    assert_eq!(reopened.cell_info(0, a_last).input, "edge-row", "bottom row data was dropped on insert row");
+
+    // M1: Excel table autoFilter filterColumn/@colId remaps on insert inside table and drops on delete.
+    const FIXTURE: &[u8] = include_bytes!("v111-table-row-base.xlsx");
+    const TABLE: &str = "xl/tables/table1.xml";
+    let mut pkg = Package::read(FIXTURE).unwrap();
+    let mut txml = pkg.xml(TABLE).unwrap();
+    if let Some(af) = txml.root.child_mut(ns::X, "autoFilter") {
+        af.push(Element::new(ns::X, "filterColumn").with_attr("", "colId", "1"));
+    } else {
+        txml.root.push(
+            Element::new(ns::X, "autoFilter")
+                .with_attr("", "ref", "G1:H3")
+                .with_child(Element::new(ns::X, "filterColumn").with_attr("", "colId", "1")),
+        );
+    }
+    pkg.replace(TABLE, txml.to_bytes()).unwrap();
+    let mut tv = SheetsView::open(&pkg.to_bytes().unwrap(), "af.xlsx").unwrap();
+    // Table is G1:H3 (cols 6..=7). Insert 1 col at H (col 7) -> table becomes G1:I3, colId 1 moves to 2.
+    tv.shift_cols(1, 7, 1);
+    let after_ins = Package::read(&tv.save().unwrap()).unwrap().xml(TABLE).unwrap().root;
+    let af_ins = after_ins.child(ns::X, "autoFilter").unwrap();
+    assert_eq!(af_ins.attr("ref"), Some("G1:I3"));
+    let fc_ins: Vec<_> = af_ins.children_named(ns::X, "filterColumn").filter_map(|e| e.attr("colId")).collect();
+    assert_eq!(fc_ins, vec!["2"], "filterColumn colId did not shift when column inserted inside table");
+    // Deleting col I (col 8, where colId=2 now lives) drops that filterColumn.
+    tv.shift_cols(1, 8, -1);
+    let after_del = Package::read(&tv.save().unwrap()).unwrap().xml(TABLE).unwrap().root;
+    let af_del = after_del.child(ns::X, "autoFilter").unwrap();
+    assert_eq!(af_del.attr("ref"), Some("G1:H3"));
+    assert_eq!(af_del.children_named(ns::X, "filterColumn").count(), 0, "deleted column filter should be dropped");
+
+    // M3: Greek final sigma Find ("ος") & Replace ("ok") on "ΟΣ" both match and replace accurately.
+    let mut gv = SheetsView::blank(Kind::Sheets);
+    gv.set_input(0, CellRef::new(0, 0), "ΟΣ");
+    let found = gv.find("ος");
+    assert_eq!(found, vec![(0, CellRef::new(0, 0))]);
+    let replaced = gv.replace(&found, "ος", "ok");
+    assert_eq!(replaced, 1);
+    assert_eq!(gv.cell_info(0, CellRef::new(0, 0)).input, "ok");
+
+    // L1: Subsecond single-step rounding (no double rounding on 1.9946s under mm:ss.00).
+    let s1 = numfmt::format(&Value::Number(1.9946 / 86_400.0), "mm:ss.00", DateSystem::From1900).text;
+    assert_eq!(s1, "00:01.99", "1.9946s rounded twice to {s1}");
+    let s2 = numfmt::format(&Value::Number(1.9951 / 86_400.0), "mm:ss.00", DateSystem::From1900).text;
+    assert_eq!(s2, "00:02.00");
+    let mid = numfmt::format(&Value::Number(1.0 + 86_399.996 / 86_400.0), "yyyy-mm-dd hh:mm:ss.00", DateSystem::From1900).text;
+    assert_eq!(mid, "1900-01-02 00:00:00.00");
+}

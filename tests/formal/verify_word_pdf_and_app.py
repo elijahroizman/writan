@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 import z3
 
-results: list[tuple[str, str, str]] = []
+results: list[tuple[str, str, str, bool]] = []
 
 
 def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "") -> bool:
@@ -30,7 +30,7 @@ def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "
         status = "UNKNOWN"
         detail = solver.reason_unknown()
         ok = False
-    results.append((name, status, detail))
+    results.append((name, status, detail, ok))
     mark = "PASS" if ok else "FAIL"
     print(f"[{mark}] {name}: {status}", flush=True)
     if detail:
@@ -266,57 +266,80 @@ def verify_history_thin_preservation():
 # ---------------------------------------------------------------------------
 
 def verify_collab_relay_protocol():
-    # Bounded model over 3 connections, 3 steps:
+    # Bounded model over 2 connections, 4 steps, including clientKey, disconnect, and reconnect:
     # Fixed relay invariant:
     #   (a) If a hello is refused on conn c, conn c is closed and can NEVER later become a member.
-    #   (b) A live non-host member's client_id cannot be hijacked by another connection.
-    #   (c) log_len == seq at every step.
+    #   (b) Once client_id X is claimed by key K (or no key = 0), another connection without matching
+    #       non-zero key K can NEVER join as X — neither while X is live nor after X disconnects.
+    #   (c) At most one live connection holds any client_id at any step (authenticated reconnect
+    #       evicts the old live connection before admitting the new one).
     s = z3.Solver()
     # States for conn 0, 1: 0 = open_unauth, 1 = member, 2 = closed
     state0, state1 = z3.IntVal(0), z3.IntVal(0)
     cid0, cid1 = z3.IntVal(-1), z3.IntVal(-1)
+    # Claimed ownership table for client_ids {0, 1}: -1 = unclaimed, 0 = claimed without key, >0 = key id
+    owner = [z3.IntVal(-1), z3.IntVal(-1)]
     refused0 = z3.BoolVal(False)
-    seq, log_len = z3.IntVal(0), z3.IntVal(0)
     violation = z3.BoolVal(False)
 
+    def owner_of(c):
+        return z3.If(c == 0, owner[0], owner[1])
+
     for step in range(4):
-        # Symbolic action: 0 = hello(conn0, tok_ok, req_cid), 1 = hello(conn1, tok_ok, req_cid), 2 = op(conn0)
+        # Actions: 0 = hello(conn0), 1 = hello(conn1), 2 = disconnect(conn0), 3 = disconnect(conn1)
         act = z3.Int(f"act_{step}")
         tok_ok = z3.Bool(f"tok_{step}")
         req_cid = z3.Int(f"cid_{step}")
-        s.add(0 <= act, act <= 2, 0 <= req_cid, req_cid <= 2)
+        req_key = z3.Int(f"key_{step}")
+        s.add(0 <= act, act <= 3, 0 <= req_cid, req_cid <= 1, 0 <= req_key, req_key <= 2)
+
+        cur_owner = owner_of(req_cid)
+        claim_ok = z3.Or(cur_owner == -1, z3.And(cur_owner > 0, req_key == cur_owner))
 
         # Conn 0 hello
-        can_join_0 = z3.And(state0 == 0, tok_ok, z3.Not(z3.And(state1 == 1, cid1 == req_cid)))
+        can_join_0 = z3.And(state0 == 0, tok_ok, claim_ok)
         refuse_0 = z3.And(state0 == 0, z3.Not(can_join_0))
-        next_s0 = z3.If(act == 0, z3.If(can_join_0, 1, z3.If(refuse_0, 2, state0)), state0)
+        # Conn 1 hello
+        can_join_1 = z3.And(state1 == 0, tok_ok, claim_ok)
+        refuse_1 = z3.And(state1 == 0, z3.Not(can_join_1))
+
+        # Authenticated reconnect evicts the previous live connection holding req_cid
+        evict_1_by_0 = z3.And(act == 0, can_join_0, state1 == 1, cid1 == req_cid)
+        evict_0_by_1 = z3.And(act == 1, can_join_1, state0 == 1, cid0 == req_cid)
+
+        next_s0 = z3.If(
+            act == 0, z3.If(can_join_0, 1, z3.If(refuse_0, 2, state0)),
+            z3.If(z3.Or(act == 2, evict_0_by_1), 2, state0),
+        )
         next_c0 = z3.If(z3.And(act == 0, can_join_0), req_cid, cid0)
         next_ref0 = z3.Or(refused0, z3.And(act == 0, refuse_0))
 
-        # Conn 1 hello
-        can_join_1 = z3.And(state1 == 0, tok_ok, z3.Not(z3.And(state0 == 1, cid0 == req_cid)))
-        refuse_1 = z3.And(state1 == 0, z3.Not(can_join_1))
-        next_s1 = z3.If(act == 1, z3.If(can_join_1, 1, z3.If(refuse_1, 2, state1)), state1)
+        next_s1 = z3.If(
+            act == 1, z3.If(can_join_1, 1, z3.If(refuse_1, 2, state1)),
+            z3.If(z3.Or(act == 3, evict_1_by_0), 2, state1),
+        )
         next_c1 = z3.If(z3.And(act == 1, can_join_1), req_cid, cid1)
 
-        # Op on conn 0 (only accepted if member)
-        op_ok = z3.And(act == 2, state0 == 1)
-        next_seq = z3.If(op_ok, seq + 1, seq)
-        next_log = z3.If(op_ok, log_len + 1, log_len)
+        admitted = z3.Or(z3.And(act == 0, can_join_0), z3.And(act == 1, can_join_1))
+        next_owner = [
+            z3.If(z3.And(admitted, req_cid == i, owner[i] == -1), req_key, owner[i])
+            for i in range(2)
+        ]
 
-        state0, state1, cid0, cid1, refused0, seq, log_len = (
-            next_s0, next_s1, next_c0, next_c1, next_ref0, next_seq, next_log
-        )
+        # Check: an unauthenticated hijack (owner already set and req_key != owner or owner == 0) is NEVER admitted
+        hijack_admitted = z3.And(admitted, cur_owner != -1, z3.Or(cur_owner == 0, req_key != cur_owner))
+
+        state0, state1, cid0, cid1, refused0, owner = next_s0, next_s1, next_c0, next_c1, next_ref0, next_owner
         step_bad = z3.Or(
             z3.And(refused0, state0 == 1),                     # refused conn became member!
             z3.And(state0 == 1, state1 == 1, cid0 == cid1),    # duplicate live client_id!
-            seq != log_len,                                    # log desync!
+            hijack_admitted,                                   # live or post-disconnect hijack!
         )
         violation = z3.Or(violation, step_bad)
 
     s.add(violation)
-    check("tauri.FIXED_relay_no_retry_no_takeover_log_seq_eq", s, expect_unsat=True,
-          note="Over all 4-step traces: refused conn never joins, no live client_id hijack, seq == log.len")
+    check("tauri.FIXED_relay_no_retry_no_live_or_post_disconnect_hijack", s, expect_unsat=True,
+          note="Over all 4-step hello/disconnect/reconnect traces: refused conn never joins, no live/post-disconnect client_id hijack, unique live client_ids")
 
 
 # ---------------------------------------------------------------------------
@@ -488,8 +511,9 @@ def main() -> int:
     verify_word_page_window_convergence()
     verify_pdf_layout_and_zoom()
     verify_comment_thread_cycle_breaking()
-    print(f"\nCompleted {len(results)} formal checks.")
-    return 0
+    failed = sum(1 for _, _, _, ok in results if not ok)
+    print(f"\nCompleted {len(results)} formal checks ({failed} failed).")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from __future__ import annotations
 import sys
 import z3
 
-results: list[tuple[str, str, str]] = []
+results: list[tuple[str, str, str, bool]] = []
 
 
 def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "") -> bool:
@@ -32,7 +32,7 @@ def check(name: str, solver: z3.Solver, expect_unsat: bool = True, note: str = "
         status = "UNKNOWN"
         detail = solver.reason_unknown()
         ok = False
-    results.append((name, status, detail))
+    results.append((name, status, detail, ok))
     mark = "PASS" if ok else "FAIL"
     print(f"[{mark}] {name}: {status}", flush=True)
     if detail:
@@ -181,20 +181,21 @@ def verify_codes_rate_limiter():
 # ---------------------------------------------------------------------------
 
 def verify_pdf_annotation_resize():
-    # When resizing a box of width bw >= 0, height bh >= 0 to new width nw >= 0, nh >= 0:
-    # Old: sw = nw / bw, sh = nh / bh -> division by zero when bw == 0 or bh == 0!
-    # Fixed: scale factor is 1 when bw <= 0 (resp. bh <= 0), else nw / bw -> always well-defined & >= 0!
+    # Models `resizeScale(bw, bh, nw, nh)` in src/editors/pdf/viewer/layout.ts:
+    # Returns None (null) whenever bw <= 0 or bh <= 0 or nw < 0 or nh < 0;
+    # otherwise returns Some((nw / bw, nh / bh)) where both denominators are > 0 and ratios >= 0.
     s = z3.Solver()
     bw, bh, nw, nh = z3.Reals("bw bh nw nh")
-    s.add(bw >= 0, bh >= 0, nw >= 0, nh >= 0)
-    # Prove denominator is strictly > 0 whenever division executes, and result >= 0:
-    div_w_safe = z3.Implies(bw > 0, z3.And(bw != 0, nw / bw >= 0))
-    div_h_safe = z3.Implies(bh > 0, z3.And(bh != 0, nh / bh >= 0))
-    sw = z3.If(bw > 0, nw / bw, z3.RealVal(1))
-    sh = z3.If(bh > 0, nh / bh, z3.RealVal(1))
-    s.add(z3.Not(z3.And(div_w_safe, div_h_safe, sw >= 0, sh >= 0)))
-    check("frontend.FIXED_pdf_annotation_resize_zero_dim_safe", s, expect_unsat=True,
-          note="∀ bw, bh, nw, nh ≥ 0: guarded scale factors never divide by zero and stay ≥ 0")
+    valid = z3.And(bw > 0, bh > 0, nw >= 0, nh >= 0)
+    # Whenever valid holds, denominators are strictly non-zero and both scale factors are >= 0;
+    # whenever bw <= 0 or bh <= 0, valid is False (returns null, no division executed).
+    safe = z3.And(
+        z3.Implies(z3.Or(bw <= 0, bh <= 0, nw < 0, nh < 0), z3.Not(valid)),
+        z3.Implies(valid, z3.And(bw != 0, bh != 0, nw / bw >= 0, nh / bh >= 0)),
+    )
+    s.add(z3.Not(safe))
+    check("frontend.FIXED_pdf_resizeScale_null_on_zero_dim_and_nonneg", s, expect_unsat=True,
+          note="∀ bw, bh, nw, nh ∈ ℝ: resizeScale returns null when bw≤0|bh≤0|nw<0|nh<0, else non-negative finite ratios")
 
 
 def verify_geometry_and_chart_transforms() -> None:
@@ -274,8 +275,9 @@ def main() -> int:
     verify_codes_rate_limiter()
     verify_pdf_annotation_resize()
     verify_geometry_and_chart_transforms()
-    print(f"\nCompleted {len(results)} formal checks.")
-    return 0
+    failed = sum(1 for _, _, _, ok in results if not ok)
+    print(f"\nCompleted {len(results)} formal checks ({failed} failed).")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

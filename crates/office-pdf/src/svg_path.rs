@@ -423,7 +423,15 @@ impl Svg<'_> {
                 }
                 return Ok(());
             }
-            "path" => node.get("d").map(compile_path).transpose()?.map(Geometry::Path),
+            "path" => {
+                let painted = style.fill_color().is_some_and(|c| c.alpha() > 0.)
+                    || (style.stroke_color().is_some_and(|c| c.alpha() > 0.) && style.stroke_width > 0.);
+                if painted {
+                    node.get("d").and_then(|d| compile_path(d).ok()).map(Geometry::Path)
+                } else {
+                    None
+                }
+            }
             "rect" => {
                 let rx = node.get("rx").and_then(number);
                 let ry = node.get("ry").and_then(number);

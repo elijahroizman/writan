@@ -887,12 +887,24 @@ fn office_core_audit_bug_regressions() {
     // 4. sheet.rs: check_laid_out does not wrap u64 multiplication at (u32::MAX, u32::MAX).
     assert!(unnorm.check_laid_out(CellRef::new(u32::MAX, u32::MAX)).is_err());
 
-    // 5. csv.rs: refuses huge sparse sheet instead of OOMing.
+    // 5. csv.rs: refuses huge sparse sheet instead of OOMing, but allows ragged 50x1 + 100k x 1 CSV.
     let mut sparse = Sheet::new("Sparse");
     sparse.set(CellRef::new(10_000_000, 0), Value::Number(1.0));
     let mut sparse_doc = Document::new(Kind::Csv);
     sparse_doc.body = Body::Workbook { sheets: vec![sparse] };
     assert!(csv::write(&sparse_doc).is_err());
+
+    let mut ragged = Sheet::new("Ragged");
+    for c in 0..50u32 {
+        ragged.set(CellRef::new(0, c), Value::Number(c as f64));
+    }
+    for r in 1..=100_000u32 {
+        ragged.set(CellRef::new(r, 0), Value::Number(1.0));
+    }
+    let mut ragged_doc = Document::new(Kind::Csv);
+    ragged_doc.body = Body::Workbook { sheets: vec![ragged] };
+    let ragged_bytes = csv::write(&ragged_doc).expect("ragged 50-col header + 100k 1-col rows must export cleanly");
+    assert!(ragged_bytes.len() > 100_000);
 
     // 6. xlsx/props.rs & dml.rs: NaN tint and NaN srcRect are ignored.
     let clr_el = xml::parse_element(&format!(r#"<color xmlns="{}" theme="4" tint="NaN"/>"#, ns::X)).unwrap();

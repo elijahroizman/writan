@@ -248,8 +248,8 @@ impl SheetsDoc {
             Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),
             Cmd::ReplaceAll { text } => {
                 let all = self.matches.clone();
-                v.replace(&all, &self.query, &text);
-                out = serde_json::json!(all.len());
+                let count = v.replace(&all, &self.query, &text);
+                out = serde_json::json!(count);
             }
         }
         Ok(json(&out))

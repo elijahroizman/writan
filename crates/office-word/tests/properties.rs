@@ -912,3 +912,40 @@ proptest! {
         let _ = v.overlay(&mut host);
     }
 }
+
+#[test]
+fn switching_bullets_and_numbers_at_same_level_works_in_body_and_table_cells() {
+    let bytes = docx(&format!("{}{}", para("body item"), table(&TableShape { rows: 1, cols: 1, merge: (0, 0, 1, 1) })), &[], &[]);
+    let mut v = WordView::open(&bytes).unwrap();
+    let mut host = FixedMeasurer::default();
+
+    for path in [Path(vec![0]), Path(vec![1, 0, 0, 0])] {
+        v.set_selection(Selection::caret(Pos::new(path.clone(), 0)));
+        v.list(Some(ListKind::Bullets));
+        let bullet_id = office_word::list_of(&v.doc, pos::para(v.body(), &path).unwrap()).map(|(id, _)| id.to_owned());
+        assert!(bullet_id.is_some(), "expected bullet list at {path:?}");
+
+        v.list(Some(ListKind::Numbers));
+        let num_id = office_word::list_of(&v.doc, pos::para(v.body(), &path).unwrap()).map(|(id, _)| id.to_owned());
+        assert!(num_id.is_some() && num_id != bullet_id, "bullet -> number switch was ignored at {path:?}");
+
+        // Undo restores bullets; redo restores numbers; switching back to bullets works too.
+        assert!(v.undo());
+        assert_eq!(office_word::list_of(&v.doc, pos::para(v.body(), &path).unwrap()).map(|(id, _)| id.to_owned()), bullet_id);
+        assert!(v.redo());
+        assert_eq!(office_word::list_of(&v.doc, pos::para(v.body(), &path).unwrap()).map(|(id, _)| id.to_owned()), num_id);
+
+        v.list(Some(ListKind::Bullets));
+        let back_bullet = office_word::list_of(&v.doc, pos::para(v.body(), &path).unwrap()).map(|(id, _)| id.to_owned());
+        assert!(back_bullet.is_some() && back_bullet != num_id, "number -> bullet switch was ignored at {path:?}");
+
+        // Survives save & reopen.
+        let saved = v.save().unwrap();
+        let reopened = WordView::open(&saved).unwrap();
+        assert_eq!(
+            office_word::list_of(&reopened.doc, pos::para(reopened.body(), &path).unwrap()).map(|(id, _)| id.to_owned()),
+            back_bullet
+        );
+        let _ = v.overlay(&mut host);
+    }
+}
