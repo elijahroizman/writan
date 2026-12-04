@@ -1577,4 +1577,17 @@ fn sol_review_excel_regressions() {
         v.set_input(0, CellRef::new(0, 2), "=ISBLANK(A1)");
         assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "TRUE");
     }
+
+    // Final check: single-cell return/sum references in XLOOKUP, SUMIF, and AVERAGEIF keep working.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(0, 1), "7");
+        v.set_input(0, CellRef::new(0, 2), "=XLOOKUP(1,A1,B1)");
+        v.set_input(0, CellRef::new(0, 3), "=SUMIF(A1,1,B1)");
+        v.set_input(0, CellRef::new(0, 4), "=AVERAGEIF(A1,1,B1)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "7");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "7");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
+    }
 }

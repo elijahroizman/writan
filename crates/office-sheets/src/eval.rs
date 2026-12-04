@@ -866,20 +866,23 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             }
             let list: Vec<V> = lookup.iter().flatten().cloned().collect();
             let (ret_ref, returns) = if name == "XLOOKUP" {
-                if let Expr::Ref(rr) = &args[2] {
-                    let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
-                    let rrows = (rr1 - rr0 + 1) as usize;
-                    let rcols = (rc1 - rc0 + 1) as usize;
-                    if (lookup.len() == 1 && rcols != width) || (lookup.len() > 1 && rrows != lookup.len()) {
-                        return Err("#VALUE!");
+                match &args[2] {
+                    Expr::Ref(rr) if rr.end.is_some() => {
+                        let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
+                        let rrows = (rr1 - rr0 + 1) as usize;
+                        let rcols = (rc1 - rc0 + 1) as usize;
+                        if (lookup.len() == 1 && rcols != width) || (lookup.len() > 1 && rrows != lookup.len()) {
+                            return Err("#VALUE!");
+                        }
+                        (Some((rs, rr0, rc0)), None)
                     }
-                    (Some((rs, rr0, rc0)), None)
-                } else {
-                    let g = grid(&args[2], book)?;
-                    if (lookup.len() == 1 && g.first().map_or(0, Vec::len) != width) || (lookup.len() > 1 && g.len() != lookup.len()) {
-                        return Err("#VALUE!");
+                    _ => {
+                        let g = grid(&args[2], book)?;
+                        if (lookup.len() == 1 && g.first().map_or(0, Vec::len) != width) || (lookup.len() > 1 && g.len() != lookup.len()) {
+                            return Err("#VALUE!");
+                        }
+                        (None, Some(g))
                     }
-                    (None, Some(g))
                 }
             } else {
                 (None, None)
@@ -1614,7 +1617,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             }
             let range = grid(first, book)?;
             let (sum_ref, values) = match sum_arg {
-                Some(Expr::Ref(sr)) => (Some(ref_bounds(sr, book)?), None),
+                Some(Expr::Ref(sr)) if sr.end.is_some() => (Some(ref_bounds(sr, book)?), None),
                 Some(sa) => (None, Some(grid(sa, book)?)),
                 None => (None, None),
             };

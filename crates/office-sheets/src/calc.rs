@@ -419,10 +419,10 @@ impl CalcEngine {
     /// Sound iterative DFS over the bipartite static dependency graph (formulas ↔ unique ranges)
     /// with lazy range cursors, DSU skip pointers over finished (proven-acyclic) cells, and a step
     /// budget: each unique `(sheet, rect)` is scanned at most once, single-column ranges scan only
-    /// that column, and already-finished cells are skipped in amortized O(α(N)) so even large
-    /// progressive prefix-sum columns finish in linear time. Returns `false` only when the graph
-    /// is proven acyclic within the budget; returns `true` if a static cycle is found or the
-    /// budget is exhausted (triggering exact runtime cycle verification).
+    /// that column, and already-finished cells are skipped in amortized O(α(N)) so large
+    /// progressive prefix-sum columns verify in O(N log N) time instead of O(N²). Returns `false`
+    /// only when the graph is proven acyclic within the budget; returns `true` if a static cycle
+    /// is found or the budget is exhausted (triggering exact runtime cycle verification).
     fn has_static_cycle(&self, sheet_formulas: &[Vec<(u32, u32)>]) -> bool {
         const MAX_STEPS: usize = 2_000_000;
         #[derive(Clone, Copy, PartialEq, Eq, Hash)]
