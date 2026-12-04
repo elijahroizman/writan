@@ -553,12 +553,15 @@ export async function runCommand(id: string) {
       break
     case 'install-update':
       if (await confirmDiscardAll()) {
-        await installUpdate({ restart: true })
-        // Still here, so the install failed: keep saving the session.
-        sessionFrozen = false
-        await loadRecovery()
-          .then((m) => m.resumeRecovery())
-          .catch((err) => console.error('Failed to resume crash recovery:', err))
+        try {
+          await installUpdate({ restart: true })
+        } finally {
+          // Still here, so the install or relaunch didn't exit the app: keep saving the session.
+          sessionFrozen = false
+          await loadRecovery()
+            .then((m) => m.resumeRecovery())
+            .catch((err) => console.error('Failed to resume crash recovery:', err))
+        }
       }
       break
   }
@@ -766,7 +769,7 @@ export default function App() {
         })
         .catch((err) => {
           loadingAgents = false
-          if (disposed) return
+          if (disposed || !useAi.getState().agents) return
           useAgentsStatus.setState({ state: 'error', local: null, network: [], message: err instanceof Error ? err.message : String(err) })
         })
     }
@@ -946,9 +949,9 @@ export default function App() {
         </LazyBoundary>
       )}
       {shareJoining && (
-        <Suspense fallback={null}>
+        <LazyBoundary onError={() => useSharePanel.setState({ joining: false })}>
           <JoinDialog />
-        </Suspense>
+        </LazyBoundary>
       )}
       {renderReportOpen && (
         <Suspense fallback={null}>
