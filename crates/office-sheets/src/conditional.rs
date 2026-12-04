@@ -180,9 +180,9 @@ fn shift_expr(expr: &Expr, rows: i64, cols: i64) -> Expr {
         Expr::Percent(e) => Expr::Percent(Box::new(shift_expr(e, rows, cols))),
         Expr::Binary(op, a, b) => Expr::Binary(*op, Box::new(shift_expr(a, rows, cols)), Box::new(shift_expr(b, rows, cols))),
         Expr::Call(name, args) => Expr::Call(name.clone(), args.iter().map(|a| shift_expr(a, rows, cols)).collect()),
-        Expr::Array(rows_expr) => Expr::Array(
-            rows_expr.iter().map(|row| row.iter().map(|e| shift_expr(e, rows, cols)).collect()).collect(),
-        ),
+        Expr::Array(rows_expr) => {
+            Expr::Array(rows_expr.iter().map(|row| row.iter().map(|e| shift_expr(e, rows, cols)).collect()).collect())
+        }
         other => other.clone(),
     }
 }
@@ -282,11 +282,8 @@ fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
         Some(i) => crate::excel(doc).and_then(|x| x.styles.dxf(i)).cloned(),
         None => child(el, "dxf").map(read_dxf),
     };
-    let formulas = el
-        .elements()
-        .filter(|e| e.local == "formula" || e.local == "f")
-        .map(|e| PreparsedFormula::from_src(&e.text()))
-        .collect();
+    let formulas =
+        el.elements().filter(|e| e.local == "formula" || e.local == "f").map(|e| PreparsedFormula::from_src(&e.text())).collect();
     let ranges: Vec<Range> = sqref.split_whitespace().filter_map(|r| Range::parse(r.trim_start_matches('$'))).collect();
     if ranges.is_empty() {
         return None;
@@ -912,11 +909,20 @@ impl Book for Stored<'_> {
         let (cache_key, len) =
             if horizontal { ((si, c0, c1, r0, true), (c1 - c0 + 1) as usize) } else { ((si, r0, r1, c0, false), (r1 - r0 + 1) as usize) };
         if !self.lookup_caches.contains_key(&cache_key) {
-            let repeated = !self.lookup_seen.insert(cache_key);
-            if !repeated && len > 4096 {
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
                 return None;
             }
-            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+            const MAX_SEEN_RANGES: usize = 16_384;
+            let repeated = if self.lookup_seen.contains(&cache_key) {
+                true
+            } else {
+                if self.lookup_seen.len() >= MAX_SEEN_RANGES {
+                    return None;
+                }
+                self.lookup_seen.insert(cache_key);
+                false
+            };
+            if !repeated && len > 4096 {
                 return None;
             }
             let mut map = FxHashMap::default();
@@ -978,7 +984,7 @@ impl Book for Stored<'_> {
             if let Some(i) = first_empty {
                 map.entry(LookupKey::Empty).and_modify(|at| *at = (*at).min(i)).or_insert(i);
             }
-            let entries = map.len();
+            let entries = map.len().max(1);
             let found = map.get(&lk).copied();
             if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
                 self.cache_entries += entries;
@@ -1028,11 +1034,20 @@ impl Book for Stored<'_> {
         };
         let cache_key: crate::EqAggKey = (csi, cr0, cr1, cc0, cc1, resolved_sum);
         if !self.eq_agg_caches.contains_key(&cache_key) {
-            let repeated = !self.eq_agg_seen.insert(cache_key);
-            if !repeated && (cr1 - cr0) > 4096 {
+            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
                 return None;
             }
-            if self.cache_entries >= MAX_STORED_CACHE_ENTRIES {
+            const MAX_SEEN_RANGES: usize = 16_384;
+            let repeated = if self.eq_agg_seen.contains(&cache_key) {
+                true
+            } else {
+                if self.eq_agg_seen.len() >= MAX_SEEN_RANGES {
+                    return None;
+                }
+                self.eq_agg_seen.insert(cache_key);
+                false
+            };
+            if !repeated && (cr1 - cr0) > 4096 {
                 return None;
             }
             let mut map: FxHashMap<LookupKey, (u64, f64, usize)> = FxHashMap::default();
@@ -1073,7 +1088,7 @@ impl Book for Stored<'_> {
                 }
                 ri += 1;
             }
-            let entries = map.len();
+            let entries = map.len().max(1);
             let ans = map.get(&lk).copied().unwrap_or((0, 0.0, 0));
             if entries <= MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries) {
                 self.cache_entries += entries;

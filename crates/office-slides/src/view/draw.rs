@@ -190,7 +190,13 @@ impl Drawer<'_, '_, '_> {
         map.apply(Boxed::of(&x))
     }
 
-    pub(crate) fn boxed_with(&self, tpl_layout: Option<&crate::Template>, tpl_master: Option<&crate::Template>, f: &Frame, map: Map) -> Boxed {
+    pub(crate) fn boxed_with(
+        &self,
+        tpl_layout: Option<&crate::Template>,
+        tpl_master: Option<&crate::Template>,
+        f: &Frame,
+        map: Map,
+    ) -> Boxed {
         let x = crate::resolve_xfrm_with_templates(tpl_layout, tpl_master, f).unwrap_or_default();
         map.apply(Boxed::of(&x))
     }

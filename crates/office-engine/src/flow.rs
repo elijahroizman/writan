@@ -288,14 +288,7 @@ pub fn layout_from(
 
 /// Lays out a single borrowed [`Table`] at `path` (e.g. `Path::top(0)`) without cloning it into
 /// a `Block::Table`.
-pub fn layout_table(
-    ctx: &mut Ctx,
-    cache: &mut Cache,
-    resolver: &mut dyn Resolver,
-    t: &Table,
-    path: Path,
-    width: f64,
-) -> FlowLayout {
+pub fn layout_table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Table, path: Path, width: f64) -> FlowLayout {
     let look = resolver.table(&path, t, width);
     let boxed = table(ctx, cache, resolver, t, &look, &path, 0.0);
     let height = boxed.height;
@@ -307,11 +300,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     match block {
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
-            let layout = if resolver.ephemeral_specs() {
-                cache.layout_by_key(ctx, &spec, width)
-            } else {
-                cache.layout(ctx, &spec, width)
-            };
+            let layout = if resolver.ephemeral_specs() { cache.layout_by_key(ctx, &spec, width) } else { cache.layout(ctx, &spec, width) };
             BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0 })
         }
         Block::Table(t) => {

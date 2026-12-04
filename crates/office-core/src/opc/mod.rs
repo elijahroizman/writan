@@ -324,13 +324,7 @@ impl Package {
             }
             None => {
                 self.index.entry(name_hash(name)).or_default().push(self.parts.len());
-                self.parts.push(Part {
-                    name: name.to_string(),
-                    entry: None,
-                    data,
-                    parsed: Arc::default(),
-                    rels: Arc::default(),
-                });
+                self.parts.push(Part { name: name.to_string(), entry: None, data, parsed: Arc::default(), rels: Arc::default() });
             }
         }
         if self.content_types.get(name) != Some(media_type) {

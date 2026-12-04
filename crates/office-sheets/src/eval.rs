@@ -865,26 +865,43 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let list: Vec<V> = lookup.iter().flatten().cloned().collect();
-            let returns = if name == "XLOOKUP" {
-                let g = grid(&args[2], book)?;
-                if (lookup.len() == 1 && g.first().map_or(0, Vec::len) != width) || (lookup.len() > 1 && g.len() != lookup.len()) {
-                    return Err("#VALUE!");
+            let (ret_ref, returns) = if name == "XLOOKUP" {
+                if let Expr::Ref(rr) = &args[2] {
+                    let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
+                    let rrows = (rr1 - rr0 + 1) as usize;
+                    let rcols = (rc1 - rc0 + 1) as usize;
+                    if (lookup.len() == 1 && rcols != width) || (lookup.len() > 1 && rrows != lookup.len()) {
+                        return Err("#VALUE!");
+                    }
+                    (Some((rs, rr0, rc0)), None)
+                } else {
+                    let g = grid(&args[2], book)?;
+                    if (lookup.len() == 1 && g.first().map_or(0, Vec::len) != width) || (lookup.len() > 1 && g.len() != lookup.len()) {
+                        return Err("#VALUE!");
+                    }
+                    (None, Some(g))
                 }
-                Some(g)
             } else {
-                None
+                (None, None)
             };
             match xmatch(&key, &list, mode as i32, search < 0.0) {
-                Ok(Some(i)) => match returns {
-                    Some(g) => {
+                Ok(Some(i)) => {
+                    if let Some((rs, rr0, rc0)) = ret_ref {
+                        if lookup.len() == 1 {
+                            book.cell(rs, rr0, rc0 + i as u32)
+                        } else {
+                            book.cell(rs, rr0 + i as u32, rc0)
+                        }
+                    } else if let Some(g) = returns {
                         if lookup.len() == 1 {
                             g[0][i].clone()
                         } else {
                             g[i][0].clone()
                         }
+                    } else {
+                        V::Num((i + 1) as f64)
                     }
-                    None => V::Num((i + 1) as f64),
-                },
+                }
                 Ok(None) if name == "XLOOKUP" && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) => arg(3, book)?,
                 Ok(None) => return Err("#N/A"),
                 Err(e) => return Err(e),
@@ -1596,7 +1613,11 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 }
             }
             let range = grid(first, book)?;
-            let values = if let Some(sa) = sum_arg { grid(sa, book)? } else { range.clone() };
+            let (sum_ref, values) = match sum_arg {
+                Some(Expr::Ref(sr)) => (Some(ref_bounds(sr, book)?), None),
+                Some(sa) => (None, Some(grid(sa, book)?)),
+                None => (None, None),
+            };
             let mut count = 0usize;
             let mut sum = 0.0;
             let mut num_count = 0usize;
@@ -1605,8 +1626,21 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                     if criterion.matches(v) {
                         count += 1;
                         if name != "COUNTIF" {
-                            if let Some(V::Num(n)) = values.get(r).and_then(|x| x.get(c)) {
-                                sum += *n;
+                            let val = if let Some((ss, sr0, sr1, sc0, sc1)) = sum_ref {
+                                let tr = sr0.saturating_add(r as u32);
+                                let tc = sc0.saturating_add(c as u32);
+                                if tr <= sr1 && tc <= sc1 {
+                                    Some(book.cell(ss, tr, tc))
+                                } else {
+                                    None
+                                }
+                            } else if let Some(ref g) = values {
+                                g.get(r).and_then(|x| x.get(c)).cloned()
+                            } else {
+                                Some(v.clone())
+                            };
+                            if let Some(V::Num(n)) = val {
+                                sum += n;
                                 num_count += 1;
                             }
                         }
@@ -1707,7 +1741,11 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let n = (n as usize).min(s.len());
-            V::Text(if name == "LEFT" { s[..n].iter().collect::<String>().into() } else { s[s.len() - n..].iter().collect::<String>().into() })
+            V::Text(if name == "LEFT" {
+                s[..n].iter().collect::<String>().into()
+            } else {
+                s[s.len() - n..].iter().collect::<String>().into()
+            })
         }
         "MID" => {
             let s: Vec<char> = text(&arg(0, book)?)?.chars().collect();
@@ -1766,9 +1804,9 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             };
             V::Text(crate::numfmt::format(&value, &code, sys).text.into())
         }
-        "CHAR" => {
-            V::Text(char::from_u32(n_arg(0, book)? as u32).filter(|c| (1..=255).contains(&(*c as u32))).ok_or("#VALUE!")?.to_string().into())
-        }
+        "CHAR" => V::Text(
+            char::from_u32(n_arg(0, book)? as u32).filter(|c| (1..=255).contains(&(*c as u32))).ok_or("#VALUE!")?.to_string().into(),
+        ),
         "CODE" => V::Num(text(&arg(0, book)?)?.chars().next().ok_or("#VALUE!")? as u32 as f64),
         "EXACT" => V::Bool(text(&arg(0, book)?)? == text(&arg(1, book)?)?),
         // ---- lookup ----
@@ -1933,8 +1971,7 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
     // Fast sparse path when all range arguments are direct Ref ranges and at least one criterion
     // excludes Empty cells: avoids materializing full Vec<Vec<V>> grids for every range.
     if let Expr::Ref(val_ref) = &args[0] {
-        if val_ref.end.is_some()
-            && args[offset..].as_chunks::<2>().0.iter().all(|pair| matches!(&pair[0], Expr::Ref(r) if r.end.is_some()))
+        if val_ref.end.is_some() && args[offset..].as_chunks::<2>().0.iter().all(|pair| matches!(&pair[0], Expr::Ref(r) if r.end.is_some()))
         {
             let (vs, vr0, vr1, vc0, vc1) = ref_bounds(val_ref, book)?;
             let shape = (vr1 - vr0 + 1, vc1 - vc0 + 1);
@@ -2021,8 +2058,20 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
                         return Ok(V::Num(match name {
                             "COUNTIFS" => count as f64,
                             "SUMIFS" => sum,
-                            "MAXIFS" => if num_count == 0 { 0.0 } else { max_v },
-                            "MINIFS" => if num_count == 0 { 0.0 } else { min_v },
+                            "MAXIFS" => {
+                                if num_count == 0 {
+                                    0.0
+                                } else {
+                                    max_v
+                                }
+                            }
+                            "MINIFS" => {
+                                if num_count == 0 {
+                                    0.0
+                                } else {
+                                    min_v
+                                }
+                            }
                             _ if num_count == 0 => return Err("#DIV/0!"),
                             _ => sum / num_count as f64,
                         }));

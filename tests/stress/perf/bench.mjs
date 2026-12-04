@@ -212,9 +212,10 @@ try {
     await findInput.fill('quarterly revenue forecast')
     await page.waitForFunction(
       () => {
-        const el = document.querySelector('.view[data-active="true"] .find-bar .count, .find-bar .count')
+        const bar = document.querySelector('.view[data-active="true"] .find-bar, .find-bar')
+        const el = bar?.querySelector('.count')
         const txt = el?.textContent ?? ''
-        return /\bof\s+30\b/.test(txt)
+        return !!bar && !bar.hasAttribute('data-searching') && /\bof\s+30\b/.test(txt)
       },
       null,
       { timeout: 30000 },
@@ -225,9 +226,10 @@ try {
     await findInput.fill('pdfpage140row05')
     await page.waitForFunction(
       () => {
-        const el = document.querySelector('.view[data-active="true"] .find-bar .count, .find-bar .count')
+        const bar = document.querySelector('.view[data-active="true"] .find-bar, .find-bar')
+        const el = bar?.querySelector('.count')
         const txt = el?.textContent ?? ''
-        return /\bof\s+1\b/.test(txt)
+        return !!bar && !bar.hasAttribute('data-searching') && /\bof\s+1\b/.test(txt)
       },
       null,
       { timeout: 30000 },

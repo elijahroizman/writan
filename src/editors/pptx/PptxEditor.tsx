@@ -32,7 +32,6 @@ import type { PaintItem } from '../../engine/paint'
 import type { Element } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
-import { SlideImage } from '../../engine/slides/SlideImage'
 import { shrinkPicture } from '../../lib/pictures'
 import { usePinchZoom } from '../../lib/pinch'
 import * as platform from '../../lib/platform'
@@ -735,47 +734,49 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
-  // Paint each visible slide once, then reuse the display list for LaTeX detection, media loading,
-  // and populating the HTML cache that SlideImage reads.
-  const painted = new Map<string, { revision: number; items: PaintItem[] }>()
+  // Snapshot every visible slide once, preload LaTeX and media for that exact snapshot, and
+  // render the preloaded snapshot directly (caching back into `engine` only for unchanged slides).
+  const painted: { id: string; revision: number; items: PaintItem[] }[] = []
   let hasLatex = false
   for (const [i, s] of engine.slides.entries()) {
     if (s.hidden) continue
     const items = engine.paintItems(i)
-    painted.set(s.id, { revision: s.revision, items })
+    painted.push({ id: s.id, revision: s.revision, items })
     if (!hasLatex && itemsContainLatex(items)) hasLatex = true
   }
-  // SlideImage renders straight to HTML, so MathJax must already be loaded before that first
+  // Print renders straight to HTML, so MathJax must already be loaded before that first
   // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
   if (hasLatex) await loadLatexMath()
   // Nor after a metafile or TIFF is converted.
-  for (const { items } of painted.values()) {
+  for (const { items } of painted) {
     // The tab closed meanwhile: its document is gone.
     if (engine.media.disposed) return
     await engine.media.loadAll(items)
   }
   if (engine.media.disposed) return
-  for (const [i, s] of engine.slides.entries()) {
-    const entry = painted.get(s.id)
-    if (entry && entry.revision === s.revision) {
-      engine.cacheHtml(i, entry.items, { id: s.id, revision: s.revision })
-    }
-  }
+  const liveIndexById = new Map<string, number>()
+  for (const [i, s] of engine.slides.entries()) liveIndexById.set(s.id, i)
+  const pages = painted.map((entry) => {
+    const liveIdx = liveIndexById.get(entry.id) ?? -1
+    const html = engine.cacheHtml(liveIdx, entry.items, { id: entry.id, revision: entry.revision })
+    return { id: entry.id, revision: entry.revision, html }
+  })
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
   const host = document.createElement('div')
   root.appendChild(host)
   const width = 10 * 96 // fits Letter and A4 landscape inside the margins
+  const scale = width / engine.width
   const reactRoot = createRoot(host)
   reactRoot.render(
     <>
-      {engine.slides.map((s, i) =>
-        s.hidden ? null : (
-          <div key={s.id} className="print-page pptx-print-page">
-            <SlideImage engine={engine} index={i} revision={s.revision} width={width} lazy={false} />
+      {pages.map((p) => (
+        <div key={p.id} className="print-page pptx-print-page">
+          <div className="slide-preview" style={{ width, height: engine.height * scale }}>
+            <div className="slide-surface" style={{ width: engine.width, height: engine.height, zoom: scale }} dangerouslySetInnerHTML={{ __html: p.html }} data-revision={p.revision} />
           </div>
-        ),
-      )}
+        </div>
+      ))}
     </>,
   )
   await new Promise((r) => setTimeout(r, 400))

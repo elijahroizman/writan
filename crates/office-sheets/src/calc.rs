@@ -76,10 +76,8 @@ impl CalcEngine {
         }
         let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
 
-        let est_formulas: usize = sheets
-            .iter()
-            .map(|s| s.rows.iter().map(|r| r.cells.iter().filter(|c| cell_has_formula(c)).count()).sum::<usize>())
-            .sum();
+        let est_formulas: usize =
+            sheets.iter().map(|s| s.rows.iter().map(|r| r.cells.iter().filter(|c| cell_has_formula(c)).count()).sum::<usize>()).sum();
 
         let mut engine = Self {
             parsed: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
@@ -252,11 +250,7 @@ impl CalcEngine {
 
     /// Computes the exact set of formula cells that must be re-evaluated after `changed_cells`
     /// were modified (plus any volatiles, dynamic formulas, and previously circular formulas).
-    pub(crate) fn collect_dirty(
-        &self,
-        changed_cells: &[CellKey],
-        previous_circular: &[(usize, CellRef)],
-    ) -> Vec<CellKey> {
+    pub(crate) fn collect_dirty(&self, changed_cells: &[CellKey], previous_circular: &[(usize, CellRef)]) -> Vec<CellKey> {
         let mut dirty_formulas: FxHashSet<CellKey> = FxHashSet::default();
         let mut visited_cells: FxHashSet<CellKey> = FxHashSet::default();
         let mut visited_rects: FxHashSet<(usize, Rect)> = FxHashSet::default();
@@ -401,12 +395,20 @@ impl CalcEngine {
             keys,
             Some(&subset),
             Some(&self.empty_results),
-            None,
+            Some(&self.unverified_zeros),
             Some(&self.tables),
         );
         for k in keys {
             self.empty_results.remove(k);
             self.unverified_zeros.remove(k);
+        }
+        for (k, is_empty) in ev.resolved_zeros {
+            self.unverified_zeros.remove(&k);
+            if is_empty {
+                self.empty_results.insert(k);
+            } else {
+                self.empty_results.remove(&k);
+            }
         }
         self.empty_results.extend(ev.empties);
         let count = ev.results.len();
@@ -415,10 +417,12 @@ impl CalcEngine {
     }
 
     /// Sound iterative DFS over the bipartite static dependency graph (formulas ↔ unique ranges)
-    /// with lazy range cursors and a step budget: each unique `(sheet, rect)` is scanned at most
-    /// once across the entire workbook, and single-column ranges scan only that column. Returns
-    /// `false` only when the graph is proven acyclic within the budget; returns `true` if a static
-    /// cycle is found or the budget is exhausted (triggering exact runtime cycle verification).
+    /// with lazy range cursors, DSU skip pointers over finished (proven-acyclic) cells, and a step
+    /// budget: each unique `(sheet, rect)` is scanned at most once, single-column ranges scan only
+    /// that column, and already-finished cells are skipped in amortized O(α(N)) so even large
+    /// progressive prefix-sum columns finish in linear time. Returns `false` only when the graph
+    /// is proven acyclic within the budget; returns `true` if a static cycle is found or the
+    /// budget is exhausted (triggering exact runtime cycle verification).
     fn has_static_cycle(&self, sheet_formulas: &[Vec<(u32, u32)>]) -> bool {
         const MAX_STEPS: usize = 2_000_000;
         #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -430,10 +434,27 @@ impl CalcEngine {
             Cell { node: CellKey, cell_idx: usize, range_idx: usize },
             Range { sheet: usize, rect: Rect, idx: usize },
         }
+        fn find_next_live(next_live: &mut [usize], mut i: usize) -> usize {
+            let mut cur = i;
+            while cur < next_live.len() && next_live[cur] != cur {
+                cur = next_live[cur];
+            }
+            while i < next_live.len() && next_live[i] != cur {
+                let next = next_live[i];
+                next_live[i] = cur;
+                i = next;
+            }
+            cur
+        }
 
-        // Only build per-column formula lists if any formula has a single-column range dep.
+        struct ColIndex {
+            rows: Vec<u32>,
+            next_live: Vec<usize>,
+        }
+        // Only build per-column / multi-column DSU skip tables if corresponding range deps exist.
         let has_single_col_range = self.range_deps.iter().any(|m| m.keys().any(|&(_, _, c0, c1)| c0 == c1));
-        let by_col: Vec<FxHashMap<u32, Vec<u32>>> = if has_single_col_range {
+        let has_multi_col_range = self.range_deps.iter().any(|m| m.keys().any(|&(_, _, c0, c1)| c0 < c1));
+        let mut by_col: Vec<FxHashMap<u32, ColIndex>> = if has_single_col_range {
             sheet_formulas
                 .iter()
                 .map(|sf| {
@@ -441,17 +462,23 @@ impl CalcEngine {
                     for &(r, c) in sf {
                         map.entry(c).or_default().push(r);
                     }
-                    map
+                    map.into_iter()
+                        .map(|(col, rows)| {
+                            let next_live = (0..rows.len()).collect();
+                            (col, ColIndex { rows, next_live })
+                        })
+                        .collect()
                 })
                 .collect()
         } else {
             Vec::new()
         };
+        let mut sheet_next_live: Vec<Vec<usize>> =
+            if has_multi_col_range { sheet_formulas.iter().map(|sf| (0..sf.len()).collect()).collect() } else { Vec::new() };
 
         // 0 = unvisited, 1 = on current DFS stack, 2 = finished (proven acyclic)
         let unique_ranges: usize = self.range_deps.iter().map(FxHashMap::len).sum();
-        let mut state: FxHashMap<DfsNode, u8> =
-            FxHashMap::with_capacity_and_hasher(self.parsed.len() + unique_ranges, FxBuildHasher);
+        let mut state: FxHashMap<DfsNode, u8> = FxHashMap::with_capacity_and_hasher(self.parsed.len() + unique_ranges, FxBuildHasher);
         let mut stack: Vec<Frame> = Vec::new();
         let mut steps = 0usize;
 
@@ -494,13 +521,18 @@ impl CalcEngine {
                     Frame::Range { sheet, rect, idx } => {
                         let (s, (r0, r1, c0, c1)) = (*sheet, *rect);
                         if c0 == c1 {
-                            if let Some(rows) = by_col.get(s).and_then(|m| m.get(&c0)) {
+                            if let Some(ColIndex { rows, next_live }) = by_col.get_mut(s).and_then(|m| m.get_mut(&c0)) {
                                 while *idx < rows.len() {
-                                    let r = rows[*idx];
+                                    let live = find_next_live(next_live, *idx);
+                                    *idx = live;
+                                    if live >= rows.len() {
+                                        break;
+                                    }
+                                    let r = rows[live];
                                     if r > r1 {
                                         break;
                                     }
-                                    *idx += 1;
+                                    *idx = live + 1;
                                     steps += 1;
                                     if steps > MAX_STEPS {
                                         return true;
@@ -511,13 +543,18 @@ impl CalcEngine {
                                     }
                                 }
                             }
-                        } else if let Some(sf) = sheet_formulas.get(s) {
+                        } else if let (Some(sf), Some(next_live)) = (sheet_formulas.get(s), sheet_next_live.get_mut(s)) {
                             while *idx < sf.len() {
-                                let (r, c) = sf[*idx];
+                                let live = find_next_live(next_live, *idx);
+                                *idx = live;
+                                if live >= sf.len() {
+                                    break;
+                                }
+                                let (r, c) = sf[live];
                                 if r > r1 {
                                     break;
                                 }
-                                *idx += 1;
+                                *idx = live + 1;
                                 steps += 1;
                                 if steps > MAX_STEPS {
                                     return true;
@@ -544,14 +581,9 @@ impl CalcEngine {
                                 DfsNode::Range(s, rect) => {
                                     let (r0, _, c0, c1) = rect;
                                     let start_idx = if c0 == c1 {
-                                        by_col
-                                            .get(s)
-                                            .and_then(|m| m.get(&c0))
-                                            .map_or(0, |rows| rows.partition_point(|&r| r < r0))
+                                        by_col.get(s).and_then(|m| m.get(&c0)).map_or(0, |col| col.rows.partition_point(|&r| r < r0))
                                     } else {
-                                        sheet_formulas
-                                            .get(s)
-                                            .map_or(0, |sf| sf.partition_point(|&(r, _)| r < r0))
+                                        sheet_formulas.get(s).map_or(0, |sf| sf.partition_point(|&(r, _)| r < r0))
                                     };
                                     stack.push(Frame::Range { sheet: s, rect, idx: start_idx });
                                 }
@@ -560,7 +592,20 @@ impl CalcEngine {
                     }
                 } else {
                     let finished = match stack.pop().unwrap() {
-                        Frame::Cell { node, .. } => DfsNode::Cell(node),
+                        Frame::Cell { node, .. } => {
+                            let (s, r, c) = node;
+                            if let Some(ColIndex { rows, next_live }) = by_col.get_mut(s).and_then(|m| m.get_mut(&c)) {
+                                if let Ok(pos) = rows.binary_search(&r) {
+                                    next_live[pos] = pos + 1;
+                                }
+                            }
+                            if let (Some(sf), Some(next_live)) = (sheet_formulas.get(s), sheet_next_live.get_mut(s)) {
+                                if let Ok(pos) = sf.binary_search(&(r, c)) {
+                                    next_live[pos] = pos + 1;
+                                }
+                            }
+                            DfsNode::Cell(node)
+                        }
                         Frame::Range { sheet, rect, .. } => DfsNode::Range(sheet, rect),
                     };
                     state.insert(finished, 2);

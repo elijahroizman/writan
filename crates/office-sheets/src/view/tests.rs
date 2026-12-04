@@ -1509,24 +1509,72 @@ fn sol_review_excel_regressions() {
         assert!(rules.look(&doc, CellRef::new(1, 0)).is_some());
     }
 
-    // Finding #2: progressive prefix formulas (A2=SUM(A$1:A1), ..., A2000=SUM(A$1:A1999))
-    // must open cleanly without quadratic cycle-check memory/time blowup.
+    // Finding #2: progressive prefix formulas (A2=SUM(A$1:A1), ..., A5000=SUM(A$1:A4999))
+    // must open in linear time without exhausting the static cycle budget or reporting false cycles.
     {
         let mut rows = String::from(r#"<row r="1"><c r="A1"><v>1</v></c></row>"#);
         let mut running = 1.0_f64;
-        for r in 2..=1500 {
-            rows.push_str(&format!(
-                r#"<row r="{r}"><c r="A{r}"><f>SUM(A$1:A{})</f><v>{running}</v></c></row>"#,
-                r - 1
-            ));
+        for r in 2..=5000 {
+            rows.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><f>SUM(A$1:A{})</f><v>{running}</v></c></row>"#, r - 1));
             running += running;
             if !running.is_finite() {
                 running = 1.0;
             }
         }
         let mut doc = crate::conditional::tests::book(&rows, "", "", "");
-        let (has_formulas, circular, _) = crate::open_evaluate_with_engine(&mut doc, Some(46000.0));
+        let (has_formulas, circular, engine) = crate::open_evaluate_with_engine(&mut doc, Some(46000.0));
         assert!(has_formulas);
         assert!(circular.is_empty(), "progressive prefix column must not report false cycles");
+        assert!(
+            !engine.expect("calc engine").may_have_cycles(),
+            "5000-row acyclic prefix column must be proven acyclic statically without budget exhaustion"
+        );
+    }
+
+    // Re-review #4: XLOOKUP(FALSE, A1:A2, B1:B2) where A1=1, A2=FALSE, B2=7 must not falsely mark B1 circular.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(1, 0), "FALSE");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=XLOOKUP(FALSE,A1:A2,B1:B2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        assert!(v.circular().is_empty(), "XLOOKUP fallback must not read unmatched B1: {:?}", v.circular());
+    }
+
+    // Re-review #1: SUMIF with blank-matching criterion (0) must not read unmatched B1.
+    {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "1");
+        v.set_input(0, CellRef::new(1, 1), "7");
+        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,0,B1:B2)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
+        assert!(v.circular().is_empty(), "SUMIF fallback must not read unmatched B1: {:?}", v.circular());
+    }
+
+    // Re-review #3a: Stale cached 0 on disk stays order-independent across repeated references.
+    {
+        let doc = crate::conditional::tests::book(r#"<row r="1"><c r="A1"><f>B1</f><v>0</v></c><c r="B1"><v>2</v></c></row>"#, "", "", "");
+        let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
+        let mut v = SheetsView::open_with_now(&bytes, "stale_zero.xlsx", Some(46000.0)).unwrap();
+        v.set_input(0, CellRef::new(0, 2), "=A1");
+        v.set_input(0, CellRef::new(0, 3), "=A1");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "0");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "0");
+    }
+
+    // Re-review #3b: Uncached ISBLANK(A1) evaluated on open agrees with ISBLANK(A1) entered after open.
+    {
+        let doc = crate::conditional::tests::book(
+            r#"<row r="1"><c r="A1"><f>Z1</f><v>0</v></c><c r="B1"><f>ISBLANK(A1)</f></c></row>"#,
+            "",
+            "",
+            "",
+        );
+        let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
+        let mut v = SheetsView::open_with_now(&bytes, "open_isblank.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
+        v.set_input(0, CellRef::new(0, 2), "=ISBLANK(A1)");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "TRUE");
     }
 }

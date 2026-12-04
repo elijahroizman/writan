@@ -20,10 +20,9 @@ impl SStep {
     pub(crate) fn inverse(&self) -> SStep {
         match self {
             SStep::Slide { index, before, after } => SStep::Slide { index: *index, before: after.clone(), after: before.clone() },
-            SStep::InsertSlides { at, slides } => SStep::RemoveSlides {
-                removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(),
-                fallback: None,
-            },
+            SStep::InsertSlides { at, slides } => {
+                SStep::RemoveSlides { removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(), fallback: None }
+            }
             SStep::RemoveSlides { removed, fallback } => {
                 // Only contiguous removals without a fallback invert into InsertSlides; otherwise
                 // keep the exact structure in apply(undo = true).
@@ -31,9 +30,7 @@ impl SStep {
                 SStep::Deck { before: Vec::new(), after: Vec::new() }
             }
             SStep::MoveSlide { from, to } => SStep::MoveSlide { from: *to, to: *from },
-            SStep::SetHidden { changes } => {
-                SStep::SetHidden { changes: changes.iter().map(|&(i, b, a)| (i, a, b)).collect() }
-            }
+            SStep::SetHidden { changes } => SStep::SetHidden { changes: changes.iter().map(|&(i, b, a)| (i, a, b)).collect() },
             SStep::Deck { before, after } => SStep::Deck { before: after.clone(), after: before.clone() },
             SStep::Notes { index, before, after } => SStep::Notes { index: *index, before: after.clone(), after: before.clone() },
             SStep::Design { before, after } => SStep::Design { before: after.clone(), after: before.clone() },

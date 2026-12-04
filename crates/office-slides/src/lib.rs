@@ -117,9 +117,7 @@ impl Layer for Decks {
         let live: HashSet<&str> = slides(doc).iter().filter_map(|s| s.part.as_deref()).collect();
         let notes_read: HashMap<&str, &[Paragraph]> = ppt.notes_read.iter().map(|(p, n)| (p.as_str(), n.as_slice())).collect();
         for (part, paragraphs) in &ppt.notes {
-            if notes_read.get(part.as_str()).is_some_and(|n| *n == paragraphs.as_slice())
-                || !pkg.has(part)
-                || !live.contains(part.as_str())
+            if notes_read.get(part.as_str()).is_some_and(|n| *n == paragraphs.as_slice()) || !pkg.has(part) || !live.contains(part.as_str())
             {
                 continue;
             }
@@ -270,8 +268,8 @@ pub struct Resolved {
 /// A slide's layout and master templates, resolved once for all frames on that slide.
 pub(crate) fn slide_templates<'a>(doc: &'a Document, slide: &Slide) -> (Option<&'a Template>, Option<&'a Template>) {
     let layout = template(doc, slide.layout.as_deref());
-    let master = template(doc, layout.and_then(|l| l.master.as_deref()))
-        .or_else(|| ppt(doc)?.templates.iter().find(|t| t.layout_type.is_none()));
+    let master =
+        template(doc, layout.and_then(|l| l.master.as_deref())).or_else(|| ppt(doc)?.templates.iter().find(|t| t.layout_type.is_none()));
     (layout, master)
 }
 
@@ -282,12 +280,7 @@ pub fn resolve(doc: &Document, slide: &Slide, frame: &Frame) -> Resolved {
     resolve_with_templates(doc, layout, master, frame)
 }
 
-pub(crate) fn resolve_with_templates(
-    doc: &Document,
-    layout: Option<&Template>,
-    master: Option<&Template>,
-    frame: &Frame,
-) -> Resolved {
+pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, master: Option<&Template>, frame: &Frame) -> Resolved {
     let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
     let from_layout = ph.and_then(|(k, i)| layout?.matching(k, i));
     let from_master = ph.and_then(|(k, _)| master?.matching(from_layout.map(|p| p.kind.as_str()).unwrap_or(k), None));
@@ -407,12 +400,7 @@ impl<'a> SlideColorMap<'a> {
         Self::with_templates(doc, slide, layout, master)
     }
 
-    pub(crate) fn with_templates(
-        doc: &'a Document,
-        slide: &Slide,
-        layout: Option<&'a Template>,
-        master: Option<&'a Template>,
-    ) -> Self {
+    pub(crate) fn with_templates(doc: &'a Document, slide: &Slide, layout: Option<&'a Template>, master: Option<&'a Template>) -> Self {
         let slide_map: Vec<(String, String)> = slide
             .origin
             .get()
