@@ -114,6 +114,7 @@ test('model lines', () => {
   assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 and Grok 4.7 in T3 Code.')), []);
   failsWith(withModel('Created with Grok 4.7 and Claude Opus 5.5 in T3 Code.'), /^Grok 4.7 may not/);
   assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 in Claude Code and Gemini 4 Neon orchestrator in Antigravity.')), []);
+  assert.deepEqual(problems(withModel('Created with Claude Opus 5.5 and Gemini 4 Neon orchestrator in T3 Code.')), []);
   // An example in an HTML comment is not the description's own line.
   assert.deepEqual(problems(`${filled}\n<!-- Created with Grok 4.7 in Grok build. -->\n`), []);
   failsWith(withModel('Created with Claude Code.'), /doesn't name a model and harness/);
@@ -158,6 +159,13 @@ test('--commits: a person as co-author does not stand in for the model', (t) => 
   const r = run(dir, withModel('Created with Claude Opus 5.5 in Claude Code.'));
   assert.equal(r.status, 1, r.stdout);
   assert.match(r.stdout, /no Co-Authored-By trailer naming a model/);
+});
+
+test('--commits: an attribution example in an HTML comment is not a model line', (t) => {
+  const dir = repo(['one', 'two']);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = run(dir, `${filled}\n<!--\nCreated with Claude Opus 5.5 in Claude Code.\n-->\n`);
+  assert.equal(r.status, 0, r.stdout);
 });
 
 test('--commits: model co-authors need a model line', (t) => {

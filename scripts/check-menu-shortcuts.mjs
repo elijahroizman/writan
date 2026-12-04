@@ -47,8 +47,8 @@ export function menuItems(source) {
 }
 
 const MODS = { '⌘': 'cmdorctrl', '⌥': 'alt', '⇧': 'shift', '⌃': 'ctrl' }
-// Key glyphs and the accelerator names Tauri uses for them.
-const KEYS = { '↩': 'enter', '⇥': 'tab', '⌫': 'backspace', '⌦': 'delete', '⎋': 'escape', return: 'enter' }
+// Key names and their accelerator names, as ACCELERATOR_KEYS in src/state/shortcuts.ts has them (lower-cased).
+const KEYS = { '↩': 'enter', '⌫': 'backspace', '⌦': 'delete', '⇥': 'tab', esc: 'escape', '←': 'left', '→': 'right', '↑': 'up', '↓': 'down', return: 'enter' }
 /** A comparable form: sorted modifiers, then the key. "⌥⇧⌘C" and "CmdOrCtrl+Alt+Shift+C" match. */
 export function normalize(keys) {
   if (keys.includes('+') && keys.length > 1) {
@@ -58,7 +58,7 @@ export function normalize(keys) {
   }
   const mods = [...keys].filter((c) => MODS[c]).map((c) => MODS[c]).sort()
   const rest = [...keys].filter((c) => !MODS[c]).join('')
-  const key = KEYS[rest] ?? rest.toLowerCase()
+  const key = KEYS[rest] ?? KEYS[rest.toLowerCase()] ?? rest.toLowerCase()
   return [...mods, key].join('+')
 }
 
