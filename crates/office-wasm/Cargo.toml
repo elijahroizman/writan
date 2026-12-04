@@ -21,3 +21,4 @@ office-sheets.workspace = true
 
 [dev-dependencies]
 office-ppt-wasm = { path = "../office-ppt-wasm" }
+proptest.workspace = true
