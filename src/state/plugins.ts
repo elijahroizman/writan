@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { PluginInfo } from '../plugins/catalog'
 import { PLUGINS, isBuiltIn, pluginById, pluginForKind } from '../plugins/catalog'
 import { isTauri, isWindows } from '../lib/platform'
-import { texTestHook, useTex } from './tex'
+import { texTestHook } from './tex'
 import { track } from './analytics'
 import { pluginOf } from '../lib/analytics/events'
 
@@ -130,8 +130,9 @@ export const usePlugins = create<PluginsState>((set, get) => {
 
 /** The LaTeX plugin compiles with the system's TeX: offer to install it if there's none. */
 async function offerTex() {
-  const status = await useTex.getState().refresh()
-  if (!status.installed) await useTex.getState().offerInstall()
+  const { offerTexInstall, refreshTex } = await import('../lib/tex')
+  const status = await refreshTex()
+  if (!status.installed) await offerTexInstall()
 }
 
 /** Resolves once no download of this plugin is in flight (at once if none is). */

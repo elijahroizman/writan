@@ -1,12 +1,14 @@
 // Which color theme is used in light and in dark, the user's own themes, and the ones published
 // in the themes folder (src-tauri/src/themes.rs) by people and their agents. See lib/themes.ts.
 // The appearance itself (light, dark, or the system's) is `theme` in the workspace store.
+//
+// Only lib/themeRuntime.ts loads at startup. The theme file reader (lib/themes.ts) loads when the
+// themes folder has a file in it, and the CSS checker (lib/themeCss.ts) when a theme has CSS.
 
 import { create } from 'zustand'
 import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
-import { applyThemeCss } from '../lib/themeCss'
-import type { Appearance, RoleColors, ThemeDef } from '../lib/themes'
-import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, parseThemeFile, PRESET_THEMES, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themes'
+import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
+import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import { useWorkspace } from './workspace'
 
 const KEY = 'workspace.appearance'
@@ -143,12 +145,16 @@ async function readFolder() {
     if (!read || !Array.isArray(read.themes)) return
     const { dir, themes } = read
     const published: ThemeDef[] = []
-    for (const entry of themes) {
-      if (!isThemeId(entry.id)) continue
-      try {
-        published.push({ ...parseThemeFile(entry.text, entry.id), id: entry.id, published: true, ...(entry.background ? { background: entry.background } : {}) })
-      } catch (err) {
-        console.warn(`Theme ${entry.id}.json left out: ${(err as Error).message}`)
+    // The reader for theme files loads only when there's a file to read.
+    if (themes.length) {
+      const { parseThemeFile } = await import('../lib/themes')
+      for (const entry of themes) {
+        if (!isThemeId(entry.id)) continue
+        try {
+          published.push({ ...parseThemeFile(entry.text, entry.id), id: entry.id, published: true, ...(entry.background ? { background: entry.background } : {}) })
+        } catch (err) {
+          console.warn(`Theme ${entry.id}.json left out: ${(err as Error).message}`)
+        }
       }
     }
     useAppearance.setState({ themesDir: dir, published })
@@ -181,6 +187,29 @@ export const publishedThemePath = (dir: string, id: string) => joinPath(dir, `${
 // ── Putting it on the page
 
 let applied: string[] = []
+let themeCss: Promise<typeof import('../lib/themeCss')> | null = null
+/** The last CSS asked for was a theme's own, so a theme without CSS has to take it off. */
+let cssShown = false
+/** Goes up each time CSS is asked for, so CSS that loads after the theme changed again is dropped. */
+let cssGeneration = 0
+
+/** A theme's own CSS. Its checker (lib/themeCss.ts) loads the first time a theme has CSS. */
+function applyCss(css: string | undefined) {
+  if (!css && !cssShown) return
+  cssShown = !!css
+  const generation = ++cssGeneration
+  themeCss ??= import('../lib/themeCss')
+  void themeCss.then(
+    ({ applyThemeCss }) => {
+      if (generation === cssGeneration) applyThemeCss(css)
+    },
+    (err) => {
+      themeCss = null
+      console.warn('Theme CSS', err)
+    },
+  )
+}
+
 /** The background image's blob URL, by theme and revision. */
 let backdrop: { key: string; url: string } | null = null
 let backdropWanted = ''
@@ -231,7 +260,7 @@ function apply() {
   const vars = themeVars(theme, mode)
   for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value)
   applied = Object.keys(vars)
-  applyThemeCss(theme.css)
+  applyCss(theme.css)
   void applyBackground(theme)
   if (isTauri && isWindows) void paintWindowChrome()
 }
