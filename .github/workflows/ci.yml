@@ -16,7 +16,7 @@ permissions:
 
 env:
   # In the cache keys of the built engines below, so changing it rebuilds them. It must match
-  # the wasm-bindgen crate's pin (crates/office-wasm/Cargo.toml).
+  # the wasm-bindgen crate's pin (crates/Cargo.toml).
   WASM_BINDGEN: 0.2.129
 
 jobs:
@@ -121,8 +121,9 @@ jobs:
       - run: cargo test --workspace --all-features
       # The core works on bytes only, so the browser version can use it too.
       - run: cargo build -p office-core --target wasm32-unknown-unknown
-      - run: cargo build -p office-wasm --target wasm32-unknown-unknown
-      - run: cargo build -p office-pdf-wasm --target wasm32-unknown-unknown
+      # The editors' modules, the conversion worker's and the PDF engine's, in one run so they
+      # share their dependencies' builds.
+      - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm --target wasm32-unknown-unknown
 
   engine-samples:
     name: Real files, and other apps opening ours

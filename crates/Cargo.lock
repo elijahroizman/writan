@@ -573,6 +573,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-convert-wasm"
+version = "0.1.0"
+dependencies = [
+ "office-core",
+ "office-engine",
+ "office-sheets",
+ "office-slides",
+ "office-wasm",
+ "office-word",
+ "proptest",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "office-core"
 version = "0.1.0"
 dependencies = [
@@ -648,6 +664,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-sheets-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "office-core",
+ "office-engine",
+ "office-sheets",
+ "office-wasm",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "office-slides"
 version = "0.1.0"
 dependencies = [
@@ -660,16 +690,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "office-wasm"
+name = "office-slides-wasm"
 version = "0.1.0"
 dependencies = [
  "js-sys",
  "office-core",
  "office-engine",
  "office-ppt-wasm",
- "office-sheets",
  "office-slides",
- "office-word",
+ "office-wasm",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "office-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "office-engine",
  "proptest",
  "serde",
  "serde_json",
@@ -686,6 +726,20 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "office-word-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "office-core",
+ "office-engine",
+ "office-wasm",
+ "office-word",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

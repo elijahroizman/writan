@@ -1,4 +1,4 @@
-import { withEngine } from '../../engine/load'
+import { ocrToDocxOffThread } from '../convertClient'
 import type { OcrDocumentInput, OcrPageResult } from './types'
 
 function orderedPages(pages: readonly OcrPageResult[]): OcrPageResult[] {
@@ -92,8 +92,11 @@ export function ocrResultsToMarkdown(pages: readonly OcrPageResult[]): string {
   }).filter(Boolean).join('\n\n---\n\n')
 }
 
-/** `page`: the size in points to set the document on (a scanned PDF's own); Word's default otherwise. */
-export async function ocrResultsToDocx(pages: readonly OcrPageResult[], title?: string, page?: { width: number; height: number }): Promise<Uint8Array> {
+/**
+ * `page`: the size in points to set the document on (a scanned PDF's own); Word's default
+ * otherwise. Built in the conversion worker, so a long scan doesn't freeze the app.
+ */
+export async function ocrResultsToDocx(pages: readonly OcrPageResult[], title?: string, page?: { width: number; height: number }, signal?: AbortSignal): Promise<Uint8Array> {
   const input: OcrDocumentInput = { title, pages: [...pages], page }
-  return withEngine((engine) => engine.ocrToDocx(JSON.stringify(input)))
+  return ocrToDocxOffThread(JSON.stringify(input), signal)
 }

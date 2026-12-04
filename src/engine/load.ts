@@ -1,64 +1,86 @@
-// Loads the document engine (WebAssembly, built from crates/office-wasm by scripts/engine.mjs)
-// once, the first time a Word, PowerPoint or Excel document opens.
+// Loads the document engine's WebAssembly, the first time a document of each format opens. Each
+// Office format's editor has its own module (crates/office-word-wasm, office-slides-wasm and
+// office-sheets-wasm, built by scripts/engine.mjs), and its own chunk of glue code: opening a
+// Word document doesn't fetch or compile PowerPoint's or Excel's code.
 //
-// The engine's memory only grows: after a large document it stays that size. So it runs only
-// while something holds it (holdEngine). Once nothing has for ENGINE_IDLE_MS, its instance and
-// memory are dropped for a fresh one started from the compiled code, which stays loaded so the
-// next document opens as fast as before.
+// A module's memory only grows: after a large document it stays that size. So each runs only
+// while something holds it (holdEngine). Once nothing has held a format's module for
+// ENGINE_IDLE_MS, its instance and memory are dropped for a fresh one started from the compiled
+// code, which stays loaded so the next document of that format opens as fast as before.
 
-import init, * as wasm from './wasm/office_wasm'
-import wasmUrl from './wasm/office_wasm_bg.wasm?url'
 import './fonts/fonts.css'
 import { noteEngineStarted } from '../lib/analytics/documents'
+import type { EngineKind } from './kind'
 
-export type Engine = typeof wasm
+export { engineKindOf, type EngineKind } from './kind'
+
+/** Each format's module, as its glue code exports it. */
+export interface Engines {
+  word: typeof import('./wasm/office_word_wasm')
+  slides: typeof import('./wasm/office_slides_wasm')
+  sheets: typeof import('./wasm/office_sheets_wasm')
+}
+
+export type Engine<K extends EngineKind = EngineKind> = Engines[K]
 
 export const ENGINE_IDLE_MS = 30_000
 
-let ready: Promise<Engine> | null = null
-let loaded = false
-let holders = 0
-let idleTimer: ReturnType<typeof setTimeout> | undefined
+/** The glue code and the address of the module, imported apart so each lands in its own chunk. */
+const IMPORTS: { [K in EngineKind]: () => Promise<[Engines[K], string]> } = {
+  word: () => Promise.all([import('./wasm/office_word_wasm'), import('./wasm/office_word_wasm_bg.wasm?url').then((m) => m.default)]),
+  slides: () => Promise.all([import('./wasm/office_slides_wasm'), import('./wasm/office_slides_wasm_bg.wasm?url').then((m) => m.default)]),
+  sheets: () => Promise.all([import('./wasm/office_sheets_wasm'), import('./wasm/office_sheets_wasm_bg.wasm?url').then((m) => m.default)]),
+}
 
-export function loadEngine(): Promise<Engine> {
-  if (!ready) noteEngineStarted()
-  ready ??= init({ module_or_path: wasmUrl }).then(() => {
-    loaded = true
-    return wasm
-  })
-  return ready
+interface EngineState<K extends EngineKind> {
+  ready: Promise<Engines[K]> | null
+  /** The module once it has started: what an idle reset resets. */
+  loaded: Engines[K] | null
+  holders: number
+  idleTimer: ReturnType<typeof setTimeout> | undefined
+}
+
+const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, loaded: null, holders: 0, idleTimer: undefined })
+const states: { [K in EngineKind]: EngineState<K> } = { word: newState(), slides: newState(), sheets: newState() }
+
+/** Fetches, compiles and starts a format's module, once. */
+export function loadEngine<K extends EngineKind>(kind: K): Promise<Engines[K]> {
+  const state: EngineState<K> = states[kind]
+  if (!state.ready) {
+    noteEngineStarted(kind)
+    state.ready = IMPORTS[kind]().then(async ([engine, url]) => {
+      await engine.default({ module_or_path: url })
+      state.loaded = engine
+      return engine
+    })
+  }
+  return state.ready
 }
 
 /**
- * Keeps the engine's memory while a document (or a one-off call) uses it. Take it before the
- * engine creates anything and call the result once that's freed; calling it again does nothing.
+ * Keeps a format's module and its memory while a document (or a one-off call) uses it. Take it
+ * before the module creates anything and call the result once that's freed; calling it again
+ * does nothing.
  */
-export function holdEngine(): () => void {
-  holders++
-  clearTimeout(idleTimer)
+export function holdEngine(kind: EngineKind): () => void {
+  const state = states[kind]
+  state.holders++
+  clearTimeout(state.idleTimer)
   let held = true
   return () => {
     if (!held) return
     held = false
-    if (--holders === 0) idleTimer = setTimeout(stopEngine, ENGINE_IDLE_MS)
+    if (--state.holders === 0) state.idleTimer = setTimeout(() => stopEngine(kind), ENGINE_IDLE_MS)
   }
 }
 
-/** Runs `f` on the engine, holding it meanwhile. */
-export async function withEngine<T>(f: (engine: Engine) => T): Promise<T> {
-  const release = holdEngine()
-  try {
-    return f(await loadEngine())
-  } finally {
-    release()
-  }
-}
-
-function stopEngine() {
-  if (holders || !loaded) return
-  // Every document is freed, so nothing points into the old memory. A stale object would throw
-  // instead of reading the new instance (the reset function checks which instance made it).
-  wasm.__wbg_reset_state()
+function stopEngine(kind: EngineKind) {
+  const state = states[kind]
+  if (state.holders || !state.loaded) return
+  // Every document of this format is freed, so nothing points into the old memory. A stale
+  // object would throw instead of reading the new instance (the reset function checks which
+  // instance made it).
+  state.loaded.__wbg_reset_state()
 }
 
 const KINDS = { word: ['word/', 'a Word document', '.docx'], slides: ['ppt/', 'a PowerPoint presentation', '.pptx'], sheets: ['xl/', 'an Excel workbook', '.xlsx'] } as const

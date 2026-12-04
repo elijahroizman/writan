@@ -1,0 +1,23 @@
+[package]
+name = "office-convert-wasm"
+description = "Converting between Word, PowerPoint, Excel, CSV and Markdown, and rebuilding Word documents from PDFs and OCR, as WebAssembly for the app's conversion worker"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+office-core.workspace = true
+office-engine.workspace = true
+office-sheets.workspace = true
+office-slides.workspace = true
+office-wasm.workspace = true
+office-word.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

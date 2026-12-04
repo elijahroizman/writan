@@ -7,7 +7,7 @@ import { expectKind, loadEngine, timer } from '../load'
 import type { PaintItem, PaintStyle } from '../paint'
 import { itemsHtml } from '../paint'
 import { BASE_FONTS } from '../preload'
-import type { SheetsDoc } from '../wasm/office_wasm'
+import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
 export interface GridInfo {
   rows: number
@@ -187,9 +187,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   static open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
-    return openHeldEngine<SheetsEngine>(async (release, track, trackDoc) => {
+    return openHeldEngine<SheetsEngine>('sheets', async (release, track, trackDoc) => {
       const t = timer()
-      const engine = await loadEngine()
+      const engine = await loadEngine('sheets')
       t('engine')
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       await preloadFonts(BASE_FONTS)

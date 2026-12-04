@@ -1,0 +1,19 @@
+[package]
+name = "office-word-wasm"
+description = "Word documents opened, drawn, edited and saved in the app, as WebAssembly"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+office-core.workspace = true
+office-engine.workspace = true
+office-wasm.workspace = true
+office-word.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+js-sys.workspace = true

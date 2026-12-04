@@ -3,11 +3,11 @@
 // its editor has drawn the document. Only the kind, the extension from a fixed list and the
 // size in steps are kept; the path is read for its extension here and goes no further.
 
+import { engineKindOf, type EngineKind } from '../../engine/kind'
 import { track } from '../../state/analytics'
 import type { OpenSource, OpenStage } from './events'
 import { extensionOf, kindOf, roundMs, sizeBucket } from './events'
 
-const OFFICE = new Set(['docx', 'pptx', 'xlsx', 'csv'])
 /** An open that hasn't finished by then (a tab closed while loading) is forgotten. */
 const STALE_MS = 10 * 60_000
 
@@ -19,6 +19,7 @@ interface Pending {
   started: number
   /** Opened behind another tab: the clock starts when it's first shown. */
   background: boolean
+  /** Its format's engine module hadn't started loading: an Office file only. */
   engineCold?: boolean
   /** A password was asked for, so the time says more about the person than the app. */
   waited: boolean
@@ -26,10 +27,16 @@ interface Pending {
 
 const pending = new Map<string, Pending>()
 
-let engineStarted = false
-/** Called by engine/load.ts the first time the document engine starts loading. */
-export function noteEngineStarted() {
-  engineStarted = true
+const enginesStarted = new Set<EngineKind>()
+/** Called by engine/load.ts the first time a format's engine module starts loading. */
+export function noteEngineStarted(kind: EngineKind) {
+  enginesStarted.add(kind)
+}
+
+/** Whether an Office file's engine module hadn't started loading yet; undefined for other files. */
+function engineCold(kind: string): boolean | undefined {
+  const engine = engineKindOf(kind)
+  return engine ? !enginesStarted.has(engine) : undefined
 }
 
 export const openClock = () => performance.now()
@@ -45,7 +52,7 @@ export function openRead(tabId: string, path: string, kind: string, bytes: numbe
     source: opts.source,
     started,
     background: opts.background,
-    engineCold: OFFICE.has(kind) ? !engineStarted : undefined,
+    engineCold: engineCold(kind),
     waited: false,
   })
 }
@@ -56,7 +63,7 @@ export function editorShown(tabId: string) {
   if (p?.background) {
     p.background = false
     p.started = performance.now()
-    if (OFFICE.has(p.kind)) p.engineCold = !engineStarted
+    p.engineCold = engineCold(p.kind)
   }
 }
 

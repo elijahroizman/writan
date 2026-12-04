@@ -20,7 +20,7 @@ npm run dev        # the UI in your browser at http://localhost:1420
 npm run app:dev    # the real app, with hot reload
 ```
 
-Both `npm run dev` and `npm run build` compile the document engine to WebAssembly. The wasm-bindgen CLI version must match the one in `crates/office-wasm/Cargo.toml`.
+Both `npm run dev` and `npm run build` compile the document engine to WebAssembly. The wasm-bindgen CLI version must match the one `crates/Cargo.toml` pins.
 
 The browser version uses file pickers and downloads in place of the native file dialogs, which is enough for most UI work.
 
