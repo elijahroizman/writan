@@ -4,10 +4,13 @@
 
 use std::collections::HashSet;
 
-use office_core::model::{Body, Frame, FrameContent, Origin, Slide};
+use office_core::model::{Body, Document, Frame, FrameContent, Kind, Origin, Slide};
+use office_core::opc::content_types::types;
+use office_core::opc::{rels, Package};
 use office_core::xml::{ns, Element};
+use office_core::Compiler;
 use office_engine::measure::FixedMeasurer;
-use office_slides::view::{Boxed, LinkedCell, SlidesView};
+use office_slides::view::{Boxed, LinkedCell, SlidesView, TextPatch};
 use proptest::prelude::*;
 
 fn collect_frame_ids(frames: &[Frame], out: &mut Vec<u32>) {
@@ -329,4 +332,147 @@ fn counterexample_free_id_at_u32_max_does_not_overflow() {
     let next = view.insert_text_box();
     assert!(next > 0 && next != u32::MAX);
     assert_slides_invariants(&view);
+}
+
+#[test]
+fn slides_view_refuses_non_presentation_documents() {
+    // Commit 2ddbd4eb: opening a Word or Excel document in SlidesView must fail cleanly.
+    let compiler = Compiler::new();
+    let docx = compiler.write(&Document::new(Kind::Word), Kind::Word).unwrap();
+    let xlsx = compiler.write(&Document::new(Kind::Sheets), Kind::Sheets).unwrap();
+    assert!(SlidesView::open(&docx).is_err());
+    assert!(SlidesView::open(&xlsx).is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    // ---- Commit d57dc73f: Enter continues bullet/numbered lists in slide frames ----
+
+    #[test]
+    fn enter_continues_slide_bullets_across_text(
+        first in "[a-zA-Z0-9 ]{1,20}",
+        second in "[a-zA-Z0-9 ]{1,20}",
+        kind in prop_oneof![Just("bullet"), Just("numbered")],
+    ) {
+        let mut host = FixedMeasurer::default();
+        let mut view = SlidesView::blank();
+        let id = view.insert_text_box();
+        view.select_frames(vec![id]);
+        view.toggle_bullets(kind);
+        prop_assert!(view.begin_edit(&mut host, id, None));
+        view.insert_text(&first);
+        view.enter();
+        view.insert_text(&second);
+        view.end_edit();
+        let frame = find_frame(&view.slides()[0], id).unwrap();
+        let FrameContent::Shape { text: Some(body), .. } = &frame.content else {
+            panic!("expected shape text");
+        };
+        prop_assert_eq!(body.paragraphs.len(), 2);
+        let expected_tag = if kind == "bullet" { "buChar" } else { "buAutoNum" };
+        for (i, p) in body.paragraphs.iter().enumerate() {
+            let xml = p.origin.get().map(|e| e.to_xml_string()).unwrap_or_default();
+            prop_assert!(xml.contains(expected_tag), "paragraph {} lost {} after Enter: {}", i, expected_tag, xml);
+        }
+    }
+
+    // ---- Commit e5dad55d: Clearing slide text preserves run formatting ----
+
+    #[test]
+    fn clearing_slide_text_preserves_formatting(
+        initial in "[a-zA-Z]{2,16}",
+        replacement in "[a-zA-Z]{2,16}",
+        bold in any::<bool>(),
+        italic in any::<bool>(),
+        size_pt in 10u32..48,
+    ) {
+        let mut host = FixedMeasurer::default();
+        let mut view = SlidesView::blank();
+        let id = view.insert_text_box();
+        prop_assert!(view.begin_edit(&mut host, id, None));
+        view.insert_text(&initial);
+        view.select_all_text();
+        view.text_style(&TextPatch {
+            bold: Some(bold),
+            italic: Some(italic),
+            font_size: Some(size_pt as f64),
+            ..Default::default()
+        });
+        view.select_all_text();
+        view.backspace(false);
+        view.insert_text(&replacement);
+        view.end_edit();
+        let frame = find_frame(&view.slides()[0], id).unwrap();
+        let FrameContent::Shape { text: Some(body), .. } = &frame.content else {
+            panic!("expected shape text");
+        };
+        let run = body.paragraphs[0].content.iter().find_map(|i| match i {
+            office_core::model::Inline::Text(r) if !r.text.is_empty() => Some(r),
+            _ => None,
+        }).expect("replacement text run missing");
+        prop_assert_eq!(run.props.bold, Some(bold));
+        prop_assert_eq!(run.props.italic, Some(italic));
+        prop_assert_eq!(run.props.size.map(|s| s.points().round() as u32), Some(size_pt));
+    }
+
+    // ---- Commits 204152e0 & 127ba40b: Chart previews with explicit/reversed/extreme axes ----
+
+    #[test]
+    fn chart_preview_with_explicit_or_reversed_axes_stays_finite(
+        chart_tag in prop_oneof![Just("barChart"), Just("lineChart"), Just("areaChart"), Just("scatterChart")],
+        values in prop::collection::vec(
+            prop_oneof![
+                -1e6f64..1e6,
+                Just(0.0),
+                Just(1e12),
+                Just(-1e12),
+                Just(1e308),
+            ],
+            1..=8,
+        ),
+        min_val in prop::option::of(-1e6f64..1e6),
+        max_val in prop::option::of(-1e6f64..1e6),
+        reverse in any::<bool>(),
+    ) {
+        let mut view = SlidesView::blank();
+        let saved = view.save().unwrap();
+        let mut pkg = Package::read(&saved).unwrap();
+        let orient = if reverse { "maxMin" } else { "minMax" };
+        let min_xml = min_val.map(|v| format!(r#"<c:min val="{v}"/>"#)).unwrap_or_default();
+        let max_xml = max_val.map(|v| format!(r#"<c:max val="{v}"/>"#)).unwrap_or_default();
+        let pts: String = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#))
+            .collect();
+        let ser_body = if chart_tag == "scatterChart" {
+            format!(r#"<c:yVal><c:numRef><c:numCache><c:ptCount val="{}"/>{pts}</c:numCache></c:numRef></c:yVal>"#, values.len())
+        } else {
+            format!(r#"<c:val><c:numRef><c:numCache><c:ptCount val="{}"/>{pts}</c:numCache></c:numRef></c:val>"#, values.len())
+        };
+        let extra = if chart_tag == "barChart" { r#"<c:barDir val="col"/><c:grouping val="clustered"/>"# } else { "" };
+        let ax1 = if chart_tag == "scatterChart" {
+            format!(r#"<c:valAx><c:axId val="1"/><c:scaling><c:orientation val="{orient}"/>{min_xml}{max_xml}</c:scaling><c:axPos val="b"/><c:crossAx val="2"/></c:valAx>"#)
+        } else {
+            r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>"#.to_string()
+        };
+        let chart_xml = format!(
+            r#"<c:chartSpace xmlns:c="{c}" xmlns:a="{a}"><c:chart><c:plotArea><c:{chart_tag}>{extra}<c:ser><c:idx val="0"/><c:order val="0"/>{ser_body}</c:ser><c:axId val="1"/><c:axId val="2"/></c:{chart_tag}>{ax1}<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="{orient}"/>{min_xml}{max_xml}</c:scaling><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            c = ns::C,
+            a = ns::A,
+        );
+        pkg.put("ppt/charts/chart1.xml", chart_xml.into_bytes(), "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+        let rid = pkg.relate("ppt/slides/slide1.xml", rels::kind::CHART, "ppt/charts/chart1.xml").unwrap();
+        let mut slide_doc = pkg.xml("ppt/slides/slide1.xml").unwrap();
+        let gf = office_core::xml::parse(format!(
+            r#"<p:graphicFrame xmlns:p="{p}" xmlns:a="{a}" xmlns:r="{r}" xmlns:c="{c}"><p:nvGraphicFramePr><p:cNvPr id="77" name="Chart 1"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/><a:ext cx="4572000" cy="2743200"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>"#,
+            p = ns::P, a = ns::A, r = ns::R, c = ns::C,
+        ).as_bytes()).unwrap().root;
+        slide_doc.root.child_mut(ns::P, "cSld").unwrap().child_mut(ns::P, "spTree").unwrap().push(gf);
+        pkg.put_xml("ppt/slides/slide1.xml", &slide_doc, types::PPTX_SLIDE);
+        let bytes = pkg.to_bytes().unwrap();
+        let mut reopened = SlidesView::open(&bytes).unwrap();
+        assert_all_items_finite(&mut reopened, 0);
+    }
 }
