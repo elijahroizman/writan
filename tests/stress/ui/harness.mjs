@@ -159,10 +159,19 @@ export async function open(page, paths) {
 /**
  * Saves a screenshot of `target` (a selector or a locator) to `path`, or of the whole window
  * without one. Crop to the part the picture is about: the whole window at 2x is 2800 pixels wide,
- * and chat apps and models shrink a picture that big, which blurs it again.
+ * and chat apps and models shrink a picture that big, which blurs it again. It throws when the
+ * window cuts the part off: launch() it with a viewport big enough to hold it.
  */
 export async function shot(page, path, target) {
   const el = typeof target === 'string' ? page.locator(target).first() : target
+  if (el) {
+    await el.scrollIntoViewIfNeeded()
+    const box = await el.boundingBox()
+    const view = page.viewportSize()
+    if (box && view && (box.x < -0.5 || box.y < -0.5 || box.x + box.width > view.width + 0.5 || box.y + box.height > view.height + 0.5)) {
+      throw new Error(`shot(${path}): the ${Math.round(box.width)}×${Math.round(box.height)} target doesn't fit the ${view.width}×${view.height} window. Pass launch() a bigger viewport.`)
+    }
+  }
   await (el ?? page).screenshot({ path, animations: 'disabled' })
 }
 

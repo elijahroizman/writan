@@ -80,7 +80,6 @@ const SHOTS = {
       await page.waitForTimeout(800)
     },
   },
-  },
   extras: {
     // A LaTeX document beside its PDF, compiled by this computer's pdflatex.
     viewport: { width: 900, height: 760 },
