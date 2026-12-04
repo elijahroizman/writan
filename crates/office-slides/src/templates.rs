@@ -100,13 +100,24 @@ impl Template {
         })
     }
 
-    /// Slides match layout placeholders by idx (omitted means zero). Layouts match
-    /// master placeholders by type, with title/body families as fallbacks.
+    /// Slides match layout placeholders by idx (omitted means zero, preferring kind/family when
+    /// idx is omitted). Layouts match master placeholders by type, with title/body families as
+    /// fallbacks.
     pub fn matching(&self, kind: &str, index: Option<u32>) -> Option<&Placeholder> {
-        if self.layout_type.is_some() {
-            return self.placeholders.iter().find(|p| p.index.unwrap_or(0) == index.unwrap_or(0));
-        }
         let fam = family(kind);
+        if self.layout_type.is_some() {
+            return self
+                .placeholders
+                .iter()
+                .find(|p| p.index.unwrap_or(0) == index.unwrap_or(0) && (index.is_some() || p.kind == kind))
+                .or_else(|| {
+                    index
+                        .is_none()
+                        .then(|| self.placeholders.iter().find(|p| p.index.unwrap_or(0) == 0 && family(&p.kind) == fam))
+                        .flatten()
+                })
+                .or_else(|| self.placeholders.iter().find(|p| p.index.unwrap_or(0) == index.unwrap_or(0)));
+        }
         self.placeholders
             .iter()
             .find(|p| p.kind == kind)

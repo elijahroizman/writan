@@ -935,15 +935,36 @@ impl MovedRange<'_> {
             let qualify = movement.unwrap_or(false) || !target.eq_ignore_ascii_case(new_home);
             let mut replacement = if qualify { write_sheet(target) } else { String::new() };
             if movement.is_some() {
-                let translate = |p: RefPart| RefPart {
-                    row: p.row.map(|row| self.to.row + (row - self.source.start.row)),
-                    col: p.col.map(|col| self.to.col + (col - self.source.start.col)),
-                    ..p
+                let translate = |p: RefPart| -> Option<RefPart> {
+                    let row = match p.row {
+                        Some(row) => {
+                            let off = row.checked_sub(self.source.start.row)?;
+                            let dst = self.to.row.checked_add(off)?;
+                            (dst <= 1_048_575).then_some(dst)
+                        }
+                        None => None,
+                    };
+                    let col = match p.col {
+                        Some(col) => {
+                            let off = col.checked_sub(self.source.start.col)?;
+                            let dst = self.to.col.checked_add(off)?;
+                            (dst <= 16_383).then_some(dst)
+                        }
+                        None => None,
+                    };
+                    if (p.row.is_some() && row.is_none()) || (p.col.is_some() && col.is_none()) {
+                        return None;
+                    }
+                    Some(RefPart { row, col, ..p })
                 };
-                replacement.push_str(&write_part(&translate(r.start)));
-                if let Some(end) = r.end {
-                    replacement.push(':');
-                    replacement.push_str(&write_part(&translate(end)));
+                match (translate(r.start), r.end.map(translate)) {
+                    (Some(a), None) => replacement.push_str(&write_part(&a)),
+                    (Some(a), Some(Some(b))) => {
+                        replacement.push_str(&write_part(&a));
+                        replacement.push(':');
+                        replacement.push_str(&write_part(&b));
+                    }
+                    _ => replacement = "#REF!".into(),
                 }
             } else {
                 replacement.push_str(&src[span.clone()]);
@@ -987,18 +1008,24 @@ pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
         };
         let moved = (mv(&r.start), r.end.as_ref().map(mv));
         let text = match moved {
-            (Some(a), None) => write_part(&a),
-            (Some(a), Some(Some(b))) => format!("{}:{}", write_part(&a), write_part(&b)),
-            _ => "#REF!".to_string(),
+            (Some(a), None) => Some(write_part(&a)),
+            (Some(a), Some(Some(b))) => Some(format!("{}:{}", write_part(&a), write_part(&b))),
+            _ => None,
         };
-        if let Some(sheet) = &r.sheet {
-            if src[span.start..].starts_with('\'') {
-                out.push_str(&format!("'{}'!", sheet.replace('\'', "''")));
-            } else {
-                out.push_str(&write_sheet(sheet));
+        match text {
+            Some(coords) => {
+                if let Some(sheet) = &r.sheet {
+                    if src[span.start..].starts_with('\'') {
+                        out.push_str(&format!("'{}'!", sheet.replace('\'', "''")));
+                    } else {
+                        out.push_str(&write_sheet(sheet));
+                    }
+                }
+                out.push_str(&coords);
             }
+            // A reference shifted off the sheet becomes `#REF!` without a dangling sheet prefix.
+            None => out.push_str("#REF!"),
         }
-        out.push_str(&text);
     }
     out.push_str(&src[last..]);
     Ok(out)

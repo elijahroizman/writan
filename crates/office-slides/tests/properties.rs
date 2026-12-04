@@ -1,0 +1,332 @@
+//! Property-based tests for `office-slides` covering historical bug fixes and slide invariants.
+//!
+//! Run more cases with `PROPTEST_CASES=2000 cargo test -p office-slides --test properties`.
+
+use std::collections::HashSet;
+
+use office_core::model::{Body, Frame, FrameContent, Origin, Slide};
+use office_core::xml::{ns, Element};
+use office_engine::measure::FixedMeasurer;
+use office_slides::view::{Boxed, LinkedCell, SlidesView};
+use proptest::prelude::*;
+
+fn collect_frame_ids(frames: &[Frame], out: &mut Vec<u32>) {
+    for f in frames {
+        out.push(f.id);
+        if let FrameContent::Group { frames: children } = &f.content {
+            collect_frame_ids(children, out);
+        }
+    }
+}
+
+fn assert_slides_invariants(view: &SlidesView) {
+    let slides = view.slides();
+    assert!(!slides.is_empty(), "deck must always have >= 1 slide");
+    assert!(view.selection().active < slides.len(), "active slide {} out of bounds (len {})", view.selection().active, slides.len());
+    assert_eq!(view.revisions().len(), slides.len(), "revisions length mismatch");
+    if let Some(ed) = &view.selection().editing {
+        let mut ids = Vec::new();
+        collect_frame_ids(&slides[view.selection().active].frames, &mut ids);
+        assert!(ids.contains(&ed.frame), "editing frame {} missing on active slide", ed.frame);
+    }
+    for (si, slide) in slides.iter().enumerate() {
+        let mut ids = Vec::new();
+        collect_frame_ids(&slide.frames, &mut ids);
+        let unique: HashSet<u32> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "duplicate frame ids on slide {si}: {ids:?}");
+        assert!(ids.iter().all(|&id| id > 0), "zero frame id on slide {si}");
+    }
+}
+
+fn assert_all_items_finite(view: &mut SlidesView, index: usize) {
+    let mut host = FixedMeasurer::default();
+    let paint = view.paint(&mut host, index);
+    for item in &paint.items {
+        let json = serde_json::to_string(item).unwrap();
+        assert!(!json.contains("NaN"), "NaN in paint item: {json}");
+    }
+}
+
+fn find_frame(slide: &Slide, id: u32) -> Option<&Frame> {
+    slide.frames.iter().find(|f| f.id == id)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    // ---- Stateful SlidesView invariant & undo/redo/save round-trip property ----
+
+    #[test]
+    fn slides_view_stateful_invariants_and_save_roundtrip(
+        ops in prop::collection::vec(
+            prop_oneof![
+                // Add slide (including usize::MAX boundary)
+                prop_oneof![Just(0usize), Just(1usize), Just(usize::MAX)].prop_map(|a| (0u8, a, String::new())),
+                // Duplicate slides (including empty & OOB)
+                prop_oneof![Just(0usize), Just(1usize), Just(99usize)].prop_map(|a| (1u8, a, String::new())),
+                // Delete slides (including empty & OOB)
+                prop_oneof![Just(0usize), Just(1usize), Just(99usize)].prop_map(|a| (2u8, a, String::new())),
+                // Insert shape / text box / table
+                Just((3u8, 0, "rightArrow".to_string())),
+                Just((4u8, 0, String::new())),
+                Just((5u8, 0, String::new())),
+                // Table header/banded toggle
+                prop_oneof![Just("header".to_string()), Just("banded".to_string())].prop_map(|s| (6u8, 0, s)),
+                // Bullet toggle (bullet <-> numbered <-> none)
+                prop_oneof![Just("bullet".to_string()), Just("numbered".to_string()), Just("none".to_string())]
+                    .prop_map(|s| (7u8, 0, s)),
+                // Duplicate & copy/paste frames
+                Just((8u8, 0, String::new())),
+                Just((9u8, 0, String::new())),
+                // Set speaker notes
+                "[a-zA-Z0-9 .,!?]{0,30}".prop_map(|s| (10u8, 0, s)),
+                // Undo / Redo
+                Just((11u8, 0, String::new())),
+                Just((12u8, 0, String::new())),
+            ],
+            1..20,
+        ),
+    ) {
+        let mut view = SlidesView::blank();
+        assert_slides_invariants(&view);
+        for (op, arg, text) in ops {
+            match op {
+                0 => {
+                    if view.slides().len() < 8 {
+                        view.add_slide(arg, None);
+                    }
+                }
+                1 => {
+                    if view.slides().len() < 8 {
+                        if arg == 99 {
+                            view.duplicate_slides(&[]);
+                            view.duplicate_slides(&[99]);
+                        } else {
+                            let idx = arg % view.slides().len();
+                            view.duplicate_slides(&[idx]);
+                        }
+                    }
+                }
+                2 => {
+                    if arg == 99 {
+                        view.delete_slides(&[]);
+                        view.delete_slides(&[99]);
+                    } else {
+                        let idx = arg % view.slides().len();
+                        view.delete_slides(&[idx]);
+                    }
+                }
+                3 => {
+                    let id = view.insert_shape(&text);
+                    view.select_frames(vec![id]);
+                }
+                4 => {
+                    let id = view.insert_text_box();
+                    view.select_frames(vec![id]);
+                }
+                5 => {
+                    let id = view.insert_table(2, 2);
+                    view.select_frames(vec![id]);
+                }
+                6 => view.table_op(&text, None),
+                7 => view.toggle_bullets(&text),
+                8 => view.duplicate_frames(),
+                9 => {
+                    let clip = view.copy_frames();
+                    if !clip.is_empty() {
+                        view.paste_frames(&clip);
+                    }
+                }
+                10 => {
+                    let idx = view.selection().active;
+                    view.set_notes(idx, &text);
+                }
+                11 => { view.undo(); }
+                _ => { view.redo(); }
+            }
+            assert_slides_invariants(&view);
+        }
+        let active = view.selection().active;
+        assert_all_items_finite(&mut view, active);
+        let bytes = view.save().unwrap();
+        let reopened = SlidesView::open(&bytes).unwrap();
+        prop_assert_eq!(reopened.slides().len(), view.slides().len());
+    }
+
+    // ---- Commits 1ba0b9e0, 74e91ca7, 4fe832c8, fd22fb24: Speaker notes stay on their own slide ----
+
+    #[test]
+    fn speaker_notes_never_leak_across_duplicated_deleted_and_added_slides(
+        note_a in "[a-zA-Z]{2,15}",
+        note_b in "[a-zA-Z]{2,15}",
+    ) {
+        prop_assume!(note_a != note_b);
+        let mut view = SlidesView::blank();
+        let initial_len = view.slides().len();
+        view.set_notes(0, &note_a);
+        view.duplicate_slides(&[0]);
+        view.set_notes(1, &note_b);
+        view.delete_slides(&[1]);
+        view.add_slide(0, None);
+        let saved = view.save().unwrap();
+        let reopened = SlidesView::open(&saved).unwrap();
+        prop_assert_eq!(reopened.slides().len(), initial_len + 1);
+        prop_assert_eq!(office_slides::notes_text(&reopened.doc, 0), note_a);
+        prop_assert!(office_slides::notes_text(&reopened.doc, 1).is_empty());
+    }
+
+    // ---- Commit c8e91de6: Linked Excel tables stay inside slide & don't overlap title/subtitle ----
+
+    #[test]
+    fn linked_excel_table_placement_stays_positive_and_within_slide(
+        rows in 1usize..=8,
+        cols in 1usize..=5,
+    ) {
+        let mut view = SlidesView::blank();
+        let (sw, sh) = view.size();
+        let grid: Vec<Vec<LinkedCell>> = (0..rows)
+            .map(|r| {
+                (0..cols)
+                    .map(|c| LinkedCell {
+                        text: format!("R{r}C{c}"),
+                        bold: false,
+                        italic: false,
+                        align: None,
+                        color: None,
+                        fill: None,
+                    })
+                    .collect()
+            })
+            .collect();
+        let id = view.insert_linked_table("sheet:A1:E8", &grid, "Linked Table");
+        let mut host = FixedMeasurer::default();
+        view.select_frames(vec![id]);
+        let boxes = view.selected_boxes(&mut host);
+        prop_assert_eq!(boxes.len(), 1);
+        let b = boxes[0].1;
+        prop_assert!(b.x.is_finite() && b.y.is_finite() && b.w > 0.0 && b.h > 0.0);
+        prop_assert!(b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= sw + 1.0 && b.y + b.h <= sh + 1.0);
+    }
+
+    // ---- Counterexample #3: auto_number u32::MAX startAt never overflows or OOMs ----
+
+    #[test]
+    fn auto_number_start_at_near_u32_max_never_panics_or_ooms(
+        start_at in prop_oneof![Just(0u32), Just(1u32), Just(3999u32), Just(4000u32), Just(u32::MAX - 2), Just(u32::MAX)],
+        kind in prop_oneof![
+            Just("arabicPeriod"),
+            Just("alphaLcPeriod"),
+            Just("alphaUcPeriod"),
+            Just("romanLcPeriod"),
+            Just("romanUcPeriod"),
+        ],
+    ) {
+        let mut view = SlidesView::blank();
+        let id = view.insert_text_box();
+        let mut ppr = Element::new(ns::A, "pPr");
+        ppr.push(
+            Element::new(ns::A, "buAutoNum")
+                .with_attr("", "type", kind)
+                .with_attr("", "startAt", start_at.to_string()),
+        );
+        let mut p_el = Element::new(ns::A, "p");
+        p_el.push(ppr);
+        if let Body::Slides { slides, .. } = &mut view.doc.body {
+            if let Some(frame) = slides[0].frames.iter_mut().find(|f| f.id == id) {
+                if let FrameContent::Shape { text: Some(body), .. } = &mut frame.content {
+                    body.paragraphs[0].origin = Origin::new(p_el);
+                }
+            }
+        }
+        assert_all_items_finite(&mut view, 0);
+    }
+}
+
+#[test]
+fn counterexamples_table_header_and_bullet_switch_are_recorded_and_undoable() {
+    // Counterexample #6A: table_op("header") and table_op("banded") must persist & be undoable!
+    let mut view = SlidesView::blank();
+    let tid = view.insert_table(3, 2);
+    view.select_frames(vec![tid]);
+    let before_origin = match &find_frame(&view.slides()[0], tid).unwrap().content {
+        FrameContent::Table { table } => table.origin.id(),
+        _ => panic!("expected table"),
+    };
+    view.table_op("header", None);
+    let after_origin = match &find_frame(&view.slides()[0], tid).unwrap().content {
+        FrameContent::Table { table } => table.origin.id(),
+        _ => panic!("expected table"),
+    };
+    assert_ne!(before_origin, after_origin, "table_op('header') must not be silently dropped");
+    assert!(view.undo());
+    let undone_origin = match &find_frame(&view.slides()[0], tid).unwrap().content {
+        FrameContent::Table { table } => table.origin.id(),
+        _ => panic!("expected table"),
+    };
+    assert_eq!(undone_origin, before_origin);
+
+    // Counterexample #6B: switching toggle_bullets("bullet") -> toggle_bullets("numbered") must persist!
+    let mut view2 = SlidesView::blank();
+    let bid = view2.insert_text_box();
+    view2.select_frames(vec![bid]);
+    view2.toggle_bullets("bullet");
+    let bullet_xml = match &find_frame(&view2.slides()[0], bid).unwrap().content {
+        FrameContent::Shape { text: Some(b), .. } => b.paragraphs[0].origin.get().unwrap().to_xml_string(),
+        _ => panic!("expected text"),
+    };
+    assert!(bullet_xml.contains("buChar"), "expected buChar, got {bullet_xml}");
+    view2.toggle_bullets("numbered");
+    let num_xml = match &find_frame(&view2.slides()[0], bid).unwrap().content {
+        FrameContent::Shape { text: Some(b), .. } => b.paragraphs[0].origin.get().unwrap().to_xml_string(),
+        _ => panic!("expected text"),
+    };
+    assert!(num_xml.contains("buAutoNum"), "expected buAutoNum after switch, got {num_xml}");
+}
+
+#[test]
+fn counterexample_duplicate_slides_empty_and_add_slide_max_keep_invariants() {
+    let mut view = SlidesView::blank();
+    let initial_len = view.slides().len();
+    view.duplicate_slides(&[]);
+    assert_slides_invariants(&view);
+    assert!(!view.can_undo(), "empty duplicate_slides must not record a no-op undo step");
+    view.delete_slides(&[]);
+    assert_slides_invariants(&view);
+    assert!(!view.can_undo(), "empty delete_slides must not record a no-op undo step");
+    view.add_slide(usize::MAX, None);
+    assert_slides_invariants(&view);
+    assert_eq!(view.slides().len(), initial_len + 1);
+}
+
+#[test]
+fn counterexample_ungroup_preserves_group_rotation_and_flips() {
+    let mut host = FixedMeasurer::default();
+    let mut view = SlidesView::blank();
+    let a = view.insert_shape("rect");
+    let b = view.insert_shape("ellipse");
+    view.select_frames(vec![a, b]);
+    view.group(&mut host);
+    let gid = view.selection().frames[0];
+    let gbox = view.selected_boxes(&mut host)[0].1;
+    view.set_box(&mut host, gid, Boxed { rot: 90.0, ..gbox });
+    view.flip(&mut host, true);
+    view.ungroup();
+    assert_slides_invariants(&view);
+    let boxes = view.selected_boxes(&mut host);
+    assert_eq!(boxes.len(), 2);
+    for (_, bx) in boxes {
+        assert!((bx.rot - 90.0).abs() < 1e-3 || (bx.rot - 270.0).abs() < 1e-3, "group rotation was dropped: {bx:?}");
+    }
+}
+
+#[test]
+fn counterexample_free_id_at_u32_max_does_not_overflow() {
+    let mut view = SlidesView::blank();
+    let id = view.insert_text_box();
+    if let Body::Slides { slides, .. } = &mut view.doc.body {
+        slides[0].frames.iter_mut().find(|f| f.id == id).unwrap().id = u32::MAX;
+    }
+    let next = view.insert_text_box();
+    assert!(next > 0 && next != u32::MAX);
+    assert_slides_invariants(&view);
+}

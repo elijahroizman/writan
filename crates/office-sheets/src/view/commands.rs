@@ -541,26 +541,28 @@ impl SheetsView {
             super::charts::shift_other_chart_refs(v.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Row, at, n));
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             if n < 0 {
-                let end = at as i64 - n;
-                s.rows.retain(|r| (r.index as i64) < at as i64 || r.index as i64 >= end);
+                let end = i64::from(at).saturating_sub(n);
+                s.rows.retain(|r| i64::from(r.index) < i64::from(at) || i64::from(r.index) >= end);
+            } else if n > 0 {
+                s.rows.retain(|r| r.index < at || i64::from(r.index).saturating_add(n) < i64::from(crate::MAX_ROWS));
             }
             for r in &mut s.rows {
-                if r.index >= at && (n > 0 || r.index as i64 >= at as i64 - n) {
-                    r.index = (r.index as i64 + n).max(0) as u32;
+                if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
+                    r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                     r.origin = clear_attr(&r.origin, "r");
                     for c in &mut r.cells {
                         c.origin = Default::default();
                     }
                 }
             }
-            s.merges.retain(|m| n > 0 || !(m.start.row as i64 >= at as i64 && (m.end.row as i64) < at as i64 - n));
-            for m in &mut s.merges {
-                for p in [&mut m.start, &mut m.end] {
-                    if p.row >= at {
-                        p.row = (p.row as i64 + n).max(at as i64) as u32;
-                    }
-                }
-            }
+            s.merges.retain_mut(|m| {
+                let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
+                    return false;
+                };
+                m.start.row = a;
+                m.end.row = b;
+                m.start != m.end
+            });
             // A size someone set grows and shrinks with the rows.
             if let Some((r, c)) = s.size {
                 s.size = Some(((r as i64 + n).clamp(1, crate::MAX_ROWS as i64) as u32, c));
@@ -580,25 +582,27 @@ impl SheetsView {
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             for r in &mut s.rows {
                 if n < 0 {
-                    let end = at as i64 - n;
-                    r.cells.retain(|c| (c.col as i64) < at as i64 || c.col as i64 >= end);
+                    let end = i64::from(at).saturating_sub(n);
+                    r.cells.retain(|c| i64::from(c.col) < i64::from(at) || i64::from(c.col) >= end);
+                } else if n > 0 {
+                    r.cells.retain(|c| c.col < at || i64::from(c.col).saturating_add(n) < i64::from(crate::MAX_COLS));
                 }
                 for c in &mut r.cells {
                     if c.col >= at {
-                        c.col = (c.col as i64 + n).max(0) as u32;
+                        c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
                         c.origin = Default::default();
                     }
                 }
                 r.origin = clear_attr(&r.origin, "spans");
             }
-            s.merges.retain(|m| n > 0 || !(m.start.col as i64 >= at as i64 && (m.end.col as i64) < at as i64 - n));
-            for m in &mut s.merges {
-                for p in [&mut m.start, &mut m.end] {
-                    if p.col >= at {
-                        p.col = (p.col as i64 + n).max(at as i64) as u32;
-                    }
-                }
-            }
+            s.merges.retain_mut(|m| {
+                let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
+                    return false;
+                };
+                m.start.col = a;
+                m.end.col = b;
+                m.start != m.end
+            });
             if let Some((r, c)) = s.size {
                 s.size = Some((r, (c as i64 + n).clamp(1, crate::MAX_COLS as i64) as u32));
             }
@@ -661,7 +665,11 @@ impl SheetsView {
     pub fn rename_sheet(&mut self, sheet: usize, name: &str) {
         let name: String = name.chars().filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')).take(31).collect();
         let name = name.trim().trim_matches('\'').to_string();
-        if name.is_empty() || self.sheets().iter().enumerate().any(|(i, s)| i != sheet && s.name.eq_ignore_ascii_case(&name)) {
+        let lower = name.to_lowercase();
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("History")
+            || self.sheets().iter().enumerate().any(|(i, s)| i != sheet && s.name.to_lowercase() == lower)
+        {
             return;
         }
         let Some(old) = self.sheets().get(sheet).map(|s| s.name.clone()) else { return };
@@ -1380,12 +1388,13 @@ fn shift_table_filters(el: &mut Element, shifted: &impl Fn(Range) -> Option<Rang
 /// of it is deleted. None when all of it is.
 pub(super) fn shift_span(start: u32, end: u32, at: u32, n: i64, max: u32) -> Option<(u32, u32)> {
     let (at, last) = (at as i64, max as i64 - 1);
-    let moved = |i: u32| if (i as i64) < at { i as i64 } else { i as i64 + n };
+    let moved = |i: u32| if (i as i64) < at { i as i64 } else { (i as i64).saturating_add(n) };
     if n >= 0 {
         // A span pushed wholly off the sheet goes, as in Excel.
         return (moved(start) <= last).then(|| (moved(start) as u32, moved(end).min(last) as u32));
     }
-    let gone = |i: u32| (i as i64) >= at && (i as i64) < at - n;
+    let del_end = at.saturating_sub(n);
+    let gone = |i: u32| (i as i64) >= at && (i as i64) < del_end;
     let a = if gone(start) { at } else { moved(start) };
     let b = if gone(end) { at - 1 } else { moved(end) };
     (a <= b).then_some((a as u32, b as u32))
@@ -1479,11 +1488,16 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
 fn parse_number(s: &str) -> Option<f64> {
     let mut t = s.trim().to_string();
     let mut sign = 1.0;
+    let mut parens = false;
     if t.starts_with('(') && t.ends_with(')') {
         sign = -1.0;
+        parens = true;
         t = t[1..t.len() - 1].to_string();
     }
     if let Some(rest) = t.strip_prefix('-') {
+        if parens {
+            return None;
+        }
         sign = -sign;
         t = rest.to_string();
     }
@@ -1498,16 +1512,21 @@ fn parse_number(s: &str) -> Option<f64> {
     {
         return None;
     }
-    // Thousands separators only between groups of three.
+    // Thousands separators only between groups of three in the integer part (never after `.`).
     if t.contains(',') {
-        let int = t.split('.').next()?;
+        let mut parts = t.split('.');
+        let int = parts.next()?;
+        if parts.any(|p| p.contains(',')) {
+            return None;
+        }
         let groups: Vec<&str> = int.split(',').collect();
         if groups.iter().skip(1).any(|g| g.len() != 3) || groups[0].is_empty() || groups[0].len() > 3 {
             return None;
         }
     }
     let n: f64 = t.replace(',', "").parse().ok()?;
-    Some(sign * if pct { n / 100.0 } else { n })
+    let out = sign * if pct { n / 100.0 } else { n };
+    out.is_finite().then_some(out)
 }
 
 /// A date as typed: `2026-01-31` or `1/31/2026`, with the format to show it in.
@@ -1710,7 +1729,7 @@ fn map_span(a: u32, b: u32, at: u32, n: i64, max: u32) -> Option<(u32, u32)> {
             (lo, hi)
         }
     } else if n < 0 {
-        let count = u32::try_from(-n).ok()?;
+        let count = n.checked_neg().and_then(|v| u32::try_from(v).ok())?;
         let end = at.checked_add(count)?;
         let nlo = if lo < at {
             lo

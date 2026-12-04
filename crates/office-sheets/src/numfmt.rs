@@ -441,8 +441,8 @@ fn tokenize(section: &str) -> Vec<Token> {
 fn parse_condition(s: &str) -> Option<Condition> {
     let s = s.trim();
     let op = [">=", "<=", "<>", ">", "<", "="].into_iter().find(|op| s.starts_with(op))?;
-    let value = s[op.len()..].trim().parse().ok()?;
-    Some(Condition { op, value })
+    let value: f64 = s[op.len()..].trim().parse().ok()?;
+    value.is_finite().then_some(Condition { op, value })
 }
 
 // ---- rendering ----
@@ -467,6 +467,9 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         if matches!(t, Token::Percent) {
             value *= 100.0;
         }
+    }
+    if !value.is_finite() {
+        return Formatted { text: "#NUM!".into(), color: None };
     }
     let split = tokens.iter().position(|t| matches!(t, Token::Point | Token::Exponent(_) | Token::Slash)).unwrap_or(tokens.len());
     if tokens.iter().any(|t| matches!(t, Token::Slash)) {
@@ -504,11 +507,22 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
     if exponent.is_some() && value != 0.0 {
         let step = int_places.max(1) as i32;
         exp = (value.log10().floor() as i32).div_euclid(step) * step;
-        value /= 10f64.powi(exp);
+        // Scale subnormal/extreme exponents in two steps so `10f64.powi(exp)` never underflows to 0.
+        if exp < -300 {
+            value = (value * 1e150) / 10f64.powi(exp + 150);
+        } else if exp > 300 {
+            value = (value / 1e150) / 10f64.powi(exp - 150);
+        } else {
+            value /= 10f64.powi(exp);
+        }
+        if !value.is_finite() {
+            return Formatted { text: "#NUM!".into(), color: None };
+        }
         // Rounding can carry the mantissa up a place: 9.996 as 0.00E+00 is 1.00E+01.
-        if format!("{:.*}", decimals, round_decimal(value, decimals)).parse::<f64>().unwrap_or(value) >= 10f64.powi(step) {
-            exp += step;
-            value /= 10f64.powi(step);
+        let threshold = 10f64.powi(step.min(308));
+        if format!("{:.*}", decimals, round_decimal(value, decimals)).parse::<f64>().unwrap_or(value) >= threshold {
+            exp = exp.saturating_add(step);
+            value /= threshold;
         }
     }
     let rounded = format!("{:.*}", decimals, round_decimal(value, decimals));
@@ -562,7 +576,7 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         let dec: Vec<char> = dec_part.chars().collect();
         // Trailing zeros under # are dropped and under ? become spaces, back to a 0 or a digit.
         let places: Vec<char> = decimal_tokens.iter().filter_map(|t| if let Token::Digit(p) = t { Some(*p) } else { None }).collect();
-        let mut keep = places.len();
+        let mut keep = places.len().min(dec.len());
         while keep > 0 && places[keep - 1] != '0' && dec[keep - 1] == '0' {
             keep -= 1;
         }
@@ -757,12 +771,25 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     };
     let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
     let sub_digits = tokens.iter().find_map(|t| if let Token::SubSecond(n) = t { Some(*n) } else { None });
-    // With fractions of a second shown, seconds aren't rounded up into the next one.
+    // Round up into the next second (or sub-second digit) before formatting the fields so
+    // e.g. 00:00.999 under `mm:ss.0` shows `00:01.0` instead of `00:00.0`.
     let mut dt = dt;
-    if sub_digits.is_none() && dt.milli >= 500 {
-        if let Some(next) = from_serial(n + 0.5 / 86_400.0, system) {
-            dt = next;
+    match sub_digits {
+        None if dt.milli >= 500 => {
+            if let Some(next) = from_serial(n + 0.5 / 86_400.0, system) {
+                dt = next;
+            }
         }
+        Some(digits) if digits <= 3 => {
+            let unit = 10u32.pow(3 - digits as u32);
+            let rounded_ms = ((dt.milli + unit / 2) / unit) * unit;
+            if rounded_ms >= 1000 {
+                if let Some(next) = from_serial(n + (1000 - dt.milli) as f64 / 86_400_000.0, system) {
+                    dt = next;
+                }
+            }
+        }
+        _ => {}
     }
     let mut out = String::new();
     for (i, t) in tokens.iter().enumerate() {
