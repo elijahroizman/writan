@@ -41,9 +41,9 @@ const EDITOR_LOADERS: Record<string, () => Promise<EditorModule>> = {
 }
 export const loadedEditors: Record<string, ComponentType<EditorProps>> = {}
 export const OFFICE_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv'])
-export const loadEditor = (kind: string) => {
+export const loadEditor = (kind: string, { warmEngine = true }: { warmEngine?: boolean } = {}) => {
   // An Office editor needs its format's engine and the fonts next: fetch them alongside its code.
-  const engineKind = engineKindOf(kind)
+  const engineKind = warmEngine ? engineKindOf(kind) : null
   if (engineKind) void import('../engine/preload').then((m) => m.startOfficeOpen(engineKind)).catch(() => {})
   return EDITOR_LOADERS[kind]().then((m) => {
     loadedEditors[kind] = m.default

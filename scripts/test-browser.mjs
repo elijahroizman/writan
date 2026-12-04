@@ -59,6 +59,7 @@ const all = [
   'tests/stress/ui/updater.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
+  'tests/stress/ui/bundle-loading.mjs',
 ]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
 const shard = shardArg?.split('/').map(Number)

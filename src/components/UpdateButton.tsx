@@ -2,9 +2,10 @@
 // first time the panel opens, so they stay out of the start-up bundle.
 
 import { CircleArrowUp } from 'lucide-react'
-import { lazy, Suspense, useRef } from 'react'
+import { lazy, useRef } from 'react'
 import { displayVersion } from '../lib/versions'
 import { toggleUpdatePanel, useUpdate, type UpdatePhase } from '../state/update'
+import { LazyBoundary } from './LazyBoundary'
 import { Spinner } from './ui'
 
 const UpdatePanel = lazy(() => import('./UpdatePanel'))
@@ -48,9 +49,9 @@ export function UpdateButton() {
         {busy ? <Spinner size={14} /> : <CircleArrowUp size={14} />}
       </button>
       {open && (
-        <Suspense fallback={null}>
+        <LazyBoundary>
           <UpdatePanel anchor={button} />
-        </Suspense>
+        </LazyBoundary>
       )}
     </>
   )

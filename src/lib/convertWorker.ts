@@ -20,7 +20,10 @@ export type ConvertWorkerResponse =
 let ready: Promise<unknown> | null = null
 
 function ensureReady(): Promise<unknown> {
-  ready ??= initWasm({ module_or_path: wasmUrl })
+  ready ??= initWasm({ module_or_path: wasmUrl }).catch((err) => {
+    ready = null
+    throw err
+  })
   return ready
 }
 
