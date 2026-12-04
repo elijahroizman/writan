@@ -122,7 +122,7 @@ export function checkBody(body) {
   if (ml) {
     const models = ml.sentence && modelsIn(ml.sentence);
     // The opener is what comes before the first " in "; a later orchestrator credit is fine.
-    const opener = ml.sentence?.split(' in ')[0] ?? '';
+    const opener = ml.sentence?.split(/ in |,| and /)[0] ?? '';
     if (/orchestrator/i.test(opener)) {
       problems.push(checkModel(opener));
     } else if (!models || models.length === 0) {
@@ -187,7 +187,7 @@ export function checkPr({ title, body, only, commits }) {
       problems.push(...p);
       if (!p.length) notes.push('description');
       if (commits) {
-        const c = checkCommits(commits, modelLine(body) !== null);
+        const c = checkCommits(commits, modelLine(stripComments(body)) !== null);
         problems.push(...c);
         if (!c.length) notes.push(`commits: ${commits.length} checked`);
       }
