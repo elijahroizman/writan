@@ -3,7 +3,7 @@ import { confirmDialog } from '../lib/platform'
 import type { PluginInfo } from '../plugins/catalog'
 import { PLUGINS } from '../plugins/catalog'
 import { formatSize, usePlugins } from '../state/plugins'
-import { useTex } from '../state/tex'
+import { confirmTexTurnOff } from '../lib/tex'
 import { useWorkspace } from '../state/workspace'
 import { DocBadge } from './ui'
 
@@ -60,6 +60,6 @@ export async function disablePlugin(id: string) {
     for (const tab of open) if (!(await useWorkspace.getState().closeTab(tab.id))) return
   }
   // LaTeX uses the computer's own TeX; offer to remove that too (unticked unless they choose).
-  if (plugin.services?.includes('tex') && !(await useTex.getState().confirmTurnOff())) return
+  if (plugin.services?.includes('tex') && !(await confirmTexTurnOff())) return
   await usePlugins.getState().disable(id)
 }

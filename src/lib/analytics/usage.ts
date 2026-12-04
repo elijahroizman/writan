@@ -1,8 +1,8 @@
 // The usage events that come from the app as a whole rather than from one place in it: the
 // launch, each day it runs, unhandled errors, and shared documents. App.tsx starts these.
 
-import { useCollab } from '../../collab/session'
-import type { Share } from '../../collab/session'
+import { useCollab } from '../../collab/state'
+import type { Share } from '../../collab/state'
 import { analyticsAvailable, flushAnalytics, track, useAnalytics } from '../../state/analytics'
 import { HOME_TAB_ID, useWorkspace } from '../../state/workspace'
 import type { ErrorArea, ErrorSource, Kind } from './events'

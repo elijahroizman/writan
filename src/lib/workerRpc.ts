@@ -119,6 +119,7 @@ export function createWorkerRpc<Req extends { id: number }, Res extends { id: nu
         } catch (err) {
           pending.delete(id)
           cleanup()
+          scheduleIdle()
           reject(err)
         }
       })

@@ -1,4 +1,5 @@
-//! Word documents.
+//! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
+//! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{BorderScope, Move, TableOp, Toggle, WordView};
@@ -6,7 +7,7 @@ use office_word::{ListKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use crate::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, byte_offset, err, json, shared_bytes, utf16_offset, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct WordDoc {
@@ -236,27 +237,6 @@ fn fnv(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100_0000_01b3);
     }
     h
-}
-
-/// A UTF-16 offset into a paragraph's text as a byte offset into its flat text.
-pub fn byte_offset(text: &str, units: u32) -> u32 {
-    let mut n = 0;
-    for (i, c) in text.char_indices() {
-        if n >= units {
-            return i as u32;
-        }
-        n += c.len_utf16() as u32;
-    }
-    text.len() as u32
-}
-
-/// A byte offset into flat text as UTF-16 units.
-pub fn utf16_offset(text: &str, bytes: u32) -> u32 {
-    let mut end = (bytes as usize).min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].encode_utf16().count() as u32
 }
 
 #[wasm_bindgen]
@@ -764,4 +744,4 @@ impl WordDoc {
     }
 }
 
-crate::impl_wasm_doc_common!(WordDoc, presence);
+office_wasm::impl_wasm_doc_common!(WordDoc, presence);

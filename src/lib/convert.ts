@@ -143,7 +143,7 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     const result = await recognizeImage(await readTabBytes(tab), fileNameForTab(tab), signal, onProgress)
     const { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx } = await import('./ocr/toDocx')
     const pages = [result.page]
-    if (target === 'docx') return { bytes: await ocrResultsToDocx(pages, tab.title), name }
+    if (target === 'docx') return { bytes: await ocrResultsToDocx(pages, tab.title, undefined, signal), name }
     const text = target === 'md' ? ocrResultsToMarkdown(pages) : ocrResultsToPlainText(pages)
     return { bytes: new TextEncoder().encode(text), name }
   }

@@ -13,7 +13,7 @@ use office_core::drawing::{Rgb, Rgba};
 use office_core::model::{Body, CellRef, Document, Kind, Range, RunProps, Sheet, Value};
 use office_core::units::FontSize;
 use office_core::xml::ns;
-use office_core::Compiler;
+use office_core::{Compiler, Csv, Xlsx};
 use office_engine::display::{self, r, Item, NoObjects, Sink};
 use office_engine::flow::{self, BlockBox, FlowLayout, Keep, ParaBox};
 use office_engine::history::{History, Step};
@@ -200,11 +200,15 @@ impl SheetsView {
 
     /// Opens a workbook whose bytes are already shared, without copying its zip again.
     pub fn open_with_now_arc(bytes: std::sync::Arc<[u8]>, name: &str, now: Option<f64>) -> office_core::Result<SheetsView> {
-        let mut doc = Compiler::new().with_layer(Sheets).read_arc(bytes, Some(name))?;
+        // Only a workbook (a zip) or CSV (text): a zip that's another kind of document fails
+        // with what it is.
+        let compiler = Compiler::new().with_layer(Sheets);
+        let mut doc = if office_core::is_zip(&bytes) {
+            compiler.read_arc_as::<Xlsx>(bytes, Some(name))?
+        } else {
+            compiler.read_arc_as::<Csv>(bytes, Some(name))?
+        };
         let kind = doc.kind;
-        if !matches!(kind, Kind::Sheets | Kind::Csv) {
-            return Err(office_core::Error::Invalid(format!("this is {}, not an Excel workbook", kind.described())));
-        }
         if kind == Kind::Csv {
             // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
             crate::excel_mut(&mut doc);
@@ -215,7 +219,7 @@ impl SheetsView {
     /// A new, empty workbook (or CSV file).
     pub fn blank(kind: Kind) -> SheetsView {
         let doc = Document::new(Kind::Sheets);
-        let bytes = Compiler::new().with_layer(Sheets).write(&doc, Kind::Sheets).expect("a new workbook writes");
+        let bytes = Compiler::new().with_layer(Sheets).write_as::<Xlsx>(&doc).expect("a new workbook writes");
         let mut v = SheetsView::open(&bytes, "Book.xlsx").expect("a new workbook reads");
         v.kind = kind;
         v
@@ -255,7 +259,12 @@ impl SheetsView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Sheets).write(&self.doc, if self.kind == Kind::Csv { Kind::Csv } else { Kind::Sheets })
+        let compiler = Compiler::new().with_layer(Sheets);
+        if self.kind == Kind::Csv {
+            compiler.write_as::<Csv>(&self.doc)
+        } else {
+            compiler.write_as::<Xlsx>(&self.doc)
+        }
     }
 
     pub fn mark_saved(&mut self) {

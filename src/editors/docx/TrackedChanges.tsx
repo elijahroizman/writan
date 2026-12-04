@@ -1,6 +1,6 @@
 import { Check, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { displayName } from '../../collab/session'
+import { displayName } from '../../collab/state'
 import { Button, Hint, IconButton, Section, Switch, TextField } from '../../components/ui'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'

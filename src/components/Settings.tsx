@@ -14,7 +14,8 @@ import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '..
 import { enabledKinds, usePlugins } from '../state/plugins'
 import type { SettingsPage } from '../state/settings'
 import { PREVIEW_DELAYS, RECENT_DAYS, useSettings } from '../state/settings'
-import { INSTALL_CHOICES, useTex } from '../state/tex'
+import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
+import { useTex } from '../state/tex'
 import { useSetup } from '../state/setup'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import type { ShortcutDef } from '../state/shortcuts'
@@ -502,7 +503,7 @@ function TexSettings() {
   const installing = useTex((s) => s.installing)
   const previewDelay = useSettings((s) => s.previewDelay)
   const setPreviewDelay = useSettings((s) => s.setPreviewDelay)
-  useEffect(() => void useTex.getState().refresh(), [])
+  useEffect(() => void refreshTex(), [])
   return (
     <div className="plugin-extra">
       <div className="plugin-extra-row">
@@ -521,7 +522,7 @@ function TexSettings() {
           status &&
           !status.installed &&
           INSTALL_CHOICES.length > 0 && (
-            <Button onClick={() => void useTex.getState().offerInstall()}>Install TeX…</Button>
+            <Button onClick={() => void offerTexInstall()}>Install TeX…</Button>
           )
         )}
       </div>
