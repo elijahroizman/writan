@@ -30,7 +30,10 @@ function createsPages(call) {
   return method === 'newPage' && /browser/i.test(nameOf(call.callee.object) ?? '')
 }
 
-const hasScale = (call) => call.arguments.some((a) => a.type === 'ObjectExpression' && a.properties.some((p) => p.type === 'Property' && nameOf(p.key) === 'deviceScaleFactor'))
+// A literal scale must be 2; a computed one (an option, an env override) is trusted.
+const hasScale = (call) =>
+  call.arguments.some((a) => a.type === 'ObjectExpression' && a.properties.some((p) =>
+    p.type === 'Property' && nameOf(p.key) === 'deviceScaleFactor' && !(p.value.type === 'Literal' && p.value.value !== 2)))
 
 /** Problems in one file's source, as "file:line: message" strings. */
 export function checkSource(code, file) {
@@ -49,7 +52,8 @@ export function checkSource(code, file) {
 
 function* scripts(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules') continue
+    // tests/agent-eval/ is the ablation harness, not a screenshot script.
+    if (entry.name === 'node_modules' || entry.name === 'agent-eval') continue
     const path = join(dir, entry.name)
     if (entry.isDirectory()) yield* scripts(path)
     else if (entry.name.endsWith('.mjs')) yield path
