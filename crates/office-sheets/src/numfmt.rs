@@ -765,32 +765,32 @@ fn is_minute(tokens: &[Token], i: usize) -> bool {
 }
 
 fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
-    let Some(dt) = from_serial(n, system) else {
+    if !n.is_finite() || n < 0.0 || from_serial(n, system).is_none() {
         // Excel fills the cell with #### for a date it can't show.
         return Formatted { text: "#".repeat(8), color: None };
-    };
-    let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
-    let sub_digits = tokens.iter().find_map(|t| if let Token::SubSecond(n) = t { Some(*n) } else { None });
-    // Round up into the next second (or sub-second digit) before formatting the fields so
-    // e.g. 00:00.999 under `mm:ss.0` shows `00:01.0` instead of `00:00.0`.
-    let mut dt = dt;
-    match sub_digits {
-        None if dt.milli >= 500 => {
-            if let Some(next) = from_serial(n + 0.5 / 86_400.0, system) {
-                dt = next;
-            }
-        }
-        Some(digits) if digits <= 3 => {
-            let unit = 10u32.pow(3 - digits as u32);
-            let rounded_ms = ((dt.milli + unit / 2) / unit) * unit;
-            if rounded_ms >= 1000 {
-                if let Some(next) = from_serial(n + (1000 - dt.milli) as f64 / 86_400_000.0, system) {
-                    dt = next;
-                }
-            }
-        }
-        _ => {}
     }
+    let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
+    let has_sub = tokens.iter().any(|t| matches!(t, Token::SubSecond(_)));
+    let frac_digits = tokens.iter().filter_map(|t| if let Token::SubSecond(d) = t { Some((*d).min(3)) } else { None }).max().unwrap_or(0);
+    // Round the serial ONCE to the format's fractional-second precision before splitting into
+    // date and time fields so e.g. 1.9946s under `mm:ss.00` rounds once to `00:01.99` (not twice
+    // via ms -> 1.995 -> 00:02.00) while 1.9951s carries cleanly to `00:02.00`.
+    let ticks_per_sec = 10u64.pow(frac_digits as u32);
+    let ticks_per_day = 86_400 * ticks_per_sec;
+    let whole_days = n.floor();
+    let frac_day = (n - whole_days).clamp(0.0, 1.0);
+    let total_ticks = (frac_day * ticks_per_day as f64).round() as u64;
+    let day_carry = total_ticks / ticks_per_day;
+    let day_ticks = total_ticks % ticks_per_day;
+    let sub_ticks = day_ticks % ticks_per_sec;
+    let day_secs = (day_ticks / ticks_per_sec) as u32;
+    let Some(mut dt) = from_serial(whole_days + day_carry as f64, system) else {
+        return Formatted { text: "#".repeat(8), color: None };
+    };
+    dt.hour = day_secs / 3600;
+    dt.minute = (day_secs / 60) % 60;
+    dt.second = day_secs % 60;
+    dt.milli = (sub_ticks * (1000 / ticks_per_sec)) as u32;
     let mut out = String::new();
     for (i, t) in tokens.iter().enumerate() {
         match t {
@@ -826,7 +826,11 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 other => out.push_str(other),
             },
             Token::Elapsed(unit, width) => {
-                let total_seconds = (n * 86_400.0).round() as i64;
+                let total_seconds = if has_sub {
+                    ((n * ticks_per_day as f64).round() as i64).div_euclid(ticks_per_sec as i64)
+                } else {
+                    (n * 86_400.0).round() as i64
+                };
                 let v = match unit {
                     'h' => total_seconds.div_euclid(3600),
                     'm' => total_seconds.div_euclid(60),
@@ -835,9 +839,15 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 out.push_str(&format!("{:0w$}", v, w = *width));
             }
             Token::SubSecond(digits) => {
-                let frac = dt.milli as f64 / 1000.0;
-                let s = format!("{:.*}", digits, frac);
-                out.push_str(&s[1..]);
+                let d = (*digits).min(3);
+                out.push('.');
+                if d > 0 {
+                    let val = dt.milli / 10u32.pow(3 - d as u32);
+                    out.push_str(&format!("{:0w$}", val, w = d));
+                }
+                for _ in d..*digits {
+                    out.push('0');
+                }
             }
             Token::Digit(c) => out.push(*c),
             Token::Point => out.push('.'),

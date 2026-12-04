@@ -510,3 +510,32 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn invisible_malformed_svg_path_does_not_blank_valid_sibling_artwork() {
+    let svg = r##"<svg viewBox="0 0 100 100"><rect x="5" y="5" width="40" height="40" fill="#ff0000"/><path d="bad" fill="none" stroke="none"/></svg>"##;
+    let media = HashMap::from([("s".to_string(), svg.as_bytes().to_vec())]);
+    let input: PdfDocumentInput = serde_json::from_value(json!({
+        "pages": [{
+            "widthPt": 200.0,
+            "heightPt": 200.0,
+            "scaleX": 1.0,
+            "scaleY": 1.0,
+            "offsetXPt": 0.0,
+            "offsetYPt": 0.0,
+            "items": [{ "t": "image", "x": 10.0, "y": 10.0, "w": 100.0, "h": 100.0, "media": "s" }]
+        }],
+        "styles": [],
+        "metadata": {}
+    }))
+    .unwrap();
+    let bytes = render_document_to_pdf(&input, &media, &HashMap::new()).unwrap();
+    assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
+    let doc = Document::load_mem(&bytes).unwrap();
+    let page_id = *doc.get_pages().values().next().unwrap();
+    let ops = doc.get_and_decode_page_content(page_id).unwrap().operations;
+    assert!(
+        ops.iter().any(|op| op.operator == "f" || op.operator == "f*"),
+        "valid red rect sibling should still paint despite invisible malformed <path>"
+    );
+}

@@ -325,27 +325,55 @@ pub fn inline_at(p: &Paragraph, offset: u32) -> Option<(usize, u32)> {
     None
 }
 
-/// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning
-/// `(result, any_replaced)`. Characters are compared by their lowercase, one at a time, and a
-/// match always covers whole characters of `text`, even where lowercasing changes a character's
-/// length (`İ` is two characters in lowercase, `ẞ` is three bytes in both cases but `ß` two).
-pub fn replace_ci(text: &str, query: &str, by: &str) -> (String, bool) {
-    if query.is_empty() {
-        return (text.to_string(), false);
-    }
-    let q: String = query.chars().flat_map(char::to_lowercase).collect();
-    // The lowercase text, and for each of its byte offsets the offset in `text` it starts, when
-    // it's where a character of `text` starts in lowercase.
+fn fold_char(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+}
+
+fn lower_with_map(text: &str) -> (String, Vec<Option<usize>>) {
     let mut lower = String::with_capacity(text.len());
     let mut source: Vec<Option<usize>> = Vec::with_capacity(text.len() + 1);
     for (i, c) in text.char_indices() {
         let at = lower.len();
-        lower.extend(c.to_lowercase());
+        lower.extend(fold_char(c));
         source.push(Some(i));
         source.resize(lower.len(), None);
         debug_assert!(lower.len() > at);
     }
     source.push(Some(text.len()));
+    (lower, source)
+}
+
+/// Whether `text` contains a case-insensitive occurrence of `query` on whole character boundaries,
+/// using the same matcher as [`replace_ci`] (including folding Greek final sigma `ς` with `σ`).
+pub fn contains_ci(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
+    let mut search = 0;
+    while let Some(found) = lower[search..].find(&q) {
+        let a = search + found;
+        let b = a + q.len();
+        if source[a].is_some() && source[b].is_some() {
+            return true;
+        }
+        search = a + lower[a..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning
+/// `(result, any_replaced)`. Characters are compared by their folded lowercase, one at a time,
+/// and a match always covers whole characters of `text`, even where lowercasing changes a
+/// character's length (`İ` is two characters in lowercase, `ẞ` is three bytes in both cases but
+/// `ß` two, and Greek `Σ`/`σ`/`ς` fold together).
+pub fn replace_ci(text: &str, query: &str, by: &str) -> (String, bool) {
+    if query.is_empty() {
+        return (text.to_string(), false);
+    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
     let mut out = String::new();
     let mut copied = 0;
     let mut search = 0;

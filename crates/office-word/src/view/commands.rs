@@ -1283,7 +1283,7 @@ impl WordView {
         let Some(before) = pos::para(self.blocks(story), path).cloned() else { return };
         let mut after = before.clone();
         crate::set_paragraph_list(&mut after, base, list);
-        if after == before {
+        if after == before && after.origin.get().map(Element::to_xml_string) == before.origin.get().map(Element::to_xml_string) {
             return;
         }
         let Some(p) = pos::para_mut(self.blocks_mut(story), path) else { return };
