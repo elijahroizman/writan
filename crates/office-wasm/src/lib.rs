@@ -17,7 +17,7 @@ use wasm_bindgen::prelude::*;
 #[doc(hidden)]
 pub use serde_json as __serde_json;
 
-/// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabReceive`/`collabPending`
+/// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`
 /// and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
 /// a WebAssembly document class: a struct with a `view` and a `host`.
 ///
@@ -43,6 +43,12 @@ macro_rules! impl_wasm_doc_common {
             #[wasm_bindgen(js_name = collabTake)]
             pub fn collab_take(&mut self) -> ::core::option::Option<::std::string::String> {
                 self.view.collab_take().map(|v| v.to_string())
+            }
+
+            /// Stages what changed here without sending it, while a reconnecting copy is offline.
+            #[wasm_bindgen(js_name = collabStage)]
+            pub fn collab_stage(&mut self) {
+                self.view.collab_stage();
             }
 
             /// Applies a change from the relay (JSON); returns whether the document changed.

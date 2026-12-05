@@ -90,6 +90,11 @@ impl WordView {
         collab::take(self)
     }
 
+    /// Stages what changed here without sending it, while a reconnecting copy is offline.
+    pub fn collab_stage(&mut self) {
+        collab::stage(self)
+    }
+
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         let changed = collab::receive(self, op);
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
@@ -250,7 +255,7 @@ impl WordView {
             i.checked_add(n).is_some_and(|end| end <= list.len()) && blocks_fingerprint(&list[i..i + n]) == before
         };
         let index = if n == 0 {
-            index.clamp(0, list.len() as i64)
+            Some(index.clamp(0, list.len() as i64)).filter(|&i| fits(i))?
         } else if known {
             Some(index).filter(|&i| fits(i))?
         } else {
@@ -639,6 +644,25 @@ mod tests {
             assert_eq!(style("Bo's"), Some(Some("Heading1".into())));
             assert_eq!(style("More"), style("Body"));
         }
+    }
+
+    #[test]
+    fn a_paragraph_insertion_requires_the_empty_block_fingerprint() {
+        let mut room = Room::new(&["One"], 3);
+        assert_eq!(room.views[0].insert_paragraphs(&[], 1, &[0], &[("Two".to_string(), None)]), Ok(()));
+        let mut change = room.views[0].collab_take().unwrap();
+        change["client"] = json!("c0");
+        change["seq"] = json!(1);
+        let mut malformed = change.clone();
+        let step = &mut malformed["steps"]["steps"][0];
+        assert_eq!(step["n"], 0);
+        step["before"] = json!("0");
+
+        room.views[1].collab_receive(&malformed);
+        assert_eq!(room.texts(1), ["One"]);
+
+        room.views[2].collab_receive(&change);
+        assert_eq!(room.texts(2), ["One", "Two"]);
     }
 
     #[test]

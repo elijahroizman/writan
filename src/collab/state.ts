@@ -14,6 +14,7 @@ export interface CollabDoc {
   collabStart(client: string): void
   collabStop(): void
   collabTake(): string | undefined
+  collabStage(): void
   collabReceive(op: string): boolean
   collabPending(): boolean
 }

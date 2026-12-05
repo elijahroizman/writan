@@ -151,6 +151,11 @@ impl SheetsView {
         collab::take(self)
     }
 
+    /// Stages what changed here without sending it, while a reconnecting copy is offline.
+    pub fn collab_stage(&mut self) {
+        collab::stage(self)
+    }
+
     /// Applies a change the relay ordered, then works the formulas out again, as a local
     /// change does.
     pub fn collab_receive(&mut self, op: &Value) -> bool {
@@ -609,6 +614,25 @@ mod tests {
         for v in &room.views {
             assert_eq!(v.sheets()[0].value(CellRef::new(1, 0)), &Value::Text("one".into()));
             assert_eq!(v.sheets()[0].value(CellRef::new(1, 1)), &Value::Text("two".into()));
+        }
+        room.agree();
+    }
+
+    #[test]
+    fn staged_offline_edits_are_lost_one_at_a_time() {
+        let mut room = Room::new(&book(), 2);
+        room.views[1].set_input(0, CellRef::new(1, 1), "unrelated");
+        room.views[1].collab_stage();
+        room.views[1].set_input(0, CellRef::new(1, 0), "offline");
+        room.views[1].collab_stage();
+        room.views[0].set_input(0, CellRef::new(1, 0), "host");
+        room.send(0);
+        room.deliver();
+        room.send(1);
+        room.sync();
+        for v in &room.views {
+            assert_eq!(v.sheets()[0].value(CellRef::new(1, 1)), &Value::Text("unrelated".into()));
+            assert_eq!(v.sheets()[0].value(CellRef::new(1, 0)), &Value::Text("host".into()));
         }
         room.agree();
     }
