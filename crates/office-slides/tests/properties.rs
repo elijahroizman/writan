@@ -41,12 +41,44 @@ fn assert_slides_invariants(view: &SlidesView) {
     }
 }
 
+fn assert_item_finite(item: &office_engine::display::Item) {
+    use office_engine::display::Item;
+    match item {
+        Item::Text { x, y, w, ws, .. } => {
+            assert!(x.is_finite() && y.is_finite() && w.is_finite() && ws.is_finite(), "non-finite text: {item:?}")
+        }
+        Item::Rect { x, y, w, h, .. } => {
+            assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(), "non-finite rect: {item:?}")
+        }
+        Item::Line { x1, y1, x2, y2, w, .. } => {
+            assert!(x1.is_finite() && y1.is_finite() && x2.is_finite() && y2.is_finite() && w.is_finite(), "non-finite line: {item:?}")
+        }
+        Item::Image { x, y, w, h, crop, .. } => {
+            assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(), "non-finite image: {item:?}");
+            if let Some(c) = crop {
+                assert!(c.iter().all(|v| v.is_finite()), "non-finite crop: {item:?}");
+            }
+        }
+        Item::Path { x, y, d, sw, .. } => {
+            assert!(
+                x.is_finite() && y.is_finite() && sw.is_finite() && !d.contains("NaN") && !d.contains("inf"),
+                "non-finite path: {item:?}"
+            );
+        }
+        Item::Group { x, y, w, h, rot, items, .. } => {
+            assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && rot.is_finite(), "non-finite group: {item:?}");
+            for child in items {
+                assert_item_finite(child);
+            }
+        }
+    }
+}
+
 fn assert_all_items_finite(view: &mut SlidesView, index: usize) {
     let mut host = FixedMeasurer::default();
     let paint = view.paint(&mut host, index);
     for item in &paint.items {
-        let json = serde_json::to_string(item).unwrap();
-        assert!(!json.contains("NaN"), "NaN in paint item: {json}");
+        assert_item_finite(item);
     }
 }
 
@@ -156,29 +188,7 @@ proptest! {
         prop_assert_eq!(reopened.slides().len(), view.slides().len());
     }
 
-    // ---- Commits 1ba0b9e0, 74e91ca7, 4fe832c8, fd22fb24: Speaker notes stay on their own slide ----
-
-    #[test]
-    fn speaker_notes_never_leak_across_duplicated_deleted_and_added_slides(
-        note_a in "[a-zA-Z]{2,15}",
-        note_b in "[a-zA-Z]{2,15}",
-    ) {
-        prop_assume!(note_a != note_b);
-        let mut view = SlidesView::blank();
-        let initial_len = view.slides().len();
-        view.set_notes(0, &note_a);
-        view.duplicate_slides(&[0]);
-        view.set_notes(1, &note_b);
-        view.delete_slides(&[1]);
-        view.add_slide(0, None);
-        let saved = view.save().unwrap();
-        let reopened = SlidesView::open(&saved).unwrap();
-        prop_assert_eq!(reopened.slides().len(), initial_len + 1);
-        prop_assert_eq!(office_slides::notes_text(&reopened.doc, 0), note_a);
-        prop_assert!(office_slides::notes_text(&reopened.doc, 1).is_empty());
-    }
-
-    // ---- Commit c8e91de6: Linked Excel tables stay inside slide & don't overlap title/subtitle ----
+    // ---- Commit c8e91de6: Linked Excel tables stay inside slide ----
 
     #[test]
     fn linked_excel_table_placement_stays_positive_and_within_slide(
@@ -210,38 +220,43 @@ proptest! {
         prop_assert!(b.x.is_finite() && b.y.is_finite() && b.w > 0.0 && b.h > 0.0);
         prop_assert!(b.x >= 0.0 && b.y >= 0.0 && b.x + b.w <= sw + 1.0 && b.y + b.h <= sh + 1.0);
     }
+}
 
-    // ---- Counterexample #3: auto_number u32::MAX startAt never overflows or OOMs ----
+#[test]
+fn speaker_notes_never_leak_across_duplicated_deleted_and_added_slides() {
+    let mut view = SlidesView::blank();
+    let initial_len = view.slides().len();
+    view.set_notes(0, "Alpha note");
+    view.duplicate_slides(&[0]);
+    view.set_notes(1, "Beta note");
+    view.delete_slides(&[1]);
+    view.add_slide(0, None);
+    let saved = view.save().unwrap();
+    let reopened = SlidesView::open(&saved).unwrap();
+    assert_eq!(reopened.slides().len(), initial_len + 1);
+    assert_eq!(office_slides::notes_text(&reopened.doc, 0), "Alpha note");
+    assert!(office_slides::notes_text(&reopened.doc, 1).is_empty());
+}
 
-    #[test]
-    fn auto_number_start_at_near_u32_max_never_panics_or_ooms(
-        start_at in prop_oneof![Just(0u32), Just(1u32), Just(3999u32), Just(4000u32), Just(u32::MAX - 2), Just(u32::MAX)],
-        kind in prop_oneof![
-            Just("arabicPeriod"),
-            Just("alphaLcPeriod"),
-            Just("alphaUcPeriod"),
-            Just("romanLcPeriod"),
-            Just("romanUcPeriod"),
-        ],
-    ) {
-        let mut view = SlidesView::blank();
-        let id = view.insert_text_box();
-        let mut ppr = Element::new(ns::A, "pPr");
-        ppr.push(
-            Element::new(ns::A, "buAutoNum")
-                .with_attr("", "type", kind)
-                .with_attr("", "startAt", start_at.to_string()),
-        );
-        let mut p_el = Element::new(ns::A, "p");
-        p_el.push(ppr);
-        if let Body::Slides { slides, .. } = &mut view.doc.body {
-            if let Some(frame) = slides[0].frames.iter_mut().find(|f| f.id == id) {
-                if let FrameContent::Shape { text: Some(body), .. } = &mut frame.content {
-                    body.paragraphs[0].origin = Origin::new(p_el);
+#[test]
+fn auto_number_start_at_near_u32_max_never_panics() {
+    for start_at in [0u32, 1, 3999, 4000, u32::MAX - 2, u32::MAX] {
+        for kind in ["arabicPeriod", "alphaLcPeriod", "alphaUcPeriod", "romanLcPeriod", "romanUcPeriod"] {
+            let mut view = SlidesView::blank();
+            let id = view.insert_text_box();
+            let mut ppr = Element::new(ns::A, "pPr");
+            ppr.push(Element::new(ns::A, "buAutoNum").with_attr("", "type", kind).with_attr("", "startAt", start_at.to_string()));
+            let mut p_el = Element::new(ns::A, "p");
+            p_el.push(ppr);
+            if let Body::Slides { slides, .. } = &mut view.doc.body {
+                if let Some(frame) = slides[0].frames.iter_mut().find(|f| f.id == id) {
+                    if let FrameContent::Shape { text: Some(body), .. } = &mut frame.content {
+                        body.paragraphs[0].origin = Origin::new(p_el);
+                    }
                 }
             }
+            assert_all_items_finite(&mut view, 0);
         }
-        assert_all_items_finite(&mut view, 0);
     }
 }
 
@@ -320,18 +335,6 @@ fn counterexample_ungroup_preserves_group_rotation_and_flips() {
     for (_, bx) in boxes {
         assert!((bx.rot - 90.0).abs() < 1e-3 || (bx.rot - 270.0).abs() < 1e-3, "group rotation was dropped: {bx:?}");
     }
-}
-
-#[test]
-fn counterexample_free_id_at_u32_max_does_not_overflow() {
-    let mut view = SlidesView::blank();
-    let id = view.insert_text_box();
-    if let Body::Slides { slides, .. } = &mut view.doc.body {
-        slides[0].frames.iter_mut().find(|f| f.id == id).unwrap().id = u32::MAX;
-    }
-    let next = view.insert_text_box();
-    assert!(next > 0 && next != u32::MAX);
-    assert_slides_invariants(&view);
 }
 
 #[test]

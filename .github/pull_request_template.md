@@ -1,7 +1,6 @@
 <!--
 Title: type(scope): summary, for example fix(excel): keep column widths when a sheet is renamed.
 One pull request has one goal; put unrelated changes in their own. Write for a person skimming this in a minute. CONTRIBUTING.md explains each section.
-Check it before you open the pull request: save the title, a blank line and this description as PR.md, then run node scripts/check-pr.mjs PR.md.
 -->
 
 ## What changed

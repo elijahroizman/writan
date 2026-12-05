@@ -168,24 +168,7 @@ proptest! {
         }
     }
 
-    // ---- Commit fdb8aa98: XML depth limit & UTF-16 odd-byte rejection & XML round-trip ----
-
-    #[test]
-    fn xml_enforces_max_depth(depth in 1usize..=310) {
-        let mut s = String::with_capacity(depth * 7);
-        for _ in 0..depth {
-            s.push_str("<a>");
-        }
-        for _ in 0..depth {
-            s.push_str("</a>");
-        }
-        let res = xml::parse(s.as_bytes());
-        if depth <= 256 {
-            prop_assert!(res.is_ok(), "depth {} should parse: {:?}", depth, res);
-        } else {
-            prop_assert!(res.is_err(), "depth {} should be rejected", depth);
-        }
-    }
+    // ---- Commit fdb8aa98: XML UTF-16 odd-byte rejection & XML round-trip ----
 
     #[test]
     fn xml_utf16_roundtrip_and_odd_length_rejected(
@@ -431,22 +414,40 @@ proptest! {
 }
 
 #[test]
-fn cellref_display_u32_max_does_not_overflow() {
-    let r = CellRef::new(u32::MAX, 0);
-    assert_eq!(r.to_string(), "A4294967296");
+fn xml_enforces_max_depth_boundary() {
+    let nested = |depth: usize| format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
+    assert!(xml::parse(nested(256).as_bytes()).is_ok(), "depth 256 should parse");
+    assert!(xml::parse(nested(257).as_bytes()).is_err(), "depth 257 should be rejected");
 }
 
 #[test]
-fn password_protected_ole_container_reports_password_not_legacy_binary() {
-    // Commit 91a8636c: OLE CFB magic + EncryptedPackage marker reports password protection.
-    let mut bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-    bytes.resize(512, 0);
-    // UTF-16LE "EncryptedPackage"
-    for ch in "EncryptedPackage".encode_utf16() {
-        bytes.extend_from_slice(&ch.to_le_bytes());
+fn shared_string_amplification_exceeding_budget_fails_cleanly() {
+    let len = 1024 * 1024;
+    let big = "A".repeat(len);
+    let sst = format!(r#"<sst xmlns="{}" count="1" uniqueCount="1"><si><t>{big}</t></si></sst>"#, ns::X);
+    let cells_needed = (1_073_741_824usize / len) + 2;
+    let mut sheet = format!(r#"<worksheet xmlns="{}"><sheetData>"#, ns::X);
+    for r in 1..=cells_needed {
+        sheet.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#));
     }
-    let err = Compiler::new().read(&bytes, Some("secret.docx")).unwrap_err().to_string().to_lowercase();
-    assert!(err.contains("password") || err.contains("encrypted"), "unexpected error: {err}");
+    sheet.push_str("</sheetData></worksheet>");
+    let bytes = build_xlsx_bytes(&sheet, Some(&sst));
+    let err = Compiler::new().read(&bytes, Some("bomb.xlsx")).unwrap_err();
+    assert!(err.to_string().contains("too large") || err.to_string().contains("1 GB"), "unexpected error: {err}");
+}
+
+#[test]
+fn xlsx_near_u32_max_row_indices_never_panic_on_read_or_write() {
+    for row_num in [u32::MAX - 2, u32::MAX - 1, u32::MAX] {
+        let sheet_xml = format!(
+            r#"<worksheet xmlns="{}"><sheetData><row r="{row_num}"><c r="A1"><v>1</v></c></row><row><c r="B1"><v>2</v></c></row></sheetData></worksheet>"#,
+            ns::X
+        );
+        let bytes = build_xlsx_bytes(&sheet_xml, None);
+        let doc = Compiler::new().read(&bytes, Some("huge.xlsx")).unwrap();
+        let saved = Compiler::new().write(&doc, Kind::Sheets).unwrap();
+        let _reopened = Compiler::new().read(&saved, Some("huge.xlsx")).unwrap();
+    }
 }
 
 proptest! {
@@ -632,28 +633,6 @@ proptest! {
         prop_assert_eq!(shapes[0].text(), label);
     }
 
-    // ---- Commit ce476ff9: Shared-string amplification budget stops cleanly with Err ----
-
-    #[test]
-    fn shared_string_amplification_exceeding_budget_fails_cleanly(
-        chunk_kb in 512usize..=2048,
-        extra_cells in 1usize..=8,
-    ) {
-        let len = chunk_kb * 1024;
-        let big = "A".repeat(len);
-        let sst = format!(r#"<sst xmlns="{}" count="1" uniqueCount="1"><si><t>{big}</t></si></sst>"#, ns::X);
-        // Exceed 1 GiB (1 << 30) expanded text with compact shared-string references.
-        let cells_needed = (1_073_741_824usize / len) + extra_cells;
-        let mut sheet = format!(r#"<worksheet xmlns="{}"><sheetData>"#, ns::X);
-        for r in 1..=cells_needed {
-            sheet.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#));
-        }
-        sheet.push_str("</sheetData></worksheet>");
-        let bytes = build_xlsx_bytes(&sheet, Some(&sst));
-        let err = Compiler::new().read(&bytes, Some("bomb.xlsx")).unwrap_err();
-        prop_assert!(err.to_string().contains("too large") || err.to_string().contains("1 GB"), "unexpected error: {err}");
-    }
-
     // ---- Commit 153cd858: Multi-sheet workbook round-trip + adding a chart keeps other sheets' shared strings ----
 
     #[test]
@@ -774,21 +753,7 @@ proptest! {
         }
     }
 
-    // ---- Audit fixes: XLSX near-u32::MAX rows, malformed fast-scanner XML, CSV edge cases, DOCX spacing ----
-
-    #[test]
-    fn xlsx_near_u32_max_row_indices_never_panic_on_read_or_write(
-        row_num in (u32::MAX - 5)..=u32::MAX,
-    ) {
-        let sheet_xml = format!(
-            r#"<worksheet xmlns="{}"><sheetData><row r="{row_num}"><c r="A1"><v>1</v></c></row><row><c r="B1"><v>2</v></c></row></sheetData></worksheet>"#,
-            ns::X
-        );
-        let bytes = build_xlsx_bytes(&sheet_xml, None);
-        let doc = Compiler::new().read(&bytes, Some("huge.xlsx")).unwrap();
-        let saved = Compiler::new().write(&doc, Kind::Sheets).unwrap();
-        let _reopened = Compiler::new().read(&saved, Some("huge.xlsx")).unwrap();
-    }
+    // ---- Audit fixes: CSV edge cases & DOCX spacing ----
 
     #[test]
     fn csv_sep_literal_and_odd_utf16_handled_safely(

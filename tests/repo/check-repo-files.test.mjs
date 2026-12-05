@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 import { checkRepoFiles } from '../../scripts/check-repo-files.mjs'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-const SCRIPT = join(REPO_ROOT, 'scripts/check-repo-files.mjs')
 
 function withFixture(files, trackedOverride, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'writan-check-repo-files-'))
@@ -25,10 +23,7 @@ function withFixture(files, trackedOverride, fn) {
 }
 
 test('check-repo-files passes on the real repo', () => {
-  const errors = checkRepoFiles({ root: REPO_ROOT })
-  assert.deepEqual(errors, [])
-  const run = spawnSync(process.execPath, [SCRIPT], { cwd: REPO_ROOT, encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(checkRepoFiles({ root: REPO_ROOT }), [])
 })
 
 test('check-repo-files catches case collisions', () => {

@@ -60,7 +60,7 @@ See `.github/workflows/nightly.yml` and `scripts/nightly.mjs` (`scripts/check-ni
 
 ## PR titles
 
-PR titles are checked by `.github/workflows/pr-checks.yml` (`scripts/check-pr.mjs`). PRs are squash-merged with the PR title as the commit title, and a `feat` summary becomes a nightly highlight—write it for someone using Writan.
+PR titles are checked by `.github/workflows/pr-checks.yml`. PRs are squash-merged with the PR title as the commit title, and a `feat` summary becomes a nightly highlight—write it for someone using Writan.
 
 ## Feeds
 

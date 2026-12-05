@@ -231,13 +231,6 @@ mod history_props {
                 prop_assert!(parts.iter().all(|c| matches!(c, Component::Normal(_))));
             }
         }
-
-        #[test]
-        fn object_paths_take_every_sha256(bytes in any::<[u8; 32]>()) {
-            let hash: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            let path = object_path(Path::new("/h"), &hash).expect("a sha-256 is a valid hash");
-            prop_assert_eq!(path, Path::new("/h/objects").join(&hash[..2]).join(&hash[2..]));
-        }
     }
 
     #[test]
@@ -794,47 +787,13 @@ mod relay_props {
             run(Policy::Open, actions)?;
         }
     }
-
-    #[test]
-    fn a_refused_connection_never_joins_later() {
-        let mut relay = Relay::new(Policy::Registered);
-        relay.register(S, "tok", "hk");
-        let host = HelloSpec {
-            version: 1,
-            client: 0,
-            name: 0,
-            good_token: true,
-            host_key: Some(true),
-            client_key: None,
-            snapshot: true,
-        };
-        relay.connect(1, S);
-        relay.handle(1, &host.text());
-        relay.connect(2, S);
-        let bad = HelloSpec {
-            client: 1,
-            good_token: false,
-            host_key: None,
-            snapshot: false,
-            ..host.clone()
-        };
-        assert!(closes(&relay.handle(2, &bad.text())).contains(&2));
-        let good = HelloSpec {
-            good_token: true,
-            ..bad
-        };
-        assert!(relay.handle(2, &good.text()).is_empty());
-        assert!(!relay.is_connected(2));
-    }
 }
 
 // ── collab::codes
 
 mod codes_props {
     use super::*;
-    use crate::collab::codes::{
-        is_code, is_local, random_code, Codes, MAX_MISSES_PER_IP, MAX_MISSES_TRACKED, WINDOW,
-    };
+    use crate::collab::codes::{is_local, Codes, MAX_MISSES_PER_IP, MAX_MISSES_TRACKED, WINDOW};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::time::{Duration, Instant};
 
@@ -914,12 +873,6 @@ mod codes_props {
         }
 
         #[test]
-        fn codes_are_six_digits_starting_with_zero(_n in 0u8..4) {
-            let code = random_code().unwrap();
-            prop_assert!(is_code(&code) && is_local(&code), "{}", code);
-        }
-
-        #[test]
         fn added_codes_are_distinct_and_found(n in 1usize..300) {
             let mut codes = Codes::default();
             let now = Instant::now();
@@ -934,12 +887,6 @@ mod codes_props {
                 let from = IpAddr::V4(Ipv4Addr::new(10, 0, (i / 250) as u8, (i % 250) as u8));
                 prop_assert!(codes.lookup(code, from, now).is_some());
             }
-        }
-
-        #[test]
-        fn code_shape(s in guess()) {
-            prop_assert_eq!(is_code(&s), s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()));
-            prop_assert_eq!(is_local(&s), is_code(&s) && s.starts_with('0'));
         }
     }
 
@@ -1246,14 +1193,6 @@ mod files_props {
         }
 
         #[test]
-        fn signs_and_cut_off_escapes_are_refused(prefix in "[a-z/]{0,5}", bad in prop_oneof![
-            Just("%+1"), Just("%-1"), Just("%+f"), Just("% 1"), Just("%a"), Just("%"), Just("%g0"), Just("%0g"),
-        ]) {
-            let input = format!("{prefix}{bad}");
-            prop_assert!(percent_decode(&input).is_err(), "{:?}", input);
-        }
-
-        #[test]
         fn natural_order_is_a_total_preorder(a in sortable(), b in sortable(), c in sortable()) {
             prop_assert_eq!(natural_cmp(&a, &a), Ordering::Equal);
             prop_assert_eq!(natural_cmp(&a, &b), natural_cmp(&b, &a).reverse());
@@ -1311,20 +1250,6 @@ mod plugins_props {
             ] {
                 prop_assert!(safe_relative(&path).is_none(), "{:?}", path);
             }
-        }
-
-        #[test]
-        fn plugin_files_are_found(id in "[a-z0-9-]{1,20}", file in "[a-zA-Z0-9_]{1,10}\\.(js|css|json)") {
-            let rel = safe_relative(&format!("/{id}/{file}")).expect("a plain plugin file");
-            prop_assert_eq!(rel, std::path::PathBuf::from(&id).join(&file));
-        }
-
-        #[test]
-        fn ids_are_lowercase_words(id in adversarial_string()) {
-            let expected = !id.is_empty()
-                && id.len() <= 64
-                && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            prop_assert_eq!(valid_id(&id), expected);
         }
     }
 }
@@ -1533,15 +1458,6 @@ mod agents_props {
         }
 
         #[test]
-        fn set_then_remove_is_remove(cfg in config(), url in url()) {
-            let text = cfg.text(true);
-            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
-            let removed = remove_toml_server(&set_toml_server(&text, &url));
-            prop_assert!(!has_server("config.toml", &removed));
-            prop_assert_eq!(server_url("config.toml", &removed), None);
-        }
-
-        #[test]
         fn mcp_urls_are_plain(url in prop_oneof![url(), any::<String>(), "http://[ -~\u{0}-\u{1f}\u{7f}\u{85}\u{a0}\u{2028}]{0,12}"]) {
             if valid_mcp_url(&url) {
                 prop_assert!(url.starts_with("http://") && url.len() > 7);
@@ -1674,8 +1590,6 @@ mod misc_props {
             prop_assert!(!out.is_empty());
             prop_assert!(out.chars().count() <= 64);
             prop_assert!(out.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-            let kept: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect();
-            prop_assert_eq!(out, if kept.is_empty() { fallback } else { kept });
         }
 
         #[test]

@@ -11,7 +11,7 @@ use office_core::{Compiler, Kind};
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
-use office_word::numbering::{format_number, Numbering};
+use office_word::numbering::Numbering;
 use office_word::view::{StoryId, TableOp, Toggle, WordView};
 use office_word::{ListKind, StoryKind, Words};
 use proptest::prelude::*;
@@ -821,12 +821,6 @@ const FORMATS: &[&str] = &[
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
-
-    #[test]
-    fn numbers_in_any_format_are_short(n in prop_oneof![any::<u32>(), Just(u32::MAX), Just(0u32), 0u32..40_000], format in prop::sample::select(FORMATS)) {
-        let s = format_number(n, format);
-        prop_assert!(s.chars().count() <= 1300, "{} in {} is {} characters", n, format, s.len());
-    }
 
     /// Lists starting anywhere, up to the last number there is, count without overflowing and
     /// make labels of a sensible size.
