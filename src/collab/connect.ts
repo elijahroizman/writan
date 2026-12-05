@@ -94,7 +94,18 @@ export async function connect(url: string, events: TransportEvents): Promise<Tra
     send: (data) => ws.readyState === WebSocket.OPEN && ws.send(data),
     close: () => {
       done = true
-      ws.close()
+      // A close frame must not pass text already sent (the host's `end`, most importantly):
+      // the browser drops what is still buffered when close is called right behind it.
+      const close = () => ws.close()
+      if (ws.bufferedAmount === 0) return close()
+      let waited = 0
+      const timer = window.setInterval(() => {
+        waited += 10
+        if (ws.bufferedAmount === 0 || waited >= 1_000) {
+          window.clearInterval(timer)
+          close()
+        }
+      }, 10)
     },
   }
 }

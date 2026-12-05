@@ -37,12 +37,21 @@ struct Entry {
     key: String,
 }
 
-/// A guest's first frame (`Join` in p2p.rs). A browser has no agents, so no seat.
+/// A guest's first frame (`Join` in p2p.rs). A browser has no agents; a seat only goes back
+/// with `resume` on a reconnect, which the host doesn't have to approve again.
 #[derive(Serialize)]
 struct Join<'a> {
     session: &'a str,
     key: &'a str,
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seat: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    resume: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// The host's answers (`Answer` in p2p.rs).
@@ -135,13 +144,15 @@ fn error(message: impl Into<String>) -> JsError {
 pub async fn join(
     entry: String,
     name: String,
+    seat: Option<String>,
+    resume: bool,
     waiting: js_sys::Function,
     on_text: js_sys::Function,
     on_closed: js_sys::Function,
 ) -> Result<Guest, JsError> {
     let entry: Entry = serde_json::from_str(&entry).map_err(|_| error("That isn’t an internet invite."))?;
     let endpoint = Endpoint::bind(presets::N0).await.map_err(|e| error(format!("Couldn’t connect over the internet: {e}")))?;
-    let joined = admit(&endpoint, &entry, &name, &waiting).await;
+    let joined = admit(&endpoint, &entry, &name, seat.as_deref(), resume, &waiting).await;
     let (conn, mut send, mut recv, answer) = match joined {
         Ok(v) => v,
         Err(e) => {
@@ -185,13 +196,15 @@ async fn admit(
     endpoint: &Endpoint,
     entry: &Entry,
     name: &str,
+    seat: Option<&str>,
+    resume: bool,
     waiting: &js_sys::Function,
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
     let unreachable = |e: String| format!("Couldn’t reach the person sharing: {e}");
     let (conn, send, mut recv) = timeout(HANDSHAKE, async {
         let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(e.to_string()))?;
         let (mut send, recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
-        let join = Join { session: &entry.session, key: &entry.key, name };
+        let join = Join { session: &entry.session, key: &entry.key, name, seat, resume };
         write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await?;
         Ok::<_, String>((conn, send, recv))
     })

@@ -84,6 +84,16 @@ pub fn pump<S: Read + Write>(
                     }
                 }
                 Ok(Cmd::Close) | Err(TryRecvError::Disconnected) => {
+                    // Text queued just before the close (a session's `end`, for one) is still
+                    // inside tungstenite. Write it first: closing here would drop it.
+                    if let Err(e) = ws.flush() {
+                        return match e {
+                            Error::ConnectionClosed | Error::AlreadyClosed => {
+                                reason.unwrap_or_else(|| "closed".into())
+                            }
+                            _ => e.to_string(),
+                        };
+                    }
                     let _ = ws.close(None);
                     closing = Some(Instant::now());
                 }

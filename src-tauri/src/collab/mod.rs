@@ -581,6 +581,7 @@ pub async fn collab_connect_p2p(
     attempt: Option<u32>,
     seat: Option<String>,
     agent: Option<String>,
+    resume: Option<bool>,
     events: Channel<InvokeResponseBody>,
 ) -> Result<P2pConnInfo, String> {
     let invite = p2p::parse_invite(&url)?;
@@ -596,6 +597,7 @@ pub async fn collab_connect_p2p(
         name,
         seat: seat.unwrap_or_default(),
         agent,
+        resume: resume.unwrap_or(false),
     };
     let joined = p2p::connect(
         invite,

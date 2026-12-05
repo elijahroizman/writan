@@ -188,16 +188,16 @@ function listenOnce() {
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
  * up.
  */
-export async function connectP2p(url: string, name: string, events: TransportEvents, as?: { seat: string; agent: string }): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectP2p(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
   const attempt = as ? null : ++joinAttempts
-  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events)
+  if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events, as)
   await resetNative()
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
   const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, events: channel })
+    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, events: channel })
     joined = info
     return info.conn
   }, events)
