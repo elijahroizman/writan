@@ -258,11 +258,12 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static open(bytes: Uint8Array | null): Promise<SlidesEngine> {
     return openHeldEngine<SlidesEngine>('slides', async (release, track, trackDoc) => {
-      const engineReady = loadEngine('slides')
       expectKind(bytes, 'slides')
+      const engineReady = loadEngine('slides')
+      engineReady.catch(() => {})
+      const fontsReady = preloadFonts(BASE_FONTS)
       if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
-      const engine = await engineReady
-      await preloadFonts(BASE_FONTS)
+      const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
       const size = JSON.parse(doc.size()) as { width: number; height: number }

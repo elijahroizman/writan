@@ -133,16 +133,21 @@ function preloadOfficeEditors() {
     // format would fetch and compile all three modules up front.
     if (!tabs.length && !recents.length) likely.add('word')
     if (!likely.size) return
-    const kinds = (['word', 'slides', 'sheets'] as const).filter((kind) => likely.has(kind))
+    // Preserve recency order (open tabs first, then recent files) so e.g. a recent Excel workbook
+    // warms sheets first instead of waiting behind Word and PowerPoint.
+    const kinds = [...likely]
+    const noActiveOffice = () => {
+      const { tabs, activeId } = useWorkspace.getState()
+      return !tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))
+    }
     void (async () => {
       await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind], { warmEngine: false }).catch(() => {})))
       await yieldStep()
       // An office document on screen has loaded and compiled its module. Warming modules up now
       // would only hold up that document's first edits.
-      const { tabs, activeId } = useWorkspace.getState()
-      if (tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))) return
+      if (!noActiveOffice()) return
       const m = await import('./engine/preload').catch(() => null)
-      await m?.preloadEngine(kinds).catch(() => {})
+      await m?.preloadEngine(kinds, noActiveOffice).catch(() => {})
     })()
   })
 }

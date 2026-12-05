@@ -150,11 +150,9 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
     return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
-      const engine = await loadEngine('word')
       expectKind(bytes, 'word')
-      t('engine')
-      await preloadFonts(BASE_FONTS)
-      t('fonts')
+      const [engine] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS)])
+      t('engine+fonts')
       const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)

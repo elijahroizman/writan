@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNewFile } from '../state/modals'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useWorkspace } from '../state/workspace'
+import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { DocBadge, Kbd, Modal } from './ui'
 
 export { useNewFile }
@@ -24,6 +25,13 @@ export function NewFilePicker() {
   useEffect(() => {
     list.current?.focus()
   }, [])
+
+  const selectedKind = items[index]?.id
+  useEffect(() => {
+    if (!selectedKind) return
+    scheduleWarm(selectedKind, 100)
+    return cancelWarm
+  }, [selectedKind])
 
   const stateRef = useRef({ items, index })
   stateRef.current = { items, index }
@@ -59,6 +67,7 @@ export function NewFilePicker() {
               aria-selected={i === index}
               className={`new-file-item ${i === index ? 'on' : ''}`}
               onMouseEnter={() => setIndex(i)}
+              onPointerDown={() => warmEditor(k.id)}
               onClick={() => pick(k)}
             >
               <DocBadge kind={k.kind} size={28} />

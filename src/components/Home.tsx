@@ -1,5 +1,5 @@
 import { Folder, FolderOpen, MoreHorizontal, Moon, Settings, Sun, Users } from 'lucide-react'
-import { memo, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { KINDS } from '../lib/kinds'
 import { basename, dirname, revealInFinder, revealLabel, isTauri, shortcut, tildify } from '../lib/platform'
 import { folderName, useFolder } from '../state/folder'
@@ -9,6 +9,7 @@ import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import type { RecentFile } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
+import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { ActionCard, ActionRow, DocBadge, EmptyState, IconButton, KindIcon, PillTabs, PopoverMenu, Wordmark } from './ui'
 
 /** Recent's filters: file types grouped the way people think of them. */
@@ -45,6 +46,7 @@ export const Home = memo(function Home() {
     return all.filter((r) => !group || (group.kinds as readonly string[]).includes(r.kind)).sort((a, b) => b.openedAt - a.openedAt)
   }, [recents, folders, group])
   const open = (r: Recent) => (r.kind === 'folder' ? useFolder.getState().open(r.path) : void openPaths([r.path]))
+  useEffect(() => cancelWarm, [])
 
   return (
     <div className="home">
@@ -91,6 +93,11 @@ export const Home = memo(function Home() {
                     title={newName(k.create!.title)}
                     hint={k.create!.hint}
                     label={k.create!.title}
+                    onPointerEnter={() => scheduleWarm(k.id, 75)}
+                    onPointerLeave={cancelWarm}
+                    onFocus={() => scheduleWarm(k.id, 75)}
+                    onBlur={cancelWarm}
+                    onPointerDown={() => warmEditor(k.id)}
                     onClick={() => newDocument(k.id)}
                   />
                 ))}
@@ -137,7 +144,15 @@ export const Home = memo(function Home() {
                     setMenu({ x: rect.left + 8, y: rect.bottom + 4, file: r, opener, fromMore: opener.classList.contains('recent-more') })
                   }}
                 >
-                  <button type="button" className="recent-row" title={r.path} onClick={() => open(r)}>
+                  <button
+                    type="button"
+                    className="recent-row"
+                    title={r.path}
+                    onPointerEnter={r.kind !== 'folder' ? () => scheduleWarm(r.kind, 100) : undefined}
+                    onPointerLeave={r.kind !== 'folder' ? cancelWarm : undefined}
+                    onPointerDown={r.kind !== 'folder' ? () => warmEditor(r.kind) : undefined}
+                    onClick={() => open(r)}
+                  >
                     {r.kind === 'folder' ? (
                       <span className="recent-icon faint">
                         <Folder size={16} strokeWidth={1.75} />

@@ -13,8 +13,9 @@ export const BASE_FONTS = isLinux ? ['"Carlito"', '"Caladea"', '"Liberation Sans
 const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
 
 /** Warms up each of `kinds` in turn, yielding between them so the app stays responsive. */
-export async function preloadEngine(kinds: readonly EngineKind[]) {
+export async function preloadEngine(kinds: readonly EngineKind[], shouldContinue: () => boolean = () => true) {
   for (const kind of new Set(kinds)) {
+    if (!shouldContinue()) break
     const release = holdEngine(kind)
     try {
       await WARM_UPS[kind]()
@@ -87,11 +88,16 @@ const WARM_UPS: Record<EngineKind, () => Promise<void>> = {
   },
 }
 
+/** Loads the base Office fonts (Carlito/Caladea, plus Liberation on Linux) in parallel with WASM. */
+export function preloadBaseFonts() {
+  return preloadFonts(BASE_FONTS)
+}
+
 /**
  * Starts what opening an Office document waits for (its format's WebAssembly, the base fonts) at
  * the same moment as its editor's code, rather than after it. Both are shared and loaded once.
  */
 export function startOfficeOpen(kind: EngineKind) {
   void loadEngine(kind).catch(() => {})
-  void preloadFonts(BASE_FONTS)
+  void preloadBaseFonts()
 }
