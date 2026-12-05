@@ -1,9 +1,6 @@
 import { mathjax } from 'mathjax-full/js/mathjax.js'
-import { TeX } from 'mathjax-full/js/input/tex.js'
 import { SVG } from 'mathjax-full/js/output/svg.js'
-import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js'
-import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js'
-import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js'
+import { createTeXInput, getMathJaxAdaptor } from './texConfig'
 import { encodeLatexTag, LATEX_MATH_PREFIX, normalizeHexColor, parseLatexTag } from './latexTag'
 import type { LatexMathSpec, RenderedLatexSvg } from './latexTag'
 
@@ -15,15 +12,8 @@ let mjxAdaptor: { innerHTML: (node: unknown) => string } | null = null
 
 function ensureMathJax() {
   if (mjxDoc && mjxAdaptor) return { doc: mjxDoc, adaptor: mjxAdaptor }
-  const adaptor = liteAdaptor()
-  RegisterHTMLHandler(adaptor)
-  const packages = AllPackages.filter((pkg: string) => pkg !== 'bussproofs')
-  const tex = new TeX({
-    packages,
-    formatError: (_jax: unknown, err: Error) => {
-      throw err
-    },
-  })
+  const adaptor = getMathJaxAdaptor()
+  const tex = createTeXInput()
   const svg = new SVG({ fontCache: 'local' })
   mjxDoc = mathjax.document('', { InputJax: tex, OutputJax: svg }) as unknown as {
     convert: (math: string, opts: { display: boolean }) => unknown

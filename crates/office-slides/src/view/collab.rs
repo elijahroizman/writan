@@ -20,6 +20,17 @@ impl SStep {
     pub(crate) fn inverse(&self) -> SStep {
         match self {
             SStep::Slide { index, before, after } => SStep::Slide { index: *index, before: after.clone(), after: before.clone() },
+            SStep::InsertSlides { at, slides } => {
+                SStep::RemoveSlides { removed: slides.iter().enumerate().map(|(k, s)| (at + k, s.clone())).collect(), fallback: None }
+            }
+            SStep::RemoveSlides { removed, fallback } => {
+                // Only contiguous removals without a fallback invert into InsertSlides; otherwise
+                // keep the exact structure in apply(undo = true).
+                let _ = (removed, fallback);
+                SStep::Deck { before: Vec::new(), after: Vec::new() }
+            }
+            SStep::MoveSlide { from, to } => SStep::MoveSlide { from: *to, to: *from },
+            SStep::SetHidden { changes } => SStep::SetHidden { changes: changes.iter().map(|&(i, b, a)| (i, a, b)).collect() },
             SStep::Deck { before, after } => SStep::Deck { before: after.clone(), after: before.clone() },
             SStep::Notes { index, before, after } => SStep::Notes { index: *index, before: after.clone(), after: before.clone() },
             SStep::Design { before, after } => SStep::Design { before: after.clone(), after: before.clone() },
@@ -141,8 +152,12 @@ impl SlidesView {
         let at = self.slide_at(index, step["before"].as_str()?)?;
         let live = self.slides()[at].clone();
         let after: Slide = take_content(&live, &step["after"])?;
+        let meta_changed = super::commands::slide_meta_changed(&live, &after);
         self.slides_mut()[at] = after.clone();
         self.touch(at);
+        if meta_changed {
+            self.slides_meta_ver += 1;
+        }
         Some(SStep::Slide { index: at, before: Box::new(live), after: Box::new(after) })
     }
 
@@ -152,6 +167,9 @@ impl SlidesView {
         }
         let before = self.slides().to_vec();
         let after: Vec<Slide> = take_content(&before, &step["after"])?;
+        if after.is_empty() {
+            return None;
+        }
         *self.slides_mut() = after.clone();
         self.touch_all();
         Some(SStep::Deck { before, after })
@@ -167,6 +185,7 @@ impl SlidesView {
         let seed = self.slides().get(at).map(fingerprint);
         crate::set_notes_in(&mut self.doc, at, after.clone(), seed.as_deref());
         self.touch(at);
+        self.slides_meta_ver += 1;
         Some(SStep::Notes { index: at, before: live, after })
     }
 }
@@ -202,7 +221,11 @@ impl Shared for SlidesView {
                 "before": fingerprint(before),
                 "after": send_content(before, after),
             }),
-            SStep::Design { .. } => Value::Null,
+            SStep::Design { .. }
+            | SStep::InsertSlides { .. }
+            | SStep::RemoveSlides { .. }
+            | SStep::MoveSlide { .. }
+            | SStep::SetHidden { .. } => Value::Null,
         }
     }
 
@@ -253,6 +276,7 @@ impl Shared for SlidesView {
                     crate::put_notes(&mut self.doc, part.to_string(), paras);
                     if let Some(i) = self.slides().iter().position(|s| s.part.as_deref() == Some(part)) {
                         self.touch(i);
+                        self.slides_meta_ver += 1;
                     }
                 }
             }
@@ -297,7 +321,7 @@ mod tests {
             })
             .collect();
         doc.body = Body::Slides { size: Default::default(), slides };
-        Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).unwrap()
+        Compiler::new().with_layer(Decks).write_as::<office_core::Pptx>(&doc).unwrap()
     }
 
     // A red 1x1 PNG.
@@ -308,55 +332,38 @@ mod tests {
         0xAE, 0x42, 0x60, 0x82,
     ];
 
+    impl collab::TestPeer for SlidesView {
+        fn collab_start(&mut self, client: &str) {
+            SlidesView::collab_start(self, client);
+        }
+        fn collab_take(&mut self) -> Option<Value> {
+            SlidesView::collab_take(self)
+        }
+        fn collab_receive(&mut self, op: &Value) -> bool {
+            SlidesView::collab_receive(self, op)
+        }
+    }
+
     /// Copies of one presentation, and a relay that orders what they send.
-    struct Room {
-        views: Vec<SlidesView>,
-        seq: u64,
-        /// Sent and not yet delivered, in order.
-        queue: Vec<Value>,
+    struct Room(collab::TestRoom<SlidesView>);
+
+    impl std::ops::Deref for Room {
+        type Target = collab::TestRoom<SlidesView>;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Room {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
     }
 
     impl Room {
         fn new(texts: &[&[&str]], n: usize) -> Room {
             let b = deck(texts);
-            let views = (0..n)
-                .map(|i| {
-                    let mut v = SlidesView::open(&b).unwrap();
-                    v.collab_start(&format!("c{i}"));
-                    v
-                })
-                .collect();
-            Room { views, seq: 0, queue: Vec::new() }
-        }
-
-        /// Sends what copy `i` has to send now: its next change, unless one is still out.
-        fn send(&mut self, i: usize) {
-            while let Some(op) = self.views[i].collab_take() {
-                self.seq += 1;
-                self.queue
-                    .push(json!({ "seq": self.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));
-            }
-        }
-
-        fn deliver(&mut self) {
-            for op in std::mem::take(&mut self.queue) {
-                for v in &mut self.views {
-                    v.collab_receive(&op);
-                }
-            }
-        }
-
-        /// Delivers what's queued, then sends and delivers until no copy has anything left.
-        fn sync(&mut self) {
-            loop {
-                self.deliver();
-                for i in 0..self.views.len() {
-                    self.send(i);
-                }
-                if self.queue.is_empty() {
-                    break;
-                }
-            }
+            Room(collab::TestRoom::from_views((0..n).map(|_| SlidesView::open(&b).unwrap()).collect()))
         }
 
         fn texts(&self, i: usize) -> Vec<String> {

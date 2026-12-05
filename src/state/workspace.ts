@@ -8,8 +8,9 @@ import { useFolder } from './folder'
 import { kindEnabled, usePlugins } from './plugins'
 import { useSettings } from './settings'
 import { track } from './analytics'
-import { openClock, openFailed, openRead } from '../lib/analytics/documents'
+import { isEngineCold, openClock, openFailed, openRead } from '../lib/analytics/documents'
 import { kindOf as usageKind } from '../lib/analytics/events'
+import { warmEditor } from '../components/editorLoader'
 
 export const HOME_TAB_ID = 'home'
 
@@ -161,6 +162,9 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const initial = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!initial?.deferred || !initial.path || initial.dirty || initial.recovered) return Promise.resolve()
   const { path, title } = initial
+  // Snapshot cold-engine state before overlapping editor/WASM loading with the disk read.
+  const cold = isEngineCold(initial.kind)
+  warmEditor(initial.kind)
   const started = openClock()
   const job = (async () => {
     try {
@@ -169,7 +173,7 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
       // Recovery may have supplied newer unsaved bytes while this read was in flight.
       if (!now?.deferred || now.path !== path || now.dirty || now.recovered) return
       await remember(tabId, bytes, false)
-      openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false })
+      openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false, engineCold: cold })
       useWorkspace.setState((state) => ({
         tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, bytes, deferred: false } : t)),
       }))
@@ -390,6 +394,8 @@ interface WorkspaceState {
    * `recovered`).
    */
   reloadBytes(id: string, bytes: Uint8Array, unsaved?: boolean): void
+  /** Drop `tab.bytes` once the editor has loaded the file into its own engine, freeing the duplicate buffer. */
+  releaseTabBytes(id: string, loadId: number): void
   newDocument(kind: DocKind): void
   markDirty(id: string, dirty: boolean): void
   /**
@@ -648,6 +654,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         toRead.push({ path, kind })
       }
       const deferInactive = opts?.lazyExcept !== undefined
+      // Start loading the editor + engine for the tab that will appear in front right away,
+      // overlapping it with disk reads (without touching deferred background tabs' formats).
+      const activeToRead = deferInactive
+        ? toRead.find((t) => t.path === opts.lazyExcept)
+        : toRead.filter((t) => t.kind === 'image').length >= 2
+          ? toRead.find((t) => t.kind === 'image')
+          : toRead[toRead.length - 1]
+      const activeCold = activeToRead ? isEngineCold(activeToRead.kind) : undefined
+      if (activeToRead) warmEditor(activeToRead.kind)
       // Files are read at the same time rather than one after another: a restored session reads
       // only its active tab upfront and defers inactive ones until they are shown.
       const read = await Promise.all(
@@ -696,7 +711,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         for (const tab of toAdd) {
           if (!tab.bytes) continue
           const background = deferInactive ? tab.path !== opts.lazyExcept : tab.id !== activeId
-          openRead(tab.id, tab.path!, tab.kind, tab.bytes.length, started, { source: deferInactive ? 'restore' : 'open', background })
+          openRead(tab.id, tab.path!, tab.kind, tab.bytes.length, started, {
+            source: deferInactive ? 'restore' : 'open',
+            background,
+            ...(activeToRead && tab.path === activeToRead.path ? { engineCold: activeCold } : {}),
+          })
         }
       } else if (existingToActivate) {
         get().activate(existingToActivate)
@@ -733,8 +752,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       if (toAdd.length) {
         const grouped = groupPictures(toAdd)
+        const activeTab = grouped.find((t) => t.group) ?? grouped[grouped.length - 1]
+        warmEditor(activeTab.kind)
         addTabs(grouped, false)
-        get().activate((grouped.find((t) => t.group) ?? grouped[grouped.length - 1]).id)
+        get().activate(activeTab.id)
         addRecents(recentsToAdd)
       } else if (existingToActivate) {
         get().activate(existingToActivate)
@@ -750,6 +771,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     openUnsaved: (bytes, name, replace) => {
       const kind = kindFromPath(name)
       if (!kind || !kindEnabled(kind)) return null
+      warmEditor(kind)
       const existing = replace ? get().tabs.find((t) => t.id === replace && !t.path && !t.dirty && t.kind === kind) : undefined
       if (existing) {
         // Opening it again starts at the top, so it gets a new id: a viewer finds its old place by
@@ -775,6 +797,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     newDocument: (kind) => {
+      // Kick off the editor + WASM engine before React commits the new tab.
+      warmEditor(kind)
       // The first free name among the open tabs, so closing or saving an untitled one frees its number.
       const taken = new Set(get().tabs.filter((t) => t.kind === kind).map((t) => t.title))
       let n = 1
@@ -782,6 +806,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const title = n === 1 ? KINDS[kind].untitled : `${KINDS[kind].untitled} ${n}`
       addTab({ id: newId(), kind, title, path: null, bytes: null, loadId: 0, dirty: false })
       track('feature_used', { feature: 'new_document', kind: usageKind(kind) })
+    },
+
+    releaseTabBytes: (id, loadId) => {
+      const tab = get().tabs.find((t) => t.id === id)
+      // Keep the JS buffer for unsaved in-memory tabs (no path on disk) so callers that inspect
+      // or save them before editing still have the bytes.
+      if (!tab || tab.loadId !== loadId || tab.bytes === null || !tab.path) return
+      set({ tabs: get().tabs.map((t) => (t.id === id && t.loadId === loadId ? { ...t, bytes: null } : t)) })
     },
 
     markDirty: (id, dirty) => {

@@ -1,25 +1,26 @@
+import './tex-install.css'
 // Offered when the LaTeX plugin needs TeX and the system has none.
 
 import { useEffect, useState } from 'react'
 import { formatSize } from '../state/plugins'
-import { INSTALL_CHOICES, useTex } from '../state/tex'
+import { answerTexTurnOff, closeTexOffer, INSTALL_CHOICES, installTex } from '../lib/tex'
+import { useTex } from '../state/tex'
 import { Button, Checkbox, Modal, Spinner } from './ui'
 
 export function TexInstall() {
   const installing = useTex((s) => s.installing)
   const error = useTex((s) => s.error)
-  const { install, close } = useTex.getState()
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
-      close()
+      closeTexOffer()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [close])
+  }, [])
 
   const stage =
     installing?.stage === 'download'
@@ -33,7 +34,7 @@ export function TexInstall() {
           : null
 
   return (
-    <Modal placement="top" dim="light" layer="dialog" onClose={close}>
+    <Modal placement="top" dim="light" layer="dialog" onClose={closeTexOffer}>
       <div className="tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-install-title">
         <h2 id="tex-install-title">Install TeX for LaTeX documents?</h2>
         <p className="muted">
@@ -43,7 +44,7 @@ export function TexInstall() {
         {!installing && (
           <div className="tex-install-choices">
             {INSTALL_CHOICES.map((c, i) => (
-              <button key={c.variant} type="button" className={`tex-install-choice ${i === 0 ? 'primary' : ''}`} onClick={() => void install(c.variant)}>
+              <button key={c.variant} type="button" className={`tex-install-choice ${i === 0 ? 'primary' : ''}`} onClick={() => void installTex(c.variant)}>
                 <span className="settings-label">
                   {c.name} <span className="faint">· {c.size}</span>
                 </span>
@@ -65,7 +66,7 @@ export function TexInstall() {
         )}
         {error && <p className="plugin-error">{error}</p>}
         <div className="tex-install-actions">
-          <Button onClick={close}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
+          <Button onClick={closeTexOffer}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
         </div>
       </div>
     </Modal>
@@ -75,7 +76,6 @@ export function TexInstall() {
 /** Asked when LaTeX is turned off and Writan could also take TeX off the computer. */
 export function TexRemove() {
   const removal = useTex((s) => s.removal)
-  const { answerTurnOff } = useTex.getState()
   const [remove, setRemove] = useState(false)
 
   useEffect(() => {
@@ -83,15 +83,15 @@ export function TexRemove() {
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
-      void answerTurnOff(false, false)
+      void answerTexTurnOff(false, false)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [answerTurnOff])
+  }, [])
 
   if (!removal) return null
   return (
-    <Modal placement="top" dim="light" layer="dialog" onClose={() => void answerTurnOff(false, false)}>
+    <Modal placement="top" dim="light" layer="dialog" onClose={() => void answerTexTurnOff(false, false)}>
       <div className="tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-remove-title">
         <h2 id="tex-remove-title">Turn off LaTeX?</h2>
         <p className="muted">
@@ -118,10 +118,10 @@ export function TexRemove() {
         )}
         {removal.error && <p className="plugin-error">{removal.error}</p>}
         <div className="tex-install-actions">
-          <Button disabled={removal.busy} onClick={() => void answerTurnOff(false, false)}>
+          <Button disabled={removal.busy} onClick={() => void answerTexTurnOff(false, false)}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={removal.busy} onClick={() => void answerTurnOff(true, remove)}>
+          <Button variant="primary" disabled={removal.busy} onClick={() => void answerTexTurnOff(true, remove)}>
             {removal.error ? 'Turn off anyway' : remove && removal.method ? 'Turn off and remove TeX' : 'Turn off'}
           </Button>
         </div>

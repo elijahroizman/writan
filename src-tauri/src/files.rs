@@ -324,7 +324,7 @@ pub async fn walk_dir(
 }
 
 /// "file2" before "file10", ignoring case.
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (a.peek().copied(), b.peek().copied()) {
@@ -364,6 +364,35 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     atomic_write_with(path, |file| file.write_all(bytes))
 }
 
+fn new_temp_in(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let builder = tempfile::Builder::new();
+    // Match ordinary new-file creation: the kernel applies the process umask.
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+        builder
+    };
+    builder.tempfile_in(dir)
+}
+
+fn sync_dir(dir: &Path) {
+    // So the rename itself survives a power cut.
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn atomic_write_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
@@ -384,22 +413,10 @@ fn atomic_write_with(
             "the file is read-only. Use Save As to save a copy",
         ));
     }
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = parent_dir(path);
     // A separate, exclusively created file for each save. A predictable name can be a symlink
     // to another document, or be shared by two saves in progress.
-    let builder = tempfile::Builder::new();
-    // Match ordinary new-file creation: the kernel applies the process umask.
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut builder = builder;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-        builder
-    };
-    let mut tmp = builder.tempfile_in(dir)?;
+    let mut tmp = new_temp_in(dir)?;
     write(tmp.as_file_mut())?;
     tmp.as_file().sync_all()?;
     if let Ok(meta) = fs::metadata(path) {
@@ -407,37 +424,19 @@ fn atomic_write_with(
     }
     // NamedTempFile removes partial writes and failed replacements when it is dropped.
     tmp.persist(path).map_err(|e| e.error)?;
-    // So the rename itself survives a power cut.
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(dir) {
-        let _ = dir.sync_all();
-    }
+    sync_dir(dir);
     Ok(())
 }
 
 /// Writes `bytes` to a brand-new `path` using a directory-local temp file and `persist_noclobber`
 /// so concurrent exports cannot race past an existence check and overwrite an existing destination.
 pub(crate) fn atomic_write_noclobber(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::PermissionsExt;
-        let mut builder = builder;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-        builder
-    };
-    let mut tmp = builder.tempfile_in(dir)?;
+    let dir = parent_dir(path);
+    let mut tmp = new_temp_in(dir)?;
     tmp.as_file_mut().write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path).map_err(|e| e.error)?;
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(dir) {
-        let _ = dir.sync_all();
-    }
+    sync_dir(dir);
     Ok(())
 }
 
@@ -464,9 +463,17 @@ pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|e| e.to_string())?;
-            out.push(u8::from_str_radix(hex, 16).map_err(|_| "Invalid path encoding")?);
+        if bytes[i] == b'%' {
+            // Exactly two hex digits follow, or it isn't an encoded path: `from_str_radix` alone
+            // would take `%+1`, and a `%` cut off at the end would go through as itself.
+            let hex = |b: u8| char::from(b).to_digit(16);
+            let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            ) else {
+                return Err("Invalid path encoding".into());
+            };
+            out.push((hi * 16 + lo) as u8);
             i += 3;
         } else {
             out.push(bytes[i]);

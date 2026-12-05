@@ -114,9 +114,11 @@ impl Layer for Decks {
     fn write_parts(&self, doc: &Document, pkg: &mut Package, _to: Kind) -> Result<()> {
         let Some(ppt) = doc.extensions.get::<Ppt>() else { return Ok(()) };
         // Notes of deleted slides are kept for undo, and a new slide may be written under one's name.
-        let live: Vec<&str> = slides(doc).iter().filter_map(|s| s.part.as_deref()).collect();
+        let live: HashSet<&str> = slides(doc).iter().filter_map(|s| s.part.as_deref()).collect();
+        let notes_read: HashMap<&str, &[Paragraph]> = ppt.notes_read.iter().map(|(p, n)| (p.as_str(), n.as_slice())).collect();
         for (part, paragraphs) in &ppt.notes {
-            if ppt.notes_read.iter().any(|(p, n)| p == part && n == paragraphs) || !pkg.has(part) || !live.contains(&part.as_str()) {
+            if notes_read.get(part.as_str()).is_some_and(|n| *n == paragraphs.as_slice()) || !pkg.has(part) || !live.contains(part.as_str())
+            {
                 continue;
             }
             write_notes(pkg, part, paragraphs)?;
@@ -236,14 +238,19 @@ pub(crate) fn add_slide_in(doc: &mut Document, layout: &str, seed: Option<&str>)
 /// at once — each with its own seed — don't collide.
 pub(crate) fn free_part_in(doc: &Document, also: &[String], seed: Option<&str>) -> String {
     let notes = ppt(doc).into_iter().flat_map(|p| p.notes.iter().map(|(s, _)| s.as_str()));
-    let taken: Vec<&str> =
-        slides(doc).iter().filter_map(|s| s.part.as_deref()).chain(also.iter().map(String::as_str)).chain(notes).collect();
+    let taken: HashSet<String> = slides(doc)
+        .iter()
+        .filter_map(|s| s.part.as_deref())
+        .chain(also.iter().map(String::as_str))
+        .chain(notes)
+        .map(str::to_ascii_lowercase)
+        .collect();
     let in_pkg = |p: &str| doc.package.as_ref().is_some_and(|pkg| pkg.has(p));
     let name = |n: u32| match seed {
         Some(s) => format!("ppt/slides/slide-{s}-{n}.xml"),
         None => format!("ppt/slides/slide{n}.xml"),
     };
-    (1..).map(name).find(|p| !taken.contains(&p.as_str()) && !in_pkg(p)).unwrap()
+    (1..).map(name).find(|p| !taken.contains(&p.to_ascii_lowercase()) && !in_pkg(p)).unwrap()
 }
 
 // ---- inheritance ----
@@ -258,35 +265,63 @@ pub struct Resolved {
     pub paragraphs: Vec<(ParaProps, Vec<RunProps>)>,
 }
 
-/// A frame on a slide with its position and text formatting worked out from its layout and
-/// master, the way PowerPoint shows it. Theme fonts (`+mj-lt`) become their names.
-pub fn resolve(doc: &Document, slide: &Slide, frame: &Frame) -> Resolved {
+/// A slide's layout and master templates, resolved once for all frames on that slide.
+pub(crate) fn slide_templates<'a>(doc: &'a Document, slide: &Slide) -> (Option<&'a Template>, Option<&'a Template>) {
     let layout = template(doc, slide.layout.as_deref());
     let master =
         template(doc, layout.and_then(|l| l.master.as_deref())).or_else(|| ppt(doc)?.templates.iter().find(|t| t.layout_type.is_none()));
-    let ph = frame.placeholder.as_ref().map(|p| (p.kind.clone().unwrap_or_else(|| "obj".into()), p.index));
-    let from_layout = ph.as_ref().and_then(|(k, i)| layout?.matching(k, *i));
-    let from_master = ph.as_ref().and_then(|(k, _)| master?.matching(&from_layout.map(|p| p.kind.clone()).unwrap_or(k.clone()), None));
+    (layout, master)
+}
+
+/// A frame on a slide with its position and text formatting worked out from its layout and
+/// master, the way PowerPoint shows it. Theme fonts (`+mj-lt`) become their names.
+pub fn resolve(doc: &Document, slide: &Slide, frame: &Frame) -> Resolved {
+    let (layout, master) = slide_templates(doc, slide);
+    resolve_with_templates(doc, layout, master, frame)
+}
+
+pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, master: Option<&Template>, frame: &Frame) -> Resolved {
+    let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
+    let from_layout = ph.and_then(|(k, i)| layout?.matching(k, i));
+    let from_master = ph.and_then(|(k, _)| master?.matching(from_layout.map(|p| p.kind.as_str()).unwrap_or(k), None));
     let xfrm =
         frame.shape.xfrm.clone().or_else(|| from_layout.and_then(|p| p.xfrm.clone())).or_else(|| from_master.and_then(|p| p.xfrm.clone()));
 
-    let empty: Levels = vec![Default::default(); 9];
-    let base = match (&ph, master) {
+    static EMPTY: std::sync::OnceLock<Levels> = std::sync::OnceLock::new();
+    let empty = EMPTY.get_or_init(|| vec![Default::default(); 9]);
+    let base = match (ph, master) {
         (Some((k, _)), Some(m)) => match templates::family(k) {
             "title" => &m.title,
             "other" => &m.other,
             _ => &m.body,
         },
-        (None, _) => ppt(doc).map(|p| &p.default_text).filter(|l| !l.is_empty()).unwrap_or(&empty),
-        _ => &empty,
+        (None, _) => ppt(doc).map(|p| &p.default_text).filter(|l| !l.is_empty()).unwrap_or(empty),
+        _ => empty,
     };
     let theme: Option<&Theme> = master.and_then(|m| m.theme.as_ref()).or(doc.theme.as_ref());
     let own = match &frame.content {
-        FrameContent::Shape { text: Some(body), .. } => templates::levels(body.origin.get().and_then(|o| o.child(ns::A, "lstStyle"))),
-        _ => empty.clone(),
+        FrameContent::Shape { text: Some(body), .. } => {
+            body.origin.get().and_then(|o| o.child(ns::A, "lstStyle")).map(|lst| templates::levels(Some(lst)))
+        }
+        _ => None,
     };
-    let stack: Vec<&Levels> =
-        [Some(base), from_master.map(|p| &p.levels), from_layout.map(|p| &p.levels), Some(&own)].into_iter().flatten().collect();
+    let mut stack: [&Levels; 4] = [empty; 4];
+    let mut stack_len = 0;
+    stack[stack_len] = base;
+    stack_len += 1;
+    if let Some(p) = from_master {
+        stack[stack_len] = &p.levels;
+        stack_len += 1;
+    }
+    if let Some(p) = from_layout {
+        stack[stack_len] = &p.levels;
+        stack_len += 1;
+    }
+    if let Some(o) = &own {
+        stack[stack_len] = o;
+        stack_len += 1;
+    }
+    let stack = &stack[..stack_len];
     let paragraphs = frame
         .paragraphs()
         .into_iter()
@@ -294,7 +329,7 @@ pub fn resolve(doc: &Document, slide: &Slide, frame: &Frame) -> Resolved {
             let level = p.props.level.unwrap_or(0).min(8) as usize;
             let mut para = ParaProps::default();
             let mut run = RunProps::default();
-            for l in &stack {
+            for l in stack {
                 if let Some((pp, rp)) = l.get(level) {
                     para.overlay(pp);
                     run.overlay(rp);
@@ -318,7 +353,7 @@ pub fn resolve(doc: &Document, slide: &Slide, frame: &Frame) -> Resolved {
             };
             let mut runs: Vec<RunProps> = p.runs().map(|r| resolve_run(&r.props)).collect();
             if p.content.is_empty() {
-                runs.push(resolve_run(&p.mark.clone().unwrap_or_default()));
+                runs.push(resolve_run(p.mark.as_deref().unwrap_or(&RunProps::default())));
             }
             (para, runs)
         })
@@ -331,15 +366,20 @@ pub fn resolve_xfrm(doc: &Document, slide: &Slide, frame: &Frame) -> Option<Xfrm
     if let Some(x) = &frame.shape.xfrm {
         return Some(x.clone());
     }
+    let (layout, master) = slide_templates(doc, slide);
+    resolve_xfrm_with_templates(layout, master, frame)
+}
+
+pub(crate) fn resolve_xfrm_with_templates(layout: Option<&Template>, master: Option<&Template>, frame: &Frame) -> Option<Xfrm> {
+    if let Some(x) = &frame.shape.xfrm {
+        return Some(x.clone());
+    }
     let ph = frame.placeholder.as_ref()?;
     let k = ph.kind.as_deref().unwrap_or("obj");
-    let layout = template(doc, slide.layout.as_deref());
     let from_layout = layout.and_then(|l| l.matching(k, ph.index));
     if let Some(x) = from_layout.and_then(|p| p.xfrm.as_ref()) {
         return Some(x.clone());
     }
-    let master =
-        template(doc, layout.and_then(|l| l.master.as_deref())).or_else(|| ppt(doc)?.templates.iter().find(|t| t.layout_type.is_none()));
     let mk = from_layout.map(|p| p.kind.as_str()).unwrap_or(k);
     master.and_then(|m| m.matching(mk, None)).and_then(|p| p.xfrm.clone())
 }
@@ -357,6 +397,10 @@ impl<'a> SlideColorMap<'a> {
     pub fn new(doc: &'a Document, slide: &Slide) -> Self {
         let layout = template(doc, slide.layout.as_deref());
         let master = template(doc, layout.and_then(|l| l.master.as_deref()));
+        Self::with_templates(doc, slide, layout, master)
+    }
+
+    pub(crate) fn with_templates(doc: &'a Document, slide: &Slide, layout: Option<&'a Template>, master: Option<&'a Template>) -> Self {
         let slide_map: Vec<(String, String)> = slide
             .origin
             .get()
@@ -370,6 +414,10 @@ impl<'a> SlideColorMap<'a> {
         let master_map = master.map(|m| m.color_map.as_slice()).unwrap_or(&[]);
         let theme = master.and_then(|m| m.theme.as_ref()).or(doc.theme.as_ref());
         Self { theme, slide_map, layout_map, master_map }
+    }
+
+    pub(crate) fn theme(&self) -> Option<&'a Theme> {
+        self.theme
     }
 
     pub fn resolve(&self, c: &Color) -> Rgba {
@@ -871,7 +919,7 @@ pub struct Effect {
 impl AnimationStep {
     /// How long the step takes, from its start to its last effect's end.
     pub fn duration_ms(&self) -> u32 {
-        self.effects.iter().map(|e| e.delay_ms + e.duration_ms).max().unwrap_or(0)
+        self.effects.iter().map(|e| e.delay_ms.saturating_add(e.duration_ms)).max().unwrap_or(0)
     }
 }
 
@@ -899,19 +947,22 @@ fn effect(ctn: &Element, class: &str, delay_ms: u32) -> Vec<Effect> {
         let at = |name: &str| r.attr(name).and_then(|v| v.parse::<u32>().ok());
         Some((at("st")?, at("end")?))
     });
-    let duration_ms = child_ctns(ctn).filter_map(|b| Some(cond_delay(b) + b.attr("dur")?.parse::<u32>().ok()?)).max().unwrap_or(0);
+    let duration_ms =
+        child_ctns(ctn).filter_map(|b| Some(cond_delay(b).saturating_add(b.attr("dur")?.parse::<u32>().ok()?))).max().unwrap_or(0);
     let number = |name: &str| ctn.attr(name).and_then(|v| v.parse().ok()).unwrap_or(0);
     let effect = Effect {
         frame,
         class: class.to_string(),
         preset: number("presetID"),
         subtype: number("presetSubtype"),
-        delay_ms: delay_ms + cond_delay(ctn),
+        delay_ms: delay_ms.saturating_add(cond_delay(ctn)),
         duration_ms,
         paragraph: None,
     };
     match range {
-        Some((st, end)) if st <= end => (st..=end.min(st + 1000)).map(|p| Effect { paragraph: Some(p), ..effect.clone() }).collect(),
+        Some((st, end)) if st <= end => {
+            (st..=end.min(st.saturating_add(1000))).map(|p| Effect { paragraph: Some(p), ..effect.clone() }).collect()
+        }
         _ => vec![effect],
     }
 }
@@ -923,7 +974,7 @@ fn effects(ctn: &Element, offset: u32, out: &mut Vec<(Effect, Option<String>)>) 
             let node = c.attr("nodeType").map(str::to_string);
             out.extend(effect(c, class, offset).into_iter().map(|e| (e, node.clone())));
         } else {
-            effects(c, offset + cond_delay(c), out);
+            effects(c, offset.saturating_add(cond_delay(c)), out);
         }
     }
 }
@@ -934,6 +985,25 @@ pub fn animates_paragraphs(slide: &Slide, frame: u32) -> bool {
         (el.is(ns::P, "spTgt") && el.attr("spid") == Some(id) && el.child(ns::P, "txEl").is_some()) || el.elements().any(|e| walk(e, id))
     }
     slide.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some_and(|t| walk(t, &frame.to_string()))
+}
+
+/// The ids of every frame whose text the slide animates a paragraph at a time (walked once per slide).
+pub fn animated_text_frames(slide: &Slide) -> HashSet<u32> {
+    fn walk(el: &Element, out: &mut HashSet<u32>) {
+        if el.is(ns::P, "spTgt") && el.child(ns::P, "txEl").is_some() {
+            if let Some(id) = el.attr("spid").and_then(|s| s.parse().ok()) {
+                out.insert(id);
+            }
+        }
+        for e in el.elements() {
+            walk(e, out);
+        }
+    }
+    let mut out = HashSet::new();
+    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
+        walk(timing, &mut out);
+    }
+    out
 }
 
 /// The steps one sequence time node holds. `trigger` is the frame whose click starts an

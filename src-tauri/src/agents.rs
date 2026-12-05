@@ -24,44 +24,74 @@ use std::process::Command;
 use serde::Serialize;
 
 /// The name Writan's server and skill go by in every agent.
-const NAME: &str = "writan";
+pub(crate) const NAME: &str = "writan";
+
+struct AgentSpec {
+    id: &'static str,
+    product: &'static str,
+    /// Relative path under HOME for MCP config, or None when managed via CLI (Claude Code).
+    config: Option<&'static str>,
+    skills: &'static str,
+    own_folder: &'static str,
+}
 
 /// Every agent Writan sets up, as Settings › AI and the `?agent=` in its address name them.
-const AGENTS: [&str; 6] = ["claude", "codex", "antigravity", "grok", "hermes", "pi"];
+const SPECS: &[AgentSpec] = &[
+    AgentSpec {
+        id: "claude",
+        product: "Claude Code",
+        config: None,
+        skills: ".claude/skills",
+        own_folder: ".claude",
+    },
+    AgentSpec {
+        id: "codex",
+        product: "Codex",
+        config: Some(".codex/config.toml"),
+        skills: ".agents/skills",
+        own_folder: ".codex",
+    },
+    AgentSpec {
+        id: "antigravity",
+        product: "Antigravity",
+        config: Some(".gemini/config/mcp_config.json"),
+        skills: ".gemini/config/skills",
+        own_folder: ".gemini",
+    },
+    AgentSpec {
+        id: "grok",
+        product: "Grok Build",
+        config: Some(".grok/config.toml"),
+        skills: ".grok/skills",
+        own_folder: ".grok",
+    },
+    AgentSpec {
+        id: "hermes",
+        product: "Hermes Agent",
+        config: Some(".hermes/config.yaml"),
+        skills: ".hermes/skills",
+        own_folder: ".hermes",
+    },
+    AgentSpec {
+        id: "pi",
+        product: "Pi",
+        config: Some(".pi/agent/mcp.json"),
+        skills: ".agents/skills",
+        own_folder: ".pi",
+    },
+];
+
+fn spec(agent: &str) -> Result<&'static AgentSpec, String> {
+    SPECS
+        .iter()
+        .find(|s| s.id == agent)
+        .ok_or_else(|| "Writan doesn't know that agent.".to_owned())
+}
 
 fn home() -> Result<PathBuf, String> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .ok_or_else(|| "Couldn't find your home folder.".to_owned())
-}
-
-/// Where an agent's MCP config and skills live, under the home folder.
-fn places(agent: &str) -> Option<(Option<&'static str>, &'static str)> {
-    Some(match agent {
-        "claude" => (None, ".claude/skills"),
-        "codex" => (Some(".codex/config.toml"), ".agents/skills"),
-        "antigravity" => (
-            Some(".gemini/config/mcp_config.json"),
-            ".gemini/config/skills",
-        ),
-        "grok" => (Some(".grok/config.toml"), ".grok/skills"),
-        "hermes" => (Some(".hermes/config.yaml"), ".hermes/skills"),
-        "pi" => (Some(".pi/agent/mcp.json"), ".agents/skills"),
-        _ => return None,
-    })
-}
-
-/// The folder an agent makes in the home folder when it first runs, which says it's installed.
-fn own_folder(agent: &str) -> Option<&'static str> {
-    Some(match agent {
-        "claude" => ".claude",
-        "codex" => ".codex",
-        "antigravity" => ".gemini",
-        "grok" => ".grok",
-        "hermes" => ".hermes",
-        "pi" => ".pi",
-        _ => return None,
-    })
 }
 
 #[derive(Serialize)]
@@ -75,12 +105,12 @@ pub struct Installed {
 /// Whether Writan's MCP server and skill are set up in `agent`, and whether the agent is there.
 #[tauri::command]
 pub fn agents_installed(agent: String) -> Result<Installed, String> {
-    let (config, skills) = places(&agent).ok_or("Writan doesn't know that agent.")?;
+    let s = spec(&agent)?;
     let home = home()?;
-    let skill = home.join(skills).join(NAME).join("SKILL.md").is_file();
-    let present = own_folder(&agent).is_some_and(|dir| home.join(dir).is_dir());
+    let skill = home.join(s.skills).join(NAME).join("SKILL.md").is_file();
+    let present = home.join(s.own_folder).is_dir();
     Ok(Installed {
-        mcp: has_mcp(&home, config),
+        mcp: has_mcp(&home, s.config),
         skill,
         present,
     })
@@ -97,14 +127,23 @@ fn has_mcp(home: &Path, config: Option<&str>) -> bool {
     }
 }
 
+/// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
+pub(crate) fn valid_mcp_url(url: &str) -> bool {
+    url.starts_with("http://")
+        && url.len() > "http://".len()
+        && !url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+}
+
 /// Adds Writan's MCP server at `url` to `agent`, replacing an older one. Returns what it did.
 #[tauri::command]
 pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
-    let (config, _) = places(&agent).ok_or("Writan doesn't know that agent.")?;
-    let Some(file) = config else {
+    let s = spec(&agent)?;
+    let Some(file) = s.config else {
         return claude_add(&url);
     };
     let path = home()?.join(file);
@@ -114,7 +153,7 @@ pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> 
         Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
     };
     let after = if file.ends_with(".toml") {
-        set_toml_server(&before, &url)
+        try_set_toml_server(file, &before, &url)?
     } else if file.ends_with(".json") {
         set_json_server(file, &before, &url)?
     } else {
@@ -127,10 +166,13 @@ pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> 
 /// Puts Writan's skill (`SKILL.md`, from the page) where `agent` finds skills.
 #[tauri::command]
 pub fn agents_install_skill(agent: String, skill: String) -> Result<String, String> {
-    let (_, skills) = places(&agent).ok_or("Writan doesn't know that agent.")?;
-    let dir = home()?.join(skills).join(NAME);
+    let s = spec(&agent)?;
+    let dir = home()?.join(s.skills).join(NAME);
     write(&dir.join("SKILL.md"), &skill)?;
-    Ok(format!("Added to {}.", tilde(&format!("{skills}/{NAME}"))))
+    Ok(format!(
+        "Added to {}.",
+        tilde(&format!("{}/{NAME}", s.skills))
+    ))
 }
 
 /// Takes Writan's MCP server and skill back out of `agent`. Everything else stays.
@@ -140,17 +182,17 @@ pub fn agents_remove(agent: String) -> Result<String, String> {
 }
 
 fn remove(home: &Path, agent: &str) -> Result<String, String> {
-    let (config, skills) = places(agent).ok_or("Writan doesn't know that agent.")?;
+    let s = spec(agent)?;
     let mut gone: Vec<&str> = Vec::new();
-    let dir = home.join(skills).join(NAME);
+    let dir = home.join(s.skills).join(NAME);
     // Another agent that reads skills from the same folder and still has Writan keeps the skill.
-    let sharing = AGENTS.into_iter().find(|&other| {
-        other != agent && places(other).is_some_and(|(c, s)| s == skills && has_mcp(home, c))
-    });
+    let sharing = SPECS
+        .iter()
+        .find(|other| other.id != agent && other.skills == s.skills && has_mcp(home, other.config));
     let mut kept = None;
     if dir.exists() {
         match sharing {
-            Some(other) => kept = Some(other),
+            Some(other) => kept = Some(other.product),
             None => {
                 std::fs::remove_dir_all(&dir)
                     .map_err(|e| format!("Couldn't remove {}: {e}", dir.display()))?;
@@ -158,7 +200,7 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
             }
         }
     }
-    let mcp = match config {
+    let mcp = match s.config {
         Some(file) => {
             let path = home.join(file);
             let before = std::fs::read_to_string(&path).unwrap_or_default();
@@ -187,41 +229,25 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
         _ => format!("Removed its {}.", gone.join(" and ")),
     };
     Ok(match kept {
-        Some(other) => format!("{done} Kept the skill, which {} uses too.", product(other))
+        Some(other) => format!("{done} Kept the skill, which {other} uses too.")
             .trim_start()
             .to_owned(),
         None => done,
     })
 }
 
-/// An agent's name, as people know it.
-fn product(agent: &str) -> &str {
-    match agent {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "antigravity" => "Antigravity",
-        "grok" => "Grok Build",
-        "hermes" => "Hermes Agent",
-        "pi" => "Pi",
-        other => other,
-    }
-}
-
 /// A new version's MCP address or skill isn't what an agent has: bring the ones that have it up
 /// to date. Runs at startup, so after the app updates, every agent set up before follows.
 #[tauri::command]
 pub fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
-    if !url.starts_with("http://") || url.contains(['"', '\'', '\\', ' ', '\n']) {
+    if !valid_mcp_url(&url) {
         return Err("That isn't a Writan MCP address.".into());
     }
     let home = home()?;
     let mut updated = Vec::new();
-    for agent in AGENTS {
-        let Some((config, skills)) = places(agent) else {
-            continue;
-        };
-        let want = format!("{url}?agent={agent}");
-        let stale = match config {
+    for s in SPECS {
+        let want = format!("{url}?agent={}", s.id);
+        let stale = match s.config {
             Some(file) => std::fs::read_to_string(home.join(file))
                 .ok()
                 .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
@@ -231,15 +257,15 @@ pub fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
                 .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
                 .is_some_and(|u| u != want),
         };
-        if stale && agents_install_mcp(agent.into(), want).is_ok() {
-            updated.push(format!("{agent}:mcp"));
+        if stale && agents_install_mcp(s.id.into(), want).is_ok() {
+            updated.push(format!("{}:mcp", s.id));
         }
-        let file = home.join(skills).join(NAME).join("SKILL.md");
+        let file = home.join(s.skills).join(NAME).join("SKILL.md");
         if file.is_file()
             && std::fs::read_to_string(&file).is_ok_and(|t| t != skill)
             && write(&file, &skill).is_ok()
         {
-            updated.push(format!("{agent}:skill"));
+            updated.push(format!("{}:skill", s.id));
         }
     }
     Ok(updated)
@@ -278,39 +304,44 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn run_claude_cmd(unix_script: &str, win_cmd: &str, manual_hint: &str) -> Result<(), String> {
+    let output = if cfg!(windows) {
+        Command::new("cmd").args(["/C", win_cmd]).output()
+    } else {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+        Command::new(shell).args(["-l", "-c", unix_script]).output()
+    };
+    match output {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "Claude Code's command didn't work ({}). Run this in a terminal instead: {manual_hint}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Err(format!(
+            "Couldn't run Claude Code's command ({e}). Run this in a terminal instead: {manual_hint}"
+        )),
+    }
+}
+
 /// Claude Code keeps its servers in a big state file it writes itself, so its CLI adds and
 /// removes this one. Apps opened from the Dock or Start menu don't get the terminal's PATH, so
 /// on macOS and Linux it runs in a login shell.
 fn claude_add(url: &str) -> Result<String, String> {
     let add = format!("claude mcp add --transport http --scope user {NAME} '{url}'");
     let script = format!("claude mcp remove --scope user {NAME} >/dev/null 2>&1; {add}");
-    let output = if cfg!(windows) {
+    if cfg!(windows) {
         let _ = Command::new("cmd")
             .args(["/C", &format!("claude mcp remove --scope user {NAME}")])
             .output();
-        Command::new("cmd")
-            .args(["/C", &add.replace('\'', "\"")])
-            .output()
-    } else {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        Command::new(shell).args(["-l", "-c", &script]).output()
-    };
-    match output {
-        Ok(o) if o.status.success() => Ok("Added to Claude Code.".into()),
-        Ok(o) => Err(format!(
-            "Claude Code's command didn't work ({}). Run this in a terminal instead: {add}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        )),
-        Err(e) => Err(format!(
-            "Couldn't run Claude Code's command ({e}). Run this in a terminal instead: {add}"
-        )),
     }
+    run_claude_cmd(&script, &add.replace('\'', "\""), &add)?;
+    Ok("Added to Claude Code.".into())
 }
 
 /// Whether a config file's text has Writan's server in it.
-fn has_server(file: &str, text: &str) -> bool {
+pub(crate) fn has_server(file: &str, text: &str) -> bool {
     if file.ends_with(".toml") {
-        text.lines().any(is_our_table)
+        has_toml_server(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
             .is_ok_and(|v| v["mcpServers"].get(NAME).is_some())
@@ -329,32 +360,30 @@ fn unquote(key: &str) -> &str {
     key
 }
 
-/// Whether a TOML line opens Writan's table, `[mcp_servers.writan]`, with or without a comment
-/// after it.
-fn is_our_table(line: &str) -> bool {
-    let code = line.split('#').next().unwrap_or("").trim();
-    code.strip_prefix('[')
-        .and_then(|l| l.strip_suffix(']'))
-        .is_some_and(|name| {
-            name.split('.')
-                .map(|p| unquote(p.trim()))
-                .eq(["mcp_servers", NAME])
-        })
+pub(crate) fn has_toml_server(text: &str) -> bool {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    doc.get("mcp_servers")
+        .and_then(|s| s.as_table_like())
+        .is_some_and(|t| t.contains_key(NAME))
+}
+
+fn toml_server_url(text: &str) -> Option<String> {
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    doc.get("mcp_servers")?
+        .as_table_like()?
+        .get(NAME)?
+        .as_table_like()?
+        .get("url")?
+        .as_str()
+        .map(String::from)
 }
 
 /// The address our server entry points at, if the config has one.
-fn server_url(file: &str, text: &str) -> Option<String> {
+pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
     if file.ends_with(".toml") {
-        let lines: Vec<&str> = text.lines().collect();
-        let start = lines.iter().position(|l| is_our_table(l))?;
-        let end = lines[start + 1..]
-            .iter()
-            .position(|l| l.trim_start().starts_with('['))
-            .map_or(lines.len(), |i| start + 1 + i);
-        lines[start + 1..end].iter().find_map(|l| {
-            let (k, v) = l.split('#').next()?.split_once('=')?;
-            (unquote(k.trim()) == "url").then(|| unquote(v.trim()).to_owned())
-        })
+        toml_server_url(text)
     } else if file.ends_with(".json") {
         serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok()?
             ["mcpServers"][NAME][url_key(file)]
@@ -372,28 +401,34 @@ fn server_url(file: &str, text: &str) -> Option<String> {
     }
 }
 
-/// Our TOML table out of a config, leaving the rest — and a blank line where it sat, so tables
-/// that were apart stay apart.
-fn remove_toml_server(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(start) = lines.iter().position(|l| is_our_table(l)) else {
+/// Our TOML table, subtables, and any inline `writan` entry out of a config, preserving
+/// formatting, comments, multiline strings, and all sibling servers.
+pub(crate) fn remove_toml_server(text: &str) -> String {
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
         return text.to_string();
     };
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |i| start + 1 + i);
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
-    // One blank line separates what came before from what follows; at the end, it goes too.
-    if end == lines.len() && out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
+    let Some(servers_item) = doc.get_mut("mcp_servers") else {
+        return text.to_string();
+    };
+    let removed = if let Some(table) = servers_item.as_table_mut() {
+        let had = table.remove(NAME).is_some();
+        if had && table.is_empty() && table.is_implicit() {
+            doc.remove("mcp_servers");
+        }
+        had
+    } else if let Some(inline) = servers_item.as_inline_table_mut() {
+        inline.remove(NAME).is_some()
+    } else {
+        false
+    };
+    if !removed {
+        return text.to_string();
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
-    let mut s = out.join("\n");
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
+    let mut out = doc.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
     }
-    s
+    out
 }
 
 /// The key that holds a server's address in a JSON config: Antigravity's `serverUrl`, or the
@@ -465,55 +500,63 @@ fn claude_remove() -> Result<bool, String> {
         return Ok(false);
     }
     let remove = format!("claude mcp remove --scope user {NAME}");
-    let output = if cfg!(windows) {
-        Command::new("cmd").args(["/C", &remove]).output()
-    } else {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        Command::new(shell).args(["-l", "-c", &remove]).output()
-    };
-    match output {
-        Ok(o) if o.status.success() => Ok(true),
-        Ok(o) => Err(format!(
-            "Claude Code's command didn't work ({}). Run this in a terminal instead: {remove}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        )),
-        Err(e) => Err(format!(
-            "Couldn't run Claude Code's command ({e}). Run this in a terminal instead: {remove}"
-        )),
-    }
+    run_claude_cmd(&remove, &remove, &remove)?;
+    Ok(true)
 }
 
-/// A TOML config (Codex, Grok Build) with `[mcp_servers.writan]` holding just `url`. Everything
-/// outside that table stays as it was.
-fn set_toml_server(text: &str, url: &str) -> String {
-    let header = format!("[mcp_servers.{NAME}]");
-    let entry = format!("{header}\nurl = \"{url}\"\n");
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(start) = lines.iter().position(|l| is_our_table(l)) else {
-        let sep = if text.is_empty() || text.ends_with("\n\n") {
-            ""
-        } else if text.ends_with('\n') {
-            "\n"
+/// A TOML config (Codex, Grok Build) with `mcp_servers.writan` holding just `url`, edited
+/// through a format-preserving TOML parser so multiline strings, comments, escaped keys, and
+/// sibling servers (including inline `mcp_servers = { ... }` tables) stay intact.
+pub(crate) fn try_set_toml_server(file: &str, text: &str, url: &str) -> Result<String, String> {
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        format!(
+            "{} isn't valid TOML ({e}), so Writan left it alone.",
+            tilde(file)
+        )
+    })?;
+    let servers_item = doc.entry("mcp_servers").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        toml_edit::Item::Table(t)
+    });
+    if let Some(inline) = servers_item.as_inline_table_mut() {
+        if let Some(existing) = inline.get_mut(NAME).and_then(|v| v.as_inline_table_mut()) {
+            existing.clear();
+            existing.insert("url", toml_edit::Value::from(url));
         } else {
-            "\n\n"
-        };
-        return format!("{text}{sep}{entry}");
-    };
-    // The table runs to the next table header.
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |i| start + 1 + i);
-    let mut out: Vec<String> = lines[..start].iter().map(|l| l.to_string()).collect();
-    out.push(header);
-    out.push(format!("url = \"{url}\""));
-    if end < lines.len() {
-        out.push(String::new());
+            let mut writan = toml_edit::InlineTable::new();
+            writan.insert("url", toml_edit::Value::from(url));
+            inline.insert(NAME, toml_edit::Value::InlineTable(writan));
+        }
+    } else if let Some(table) = servers_item.as_table_mut() {
+        if let Some(existing) = table.get_mut(NAME).and_then(|i| i.as_table_mut()) {
+            existing.clear();
+            existing.set_implicit(false);
+            existing.decor_mut().set_suffix("");
+            existing.insert("url", toml_edit::value(url));
+        } else {
+            let mut writan = toml_edit::Table::new();
+            writan.insert("url", toml_edit::value(url));
+            table.insert(NAME, toml_edit::Item::Table(writan));
+        }
+    } else {
+        return Err(format!(
+            "{} isn't what Writan expects, so it left it alone.",
+            tilde(file)
+        ));
     }
-    out.extend(lines[end..].iter().map(|l| l.to_string()));
-    let mut s = out.join("\n");
-    s.push('\n');
-    s
+    let mut out = doc.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("Couldn't build valid TOML for {}: {e}", tilde(file)))?;
+    Ok(out)
+}
+
+#[cfg(test)]
+pub(crate) fn set_toml_server(text: &str, url: &str) -> String {
+    try_set_toml_server("config.toml", text, url).unwrap_or_else(|_| text.to_string())
 }
 
 /// A JSON config with Writan's server at `mcpServers.writan`: Antigravity's

@@ -1,3 +1,4 @@
+import './explorer.css'
 import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { folderFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'

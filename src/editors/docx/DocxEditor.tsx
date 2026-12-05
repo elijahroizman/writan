@@ -24,8 +24,6 @@ import {
   PanelTop,
   PilcrowLeft,
   PilcrowRight,
-  Plus,
-  Redo2,
   RemoveFormatting,
   Sigma,
   Strikethrough,
@@ -34,14 +32,13 @@ import {
   Table,
   Trash2,
   Underline,
-  Undo2,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
+import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
 import { Button, ColorField, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker, ToolButton } from '../../components/ui'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
@@ -84,7 +81,7 @@ import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
-import { TrackedChangesSection } from './TrackedChanges'
+import { TrackedChangesSection, trackAuthor } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -106,12 +103,16 @@ export default function DocxTab({ tab, active }: EditorProps) {
   return (
     <DocxEditor.Root
       document={tab.bytes}
+      loadId={tab.loadId}
       popups={POPUPS}
       onReady={(editor) => {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __docxEditor: editor })
         commentsChanged.current = false
         docChanged.current = false
         comments.load(commentEditor(editor), tab.bytes)
+        useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+        const author = trackAuthor()
+        if (author) editor.setAuthor(author)
         documentReady(tab.id)
       }}
       onError={() => documentFailed(tab.id, 'parse')}
@@ -185,7 +186,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         : null,
     [editor],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true))
+  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks
   useEffect(() => {
@@ -258,6 +259,16 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           'docx.header': () => openHeaderFooter(editorRef.current, 'header'),
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
           'docx.math': () => openMathModalRef.current(),
+          'docx.track-changes': () => {
+            const ed = editorRef.current
+            if (!ed) return false
+            ed.setTracking(!ed.state.tracking, trackAuthor())
+          },
+          'docx.markup': () => {
+            const ed = editorRef.current
+            if (!ed) return false
+            ed.showMarkup(!ed.state.markup)
+          },
         },
       }),
     [tab.id, comments, commentsChanged],
@@ -320,17 +331,39 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   // Resting the pointer on commented text shows the comment.
   const [peek, setPeek] = useState<{ id: string; at: { left: number; top: number; bottom: number } } | null>(null)
   const peekTimer = useRef(0)
+  const hoverFrame = useRef(0)
+  const hoverPos = useRef<{ x: number; y: number } | null>(null)
   const hover = (e: React.MouseEvent) => {
     const h = hostRef.current
-    window.clearTimeout(peekTimer.current)
-    if (!h || !comments.threads.length || e.buttons) return setPeek(null)
-    const hit = comments.hitAt(h, e.clientX, e.clientY)
-    if (!hit) return setPeek(null)
-    if (peek?.id === hit.id) return
-    const at = { left: hit.rect.left, top: hit.rect.top, bottom: hit.rect.top + hit.rect.height }
-    peekTimer.current = window.setTimeout(() => setPeek({ id: hit.id, at }), peek ? 0 : 350)
+    if (!h || !comments.threads.length || e.buttons) {
+      window.clearTimeout(peekTimer.current)
+      cancelAnimationFrame(hoverFrame.current)
+      hoverFrame.current = 0
+      if (peek) setPeek(null)
+      return
+    }
+    hoverPos.current = { x: e.clientX, y: e.clientY }
+    if (hoverFrame.current) return
+    hoverFrame.current = requestAnimationFrame(() => {
+      hoverFrame.current = 0
+      const pos = hoverPos.current
+      const curHost = hostRef.current
+      window.clearTimeout(peekTimer.current)
+      if (!pos || !curHost || !comments.threads.length) return setPeek(null)
+      const hit = comments.hitAt(curHost, pos.x, pos.y)
+      if (!hit) return setPeek(null)
+      if (peek?.id === hit.id) return
+      const at = { left: hit.rect.left, top: hit.rect.top, bottom: hit.rect.top + hit.rect.height }
+      peekTimer.current = window.setTimeout(() => setPeek({ id: hit.id, at }), peek ? 0 : 350)
+    })
   }
-  useEffect(() => () => window.clearTimeout(peekTimer.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(peekTimer.current)
+      cancelAnimationFrame(hoverFrame.current)
+    },
+    [],
+  )
 
   const words = useWordCount(editor)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter(Boolean).join(' · ')
@@ -426,15 +459,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         <UndoRedo />
         <span className="sep" />
         <PageReadout total={totalPages} />
-        <IconButton label="Zoom out (⌘−)" size="sm" onClick={zoom.zoomOut} disabled={!zoom.canZoomOut}>
-          <Minus size={14} />
-        </IconButton>
-        <IconButton label="Fit to window (⌘0)" size="sm" className="readout" aria-label={formatZoom(zoom.zoom)} onClick={zoom.auto}>
-          {formatZoom(zoom.zoom)}
-        </IconButton>
-        <IconButton label="Zoom in (⌘+)" size="sm" onClick={zoom.zoomIn} disabled={!zoom.canZoomIn}>
-          <Plus size={14} />
-        </IconButton>
+        <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
       </div>
     </Workbench>
   )
@@ -456,16 +481,7 @@ function PageReadout({ total }: { total: number }) {
 function UndoRedo() {
   const undo = useEditorCommand('history.undo')
   const redo = useEditorCommand('history.redo')
-  return (
-    <>
-      <IconButton label="Undo (⌘Z)" size="sm" disabled={!undo.isEnabled} onClick={() => undo.execute()}>
-        <Undo2 size={14} />
-      </IconButton>
-      <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!redo.isEnabled} onClick={() => redo.execute()}>
-        <Redo2 size={14} />
-      </IconButton>
-    </>
-  )
+  return <UndoRedoButtons canUndo={undo.isEnabled} canRedo={redo.isEnabled} onUndo={() => undo.execute()} onRedo={() => redo.execute()} />
 }
 
 /** Run a toggle command such as bold, for a keyboard shortcut. Answers false when it can't run. */

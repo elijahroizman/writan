@@ -6,7 +6,8 @@ impl Color {
 
     pub fn parse(value: &str) -> Option<Self> {
         let color: csscolorparser::Color = value.trim().parse().ok()?;
-        Some(Self(color.to_array()))
+        let arr = color.to_array();
+        arr.iter().all(|v| v.is_finite()).then_some(Self(arr))
     }
 
     pub fn alpha(self) -> f32 {
@@ -96,6 +97,9 @@ fn stop(value: &str, length: f64) -> Option<(Color, Vec<f64>)> {
 
 impl Gradient {
     pub fn parse(value: &str, width: f64, height: f64) -> Option<Self> {
+        if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+            return None;
+        }
         let value = value.trim().to_ascii_lowercase();
         let args = split_arguments(value.strip_prefix("linear-gradient(")?.strip_suffix(')')?);
         let parsed_direction = direction(args[0], width, height);
@@ -106,7 +110,7 @@ impl Gradient {
         }
         let direction = [dx / norm, dy / norm];
         let length = direction[0].abs() * width + direction[1].abs() * height;
-        if length <= 0. {
+        if !length.is_finite() || length <= 0. {
             return None;
         }
         let mut stops = Vec::new();
@@ -129,12 +133,22 @@ impl Gradient {
             if let Some(offset) = stops[end].0 {
                 let start = stops[first].0?;
                 let offset = offset.max(start);
+                let span = offset - start;
+                if !span.is_finite() {
+                    return None;
+                }
                 for (i, stop) in stops[first + 1..=end].iter_mut().enumerate() {
-                    stop.0 = Some(start + (offset - start) * (i + 1) as f64 / (end - first) as f64);
+                    let pos = start + span * ((i + 1) as f64 / (end - first) as f64);
+                    if !pos.is_finite() {
+                        return None;
+                    }
+                    stop.0 = Some(pos);
                 }
                 first = end;
             }
         }
-        Some(Self { direction, stops: stops.into_iter().filter_map(|(offset, color)| Some((offset?, color))).collect() })
+        let stops: Option<Vec<(f64, Color)>> =
+            stops.into_iter().map(|(offset, color)| offset.filter(|o| o.is_finite()).map(|o| (o, color))).collect();
+        Some(Self { direction, stops: stops? })
     }
 }

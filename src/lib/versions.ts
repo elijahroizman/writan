@@ -4,20 +4,42 @@
 // minor one (docs/internals/releasing.md). Its tag and title use the same date and time
 // (scripts/nightly.mjs): v1.1.0-nightly-2026-11-28-0930 and "Writan Nightly v1.1.0 2026-11-28 09:30 UTC".
 
+const DIGITS = /^\d+$/
+
+function cmpDigits(a: string, b: string): number {
+  const da = a.replace(/^0+/, '')
+  const db = b.replace(/^0+/, '')
+  if (da.length !== db.length) return da.length > db.length ? 1 : -1
+  if (da !== db) return da > db ? 1 : -1
+  return 0
+}
+
+/** Orders text by code point, as the app's Rust side does (`<` on strings would put 😀 before ﬀ). */
+function cmpCodePoints(a: string, b: string): number {
+  const ia = a[Symbol.iterator]()
+  const ib = b[Symbol.iterator]()
+  for (;;) {
+    const x = ia.next()
+    const y = ib.next()
+    if (x.done || y.done) return x.done && y.done ? 0 : x.done ? -1 : 1
+    const d = x.value.codePointAt(0)! - y.value.codePointAt(0)!
+    if (d) return d > 0 ? 1 : -1
+  }
+}
+
 /** Orders versions the way SemVer does: negative, zero or positive as `a` is older, equal or newer. */
 export function compareVersions(a: string, b: string): number {
   const split = (v: string) => {
     const core = v.split('+')[0]
     const dash = core.indexOf('-')
-    const release = (dash < 0 ? core : core.slice(0, dash)).split('.').map((n) => parseInt(n, 10) || 0)
+    const release = (dash < 0 ? core : core.slice(0, dash)).split('.').map((n) => (DIGITS.test(n) ? n : '0'))
     return { release, pre: dash < 0 ? null : core.slice(dash + 1).split('.') }
   }
   const pa = split(a)
   const pb = split(b)
   for (let i = 0; i < Math.max(pa.release.length, pb.release.length); i++) {
-    const x = pa.release[i] ?? 0
-    const y = pb.release[i] ?? 0
-    if (x !== y) return x > y ? 1 : -1
+    const cmp = cmpDigits(pa.release[i] ?? '0', pb.release[i] ?? '0')
+    if (cmp !== 0) return cmp
   }
   // A pre-release comes before its release.
   if (!pa.pre || !pb.pre) return pa.pre ? -1 : pb.pre ? 1 : 0
@@ -26,19 +48,16 @@ export function compareVersions(a: string, b: string): number {
     const y = pb.pre[i]
     if (x === undefined) return -1
     if (y === undefined) return 1
-    const nx = /^\d+$/.test(x)
-    const ny = /^\d+$/.test(y)
+    const nx = DIGITS.test(x)
+    const ny = DIGITS.test(y)
     if (nx && ny) {
-      // Too long for a double: compare the digits.
-      const dx = x.replace(/^0+(?=\d)/, '')
-      const dy = y.replace(/^0+(?=\d)/, '')
-      if (dx.length !== dy.length) return dx.length > dy.length ? 1 : -1
-      if (dx !== dy) return dx > dy ? 1 : -1
+      const cmp = cmpDigits(x, y)
+      if (cmp !== 0) return cmp
     } else if (nx !== ny) {
       // Numeric identifiers sort before alphanumeric ones.
       return nx ? -1 : 1
     } else if (x !== y) {
-      return x > y ? 1 : -1
+      return cmpCodePoints(x, y)
     }
   }
   return 0

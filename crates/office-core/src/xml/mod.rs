@@ -10,7 +10,7 @@
 pub mod ns;
 mod parse;
 pub mod stream;
-mod write;
+pub(crate) mod write;
 
 use std::sync::Arc;
 

@@ -1,13 +1,11 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands'
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { redo, undo } from '@codemirror/commands'
+import { openSearchPanel } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
-import { drawSelection, EditorView, highlightActiveLine, keymap, placeholder } from '@codemirror/view'
-import { Redo2, Undo2 } from 'lucide-react'
+import { EditorView } from '@codemirror/view'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
-import { Workbench } from '../../components/Workbench'
-import { IconButton } from '../../components/ui'
-import { focusReplace } from '../../lib/codemirror'
+import { UndoRedoButtons, Workbench } from '../../components/Workbench'
+import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
 import { TextFile } from '../../lib/textcodec'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
@@ -31,14 +29,7 @@ export default function TextEditor({ tab, active }: EditorProps) {
       state: EditorState.create({
         doc: initial,
         extensions: [
-          history(),
-          drawSelection(),
-          highlightActiveLine(),
-          search({ top: true }),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-          EditorView.lineWrapping,
-          placeholder('Start typing…'),
-          EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences' }),
+          ...baseCodeMirrorExtensions(),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               file.update(u.changes)
@@ -99,12 +90,7 @@ export default function TextEditor({ tab, active }: EditorProps) {
     <Workbench tab={tab}>
       <div className="txt-editor" ref={host} />
       <div className="canvas-bar">
-        <IconButton label="Undo (⌘Z)" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => run(undo)}>
-          <Undo2 size={14} />
-        </IconButton>
-        <IconButton label="Redo (⇧⌘Z)" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => run(redo)}>
-          <Redo2 size={14} />
-        </IconButton>
+        <UndoRedoButtons keepFocus onUndo={() => run(undo)} onRedo={() => run(redo)} />
         <span className="sep" />
         <span className="readout">
           Line {cursor.line}, column {cursor.col}

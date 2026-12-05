@@ -1,53 +1,17 @@
 //! Quick hashes of model paragraphs, for reusing what was worked out about one the last time it
 //! was laid out (its spec: styles resolved, runs turned into items) when nothing about it changed.
 
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
-use office_core::drawing::{Color, ColorBase};
 use office_core::model::{Inline, LineSpacing, ParaProps, Paragraph, RunProps};
-
-/// FNV-1a.
-pub struct Fnv(pub u64);
-
-impl Default for Fnv {
-    fn default() -> Fnv {
-        Fnv(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 ^= *b as u64;
-            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
-        }
-    }
-}
-
-fn color(h: &mut Fnv, c: &Option<Color>) {
-    let Some(c) = c else { return 0u8.hash(h) };
-    match &c.base {
-        ColorBase::Rgb { value } => (1u8, value.0, value.1, value.2).hash(h),
-        ColorBase::Scheme { name } => (2u8, name).hash(h),
-        ColorBase::System { name, last } => (3u8, name, last.map(|l| (l.0, l.1, l.2))).hash(h),
-        ColorBase::Preset { name } => (4u8, name).hash(h),
-        ColorBase::Hsl { hue, sat, lum } => (5u8, hue, sat, lum).hash(h),
-        ColorBase::ScRgb { r, g, b } => (6u8, r, g, b).hash(h),
-    }
-    for t in &c.transforms {
-        (&t.kind, t.value).hash(h);
-    }
-}
+pub use office_engine::Fnv;
 
 pub fn run_props(h: &mut Fnv, r: &RunProps) {
     (&r.font, &r.font_east_asian, &r.font_complex, r.size.map(|s| s.0), r.bold, r.italic, &r.underline).hash(h);
     (r.strike.map(|s| s as u8), r.caps, r.small_caps, r.baseline.map(|b| b as u8), &r.style, &r.lang).hash(h);
     (r.size_complex.map(|s| s.0), r.bold_complex, r.italic_complex, r.rtl).hash(h);
-    color(h, &r.color);
-    color(h, &r.highlight);
+    r.color.hash(h);
+    r.highlight.hash(h);
 }
 
 pub fn para_props(h: &mut Fnv, p: &ParaProps) {
@@ -79,6 +43,7 @@ pub fn paragraph(h: &mut Fnv, p: &Paragraph) {
                 r.text.hash(h);
                 run_props(h, &r.props);
                 r.link.as_ref().map(|l| (&l.url, &l.anchor)).hash(h);
+                r.tracked.hash(h);
                 r.origin.id().hash(h);
             }
             Inline::Break { kind, .. } => (1u8, *kind as u8).hash(h),

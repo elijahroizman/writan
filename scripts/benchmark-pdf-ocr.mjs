@@ -26,13 +26,16 @@ async function measureAssets(startupRequests) {
   for (const file of names) {
     let group
     if (/^index-.*\.js$/.test(file)) group = 'App entry'
-    else if (/^office_wasm.*\.wasm$/.test(file)) group = 'Word and Office WASM'
+    // PDF and OCR to Word run in the conversion worker; the result opens in the Word editor.
+    else if (/^office_convert_wasm.*\.wasm$/.test(file)) group = 'Office conversion WASM'
+    else if (/^office_word_wasm.*\.wasm$/.test(file)) group = 'Word WASM'
     else if (/^office_pdf_wasm.*\.wasm$/.test(file)) group = 'PDF export WASM'
     else if (/^pdfium.*\.wasm$/.test(file)) group = 'PDFium WASM'
     else if (/^tesseract-core/.test(file)) group = file.endsWith('.wasm') ? 'Tesseract WASM' : 'Tesseract glue'
     else if (/^DocxEditor-.*\.js$/.test(file)) group = 'Word editor'
     else if (/^PdfEditor-.*\.js$/.test(file)) group = 'PDF editor'
     else if (/^worker-.*\.js$/.test(file)) group = 'Worker'
+    else if (/^convertWorker-.*\.js$/.test(file)) group = 'Office conversion worker'
     if (!group) continue
     const contents = await readFile(path.join(distAssets, file))
     if (group === 'Worker') {
@@ -43,11 +46,11 @@ async function measureAssets(startupRequests) {
     }
     rows.push({ group, file, bytes: contents.length, gzipBytes: gzipSync(contents).length, startup: startupFiles.has(file) })
   }
-  for (const group of ['App entry', 'PDF export WASM', 'PDF export worker', 'Tesseract WASM', 'OCR worker', 'Word editor', 'PDFium worker']) {
+  for (const group of ['App entry', 'Office conversion WASM', 'Office conversion worker', 'Word WASM', 'PDF export WASM', 'PDF export worker', 'Tesseract WASM', 'OCR worker', 'Word editor', 'PDFium worker']) {
     assert(rows.some(row => row.group === group), `Missing production asset group: ${group}`)
   }
   assert(rows.find(row => row.group === 'App entry').startup)
-  assert.deepEqual(rows.filter(row => /^(?:PDF export|Tesseract|OCR)/.test(row.group) && row.startup), [],
+  assert.deepEqual(rows.filter(row => /^(?:PDF export|Tesseract|OCR|Office conversion)/.test(row.group) && row.startup), [],
     'PDF export and OCR assets must stay lazy')
   return rows
 }

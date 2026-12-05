@@ -1,0 +1,88 @@
+#!/usr/bin/env node
+// On a Mac, the native menu bar (src-tauri/src/menu.rs) runs every app-wide shortcut: App.tsx leaves
+// those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
+// nothing there. Every app-scope shortcut with default keys needs a menu Item with the same id and
+// the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
+//
+// Usage: node scripts/check-menu-shortcuts.mjs [repo]
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const unescape = (s) => s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\\\/g, '\\')
+
+/** App-scope shortcuts that need a menu item: [{ id, keys (literal or null when computed), line }]. */
+export function shortcutsNeedingMenu(source) {
+  const out = []
+  source.split('\n').forEach((line, i) => {
+    const id = /\{\s*id:\s*'([^']+)'/.exec(line)?.[1]
+    if (!id || !/scope:\s*'app'/.test(line)) return
+    // The system or the editor owns fixed keys; F11 and the like are Windows-only and the menu there only labels keys.
+    if (/fixed:\s*true/.test(line) || /platform:\s*'windows'/.test(line)) return
+    const expr = /keys:\s*(.+?)\s*(?:,\s*(?:builtIn|engineKeys|fixed|platform)\b|\s*\})/.exec(line)?.[1]
+    if (!expr || expr === "''") return
+    const literal = /^'((?:[^'\\]|\\.)*)'$/.exec(expr)
+    out.push({ id, keys: literal ? unescape(literal[1]) : null, line: i + 1 })
+  })
+  return out
+}
+
+/** Menu items, from `Item("id", label, keys)` entries and `item(app, keys, "id", label, keys)` calls:
+ *  Map id → list of accelerators, each a string, null when computed, or undefined for None. */
+export function menuItems(source) {
+  const items = new Map()
+  const str = String.raw`"(?:[^"\\]|\\.)*"`
+  const accel = String.raw`(None|Some\(\s*(${str}|[\w.]+)\s*\))`
+  const forms = [
+    new RegExp(String.raw`\bItem\(\s*"([^"]+)"\s*,\s*(?:${str}|[\w.]+)\s*,\s*${accel}\s*,?\s*\)`, 'g'),
+    new RegExp(String.raw`\bitem\(\s*[\w.&]+\s*,\s*[\w.&]+\s*,\s*"([^"]+)"\s*,\s*(?:${str}|[\w.]+)\s*,\s*${accel}\s*,?\s*\)`, 'g'),
+  ]
+  for (const re of forms) {
+    for (const m of source.matchAll(re)) {
+      const value = m[2] === 'None' ? undefined : m[3].startsWith('"') ? unescape(m[3].slice(1, -1)) : null
+      items.set(m[1], [...(items.get(m[1]) ?? []), value])
+    }
+  }
+  return items
+}
+
+const MODS = { '⌘': 'cmdorctrl', '⌥': 'alt', '⇧': 'shift', '⌃': 'ctrl' }
+// Key names and their accelerator names, as ACCELERATOR_KEYS in src/state/shortcuts.ts has them (lower-cased).
+const KEYS = { '↩': 'enter', '⌫': 'backspace', '⌦': 'delete', '⇥': 'tab', esc: 'escape', '←': 'left', '→': 'right', '↑': 'up', '↓': 'down', return: 'enter' }
+/** A comparable form: sorted modifiers, then the key. "⌥⇧⌘C" and "CmdOrCtrl+Alt+Shift+C" match. */
+export function normalize(keys) {
+  if (keys.includes('+') && keys.length > 1) {
+    const parts = keys.split('+').map((p) => p.toLowerCase())
+    const key = parts.pop()
+    return [...parts.map((p) => (p === 'cmd' || p === 'commandorcontrol' ? 'cmdorctrl' : p)).sort(), KEYS[key] ?? key].join('+')
+  }
+  const mods = [...keys].filter((c) => MODS[c]).map((c) => MODS[c]).sort()
+  const rest = [...keys].filter((c) => !MODS[c]).join('')
+  const key = KEYS[rest] ?? KEYS[rest.toLowerCase()] ?? rest.toLowerCase()
+  return [...mods, key].join('+')
+}
+
+export function check(repo) {
+  const shortcuts = shortcutsNeedingMenu(readFileSync(join(repo, 'src/state/shortcuts.ts'), 'utf8'))
+  const menu = menuItems(readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8'))
+  const problems = []
+  for (const s of shortcuts) {
+    const where = `src/state/shortcuts.ts:${s.line}`
+    const accels = menu.get(s.id)
+    if (!accels) {
+      problems.push(`${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one.`)
+    } else if (accels.every((a) => a === undefined)) {
+      problems.push(`${where}: "${s.id}" has keys but its menu item has no accelerator (None). Give it Some("…") in src-tauri/src/menu.rs.`)
+    } else if (s.keys !== null && !accels.some((a) => a === null || (typeof a === 'string' && normalize(a) === normalize(s.keys)))) {
+      problems.push(`${where}: "${s.id}" is ${s.keys} here but ${accels.filter(Boolean).join(' or ')} in src-tauri/src/menu.rs. Make them the same keys.`)
+    }
+  }
+  return problems
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const problems = check(process.argv[2] ?? process.cwd())
+  for (const p of problems) console.log(process.env.GITHUB_ACTIONS ? `::error::${p}` : p)
+  if (problems.length) process.exit(1)
+  console.log('OK: every app shortcut has a matching native menu item')
+}

@@ -25,7 +25,7 @@ pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
 /// Resolves a chart's slide-local id without following an external relationship.
 pub fn chart_target(pkg: &Package, slide_part: &str, frame: &Element) -> Option<String> {
     let rid = chart_element(frame)?.attr_ns(ns::R, "id")?;
-    let rels = pkg.rels(slide_part).ok()?;
+    let rels = pkg.rels_shared(slide_part).ok()?;
     pkg.target(slide_part, rels.get(rid).filter(|rel| rel.is(kind::CHART))?).filter(|part| pkg.has(part))
 }
 

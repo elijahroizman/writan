@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use office_core::drawing::{Color, Rgba};
 use office_core::formats::xlsx::chart::read_chart;
-use office_core::model::{Chart, ChartGrouping, ChartKind, ChartSeries, Document, LegendPosition, RunProps, Slide};
+use office_core::model::{Chart, ChartGrouping, ChartKind, ChartSeries, Document, LegendPosition, RunProps};
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::{Ctx, StyleId};
@@ -17,12 +17,12 @@ use super::text::Paint;
 
 const MAX_POINTS: usize = 4096;
 
-pub(super) fn draw(ctx: &mut Ctx, doc: &Document, slide: &Slide, target: &str, b: Boxed) -> Option<Item> {
+pub(super) fn draw(ctx: &mut Ctx, doc: &Document, paint: &Paint<'_>, target: &str, b: Boxed) -> Option<Item> {
     if b.w < 16.0 || b.h < 16.0 {
         return None;
     }
     let package = doc.package.as_ref()?;
-    let xml = package.xml(target).ok()?;
+    let xml = package.xml_shared(target).ok()?;
     let root = &xml.root;
     let plot = root.path(ns::C, &["chart", "plotArea"])?;
     let mut groups = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"));
@@ -47,15 +47,14 @@ pub(super) fn draw(ctx: &mut Ctx, doc: &Document, slide: &Slide, target: &str, b
     }
 
     let map = root.child(ns::C, "clrMapOvr");
-    let color_map = crate::SlideColorMap::new(doc, slide);
-    let color = |c: &Color| color_map.resolve_with_override(c, map);
-    let series = SeriesColors::new(group, &color, slide_theme(doc, slide), radial);
+    let color = |c: &Color| paint.color_with_override(c, map);
+    let series = SeriesColors::new(group, &color, paint.theme(), radial);
     let mut items = Vec::new();
     if let Some(fill) = solid(root.child(ns::C, "spPr")).map(|c| color(&c).css()) {
         items.push(Item::Rect { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), fill: Some(fill) });
     }
 
-    let font = Paint::new(doc, slide).body_font();
+    let font = paint.body_font();
     let padding = (b.w.min(b.h) * 0.045).clamp(5.0, 18.0);
     let label_size = (b.w.min(b.h) * 0.045).clamp(8.0, 13.0);
     let title_size = label_size * 1.3;
@@ -112,9 +111,33 @@ struct AxisScaling {
     reverse: bool,
 }
 
+fn axis_range(low: f64, high: f64, symmetric: bool) -> Option<(f64, f64)> {
+    if !low.is_finite() || !high.is_finite() || low > high {
+        return None;
+    }
+    let (low, high) = if low == high {
+        let pad = (low.abs() * 1e-6).max(if symmetric { 0.5 } else { 1.0 });
+        if symmetric {
+            (low - pad, high + pad)
+        } else {
+            (low, low + pad)
+        }
+    } else {
+        (low, high)
+    };
+    let span = high - low;
+    (low.is_finite() && high.is_finite() && span.is_finite() && span > 0.0).then_some((low, high))
+}
+
 impl AxisScaling {
     fn position(self, v: f64, low: f64, high: f64) -> f64 {
-        let at = (v - low) / (high - low);
+        let span = high - low;
+        if !v.is_finite() || !span.is_finite() || span <= 0.0 {
+            return 0.0;
+        }
+        let delta = v - low;
+        let at = if delta.is_finite() { delta / span } else { v / span - low / span };
+        let at = if at.is_finite() { at.clamp(-1e6, 1e6) } else { 0.0 };
         if self.reverse {
             1.0 - at
         } else {
@@ -185,11 +208,6 @@ fn supports_axis_scaling(plot: &Element, group: &Element, scatter: bool) -> bool
 
 fn solid(props: Option<&Element>) -> Option<Color> {
     Color::in_drawingml(props?.child(ns::A, "solidFill")?)
-}
-
-fn slide_theme<'a>(doc: &'a Document, slide: &Slide) -> Option<&'a office_core::drawing::Theme> {
-    let layout = crate::template(doc, slide.layout.as_deref());
-    crate::template(doc, layout.and_then(|l| l.master.as_deref())).and_then(|m| m.theme.as_ref()).or(doc.theme.as_ref())
 }
 
 struct SeriesColors {
@@ -394,12 +412,7 @@ fn axes(
     let AxisOptions { blanks, x: x_scaling, y: y_scaling } = options;
     let values = chart.series.iter().flat_map(|s| &s.cache.values).flatten().copied().filter(|v| v.is_finite());
     let (auto_low, auto_high) = values.fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    let low = y_scaling.min.unwrap_or(auto_low);
-    let high = y_scaling.max.unwrap_or(auto_high);
-    if !low.is_finite() || !high.is_finite() || low > high {
-        return None;
-    }
-    let (low, high) = if low == high { (low, low + 1.0) } else { (low, high) };
+    let (low, high) = axis_range(y_scaling.min.unwrap_or(auto_low), y_scaling.max.unwrap_or(auto_high), false)?;
     let px = ctx.styles.get(style).full_px;
     let bar = chart.kind == ChartKind::Bar;
     let scatter = chart.kind == ChartKind::Scatter;
@@ -407,7 +420,7 @@ fn axes(
     let preview_value = |v: Option<f64>| v.filter(|v| v.is_finite()).or(zero_blanks.then_some(0.0));
     let n = chart.series.iter().map(|s| s.cache.values.len()).max()?;
     let categories = &chart.series.iter().max_by_key(|s| s.cache.categories.len())?.cache.categories;
-    let ticks: Vec<f64> = (0..=4).map(|i| low + (high - low) * f64::from(i) / 4.0).collect();
+    let ticks: Vec<f64> = (0..=4).map(|i| low + (high - low) * (f64::from(i) / 4.0)).collect();
     let tick_labels: Vec<_> = ticks.iter().map(|t| label(ctx, style, &tick_text(*t), b.w / 4.0)).collect();
     let margin = if bar {
         px * 4.0
@@ -444,14 +457,8 @@ fn axes(
         s.cache.values.iter().enumerate().filter_map(|(i, &y)| if scatter && preview_value(y).is_some() { scatter_x(s, i) } else { None })
     });
     let x_bounds = xs.fold(None, |a: Option<(f64, f64)>, v| Some(a.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v)))));
-    let x_bounds = x_bounds.and_then(|(auto_low, auto_high)| {
-        let low = x_scaling.min.unwrap_or(auto_low);
-        let high = x_scaling.max.unwrap_or(auto_high);
-        if !low.is_finite() || !high.is_finite() || low > high {
-            return None;
-        }
-        Some(if low == high { (low - 0.5, high + 0.5) } else { (low, high) })
-    });
+    let x_bounds =
+        x_bounds.and_then(|(auto_low, auto_high)| axis_range(x_scaling.min.unwrap_or(auto_low), x_scaling.max.unwrap_or(auto_high), true));
     let scatter_position = |s: &ChartSeries, i: usize| {
         let (lo, hi) = x_bounds?;
         let x = scatter_x(s, i)?;

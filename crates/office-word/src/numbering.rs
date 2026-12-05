@@ -106,7 +106,7 @@ impl Numbering {
                 }
             }
             let start = |l: usize| overrides.get(&(l as u8)).copied().unwrap_or(levels[l].start);
-            c[level] = Some(c[level].map(|n| n + 1).unwrap_or(start(level)));
+            c[level] = Some(c[level].map(|n| n.saturating_add(1)).unwrap_or(start(level)));
             for (l, counter) in c.iter_mut().enumerate().skip(level + 1) {
                 if levels[l].restart.is_some_and(|restart| level as u8 <= restart) {
                     *counter = None;
@@ -159,8 +159,21 @@ fn bullet(text: &str) -> String {
     }
 }
 
+/// The highest number written in letters (`a`…`zz`…, one more letter each 26) or Roman numerals;
+/// past them a number is written in digits, so a huge start value can't make a huge label.
+const MAX_LETTERS: u32 = 32767;
+const MAX_ROMAN: u32 = 3999;
+
 /// A list number in one of Word's formats.
 pub fn format_number(n: u32, format: &str) -> String {
+    let n_is_big = match format {
+        "lowerLetter" | "upperLetter" => n > MAX_LETTERS,
+        "lowerRoman" | "upperRoman" => n > MAX_ROMAN,
+        _ => false,
+    };
+    if n_is_big {
+        return n.to_string();
+    }
     let letters = |n: u32, base: u8| {
         // a, b, … z, aa, bb, … as Word counts.
         let n = n.max(1) - 1;
@@ -237,12 +250,15 @@ pub enum ListKind {
 /// bullet and number buttons do; returns the new numId.
 pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
     let root = &mut numbering.root;
+    // Past the highest id in use, or the first free one when that's as high as ids go.
     let next = |local: &str, attr: &str| {
-        root.children_named(ns::W, local)
-            .filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok())
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(if local == "num" { 1 } else { 0 })
+        let used: std::collections::HashSet<u32> =
+            root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
+        let first = if local == "num" { 1 } else { 0 };
+        match used.iter().max() {
+            None => first,
+            Some(m) => m.checked_add(1).unwrap_or_else(|| (first..u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX)),
+        }
     };
     let (abs_id, num_id) = (next("abstractNum", "abstractNumId"), next("num", "numId"));
     let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
@@ -317,6 +333,8 @@ mod tests {
         assert_eq!(format_number(28, "lowerLetter"), "bb");
         assert_eq!(format_number(3, "decimalZero"), "03");
         assert_eq!(format_number(22, "ordinal"), "22nd");
+        assert_eq!(format_number(4000, "upperRoman"), "4000");
+        assert_eq!(format_number(u32::MAX, "lowerLetter"), u32::MAX.to_string());
         let xml = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="Step %1:"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val=""/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride></w:num></w:numbering>"#;
         let n = Numbering::parse(&office_core::xml::parse(xml.as_bytes()).unwrap());
         let labels =

@@ -20,7 +20,8 @@ export function leadingAutoSteps(steps: readonly AnimationStep[]): number {
 
 /** Where going back from `done` steps lands: the click before, or null for the slide before. */
 export function stepBack(steps: readonly AnimationStep[], done: number): number | null {
-  for (let k = done - 1; k >= leadingAutoSteps(steps); k--) if (!steps[k].auto) return k
+  const start = Math.min(Math.floor(done), steps.length) - 1
+  for (let k = start; k >= leadingAutoSteps(steps); k--) if (!steps[k].auto) return k
   return null
 }
 

@@ -114,3 +114,53 @@ fn zero_frame_ids_use_free_ids_across_groups_and_the_slide_root() {
         assert_eq!(saved_ids(&office_core::write(&reopened, Kind::Slides).unwrap()), allocated);
     }
 }
+
+#[test]
+fn swapping_slide_parts_invalidates_fingerprint_and_writes_both_parts() {
+    let mut pkg = Package::new();
+    pkg.put(
+        "ppt/presentation.xml",
+        format!(
+            r#"<p:presentation xmlns:p="{}" xmlns:r="{}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>"#,
+            ns::P,
+            ns::R
+        )
+        .into_bytes(),
+        types::PPTX_MAIN,
+    );
+    pkg.relate("", kind::OFFICE_DOCUMENT, "ppt/presentation.xml").unwrap();
+    pkg.relate("ppt/presentation.xml", kind::SLIDE, "ppt/slides/slide1.xml").unwrap();
+    pkg.relate("ppt/presentation.xml", kind::SLIDE, "ppt/slides/slide2.xml").unwrap();
+    for (n, label) in [(1, "Alpha"), (2, "Beta")] {
+        pkg.put(
+            &format!("ppt/slides/slide{n}.xml"),
+            format!(
+                r#"<p:sld xmlns:p="{}" xmlns:a="{}"><p:cSld><p:spTree>
+                <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+                <p:sp><p:nvSpPr><p:cNvPr id="2" name="{label}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{label}</a:t></a:r></a:p></p:txBody></p:sp>
+                </p:spTree></p:cSld></p:sld>"#,
+                ns::P,
+                ns::A
+            )
+            .into_bytes(),
+            types::PPTX_SLIDE,
+        );
+    }
+    let mut doc = office_core::read(&pkg.to_bytes().unwrap(), Some("swap.pptx")).unwrap();
+    let Body::Slides { slides, .. } = &mut doc.body else { unreachable!() };
+    assert!(slides[0].untouched());
+    assert!(slides[1].untouched());
+    let p0 = slides[0].part.clone();
+    let p1 = slides[1].part.clone();
+    slides[0].part = p1;
+    slides[1].part = p0;
+    assert!(!slides[0].untouched(), "changing Slide::part must invalidate untouched()");
+    assert!(!slides[1].untouched(), "changing Slide::part must invalidate untouched()");
+
+    let saved = office_core::write(&doc, Kind::Slides).unwrap();
+    let out_pkg = Package::read(&saved).unwrap();
+    let s1 = std::str::from_utf8(out_pkg.part("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let s2 = std::str::from_utf8(out_pkg.part("ppt/slides/slide2.xml").unwrap()).unwrap();
+    assert!(s1.contains("Beta"), "slide1.xml should now contain Beta: {s1}");
+    assert!(s2.contains("Alpha"), "slide2.xml should now contain Alpha: {s2}");
+}

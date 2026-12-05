@@ -89,11 +89,37 @@ impl SheetsView {
 
     fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
         let recalculate = steps.iter().any(step_changes_values);
+        let mut all_cells_only = true;
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
+        for s in &steps {
+            self.note_step_formulas(s);
+            match s {
+                CStep::Cells { sheet, cells } => {
+                    if let Some(calc) = &mut self.calc {
+                        if !calc.patch_cells(*sheet, cells) {
+                            self.calc = None;
+                        }
+                    }
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                }
+                CStep::Charts { .. } => {}
+                CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+                    all_cells_only = false;
+                    self.calc = None;
+                }
+            }
+        }
         let after = self.sel;
         self.shared_made(&steps);
         self.history.record(steps, before, after, None);
         if recalculate {
-            self.recalculate();
+            if all_cells_only {
+                self.recalculate_changed(&changed_cells);
+            } else {
+                self.recalculate();
+            }
         }
     }
 
@@ -227,19 +253,34 @@ impl SheetsView {
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.history.undo() else { return false };
         self.pending_cut = None;
+        let mut all_cells_only = self.replica.is_none();
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.iter().rev().map(CStep::inverse).collect()) {
                 return false;
             }
+            self.calc = None;
         } else {
             for s in e.steps.iter().rev() {
+                if let CStep::Cells { sheet, cells } = s {
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                } else if !matches!(s, CStep::Charts { .. }) {
+                    all_cells_only = false;
+                }
                 self.apply(s, true);
             }
         }
         self.sel = e.before;
         // Always worked out again: the history keeps cells with the results they had then, which a
         // volatile formula (RAND, NOW) has since changed.
-        self.recalculate();
+        if all_cells_only {
+            self.recalculate_changed(&changed_cells);
+        } else {
+            self.calc = None;
+            self.recalculate();
+        }
         self.changed(None);
         true
     }
@@ -247,26 +288,53 @@ impl SheetsView {
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.history.redo() else { return false };
         self.pending_cut = None;
+        let mut all_cells_only = self.replica.is_none();
+        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.clone()) {
                 return false;
             }
+            self.calc = None;
         } else {
             for s in &e.steps {
+                if let CStep::Cells { sheet, cells } = s {
+                    for (at, _, _) in cells {
+                        changed_cells.push((*sheet, at.row, at.col));
+                    }
+                } else if !matches!(s, CStep::Charts { .. }) {
+                    all_cells_only = false;
+                }
                 self.apply(s, false);
             }
         }
         self.sel = e.after;
         // Always worked out again: the history keeps cells with the results they had then, which a
         // volatile formula (RAND, NOW) has since changed.
-        self.recalculate();
+        if all_cells_only {
+            self.recalculate_changed(&changed_cells);
+        } else {
+            self.calc = None;
+            self.recalculate();
+        }
         self.changed(None);
         true
     }
 
     pub(crate) fn apply(&mut self, step: &CStep, undo: bool) {
+        self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
+                if let Some(calc) = &mut self.calc {
+                    let ok = if undo {
+                        let rev: Vec<_> = cells.iter().map(|(at, old, new)| (*at, new.clone(), old.clone())).collect();
+                        calc.patch_cells(*sheet, &rev)
+                    } else {
+                        calc.patch_cells(*sheet, cells)
+                    };
+                    if !ok {
+                        self.calc = None;
+                    }
+                }
                 for (at, old, new) in cells {
                     let target = if undo { old } else { new };
                     if let Some(s) = self.sheets_mut().get_mut(*sheet) {
@@ -275,22 +343,28 @@ impl SheetsView {
                 }
             }
             CStep::Sheet { sheet, before, after } => {
+                self.calc = None;
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     *s = if undo { (**before).clone() } else { (**after).clone() };
                 }
             }
-            CStep::Book { before, after } => *self.sheets_mut() = if undo { before.clone() } else { after.clone() },
+            CStep::Book { before, after } => {
+                self.calc = None;
+                *self.sheets_mut() = if undo { before.clone() } else { after.clone() };
+            }
             CStep::Charts { sheet, before, after } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.charts = if undo { before.clone() } else { after.clone() };
                 }
             }
             CStep::Names { before, after } => {
+                self.calc = None;
                 let (names, origin) = if undo { &**before } else { &**after };
                 self.doc.origin = origin.clone();
                 crate::excel_mut(&mut self.doc).names = names.clone();
             }
             CStep::Part { name, before, after } => {
+                self.calc = None;
                 if let Some(pkg) = &mut self.doc.package {
                     let _ = pkg.replace(name, if undo { before.clone() } else { after.clone() });
                 }
@@ -335,7 +409,7 @@ impl SheetsView {
         } else if let Some((date, _)) = parse_date(trimmed) {
             Value::Number(crate::dates::to_serial(date, system))
         } else {
-            Value::Text(input.to_string())
+            Value::Text(input.into())
         };
         crate::validation::refusal(&self.doc, sheet, at, &value, self.now)
     }
@@ -365,12 +439,12 @@ impl SheetsView {
             format = Some(fmt);
             (Value::Number(crate::dates::to_serial(date, system)), None)
         } else {
-            (Value::Text(input.to_string()), None)
+            (Value::Text(input.into()), None)
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = s.cell_mut(at);
         cell.value = value;
-        cell.formula = formula;
+        cell.formula = formula.map(Box::new);
         // The cell's markup said what its value was; that no longer holds.
         cell.origin = Default::default();
         self.set_general_format(sheet, at, format);
@@ -525,6 +599,18 @@ impl SheetsView {
 
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
     pub fn shift_rows(&mut self, sheet: usize, at: u32, n: i64) {
+        if n > 0 {
+            let Some(s) = self.sheets().get(sheet) else { return };
+            let overflows_row = |idx: u32| idx >= at && i64::from(idx).saturating_add(n) >= i64::from(crate::MAX_ROWS);
+            let has_data_overflow = s
+                .rows
+                .iter()
+                .any(|r| overflows_row(r.index) && r.cells.iter().any(|c| !matches!(c.value, Value::Empty) || c.formula.is_some()))
+                || s.merges.iter().any(|m| overflows_row(m.end.row));
+            if has_data_overflow {
+                return;
+            }
+        }
         self.change_for_shift(sheet, Axis::Row, at, n, |v| {
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             // Shared followers keep their formula only on the group's origin. Copy every formula in a
@@ -537,26 +623,28 @@ impl SheetsView {
             super::charts::shift_other_chart_refs(v.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Row, at, n));
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             if n < 0 {
-                let end = at as i64 - n;
-                s.rows.retain(|r| (r.index as i64) < at as i64 || r.index as i64 >= end);
+                let end = i64::from(at).saturating_sub(n);
+                s.rows.retain(|r| i64::from(r.index) < i64::from(at) || i64::from(r.index) >= end);
+            } else if n > 0 {
+                s.rows.retain(|r| r.index < at || i64::from(r.index).saturating_add(n) < i64::from(crate::MAX_ROWS));
             }
             for r in &mut s.rows {
-                if r.index >= at && (n > 0 || r.index as i64 >= at as i64 - n) {
-                    r.index = (r.index as i64 + n).max(0) as u32;
+                if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
+                    r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                     r.origin = clear_attr(&r.origin, "r");
                     for c in &mut r.cells {
                         c.origin = Default::default();
                     }
                 }
             }
-            s.merges.retain(|m| n > 0 || !(m.start.row as i64 >= at as i64 && (m.end.row as i64) < at as i64 - n));
-            for m in &mut s.merges {
-                for p in [&mut m.start, &mut m.end] {
-                    if p.row >= at {
-                        p.row = (p.row as i64 + n).max(at as i64) as u32;
-                    }
-                }
-            }
+            s.merges.retain_mut(|m| {
+                let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
+                    return false;
+                };
+                m.start.row = a;
+                m.end.row = b;
+                m.start != m.end
+            });
             // A size someone set grows and shrinks with the rows.
             if let Some((r, c)) = s.size {
                 s.size = Some(((r as i64 + n).clamp(1, crate::MAX_ROWS as i64) as u32, c));
@@ -566,6 +654,18 @@ impl SheetsView {
 
     /// Inserts `n` columns left of column `at` (or deletes `n` from it, for a negative `n`).
     pub fn shift_cols(&mut self, sheet: usize, at: u32, n: i64) {
+        if n > 0 {
+            let Some(s) = self.sheets().get(sheet) else { return };
+            let overflows_col = |idx: u32| idx >= at && i64::from(idx).saturating_add(n) >= i64::from(crate::MAX_COLS);
+            let has_data_overflow = s
+                .rows
+                .iter()
+                .any(|r| r.cells.iter().any(|c| overflows_col(c.col) && (!matches!(c.value, Value::Empty) || c.formula.is_some())))
+                || s.merges.iter().any(|m| overflows_col(m.end.col));
+            if has_data_overflow {
+                return;
+            }
+        }
         self.change_for_shift(sheet, Axis::Col, at, n, |v| {
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             let name = s.name.clone();
@@ -576,25 +676,27 @@ impl SheetsView {
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             for r in &mut s.rows {
                 if n < 0 {
-                    let end = at as i64 - n;
-                    r.cells.retain(|c| (c.col as i64) < at as i64 || c.col as i64 >= end);
+                    let end = i64::from(at).saturating_sub(n);
+                    r.cells.retain(|c| i64::from(c.col) < i64::from(at) || i64::from(c.col) >= end);
+                } else if n > 0 {
+                    r.cells.retain(|c| c.col < at || i64::from(c.col).saturating_add(n) < i64::from(crate::MAX_COLS));
                 }
                 for c in &mut r.cells {
                     if c.col >= at {
-                        c.col = (c.col as i64 + n).max(0) as u32;
+                        c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
                         c.origin = Default::default();
                     }
                 }
                 r.origin = clear_attr(&r.origin, "spans");
             }
-            s.merges.retain(|m| n > 0 || !(m.start.col as i64 >= at as i64 && (m.end.col as i64) < at as i64 - n));
-            for m in &mut s.merges {
-                for p in [&mut m.start, &mut m.end] {
-                    if p.col >= at {
-                        p.col = (p.col as i64 + n).max(at as i64) as u32;
-                    }
-                }
-            }
+            s.merges.retain_mut(|m| {
+                let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
+                    return false;
+                };
+                m.start.col = a;
+                m.end.col = b;
+                m.start != m.end
+            });
             if let Some((r, c)) = s.size {
                 s.size = Some((r, (c as i64 + n).clamp(1, crate::MAX_COLS as i64) as u32));
             }
@@ -657,7 +759,11 @@ impl SheetsView {
     pub fn rename_sheet(&mut self, sheet: usize, name: &str) {
         let name: String = name.chars().filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']')).take(31).collect();
         let name = name.trim().trim_matches('\'').to_string();
-        if name.is_empty() || self.sheets().iter().enumerate().any(|(i, s)| i != sheet && s.name.eq_ignore_ascii_case(&name)) {
+        let lower = name.to_lowercase();
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("History")
+            || self.sheets().iter().enumerate().any(|(i, s)| i != sheet && s.name.to_lowercase() == lower)
+        {
             return;
         }
         let Some(old) = self.sheets().get(sheet).map(|s| s.name.clone()) else { return };
@@ -787,7 +893,7 @@ impl SheetsView {
         self.change_cells(sheet, &cells, |v, at| {
             if let Some(formula) = formulas.get(&at) {
                 let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(formula.clone());
+                cell.formula = Some(Box::new(formula.clone()));
                 drop_formula_markup(&mut cell.origin);
             } else {
                 v.clear_cell(sheet, at);
@@ -895,12 +1001,12 @@ impl SheetsView {
                 let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
                 let cell = s.cell_mut(dest);
                 cell.value = Value::Empty;
-                cell.formula = Some(if keep_cut_formula_text {
+                cell.formula = Some(Box::new(if keep_cut_formula_text {
                     formula.clone()
                 } else {
                     crate::formula::shift(formula, i64::from(dest.row) - i64::from(src.row), i64::from(dest.col) - i64::from(src.col))
                         .unwrap_or_else(|_| formula.clone())
-                });
+                }));
                 cell.origin = Default::default();
             }
             None => v.put_input(sheet, dest, ""),
@@ -917,7 +1023,7 @@ impl SheetsView {
             cells.sort_unstable();
             steps.extend(self.cell_changes(sheet, &cells, |v, at| {
                 let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(edits[&at].clone());
+                cell.formula = Some(Box::new(edits[&at].clone()));
                 drop_formula_markup(&mut cell.origin);
             }));
         }
@@ -931,16 +1037,15 @@ impl SheetsView {
 
     /// Cells showing `query` (any case), in reading order, on every sheet: (sheet, cell).
     pub fn find(&self, query: &str) -> Vec<(usize, CellRef)> {
-        let q = query.to_lowercase();
         let mut out = Vec::new();
-        if q.is_empty() {
+        if query.is_empty() {
             return out;
         }
         for (si, s) in self.sheets().iter().enumerate() {
             for r in &s.rows {
                 for c in &r.cells {
                     let at = CellRef::new(r.index, c.col);
-                    if crate::display(&self.doc, si, at).to_lowercase().contains(&q) {
+                    if office_engine::text::contains_ci(&crate::display(&self.doc, si, at), query) {
                         out.push((si, at));
                     }
                 }
@@ -950,11 +1055,13 @@ impl SheetsView {
     }
 
     /// Replaces `query` (any case) with `by` in the given cells' values (not formulas).
-    pub fn replace(&mut self, matches: &[(usize, CellRef)], query: &str, by: &str) {
+    /// Returns how many cells were actually changed.
+    pub fn replace(&mut self, matches: &[(usize, CellRef)], query: &str, by: &str) -> usize {
         let mut by_sheet: std::collections::BTreeMap<usize, Vec<CellRef>> = Default::default();
         for (s, c) in matches {
             by_sheet.entry(*s).or_default().push(*c);
         }
+        let mut replaced = 0usize;
         self.history.begin_group(self.sel);
         for (sheet, cells) in by_sheet {
             let (q, b) = (query.to_string(), by.to_string());
@@ -963,13 +1070,15 @@ impl SheetsView {
                     return;
                 }
                 let text = v.cell_info(sheet, at).input;
-                let next = replace_ci(&text, &q, &b);
-                if next != text {
+                let (next, any) = office_engine::text::replace_ci(&text, &q, &b);
+                if any && next != text {
                     v.put_input(sheet, at, &next);
+                    replaced += 1;
                 }
             });
         }
         self.history.end_group();
+        replaced
     }
 }
 
@@ -1135,7 +1244,7 @@ fn rename_sheet_references(sheet: &mut Sheet, rename: &SheetRename<'_>) {
             if let Some(next) = cell.formula.as_deref().and_then(|f| rename.formula(f)) {
                 // Shared followers still use their leader at the same offset.
                 set_formula_markup(&mut cell.origin, &next);
-                cell.formula = Some(next);
+                cell.formula = Some(Box::new(next));
             }
         }
     }
@@ -1275,8 +1384,12 @@ fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift:
         if !xml.root.is(ns::X, "table") {
             continue;
         }
-        let resized = if shift.local && matches!(shift.axis, Axis::Row) {
-            let Some(resized) = shift_table_rows(&mut xml.root, shift.at, shift.n) else {
+        let resized = if shift.local {
+            let res = match shift.axis {
+                Axis::Row => shift_table_rows(&mut xml.root, shift.at, shift.n),
+                Axis::Col => shift_table_cols(&mut xml.root, shift.at, shift.n),
+            };
+            let Some(resized) = res else {
                 removed.push(id);
                 continue;
             };
@@ -1340,7 +1453,58 @@ fn shift_table_rows(table: &mut Element, at: u32, n: i64) -> Option<bool> {
         }
     }
     table.set_attr("", "ref", format!("{}:{}", new.start, new.end));
-    shift_table_filters(table, &shifted);
+    shift_table_filters(table, &shifted, None);
+    Some(true)
+}
+
+fn shift_table_cols(table: &mut Element, at: u32, n: i64) -> Option<bool> {
+    let Some(old) = crate::tables::range(table) else { return Some(false) };
+    let shifted = |mut r: Range| {
+        (r.start.col, r.end.col) = shift_span(r.start.col, r.end.col, at, n, crate::MAX_COLS)?;
+        Some(r)
+    };
+    let new = shifted(old)?;
+    if old == new && (n >= 0 || at > old.end.col) {
+        return Some(false);
+    }
+    if let Some(cols_el) = table.child_mut(ns::X, "tableColumns") {
+        let mut cols: Vec<Element> = cols_el.children_named(ns::X, "tableColumn").cloned().collect();
+        if n < 0 {
+            let del_start = at;
+            let del_end = u32::try_from(i64::from(at) - n).unwrap_or(u32::MAX);
+            let mut idx = 0u32;
+            cols.retain(|_| {
+                let c = old.start.col + idx;
+                idx += 1;
+                !(c >= del_start && c < del_end)
+            });
+        } else if n > 0 && at > old.start.col && at <= old.end.col {
+            let insert_at = ((at - old.start.col) as usize).min(cols.len());
+            let mut next_id = cols.iter().filter_map(|c| c.attr("id")?.parse::<u32>().ok()).max().unwrap_or(0);
+            let mut used_names: std::collections::HashSet<String> =
+                cols.iter().filter_map(|c| c.attr("name").map(|s| s.to_lowercase())).collect();
+            let added = (new.cols() as usize).saturating_sub(cols.len());
+            let mut new_cols = Vec::with_capacity(added);
+            let mut label_n = 1usize;
+            for _ in 0..added {
+                next_id = next_id.saturating_add(1);
+                let name = loop {
+                    let cand = format!("Column{label_n}");
+                    label_n += 1;
+                    if used_names.insert(cand.to_lowercase()) {
+                        break cand;
+                    }
+                };
+                new_cols.push(Element::new(ns::X, "tableColumn").with_attr("", "id", next_id.to_string()).with_attr("", "name", name));
+            }
+            cols.splice(insert_at..insert_at, new_cols);
+        }
+        cols.truncate(new.cols() as usize);
+        cols_el.set_attr("", "count", cols.len().to_string());
+        cols_el.children = cols.into_iter().map(Node::Element).collect();
+    }
+    table.set_attr("", "ref", format!("{}:{}", new.start, new.end));
+    shift_table_filters(table, &shifted, Some((old, new, at, n)));
     Some(true)
 }
 
@@ -1356,17 +1520,53 @@ fn rebase_calculated_columns(table: &mut Element, old: Range, at: u32, end: i64)
     }
 }
 
-fn shift_table_filters(el: &mut Element, shifted: &impl Fn(Range) -> Option<Range>) {
+fn shift_table_filters(el: &mut Element, shifted: &impl Fn(Range) -> Option<Range>, col_shift: Option<(Range, Range, u32, i64)>) {
     el.children.retain_mut(|child| {
         let Node::Element(child) = child else { return true };
         if !child.in_ns(ns::X) || !matches!(child.local.as_str(), "autoFilter" | "sortState" | "sortCondition") {
             return true;
         }
-        if let Some(r) = crate::tables::range(child) {
-            let Some(r) = shifted(r) else { return false };
-            child.set_attr("", "ref", format!("{}:{}", r.start, r.end));
+        let old_range = crate::tables::range(child);
+        let new_range = if let Some(r) = old_range {
+            let Some(nr) = shifted(r) else { return false };
+            child.set_attr("", "ref", format!("{}:{}", nr.start, nr.end));
+            Some(nr)
+        } else {
+            None
+        };
+        if child.local == "autoFilter" {
+            if let Some((table_old, table_new, at, n)) = col_shift {
+                let af_old = old_range.unwrap_or(table_old);
+                let af_new = new_range.unwrap_or(table_new);
+                let del_end = if n < 0 { i64::from(at).saturating_sub(n) } else { 0 };
+                child.children.retain_mut(|fc| {
+                    let Node::Element(fc) = fc else { return true };
+                    if !fc.is(ns::X, "filterColumn") {
+                        return true;
+                    }
+                    let Some(col_id) = fc.attr("colId").and_then(|v| v.parse::<u32>().ok()) else {
+                        return false;
+                    };
+                    let abs_col = af_old.start.col.saturating_add(col_id);
+                    if n < 0 && i64::from(abs_col) >= i64::from(at) && i64::from(abs_col) < del_end {
+                        return false;
+                    }
+                    let new_abs = if abs_col >= at {
+                        let moved = i64::from(abs_col).saturating_add(n);
+                        let Ok(u) = u32::try_from(moved) else { return false };
+                        u
+                    } else {
+                        abs_col
+                    };
+                    if new_abs < af_new.start.col || new_abs > af_new.end.col {
+                        return false;
+                    }
+                    fc.set_attr("", "colId", (new_abs - af_new.start.col).to_string());
+                    true
+                });
+            }
         }
-        shift_table_filters(child, shifted);
+        shift_table_filters(child, shifted, col_shift);
         true
     });
 }
@@ -1376,12 +1576,13 @@ fn shift_table_filters(el: &mut Element, shifted: &impl Fn(Range) -> Option<Rang
 /// of it is deleted. None when all of it is.
 pub(super) fn shift_span(start: u32, end: u32, at: u32, n: i64, max: u32) -> Option<(u32, u32)> {
     let (at, last) = (at as i64, max as i64 - 1);
-    let moved = |i: u32| if (i as i64) < at { i as i64 } else { i as i64 + n };
+    let moved = |i: u32| if (i as i64) < at { i as i64 } else { (i as i64).saturating_add(n) };
     if n >= 0 {
         // A span pushed wholly off the sheet goes, as in Excel.
         return (moved(start) <= last).then(|| (moved(start) as u32, moved(end).min(last) as u32));
     }
-    let gone = |i: u32| (i as i64) >= at && (i as i64) < at - n;
+    let del_end = at.saturating_sub(n);
+    let gone = |i: u32| (i as i64) >= at && (i as i64) < del_end;
     let a = if gone(start) { at } else { moved(start) };
     let b = if gone(end) { at - 1 } else { moved(end) };
     (a <= b).then_some((a as u32, b as u32))
@@ -1475,11 +1676,16 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
 fn parse_number(s: &str) -> Option<f64> {
     let mut t = s.trim().to_string();
     let mut sign = 1.0;
+    let mut parens = false;
     if t.starts_with('(') && t.ends_with(')') {
         sign = -1.0;
+        parens = true;
         t = t[1..t.len() - 1].to_string();
     }
     if let Some(rest) = t.strip_prefix('-') {
+        if parens {
+            return None;
+        }
         sign = -sign;
         t = rest.to_string();
     }
@@ -1494,16 +1700,21 @@ fn parse_number(s: &str) -> Option<f64> {
     {
         return None;
     }
-    // Thousands separators only between groups of three.
+    // Thousands separators only between groups of three in the integer part (never after `.`).
     if t.contains(',') {
-        let int = t.split('.').next()?;
+        let mut parts = t.split('.');
+        let int = parts.next()?;
+        if parts.any(|p| p.contains(',')) {
+            return None;
+        }
         let groups: Vec<&str> = int.split(',').collect();
         if groups.iter().skip(1).any(|g| g.len() != 3) || groups[0].is_empty() || groups[0].len() > 3 {
             return None;
         }
     }
     let n: f64 = t.replace(',', "").parse().ok()?;
-    Some(sign * if pct { n / 100.0 } else { n })
+    let out = sign * if pct { n / 100.0 } else { n };
+    out.is_finite().then_some(out)
 }
 
 /// A date as typed: `2026-01-31` or `1/31/2026`, with the format to show it in.
@@ -1608,7 +1819,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
             g.members.push((row.index, c.col));
             if is_master {
                 if let Some(text) = &c.formula {
-                    g.master = Some((row.index, c.col, text.clone()));
+                    g.master = Some((row.index, c.col, (**text).clone()));
                 }
             }
         }
@@ -1637,7 +1848,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
                 old.push((at, cell.clone()));
             }
             let base = crate::formula::shift(&text, r as i64 - mr as i64, c as i64 - mc as i64).unwrap_or_else(|_| text.clone());
-            sheet.cell_mut(at).formula = Some(base);
+            sheet.cell_mut(at).formula = Some(Box::new(base));
             strip.push(at);
         }
     }
@@ -1646,7 +1857,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
         for c in &mut row.cells {
             let Some(current) = c.formula.as_deref() else { continue };
             let next = adjust(current);
-            if next != current {
+            if next != *current {
                 let at = CellRef::new(row.index, c.col);
                 if seen.insert(at) {
                     old.push((at, c.clone()));
@@ -1655,7 +1866,7 @@ fn prepare_shift(sheet: &mut Sheet, target: &str, axis: Axis, at: u32, n: i64) -
                 if !stripped.contains(&at) && (!local || axis_index(axis, at.row, at.col) < shift_at) {
                     set_formula_markup(&mut c.origin, &next);
                 }
-                c.formula = Some(next);
+                c.formula = Some(Box::new(next));
             }
         }
     }
@@ -1706,7 +1917,7 @@ fn map_span(a: u32, b: u32, at: u32, n: i64, max: u32) -> Option<(u32, u32)> {
             (lo, hi)
         }
     } else if n < 0 {
-        let count = u32::try_from(-n).ok()?;
+        let count = n.checked_neg().and_then(|v| u32::try_from(v).ok())?;
         let end = at.checked_add(count)?;
         let nlo = if lo < at {
             lo
@@ -2086,26 +2297,6 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
         return None;
     }
     Some((Reference { sheet, start: first, end }, len))
-}
-
-fn replace_ci(text: &str, query: &str, by: &str) -> String {
-    if query.is_empty() {
-        return text.to_string();
-    }
-    let lower = text.to_lowercase();
-    let q = query.to_lowercase();
-    if lower.len() != text.len() {
-        return text.replace(query, by);
-    }
-    let mut out = String::new();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(&q) {
-        out.push_str(&text[from..from + at]);
-        out.push_str(by);
-        from += at + q.len();
-    }
-    out.push_str(&text[from..]);
-    out
 }
 
 #[cfg(test)]

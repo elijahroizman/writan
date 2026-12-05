@@ -83,7 +83,7 @@ impl Builder {
                 for r in p.runs_mut() {
                     r.props = props.clone();
                 }
-                p.mark = Some(props);
+                p.mark = Some(Box::new(props));
                 p
             })
             .collect();
@@ -362,12 +362,17 @@ impl SlidesView {
                 Element::new(ns::P, "bgPr").with_child(Element::new(ns::A, "solidFill").with_child(Color::scheme("bg1").to_drawingml())),
             )));
         mark_starter(&mut origin, template);
-        self.change_deck_with_revs(|slides, revs, next_rev| {
-            slides.insert(to, Slide { frames: b.frames, part, layout, origin: Origin::new(origin), ..Default::default() });
-            revs.insert(to, *next_rev);
-            *next_rev += 1;
-            Some(to + 1)
-        });
+        self.release_caret_bullet();
+        let before = self.replica.is_some().then(|| self.slides().to_vec());
+        let sel = self.sel.clone();
+        let slide = Slide { frames: b.frames, part, layout, origin: Origin::new(origin), ..Default::default() };
+        let recorded = before.is_none().then(|| slide.clone());
+        self.slides_mut().insert(to, slide);
+        let rev = self.next_revision;
+        self.next_revision += 1;
+        self.revisions.insert(to, rev);
+        self.bump_slidenums(to + 1);
         self.sel = Sel { active: to, frames: Vec::new(), editing: None };
+        self.record_deck_step(before, super::SStep::InsertSlides { at: to, slides: recorded.into_iter().collect() }, sel);
     }
 }

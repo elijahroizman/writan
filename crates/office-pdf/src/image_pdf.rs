@@ -2,7 +2,9 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use flate2::{Crc, Decompress, FlushDecompress, Status};
 use jpeg_decoder::{Decoder, PixelFormat};
+use pdf_writer::types::Predictor;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 use png::{ColorType, Transformations};
 
@@ -28,7 +30,7 @@ pub fn images_to_pdf_slices(
     images_to_pdf_with(pages, media, fonts)
 }
 
-fn images_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
+fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
     pages: &[ImagePdfPageInput],
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
@@ -36,12 +38,9 @@ fn images_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, V
     let mut engine = Engine::new(media, fonts);
     for page in pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
-        let bytes = media
-            .iter()
-            .find_map(|(k, v)| (k.borrow() == page.media_key).then(|| v.as_ref()))
-            .ok_or_else(|| format!("Missing image: {}", page.media_key))?;
-        let mime = page.mime.split(';').next().unwrap_or("").trim();
-        let valid_mime = match mime {
+        let bytes = media.get(page.media_key.as_str()).map(AsRef::as_ref).ok_or_else(|| format!("Missing image: {}", page.media_key))?;
+        let mime = page.mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let valid_mime = match mime.as_str() {
             "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8]),
             "image/png" => is_png(bytes),
             _ => false,
@@ -203,11 +202,183 @@ fn adobe_jpeg(mut bytes: &[u8]) -> bool {
     false
 }
 
+/// The most bytes a PNG may take once decoded (and its palette expanded) for PDF export.
+const MAX_PNG_PIXEL_BYTES: u64 = 128 * 1024 * 1024;
+
 fn embed_png(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
+    if let Some(png) = OpaquePng::read(bytes)? {
+        return Ok(png.embed(pdf, next));
+    }
+    embed_png_decoded(pdf, next, bytes)
+}
+
+/// An opaque, 8-bit, non-interlaced grey, colour or palette PNG. A PDF's FlateDecode with PNG
+/// predictors reads its compressed rows exactly as a PNG decoder does, so they're copied into the
+/// PDF as they are instead of being decoded and compressed again.
+struct OpaquePng<'a> {
+    width: u32,
+    height: u32,
+    /// Bytes a pixel: 1 for grey and palette indices, 3 for colour.
+    colors: u8,
+    /// The palette's RGB entries, for a palette image.
+    palette: Option<&'a [u8]>,
+    /// The zlib stream of the image's rows, its IDAT chunks joined.
+    data: Vec<u8>,
+}
+
+impl<'a> OpaquePng<'a> {
+    /// The PNG when its rows can go into the PDF as they are, None when it has to be decoded
+    /// (transparency, 16 bits, interlacing, an animation, or anything malformed). Errs only when
+    /// it's too large to export, as decoding it would.
+    fn read(bytes: &'a [u8]) -> Result<Option<Self>, String> {
+        let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+            return Ok(None);
+        };
+        let mut chunk = || -> Option<([u8; 4], &'a [u8])> {
+            let (len, tail) = rest.split_at_checked(4)?;
+            let len = u32::from_be_bytes(len.try_into().ok()?);
+            if len > i32::MAX as u32 {
+                return None;
+            }
+            let (kind_and_data, tail) = tail.split_at_checked(4 + len as usize)?;
+            let (crc, tail) = tail.split_at_checked(4)?;
+            let mut check = Crc::new();
+            check.update(kind_and_data);
+            if check.sum() != u32::from_be_bytes(crc.try_into().ok()?) {
+                return None;
+            }
+            rest = tail;
+            let (kind, data) = kind_and_data.split_at(4);
+            Some((kind.try_into().ok()?, data))
+        };
+        let Some((kind, header)) = chunk() else {
+            return Ok(None);
+        };
+        if &kind != b"IHDR" {
+            return Ok(None);
+        }
+        let [w0, w1, w2, w3, h0, h1, h2, h3, depth, color_type, compression, filter, interlace] = *header else {
+            return Ok(None);
+        };
+        let (width, height) = (u32::from_be_bytes([w0, w1, w2, w3]), u32::from_be_bytes([h0, h1, h2, h3]));
+        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
+            return Ok(None);
+        }
+        // Colour type 0 is grey, 2 colour and 3 a palette; the others carry alpha.
+        let (colors, expanded) = match color_type {
+            0 => (1u8, 1u64),
+            2 => (3, 3),
+            3 => (1, 3),
+            _ => return Ok(None),
+        };
+        if depth != 8 || compression != 0 || filter != 0 || interlace != 0 {
+            return Ok(None);
+        }
+        // The same limit as decoding: a palette image decodes to colour.
+        if u64::from(width) * u64::from(height) * expanded > MAX_PNG_PIXEL_BYTES {
+            return Err("PNG is too large for PDF export".into());
+        }
+        let mut palette = None;
+        let mut data = Vec::new();
+        loop {
+            let Some((kind, body)) = chunk() else {
+                return Ok(None);
+            };
+            match &kind {
+                b"IDAT" => data.extend_from_slice(body),
+                // The image's rows end with its last IDAT chunk.
+                _ if !data.is_empty() => break,
+                b"PLTE" => {
+                    if palette.is_some() || body.is_empty() || body.len() % 3 != 0 || body.len() > 256 * 3 {
+                        return Ok(None);
+                    }
+                    palette = Some(body);
+                }
+                // Transparency, an animation, or the image ending without rows.
+                b"tRNS" | b"acTL" | b"fcTL" | b"IEND" => return Ok(None),
+                // A critical chunk this doesn't know changes how the image is read.
+                [first, ..] if first.is_ascii_uppercase() => return Ok(None),
+                _ => {}
+            }
+        }
+        if color_type == 3 && palette.is_none() {
+            return Ok(None);
+        }
+        let row = u64::from(width) * u64::from(colors) + 1;
+        if !rows_inflate(&data, row, u64::from(height)) {
+            return Ok(None);
+        }
+        Ok(Some(Self { width, height, colors, palette: palette.filter(|_| color_type == 3), data }))
+    }
+
+    fn embed(self, pdf: &mut Pdf, next: &mut Ref) -> Ref {
+        let id = next.bump();
+        let mut image = pdf.image_xobject(id, &self.data);
+        image.filter(Filter::FlateDecode);
+        image
+            .decode_parms()
+            .predictor(Predictor::PngOptimum)
+            .colors(i32::from(self.colors))
+            .bits_per_component(8)
+            .columns(self.width as i32);
+        image.width(self.width as i32).height(self.height as i32).bits_per_component(8);
+        match self.palette {
+            Some(palette) => {
+                // Indices past the palette's end are black, as the PNG decoder draws them.
+                let mut lookup = palette.to_vec();
+                lookup.resize(256 * 3, 0);
+                image.color_space().indexed(Name(b"DeviceRGB"), 255, &lookup);
+            }
+            None => {
+                image.color_space_name(Name(if self.colors == 1 { b"DeviceGray" } else { b"DeviceRGB" }));
+            }
+        }
+        id
+    }
+}
+
+/// Whether the zlib stream `data` holds exactly `rows` rows of `row` bytes, each starting with a
+/// PNG filter type, and nothing after them. It inflates into a small buffer, so a stream that
+/// claims to hold more stops early.
+fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
+    let Some(expected) = row.checked_mul(rows) else {
+        return false;
+    };
+    let mut inflate = Decompress::new(true);
+    let mut out = vec![0u8; 64 * 1024];
+    loop {
+        let (read, written) = (inflate.total_in(), inflate.total_out());
+        let Some(input) = usize::try_from(read).ok().and_then(|at| data.get(at..)) else {
+            return false;
+        };
+        let Ok(status) = inflate.decompress(input, &mut out, FlushDecompress::None) else {
+            return false;
+        };
+        let made = inflate.total_out() - written;
+        if inflate.total_out() > expected {
+            return false;
+        }
+        // The filter type starting each row in this piece: None, Sub, Up, Average or Paeth.
+        let mut at = (row - written % row) % row;
+        while at < made {
+            if out[at as usize] > 4 {
+                return false;
+            }
+            at += row;
+        }
+        match status {
+            Status::StreamEnd => return inflate.total_out() == expected && inflate.total_in() == data.len() as u64,
+            _ if made == 0 && inflate.total_in() == read => return false,
+            _ => {}
+        }
+    }
+}
+
+fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(Transformations::EXPAND);
     let mut reader = decoder.read_info().map_err(|e| format!("Invalid PNG: {e}"))?;
-    let len = reader.output_buffer_size().filter(|n| *n <= 128 * 1024 * 1024).ok_or("PNG is too large for PDF export")?;
+    let len = reader.output_buffer_size().filter(|n| *n as u64 <= MAX_PNG_PIXEL_BYTES).ok_or("PNG is too large for PDF export")?;
     let mut pixels = vec![0; len];
     let info = reader.next_frame(&mut pixels).map_err(|e| format!("Invalid PNG: {e}"))?;
     let (width, height) = (info.width as i32, info.height as i32);
@@ -250,4 +421,192 @@ fn embed_png(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String>
         image.s_mask(mask);
     }
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode(
+        width: u32,
+        height: u32,
+        color: ColorType,
+        depth: png::BitDepth,
+        pixels: &[u8],
+        setup: impl FnOnce(&mut png::Encoder<&mut Vec<u8>>),
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        setup(&mut encoder);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(pixels).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn gradient(width: u32, height: u32, channels: u32) -> Vec<u8> {
+        (0..height).flat_map(|y| (0..width * channels).map(move |x| ((x * 3 + y * 5) % 251) as u8)).collect()
+    }
+
+    /// The PDF with one image, and the image's stream in it.
+    fn embedded(bytes: &[u8], decoded: bool) -> (Vec<u8>, lopdf::Stream) {
+        let mut pdf = Pdf::new();
+        let mut next = Ref::new(1);
+        let id =
+            if decoded { embed_png_decoded(&mut pdf, &mut next, bytes).unwrap() } else { embed_png(&mut pdf, &mut next, bytes).unwrap() };
+        let catalog = next.bump();
+        let pages = next.bump();
+        pdf.catalog(catalog).pages(pages);
+        pdf.pages(pages).count(0);
+        let out = pdf.finish();
+        let doc = lopdf::Document::load_mem(&out).unwrap();
+        let stream = doc.get_object((id.get() as u32, 0)).unwrap().as_stream().unwrap().clone();
+        (out, stream)
+    }
+
+    /// The pixels of a stream with PNG predictors, unfiltered here: lopdf's Average filter is wrong.
+    fn unfiltered(stream: &lopdf::Stream, bpp: usize) -> Vec<u8> {
+        let parms = decode_parms(stream).unwrap();
+        let columns = parms.get(b"Columns").unwrap().as_i64().unwrap() as usize;
+        let row = columns * bpp;
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&stream.content[..]), &mut raw).unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        for line in raw.chunks(row + 1) {
+            let (filter, line) = (line[0], &line[1..]);
+            let start = out.len();
+            for (i, &byte) in line.iter().enumerate() {
+                let left = if i >= bpp { out[start + i - bpp] } else { 0 };
+                let up = if start >= row { out[start - row + i] } else { 0 };
+                let corner = if i >= bpp && start >= row { out[start - row + i - bpp] } else { 0 };
+                let predicted = match filter {
+                    0 => 0,
+                    1 => left,
+                    2 => up,
+                    3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                    4 => {
+                        let p = i16::from(left) + i16::from(up) - i16::from(corner);
+                        let (pa, pb, pc) = ((p - i16::from(left)).abs(), (p - i16::from(up)).abs(), (p - i16::from(corner)).abs());
+                        if pa <= pb && pa <= pc {
+                            left
+                        } else if pb <= pc {
+                            up
+                        } else {
+                            corner
+                        }
+                    }
+                    _ => panic!("filter type {filter}"),
+                };
+                out.push(byte.wrapping_add(predicted));
+            }
+        }
+        out
+    }
+
+    fn decode_parms(stream: &lopdf::Stream) -> Option<&lopdf::Dictionary> {
+        stream.dict.get(b"DecodeParms").ok().and_then(|o| o.as_dict().ok())
+    }
+
+    #[test]
+    fn opaque_pngs_keep_their_compressed_rows() {
+        for (color, channels, name) in [(ColorType::Rgb, 3, &b"DeviceRGB"[..]), (ColorType::Grayscale, 1, b"DeviceGray")] {
+            let pixels = gradient(64, 48, channels);
+            let bytes = encode(64, 48, color, png::BitDepth::Eight, &pixels, |e| e.set_compression(png::Compression::High));
+            let (out, stream) = embedded(&bytes, false);
+            let parms = decode_parms(&stream).expect("rows go in as they are");
+            assert_eq!(parms.get(b"Predictor").unwrap().as_i64().unwrap(), 15);
+            assert_eq!(parms.get(b"Colors").unwrap().as_i64().unwrap(), i64::from(channels));
+            assert_eq!(parms.get(b"Columns").unwrap().as_i64().unwrap(), 64);
+            assert_eq!(stream.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), name);
+            assert_eq!(unfiltered(&stream, channels as usize), pixels);
+            // Decoding and compressing again gives the same pixels in a bigger file.
+            let (again, decoded) = embedded(&bytes, true);
+            assert!(decode_parms(&decoded).is_none());
+            assert_eq!(decoded.decompressed_content().unwrap(), pixels);
+            assert!(out.len() < again.len(), "{} bytes as they are, {} decoded", out.len(), again.len());
+        }
+    }
+
+    #[test]
+    fn palette_pngs_keep_their_indices() {
+        let palette = [10, 20, 30, 200, 100, 50, 0, 255, 0];
+        let indices: Vec<u8> = (0..32 * 8).map(|i| (i % 3) as u8).collect();
+        let bytes = encode(32, 8, ColorType::Indexed, png::BitDepth::Eight, &indices, |e| e.set_palette(palette.to_vec()));
+        let (_, stream) = embedded(&bytes, false);
+        assert_eq!(unfiltered(&stream, 1), indices);
+        let space = stream.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+        assert_eq!(space[0].as_name().unwrap(), b"Indexed");
+        assert_eq!(space[2].as_i64().unwrap(), 255);
+        let lookup = space[3].as_str().unwrap();
+        assert_eq!(lookup.len(), 256 * 3);
+        assert_eq!(&lookup[..9], &palette);
+        assert!(lookup[9..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn other_pngs_are_decoded() {
+        let rgba = encode(4, 2, ColorType::Rgba, png::BitDepth::Eight, &[128; 32], |_| {});
+        let sixteen = encode(4, 2, ColorType::Rgb, png::BitDepth::Sixteen, &[7; 48], |_| {});
+        let transparent = encode(4, 2, ColorType::Rgb, png::BitDepth::Eight, &[9; 24], |e| e.set_trns(vec![0, 9, 0, 9, 0, 9]));
+        let low_bits = encode(8, 2, ColorType::Grayscale, png::BitDepth::Four, &[0x12; 8], |_| {});
+        for bytes in [rgba, sixteen, transparent, low_bits] {
+            assert!(OpaquePng::read(&bytes).unwrap().is_none());
+            let (_, stream) = embedded(&bytes, false);
+            assert!(decode_parms(&stream).is_none());
+        }
+        let mut interlaced = encode(16, 16, ColorType::Rgb, png::BitDepth::Eight, &gradient(16, 16, 3), |_| {});
+        // The interlace method is IHDR's last byte; fix its CRC after.
+        interlaced[28] = 1;
+        let mut crc = Crc::new();
+        crc.update(&interlaced[12..29]);
+        interlaced[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        assert!(OpaquePng::read(&interlaced).unwrap().is_none());
+    }
+
+    #[test]
+    fn malformed_pngs_are_not_passed_through() {
+        let pixels = gradient(16, 16, 3);
+        let good = encode(16, 16, ColorType::Rgb, png::BitDepth::Eight, &pixels, |_| {});
+        assert!(OpaquePng::read(&good).unwrap().is_some());
+        // A bad CRC anywhere it reads.
+        for at in [20, good.len() - 20] {
+            let mut bad = good.clone();
+            bad[at] ^= 0x55;
+            assert!(OpaquePng::read(&bad).unwrap().is_none(), "flipped byte {at}");
+        }
+        // Rows that are cut short, or claim to be more than the header says.
+        let short = encode(16, 15, ColorType::Rgb, png::BitDepth::Eight, &pixels[..16 * 15 * 3], |_| {});
+        let mut taller = short.clone();
+        taller[20..24].copy_from_slice(&16u32.to_be_bytes());
+        let mut crc = Crc::new();
+        crc.update(&taller[12..29]);
+        taller[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        assert!(OpaquePng::read(&taller).unwrap().is_none());
+        assert!(!rows_inflate(&flate(&[0, 1, 2, 3]).unwrap(), 4, 2));
+        assert!(!rows_inflate(&flate(&[0, 1, 2, 3, 0, 1, 2, 3, 0]).unwrap(), 4, 2));
+        // A filter type past Paeth.
+        assert!(!rows_inflate(&flate(&[0, 1, 2, 3, 5, 1, 2, 3]).unwrap(), 4, 2));
+        assert!(rows_inflate(&flate(&[0, 1, 2, 3, 4, 1, 2, 3]).unwrap(), 4, 2));
+        // Trailing bytes after the stream.
+        let mut trailing = flate(&[0, 1, 2, 3, 4, 1, 2, 3]).unwrap();
+        trailing.push(0);
+        assert!(!rows_inflate(&trailing, 4, 2));
+        assert!(!rows_inflate(b"not zlib", 4, 2));
+        assert!(!rows_inflate(&[], 4, 2));
+    }
+
+    #[test]
+    fn huge_pngs_still_err() {
+        // 8193 × 8193 colour pixels is over the limit, whether passed through or decoded.
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        header.extend_from_slice(&8193u32.to_be_bytes());
+        header.extend_from_slice(&8193u32.to_be_bytes());
+        header.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut crc = Crc::new();
+        crc.update(&header[12..]);
+        header.extend_from_slice(&crc.sum().to_be_bytes());
+        assert_eq!(OpaquePng::read(&header).err().as_deref(), Some("PNG is too large for PDF export"));
+    }
 }

@@ -1,0 +1,432 @@
+/* Version history (components/VersionHistory.tsx): a slim header, the version as a page with its
+   changes marked, and a timeline along the bottom to scrub through the versions. */
+.vh {
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  width: min(1040px, 100%);
+  height: 100%;
+  max-height: 900px;
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.vh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 14px 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vh-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vh h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vh-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  text-align: left;
+}
+
+.vh-name svg {
+  flex: none;
+  color: var(--fg-faint);
+  opacity: 0;
+}
+
+.vh-name:hover svg,
+.vh-name:focus-visible svg {
+  opacity: 1;
+}
+
+.vh-rename {
+  width: min(380px, 100%);
+  border-color: var(--accent);
+}
+
+.vh-sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 18px;
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.vh-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.vh-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--canvas);
+}
+
+.vh-canvas[data-fill] {
+  position: relative;
+  overflow: hidden;
+}
+
+/* While the next version opens, the last one stays up, dimmed. */
+.vh-canvas[data-loading] > :not(.vh-spinner) {
+  opacity: 0.6;
+  transition: opacity 0.15s 0.12s;
+}
+
+.vh-spinner {
+  position: absolute;
+  inset: 0;
+}
+
+.vh-center {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 32px;
+  text-align: center;
+}
+
+.vh-center .empty-state {
+  max-width: 420px;
+}
+
+.vh-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 360px;
+  color: var(--fg-muted);
+}
+
+.vh-note p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.vh-note-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+
+/* The version, drawn as a page of the document. */
+.vh-page {
+  max-width: 720px;
+  margin: 28px auto 40px;
+  padding: 44px 60px;
+  background: var(--raised);
+  border-radius: 4px;
+  box-shadow: var(--page-shadow);
+  font-size: 14px;
+  line-height: 1.6;
+  user-select: text;
+}
+
+.vh-page.mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* Text files, as they are. */
+.vp-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Word pages and slides, one under another, scaled to fit. */
+.vp-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  padding: 28px 0 40px;
+}
+
+.vp-page {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: var(--page-shadow);
+}
+
+.vp-slide {
+  position: relative;
+  flex: none;
+}
+
+.vp-slide .slide-preview {
+  border-radius: 4px;
+  box-shadow: var(--page-shadow);
+}
+
+.vp-slide[data-hidden] .slide-preview {
+  opacity: 0.45;
+}
+
+.vp-slide-number {
+  position: absolute;
+  top: 2px;
+  right: calc(100% + 10px);
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A workbook: its grid, and its sheets along the bottom. */
+.vp-sheets {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.vp-grid {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.vp-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 4px 8px;
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.vp-tab {
+  flex: none;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vp-tab:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.vp-tab[aria-selected='true'] {
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.vp-pdf {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.vp-pdf > .pdf-stage {
+  flex: 1;
+}
+
+.vp-picture {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding: 28px;
+}
+
+.vp-picture img {
+  max-width: 100%;
+  max-height: calc(100vh - 260px);
+  box-shadow: var(--page-shadow);
+}
+
+/* The timeline. */
+.vh-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.vh-time {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vh-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  padding: 0 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.vh-track:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vh-dayrun {
+  container-type: inline-size;
+  flex-basis: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A rail through each day's versions, with a break between days. */
+.vh-ticks {
+  position: relative;
+  display: flex;
+  height: 26px;
+}
+
+.vh-ticks::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: var(--line);
+}
+
+.vh-tick {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.vh-tick::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-faint);
+  transform: translate(-50%, -50%);
+  transition: width 0.1s, height 0.1s;
+}
+
+.vh-tick[data-named]::after {
+  width: 8px;
+  height: 8px;
+  background: var(--fg);
+}
+
+.vh-tick[data-on]::after {
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.vh-daylabel {
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A narrow day shows only its date ("14"); one too narrow even for that goes without. */
+@container (max-width: 44px) {
+  .vh-daylabel > span {
+    display: none;
+  }
+
+  .vh-daylabel::after {
+    content: attr(data-short);
+  }
+}
+
+@container (max-width: 22px) {
+  .vh-daylabel {
+    visibility: hidden;
+  }
+}
+
+.vh-tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--fg);
+  color: var(--panel);
+  font-size: 11.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.vh-count {
+  min-width: 56px;
+  color: var(--fg-faint);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.vh-save {
+  flex: none;
+}
+

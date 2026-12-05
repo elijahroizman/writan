@@ -12,3 +12,6 @@ serde_json.workspace = true
 unicode-linebreak.workspace = true
 unicode-bidi.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+

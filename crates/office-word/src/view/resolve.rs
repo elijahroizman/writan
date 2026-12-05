@@ -14,7 +14,7 @@ use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, R
 use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId, Tab};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::TextStyle;
-use office_engine::text;
+use office_engine::{text, FxHashMap};
 
 use super::extras::{Border, Borders, Extras, TableLookStyle};
 use crate::{list_of, word, StyleKind};
@@ -77,16 +77,25 @@ pub(super) fn list_label<'a>(labels: &'a HashMap<Path, String>, prefix: &[u32], 
 /// with the pass that last used it.
 #[derive(Default)]
 pub struct SpecCache {
-    map: HashMap<u64, (Arc<ParaSpec>, Keep, u32)>,
-    tables: HashMap<u64, (TableLook, u32)>,
+    map: FxHashMap<u64, (Arc<ParaSpec>, Keep, u32)>,
+    tables: FxHashMap<u64, (TableLook, u32)>,
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
+    /// Per-pass cache of the default run style (no direct props, outside table cells) for each
+    /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
+    base_styles: HashMap<Option<String>, (StyleId, Option<StyleId>, bool)>,
     pass: u32,
+    /// Tracked changes show as the text would be with them all accepted, without their marks
+    /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
+    pub hide_markup: bool,
+    /// Authors of tracked changes in the order they were first drawn: each one's color.
+    pub authors: Vec<String>,
 }
 
 impl SpecCache {
     /// Starts a layout pass; specs no pass has used for a while are dropped.
     pub fn next_pass(&mut self) {
         self.pass += 1;
+        self.base_styles.clear();
         if self.pass.is_multiple_of(16) {
             let keep = self.pass.saturating_sub(16);
             self.map.retain(|_, (_, _, p)| *p >= keep);
@@ -95,12 +104,28 @@ impl SpecCache {
         }
     }
 
+    /// The color of an author's tracked changes, the same one for as long as the document is open.
+    pub fn author_color(&mut self, author: &str) -> &'static str {
+        let i = match self.authors.iter().position(|a| a == author) {
+            Some(i) => i,
+            None => {
+                self.authors.push(author.to_string());
+                self.authors.len() - 1
+            }
+        };
+        AUTHOR_COLORS[i % AUTHOR_COLORS.len()]
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.tables.clear();
         self.table_styles.clear();
+        self.base_styles.clear();
     }
 }
+
+/// Tracked changes' colors, one per author, dark enough to read on white paper.
+pub const AUTHOR_COLORS: [&str; 8] = ["B4232A", "1F63B0", "2E7D32", "7B3FA6", "B35400", "00796B", "AD1457", "6D4C41"];
 
 /// Word's font for equations whose runs name none.
 const MATH_FONT: &str = "Cambria Math";
@@ -300,6 +325,8 @@ enum RawShow {
     Math(String),
     /// A note's own mark, at the start of its text.
     OwnNoteRef,
+    /// Text a tracked change deleted or moved away.
+    Deleted(String),
 }
 
 fn raw_show(el: &Element) -> RawShow {
@@ -351,8 +378,14 @@ fn raw_show(el: &Element) -> RawShow {
         let instr = el.attr_ns(ns::W, "instr").unwrap_or("").to_string();
         return RawShow::Simple(instr, el.text());
     }
+    // Deleted and moved-away text, shown struck through while markup shows.
+    if el.is(ns::W, "del") || el.is(ns::W, "moveFrom") {
+        let s = crate::revisions::deleted_text(el);
+        return if s.is_empty() { RawShow::Hidden } else { RawShow::Deleted(s) };
+    }
     // Content controls, smart tags, inserted text in revisions: their text shows.
-    if el.is(ns::W, "sdt") || el.is(ns::W, "smartTag") || el.is(ns::W, "ins") || el.is(ns::W, "customXml") || el.is(ns::W, "hyperlink") {
+    let inserted = el.is(ns::W, "ins") || el.is(ns::W, "moveTo");
+    if el.is(ns::W, "sdt") || el.is(ns::W, "smartTag") || inserted || el.is(ns::W, "customXml") || el.is(ns::W, "hyperlink") {
         let mut s = String::new();
         collect_text(el, &mut s);
         return if s.is_empty() { RawShow::Hidden } else { RawShow::Text(s) };
@@ -362,6 +395,20 @@ fn raw_show(el: &Element) -> RawShow {
         return if s.is_empty() { RawShow::Hidden } else { RawShow::Math(s) };
     }
     RawShow::Hidden
+}
+
+/// A raw `w:ins` or `w:del`'s change, as a run's would be.
+fn raw_change(el: &Element, deleted: bool) -> office_core::model::Tracked {
+    let change = office_core::model::Change {
+        id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
+        author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
+        date: el.attr_ns(ns::W, "date").map(str::to_string),
+    };
+    if deleted {
+        office_core::model::Tracked { deleted: Some(Box::new(change)), ..Default::default() }
+    } else {
+        office_core::model::Tracked { inserted: Some(Box::new(change)), ..Default::default() }
+    }
 }
 
 fn collect_text(el: &Element, out: &mut String) {
@@ -409,6 +456,7 @@ impl WordResolver<'_> {
         }
         self.fields.map(|f| (f.page, f.pages)).hash(&mut h);
         self.note.hash(&mut h);
+        self.specs.hide_markup.hash(&mut h);
         if let Some((table_path, _, _)) = path.cell() {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
                 (t.rows.len(), t.columns.len(), &t.style, t.origin.id()).hash(&mut h);
@@ -455,7 +503,7 @@ impl Resolver for WordResolver<'_> {
         for row in &t.rows {
             (row.origin.id(), row.height.map(|e| e.0), row.cells.len()).hash(&mut h);
             for c in &row.cells {
-                (c.origin.id(), c.col_span, c.row_span, c.covered, c.fill.as_ref().map(|f| format!("{f:?}"))).hash(&mut h);
+                (c.origin.id(), c.col_span, c.row_span, c.covered, &c.fill).hash(&mut h);
             }
         }
         let key = std::hash::Hasher::finish(&h);
@@ -471,6 +519,20 @@ impl Resolver for WordResolver<'_> {
 }
 
 impl WordResolver<'_> {
+    /// Inserted text underlined and deleted text struck through, in the color of whoever made
+    /// the change, as Word's "All Markup" shows them.
+    fn mark_tracked(&mut self, props: &mut RunProps, tracked: &office_core::model::Tracked) {
+        let Some(change) = tracked.deleted.as_ref().or(tracked.inserted.as_ref()) else { return };
+        let color = self.specs.author_color(&change.author);
+        props.color = office_core::drawing::Rgb::parse(color).map(office_core::drawing::Color::rgb);
+        if tracked.deleted.is_some() {
+            props.strike = Some(office_core::model::Strike::Single);
+        }
+        if tracked.inserted.is_some() {
+            props.underline = Some("single".into());
+        }
+    }
+
     fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph) -> (ParaSpec, Keep) {
         let resolved = match word(self.doc) {
             Some(w) => w.styles.resolve_para(&p.props),
@@ -485,12 +547,44 @@ impl WordResolver<'_> {
             extras.overlay(&super::extras::ParaExtras { tabs: l.tabs.clone(), ..Default::default() });
         }
 
-        let mark_props = {
-            let mut m = p.mark.clone().unwrap_or_default();
-            m.style = None;
-            self.run_props(p, &m, path)
+        let in_table_cell = path.cell().is_some();
+        // Fast path for the default run style of a non-cell paragraph: cached once per style id per pass.
+        let base_default = if !in_table_cell {
+            if let Some(&cached) = self.specs.base_styles.get(&p.props.style) {
+                Some(cached)
+            } else {
+                let empty = RunProps::default();
+                let props = self.run_props(p, &empty, path);
+                let style = self.style(ctx, &props, false);
+                let cs = has_complex_override(&props)
+                    .then(|| {
+                        let complex = complex_props(&props);
+                        if complex == props {
+                            None
+                        } else {
+                            Some(self.style(ctx, &complex, false))
+                        }
+                    })
+                    .flatten();
+                let entry = (style, cs, props.rtl == Some(true));
+                self.specs.base_styles.insert(p.props.style.clone(), entry);
+                Some(entry)
+            }
+        } else {
+            None
         };
-        let mark = self.style(ctx, &mark_props, false);
+
+        let mark = if let Some(m) = p.mark.as_deref() {
+            let mut m = m.clone();
+            m.style = None;
+            let mark_props = self.run_props(p, &m, path);
+            self.style(ctx, &mark_props, false)
+        } else if let Some((style, _, _)) = base_default {
+            style
+        } else {
+            let mark_props = self.run_props(p, &RunProps::default(), path);
+            self.style(ctx, &mark_props, false)
+        };
 
         // Items: each inline's stretch of the flat text.
         let flat = text::flat(p);
@@ -519,21 +613,41 @@ impl WordResolver<'_> {
                         }
                     }
                     let hidden = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "vanish"])).is_some();
-                    if hidden {
+                    if hidden || (r.tracked.deleted.is_some() && self.specs.hide_markup) {
                         items.push(Item { start, end, kind: ItemKind::Hidden });
                         continue;
                     }
-                    let props = self.run_props(p, &r.props, path);
+                    if let (Some((style, cs, is_rtl)), true) =
+                        (base_default, r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
+                    {
+                        match cs {
+                            None => split_text(&r.text, start, style, &mut items),
+                            Some(cs) => {
+                                for (a, b, is_cs) in script_runs(&r.text, is_rtl) {
+                                    split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let mut props = self.run_props(p, &r.props, path);
+                    if !self.specs.hide_markup {
+                        self.mark_tracked(&mut props, &r.tracked);
+                    }
                     let style = self.style(ctx, &props, r.link.is_some());
-                    let complex = complex_props(&props);
-                    if complex == props {
+                    if !has_complex_override(&props) {
                         split_text(&r.text, start, style, &mut items);
                     } else {
-                        // Word shows complex-script text (and all of a right-to-left run) in
-                        // its own font, size, bold and italic.
-                        let cs = self.style(ctx, &complex, r.link.is_some());
-                        for (a, b, is_cs) in script_runs(&r.text, props.rtl == Some(true)) {
-                            split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                        let complex = complex_props(&props);
+                        if complex == props {
+                            split_text(&r.text, start, style, &mut items);
+                        } else {
+                            // Word shows complex-script text (and all of a right-to-left run) in
+                            // its own font, size, bold and italic.
+                            let cs = self.style(ctx, &complex, r.link.is_some());
+                            for (a, b, is_cs) in script_runs(&r.text, props.rtl == Some(true)) {
+                                split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
+                            }
                         }
                     }
                 }
@@ -615,7 +729,20 @@ impl WordResolver<'_> {
                                     .or_else(|| xml.descendant(ns::W, "rPr"))
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
-                                let props = self.run_props(p, &rpr, path);
+                                let mut props = self.run_props(p, &rpr, path);
+                                if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
+                                    self.mark_tracked(&mut props, &raw_change(xml, false));
+                                }
+                                ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
+                            }
+                        }
+                        RawShow::Deleted(s) => {
+                            if matches!(&field, Some((_, false, _))) || self.specs.hide_markup {
+                                ItemKind::Hidden
+                            } else {
+                                let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+                                let mut props = self.run_props(p, &rpr, path);
+                                self.mark_tracked(&mut props, &raw_change(xml, true));
                                 ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
                         }
@@ -660,12 +787,15 @@ impl WordResolver<'_> {
             None => Spacing::Multiple(1.0),
         };
         let label = list.as_ref().and_then(|_| list_label(self.labels, self.label_prefix, path)).filter(|l| !l.is_empty()).map(|text| {
-            let mut props = mark_props.clone();
+            let mut m = p.mark.as_deref().cloned().unwrap_or_default();
+            m.style = None;
+            let base_props = self.run_props(p, &m, path);
+            let mut props = base_props.clone();
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
                 if props.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings" | "Courier New")) {
-                    props.font = mark_props.font.clone();
+                    props.font = base_props.font;
                 }
             }
             props.underline = None;
@@ -832,6 +962,15 @@ impl WordResolver<'_> {
         let indent = if rtl { (width - indent - columns.iter().sum::<f64>()).max(0.0) } else { indent };
         TableLook { columns, indent, cells, heights, rtl }
     }
+}
+
+/// Whether `r` carries any complex-script override that could differ from its Latin properties.
+#[inline]
+fn has_complex_override(r: &RunProps) -> bool {
+    r.font_complex.as_ref().is_some_and(|f| !f.is_empty() && !f.starts_with('+'))
+        || r.size_complex.is_some()
+        || r.bold_complex.is_some()
+        || r.italic_complex.is_some()
 }
 
 /// How complex-script text in a run formatted `r` looks: Word's `w:cs` font, `w:szCs`,

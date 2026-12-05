@@ -83,8 +83,12 @@ export function mostVisible(layout: Layout, top: number, bottom: number) {
 
 export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }) {
   if (!page) return 1
-  const widthZoom = (viewport.width - SIDE * 2) / (page.width * CSS_UNITS)
-  const heightZoom = (viewport.height - PAD_TOP - GAP) / (page.height * CSS_UNITS)
+  if (!Number.isFinite(page.width) || !Number.isFinite(page.height) || page.width <= 0 || page.height <= 0) return 1
+  const availW = viewport.width - SIDE * 2
+  const availH = viewport.height - PAD_TOP - GAP
+  if (!Number.isFinite(availW) || !Number.isFinite(availH)) return 1
+  const widthZoom = availW > 0 ? availW / (page.width * CSS_UNITS) : MIN_ZOOM
+  const heightZoom = availH > 0 ? availH / (page.height * CSS_UNITS) : MIN_ZOOM
   let zoom: number
   if (mode === 'page-width') zoom = widthZoom
   else if (mode === 'page-fit') zoom = Math.min(widthZoom, heightZoom)
@@ -92,7 +96,32 @@ export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { 
   return clampZoom(zoom)
 }
 
-export const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
+/**
+ * How much dragging a box's corner by (`dx`, `dy`) points scales it: at least 8 points a side, no
+ * further than the page's edge, and the same both ways for a stamp or ink. `null` when there's no
+ * finite answer (a box or page with no width or height), so the drag leaves the box alone.
+ */
+export function resizeScale(
+  b: { x: number; y: number; w: number; h: number },
+  page: { width: number; height: number },
+  dx: number,
+  dy: number,
+  keepRatio: boolean,
+): { sw: number; sh: number } | null {
+  if (!(b.w > 0) || !(b.h > 0)) return null
+  const maxSw = Math.max(0, (page.width - b.x) / b.w)
+  const maxSh = Math.max(0, (page.height - b.y) / b.h)
+  let sw = Math.max(8 / b.w, (b.w + dx) / b.w)
+  let sh = Math.max(8 / b.h, (b.h + dy) / b.h)
+  if (keepRatio) sw = sh = Math.max(sw, sh)
+  sw = Math.min(sw, maxSw)
+  sh = Math.min(sh, maxSh)
+  if (keepRatio) sw = sh = Math.min(sw, sh)
+  if (!Number.isFinite(sw) || !Number.isFinite(sh) || sw <= 0 || sh <= 0) return null
+  return { sw, sh }
+}
+
+export const clampZoom = (z: number) => (Number.isFinite(z) ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) : 1)
 
 const STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6.4, 8]
 

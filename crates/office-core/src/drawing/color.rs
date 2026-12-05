@@ -74,7 +74,7 @@ impl Rgba {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Color {
     pub base: ColorBase,
@@ -82,7 +82,7 @@ pub struct Color {
     pub transforms: Vec<Transform>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum ColorBase {
     Rgb {
@@ -116,7 +116,7 @@ pub enum ColorBase {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transform {
     /// The DrawingML element name: `lumMod`, `tint`, `alpha`, `comp`…

@@ -61,6 +61,8 @@ struct SentCell {
     style: Option<SentStyle>,
     #[serde(default, skip_serializing_if = "office_core::model::wire::off", with = "office_core::model::wire::origin")]
     origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inline_str: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,6 +165,7 @@ impl SheetsView {
         }
         if changed {
             self.pending_cut = None;
+            self.calc = None;
             self.recalculate();
             self.changed(None);
         }
@@ -201,7 +204,7 @@ impl SheetsView {
         SentCell {
             col: c.col,
             value: c.value.clone(),
-            formula: c.formula.clone(),
+            formula: c.formula.as_deref().cloned(),
             style: c.style.map(|i| {
                 if (i as usize) < self.shared_styles {
                     SentStyle::Index(i)
@@ -210,6 +213,7 @@ impl SheetsView {
                 }
             }),
             origin: c.origin.clone(),
+            inline_str: Some(c.inline_str.0),
         }
     }
 
@@ -218,6 +222,8 @@ impl SheetsView {
     /// doesn't work it out again before checking.
     fn checked_cell(&self, c: &SheetCell) -> SentCell {
         let mut sent = self.sent_cell(c);
+        // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
+        sent.inline_str = None;
         if c.formula.is_some() || c.origin.get().is_some_and(|o| o.elements().any(|e| e.local == "f")) {
             sent.value = office_core::model::Value::Empty;
         }
@@ -247,7 +253,14 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
-        SheetCell { col: c.col, value: c.value, formula: c.formula, style, origin: c.origin }
+        SheetCell {
+            col: c.col,
+            value: c.value,
+            formula: c.formula.map(Box::new),
+            style,
+            origin: c.origin,
+            inline_str: office_core::model::InlineFlag(c.inline_str.unwrap_or(false)),
+        }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {
@@ -326,7 +339,18 @@ impl SheetsView {
         for ((at, old), e) in olds.iter().zip(sent) {
             let before = self.sheets()[sheet].cell(*at).cloned();
             let new: Option<SentCell> = take_content(old, &e[2])?;
-            let after = new.map(|c| self.real_cell(c));
+            let after = new.map(|mut c| {
+                // If an older peer omitted `inline_str` while leaving the text unchanged, keep the
+                // local inline-string flag instead of downgrading the cell to a shared string.
+                if c.inline_str.is_none() {
+                    if let Some(prev) = &before {
+                        if prev.inline_str.0 && prev.value == c.value && c.formula.is_none() {
+                            c.inline_str = Some(true);
+                        }
+                    }
+                }
+                self.real_cell(c)
+            });
             put_cell(&mut self.sheets_mut()[sheet], *at, after.clone());
             cells.push((*at, before, after));
         }
@@ -404,7 +428,7 @@ impl Shared for SheetsView {
     }
 
     fn doc(&mut self) -> &mut Document {
-        &mut self.doc
+        self.doc_mut()
     }
 
     fn send_step(&self, step: &CStep) -> Value {
@@ -465,7 +489,8 @@ impl Shared for SheetsView {
             "part" => self.take_part(step),
             _ => None,
         };
-        if s.is_some() {
+        if let Some(step) = &s {
+            self.note_step_formulas(step);
             self.changed(None);
         }
         s
@@ -505,54 +530,37 @@ mod tests {
         v.save().unwrap()
     }
 
+    impl collab::TestPeer for SheetsView {
+        fn collab_start(&mut self, client: &str) {
+            SheetsView::collab_start(self, client);
+        }
+        fn collab_take(&mut self) -> Option<serde_json::Value> {
+            SheetsView::collab_take(self)
+        }
+        fn collab_receive(&mut self, op: &serde_json::Value) -> bool {
+            SheetsView::collab_receive(self, op)
+        }
+    }
+
     /// Copies of one workbook, and a relay that orders what they send.
-    struct Room {
-        views: Vec<SheetsView>,
-        seq: u64,
-        /// Sent and not yet delivered, in order.
-        queue: Vec<serde_json::Value>,
+    struct Room(collab::TestRoom<SheetsView>);
+
+    impl std::ops::Deref for Room {
+        type Target = collab::TestRoom<SheetsView>;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Room {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.0
+        }
     }
 
     impl Room {
         fn new(bytes: &[u8], n: usize) -> Room {
-            let views = (0..n)
-                .map(|i| {
-                    let mut v = SheetsView::open(bytes, "Book.xlsx").unwrap();
-                    v.collab_start(&format!("c{i}"));
-                    v
-                })
-                .collect();
-            Room { views, seq: 0, queue: Vec::new() }
-        }
-
-        /// Sends what copy `i` has to send now: its next change, unless one is still out.
-        fn send(&mut self, i: usize) {
-            while let Some(op) = self.views[i].collab_take() {
-                self.seq += 1;
-                self.queue
-                    .push(json!({ "seq": self.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] }));
-            }
-        }
-
-        fn deliver(&mut self) {
-            for op in std::mem::take(&mut self.queue) {
-                for v in &mut self.views {
-                    v.collab_receive(&op);
-                }
-            }
-        }
-
-        /// Delivers what's queued, then sends and delivers until no copy has anything left.
-        fn sync(&mut self) {
-            loop {
-                self.deliver();
-                for i in 0..self.views.len() {
-                    self.send(i);
-                }
-                if self.queue.is_empty() {
-                    break;
-                }
-            }
+            Room(collab::TestRoom::from_views((0..n).map(|_| SheetsView::open(bytes, "Book.xlsx").unwrap()).collect()))
         }
 
         /// Every sheet as sent on the wire, so copies agree even where their style sheets'
@@ -655,7 +663,7 @@ mod tests {
             "same index, different format"
         );
         room.sync();
-        for (i, v) in room.views.iter().enumerate() {
+        for (i, v) in room.views.iter_mut().enumerate() {
             assert!(crate::format_of(&v.doc, 0, CellRef::new(0, 0)).font.bold, "copy {i}: A1 bold");
             assert!(!crate::format_of(&v.doc, 0, CellRef::new(0, 0)).font.italic, "copy {i}: A1 not italic");
             assert!(crate::format_of(&v.doc, 0, CellRef::new(0, 1)).font.italic, "copy {i}: B1 italic");
@@ -720,5 +728,31 @@ mod tests {
         room.agree();
         assert_eq!(room.views[0].sheets()[0].name, "Renamed");
         assert_eq!(room.views[0].sheets()[0].value(CellRef::new(5, 0)), &Value::Text("new row".into()));
+    }
+
+    #[test]
+    fn collaborative_formatting_preserves_inline_string_flag() {
+        let blank = SheetsView::blank(office_core::Kind::Sheets).save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&blank).unwrap();
+        let sheet_xml = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        let row = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>hello</t></is></c></row></sheetData>"#;
+        let patched = sheet_xml.replace("<sheetData/>", row).replace("<sheetData></sheetData>", row);
+        assert_ne!(patched, sheet_xml);
+        pkg.replace("xl/worksheets/sheet1.xml", patched.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+
+        let mut room = Room::new(&bytes, 2);
+        let a1 = Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) };
+        room.views[0].format(0, a1, &FormatPatch { bold: Some(true), ..Default::default() });
+        room.sync();
+        room.agree();
+        for (i, v) in room.views.iter_mut().enumerate() {
+            assert!(v.sheets()[0].cell(CellRef::new(0, 0)).unwrap().inline_str.0, "copy {i} lost inline_str");
+            let saved = v.save().unwrap();
+            let xml =
+                String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part("xl/worksheets/sheet1.xml").unwrap().to_vec())
+                    .unwrap();
+            assert!(xml.contains(r#"t="inlineStr""#), "copy {i} saved non-inline XML: {xml}");
+        }
     }
 }

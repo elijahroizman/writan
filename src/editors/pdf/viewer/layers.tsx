@@ -10,6 +10,7 @@ import type { Annot, Box, PageInfo, TextRun } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { wordPart } from '../ocr'
 import { isWebLink } from '../../../lib/platform'
+import { resizeScale } from './layout'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -45,14 +46,14 @@ export const TextLayer = memo(function TextLayer({ store, index, page, recognize
     () => store.ocrRev(page.key),
   )
   useEffect(() => {
-    let live = true
+    // A page scrolled away before its text came stops waiting, which drops the request from the
+    // worker's queue if nothing else wants it.
+    const job = new AbortController()
     store
-      .getText(indexRef.current)
-      .then((r) => live && setRuns(r))
+      .getText(indexRef.current, job.signal)
+      .then((r) => !job.signal.aborted && setRuns(r))
       .catch(() => {})
-    return () => {
-      live = false
-    }
+    return () => job.abort()
   }, [store, page.key, page.rotation, recognized, ocrRev])
 
   const children = useMemo(() => {
@@ -398,14 +399,12 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   )
 
   useEffect(() => {
-    let live = true
+    const job = new AbortController()
     store
-      .getAnnotations(indexRef.current)
-      .then((a) => live && setAnnots(a))
+      .getAnnotations(indexRef.current, job.signal)
+      .then((a) => !job.signal.aborted && setAnnots(a))
       .catch(() => {})
-    return () => {
-      live = false
-    }
+    return () => job.abort()
   }, [store, page.key, page.rotation, rev, liveRev])
 
   // Highlights sit on text, so a plain click (not a drag that selects text) picks them.
@@ -532,18 +531,15 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
     let last = { dx: 0, dy: 0, sw: 1, sh: 1 }
     const keepRatio = annot.type === PdfAnnotationSubtype.STAMP || annot.type === PdfAnnotationSubtype.INK
     const move = (ev: PointerEvent) => {
+      if (!(unit > 0)) return
       const dx = (ev.clientX - sx) / unit
       const dy = (ev.clientY - sy) / unit
       if (mode === 'move') {
         last = { dx: clamp(dx, -b.x, page.width - b.x - b.w), dy: clamp(dy, -b.y, page.height - b.y - b.h), sw: 1, sh: 1 }
       } else {
-        let sw = Math.max(8 / b.w, (b.w + dx) / b.w)
-        let sh = Math.max(8 / b.h, (b.h + dy) / b.h)
-        if (keepRatio) sw = sh = Math.max(sw, sh)
-        sw = Math.min(sw, (page.width - b.x) / b.w)
-        sh = Math.min(sh, (page.height - b.y) / b.h)
-        if (keepRatio) sw = sh = Math.min(sw, sh)
-        last = { dx: 0, dy: 0, sw, sh }
+        const scale = resizeScale(b, page, dx, dy, keepRatio)
+        if (!scale) return
+        last = { dx: 0, dy: 0, ...scale }
       }
       setDrag(last)
     }

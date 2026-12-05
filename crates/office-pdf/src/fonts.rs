@@ -8,7 +8,7 @@ use pdf_writer::{
     types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap},
     Content, Filter, Finish, Name, Pdf, Rect, Ref, Str,
 };
-use rustybuzz::{Direction, Feature, UnicodeBuffer};
+use rustybuzz::{Direction, Feature, ShapePlan, UnicodeBuffer};
 use subsetter::GlyphRemapper;
 use ttf_parser::{Face, GlyphId, Tag};
 use unicode_bidi::{Level, ParagraphBidiInfo};
@@ -70,7 +70,7 @@ impl FontSpec {
             let px = token.strip_suffix("px").and_then(|v| v.parse::<f64>().ok());
             let pt = token.strip_suffix("pt").and_then(|v| v.parse::<f64>().ok());
             if let Some(value) = px.or(pt.map(|v| v * 4. / 3.)) {
-                if value.is_finite() && value > 0. {
+                if value.is_finite() && value > 0. && value <= 1e6 {
                     size = value;
                 }
                 if let Some(line_height) = tail.strip_prefix('/') {
@@ -125,10 +125,51 @@ impl FontId {
 
 type CandidateEntry = ((Vec<String>, bool, bool), Rc<[usize]>);
 
+/// A shape plan is made once per font, direction, script and small capitals: making one reads the
+/// font's layout tables, which takes longer than shaping a line.
+type PlanKey = (usize, Direction, rustybuzz::Script, bool);
+
+/// Text shaped before, with everything its shape depends on. Shaping the same text the same way
+/// again gives the same glyphs, and the same encodings, as a glyph keeps the encoding it was given.
+struct ShapedEntry {
+    text: Box<str>,
+    families: Vec<String>,
+    size: u64,
+    bold: bool,
+    italic: bool,
+    rtl: Option<bool>,
+    small_caps: bool,
+    spacing: u64,
+    fast: bool,
+    shaped: ShapedText,
+}
+
+impl ShapedEntry {
+    fn matches(&self, text: &str, spec: &FontSpec, rtl: Option<bool>, small_caps: bool, spacing: f64, fast: bool) -> bool {
+        &*self.text == text
+            && self.size == spec.size.to_bits()
+            && self.bold == spec.bold
+            && self.italic == spec.italic
+            && self.rtl == rtl
+            && self.small_caps == small_caps
+            && self.spacing == spacing.to_bits()
+            && self.fast == fast
+            && self.families == spec.families
+    }
+}
+
+/// How much shaped text is remembered before it's all let go.
+const SHAPED_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const SHAPED_ENTRIES: usize = 32 * 1024;
+
 pub(crate) struct Fonts<'a> {
     fonts: Vec<Font<'a>>,
     by_pair: HashMap<(&'a str, &'a str), usize>,
     candidate_cache: Vec<CandidateEntry>,
+    plans: HashMap<PlanKey, ShapePlan>,
+    shaped: HashMap<u64, Vec<ShapedEntry>>,
+    shaped_entries: usize,
+    shaped_bytes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +181,7 @@ struct Glyph {
     nominal_advance: f64,
 }
 
+#[derive(Clone)]
 struct Cluster {
     font: usize,
     size: f64,
@@ -147,6 +189,7 @@ struct Cluster {
     actual_text: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct ShapedText {
     pub width: f64,
     pub ascent: f64,
@@ -204,7 +247,15 @@ impl<'a> Fonts<'a> {
             }
             fonts.push(Font { bytes, face, postscript_name, remapper: GlyphRemapper::new(), unicode: vec![BTreeMap::new()] });
         }
-        Self { fonts, by_pair, candidate_cache: Vec::new() }
+        Self {
+            fonts,
+            by_pair,
+            candidate_cache: Vec::new(),
+            plans: HashMap::new(),
+            shaped: HashMap::new(),
+            shaped_entries: 0,
+            shaped_bytes: 0,
+        }
     }
 
     fn candidates(&mut self, spec: &FontSpec) -> Rc<[usize]> {
@@ -265,6 +316,62 @@ impl<'a> Fonts<'a> {
     }
 
     pub fn shape(&mut self, text: &str, spec: &FontSpec, rtl: Option<bool>, small_caps: bool, spacing: f64) -> Result<ShapedText, String> {
+        self.shape_inner(text, spec, rtl, small_caps, spacing, true)
+    }
+
+    pub(crate) fn shape_inner(
+        &mut self,
+        text: &str,
+        spec: &FontSpec,
+        rtl: Option<bool>,
+        small_caps: bool,
+        spacing: f64,
+        allow_fast_path: bool,
+    ) -> Result<ShapedText, String> {
+        if text.is_empty() {
+            return self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path);
+        }
+        let mut hasher = DefaultHasher::new();
+        (text, &spec.families, spec.size.to_bits(), spec.bold, spec.italic, rtl, small_caps, spacing.to_bits(), allow_fast_path)
+            .hash(&mut hasher);
+        let hash = Hasher::finish(&hasher);
+        if let Some(entry) =
+            self.shaped.get(&hash).and_then(|list| list.iter().find(|e| e.matches(text, spec, rtl, small_caps, spacing, allow_fast_path)))
+        {
+            return Ok(entry.shaped.clone());
+        }
+        let shaped = self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path)?;
+        if self.shaped_entries >= SHAPED_ENTRIES || self.shaped_bytes + text.len() > SHAPED_TEXT_BYTES {
+            self.shaped.clear();
+            self.shaped_entries = 0;
+            self.shaped_bytes = 0;
+        }
+        self.shaped_entries += 1;
+        self.shaped_bytes += text.len();
+        self.shaped.entry(hash).or_default().push(ShapedEntry {
+            text: text.into(),
+            families: spec.families.clone(),
+            size: spec.size.to_bits(),
+            bold: spec.bold,
+            italic: spec.italic,
+            rtl,
+            small_caps,
+            spacing: spacing.to_bits(),
+            fast: allow_fast_path,
+            shaped: shaped.clone(),
+        });
+        Ok(shaped)
+    }
+
+    fn shape_uncached(
+        &mut self,
+        text: &str,
+        spec: &FontSpec,
+        rtl: Option<bool>,
+        small_caps: bool,
+        spacing: f64,
+        allow_fast_path: bool,
+    ) -> Result<ShapedText, String> {
         let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new() };
         if text.is_empty() {
             return Ok(shaped);
@@ -278,9 +385,31 @@ impl<'a> Fonts<'a> {
         shaped.ascent = f64::from(primary.ascender()) * unit;
         shaped.descent = f64::from(-i32::from(primary.descender())) * unit;
 
+        let mut clusters = Vec::new();
+        // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
+        // grapheme clustering and per-character font probing.
+        if allow_fast_path
+            && !small_caps
+            && rtl != Some(true)
+            && text.is_ascii()
+            && text.bytes().all(|b| primary.glyph_index(b as char).is_some())
+        {
+            let script = if text.bytes().any(|b| b.is_ascii_alphabetic()) { Script::Latin } else { Script::Common };
+            self.shape_run(
+                text,
+                Run { range: 0..text.len(), style: RunStyle { font: candidates[0], script, caps: Caps::Normal } },
+                spec.size,
+                false,
+                spacing,
+                &mut shaped.width,
+                &mut clusters,
+            );
+            shaped.clusters = clusters;
+            return Ok(shaped);
+        }
+
         let bidi = ParagraphBidiInfo::new(text, rtl.map(|rtl| if rtl { Level::rtl() } else { Level::ltr() }));
         let (levels, visual_runs) = bidi.visual_runs(0..text.len());
-        let mut clusters = Vec::new();
         for bidi_run in visual_runs {
             let rtl = levels[bidi_run.start].is_rtl();
             let first_strong = text[bidi_run.clone()]
@@ -364,9 +493,20 @@ impl<'a> Fonts<'a> {
         }
         buffer.set_flags(rustybuzz::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
         buffer.guess_segment_properties();
+        let native_caps = run.style.caps == Caps::Native;
         let small_caps = [Feature::new(SMALL_CAPS, 1, ..)];
-        let features = if run.style.caps == Caps::Native { &small_caps[..] } else { &[] };
-        let result = rustybuzz::shape(&font.face, features, buffer);
+        let features = if native_caps { &small_caps[..] } else { &[] };
+        let (direction, script) = (buffer.direction(), buffer.script());
+        // An unknown script or a language isn't part of the plan's key: shape those with a new plan.
+        let result = if script == rustybuzz::script::UNKNOWN || buffer.language().is_some() {
+            rustybuzz::shape(&font.face, features, buffer)
+        } else {
+            let plan = self
+                .plans
+                .entry((run.style.font, direction, script, native_caps))
+                .or_insert_with(|| ShapePlan::new(&font.face, direction, Some(script), None, features));
+            rustybuzz::shape_with_plan(&font.face, plan, buffer)
+        };
         let infos = result.glyph_infos();
         let positions = result.glyph_positions();
         let mut boundaries: Vec<usize> = infos.iter().map(|info| info.cluster as usize).collect();
@@ -570,6 +710,8 @@ fn flush_batch(
 
 impl ShapedText {
     pub fn write(&self, content: &mut Content, names: &BTreeMap<usize, String>, [x, baseline]: [f64; 2], [sx, sy]: [f64; 2]) {
+        let sx = if sx.is_finite() { sx.clamp(1e-6, 1e6) } else { 1. };
+        let sy = if sy.is_finite() { sy.clamp(1e-6, 1e6) } else { 1. };
         content.set_horizontal_scaling((100. * sx) as f32);
         let mut active_font = None;
         let mut batch: Option<TextBatch> = None;
@@ -584,8 +726,11 @@ impl ShapedText {
                         content.set_font(Name(id.resource_name(names).as_bytes()), cluster.size as f32);
                         active_font = Some(key);
                     }
-                    content.set_text_matrix([1., 0., 0., -(sy as f32), (x + glyph.x * sx) as f32, (baseline + glyph.y * sy) as f32]);
-                    content.show(Str(&glyph.cid.to_be_bytes()));
+                    let (gx, gy) = ((x + glyph.x * sx) as f32, (baseline + glyph.y * sy) as f32);
+                    if gx.is_finite() && gy.is_finite() {
+                        content.set_text_matrix([1., 0., 0., -(sy as f32), gx, gy]);
+                        content.show(Str(&glyph.cid.to_be_bytes()));
+                    }
                 }
                 content.end_marked_content();
                 continue;
@@ -595,6 +740,9 @@ impl ShapedText {
                 let key = (id, cluster.size);
                 let gx = x + glyph.x * sx;
                 let gy = baseline + glyph.y * sy;
+                if !(gx as f32).is_finite() || !(gy as f32).is_finite() {
+                    continue;
+                }
                 let can_extend = batch.as_ref().is_some_and(|b| {
                     b.key == key && (gy - b.y).abs() < 1e-3 && (gx - b.pen_x) > -0.5 * cluster.size && (gx - b.pen_x) < 3.0 * cluster.size
                 });
@@ -604,7 +752,7 @@ impl ShapedText {
                     let dx = gx - b.pen_x;
                     let adj = if scale.abs() > f64::EPSILON { (-dx / scale * 1000.0) as f32 } else { 0. };
                     let mut extra = 0.;
-                    if adj.abs() >= 0.5 {
+                    if adj.is_finite() && adj.abs() >= 0.5 {
                         b.items.push(TjItem::Adjust(adj));
                         extra = -(f64::from(adj) / 1000.0) * scale;
                     }
@@ -634,7 +782,149 @@ impl ShapedText {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub struct ShapedGlyphSnapshot {
+    pub encoding: usize,
+    pub cid: u16,
+    pub x_bits: u64,
+    pub y_bits: u64,
+    pub nominal_advance_bits: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ShapedClusterSnapshot {
+    pub font: usize,
+    pub size_bits: u64,
+    pub actual_text: Option<String>,
+    pub glyphs: Vec<ShapedGlyphSnapshot>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ShapedSnapshot {
+    pub width: f64,
+    pub ascent: f64,
+    pub descent: f64,
+    pub clusters: Vec<ShapedClusterSnapshot>,
+}
+
+impl ShapedText {
+    pub(crate) fn snapshot(&self) -> ShapedSnapshot {
+        ShapedSnapshot {
+            width: self.width,
+            ascent: self.ascent,
+            descent: self.descent,
+            clusters: self
+                .clusters
+                .iter()
+                .map(|c| ShapedClusterSnapshot {
+                    font: c.font,
+                    size_bits: c.size.to_bits(),
+                    actual_text: c.actual_text.clone(),
+                    glyphs: c
+                        .glyphs
+                        .iter()
+                        .map(|g| ShapedGlyphSnapshot {
+                            encoding: g.encoding,
+                            cid: g.cid,
+                            x_bits: g.x.to_bits(),
+                            y_bits: g.y.to_bits(),
+                            nominal_advance_bits: g.nominal_advance.to_bits(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 fn begin_actual_text(content: &mut Content, text: &str) {
     let bytes: Vec<_> = [0xfe, 0xff].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect();
     content.begin_marked_content_with_properties(Name(b"Span")).properties().pair(Name(b"ActualText"), Str(&bytes));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blobs() -> HashMap<String, Vec<u8>> {
+        macro_rules! font {
+            ($file:literal) => {
+                include_bytes!(concat!("../../../src/engine/fonts/", $file)).to_vec()
+            };
+        }
+        HashMap::from([
+            ("carlito:regular".into(), font!("Carlito-Regular.ttf")),
+            ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.ttf")),
+            ("liberation-sans:regular".into(), font!("LiberationSans-Regular.ttf")),
+            ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.ttf")),
+            ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.ttf")),
+        ])
+    }
+
+    const TEXTS: [&str; 9] =
+        ["Hello, world", "office", "مرحبا بالعالم", "abc مرحبا 123", "Ǆemal ﬁne", "x", "Hello, world", "Ελληνικά", "مرحبا"];
+
+    /// Shaping text again, from the memo, gives what shaping it afresh gives, in any order.
+    #[test]
+    fn remembered_shapes_match_fresh_ones() {
+        let blobs = blobs();
+        let mut cached = Fonts::new(&blobs);
+        let mut fresh = Fonts::new(&blobs);
+        let specs =
+            [FontSpec::parse("16px Calibri"), FontSpec::parse("bold italic 11pt Carlito, sans-serif"), FontSpec::parse("20px Arial")];
+        for round in 0..3 {
+            for (i, text) in TEXTS.iter().enumerate() {
+                let spec = &specs[(i + round) % specs.len()];
+                for (rtl, small_caps, spacing) in [(None, false, 0.), (Some(true), false, 1.5), (Some(false), true, 0.)] {
+                    let a = cached.shape(text, spec, rtl, small_caps, spacing).unwrap().snapshot();
+                    let b = fresh.shape_uncached(text, spec, rtl, small_caps, spacing, true).unwrap().snapshot();
+                    assert_eq!(a, b, "{text:?} round {round}");
+                }
+            }
+        }
+        assert!(cached.shaped_entries > 0);
+        // The fonts end up with the same glyphs and Unicode maps, so they embed the same.
+        assert_eq!(cached.used().collect::<Vec<_>>(), fresh.used().collect::<Vec<_>>());
+        for (a, b) in cached.fonts.iter().zip(&fresh.fonts) {
+            assert_eq!(a.unicode, b.unicode);
+        }
+    }
+
+    /// A plan made for one text shapes another of the same font, direction and script as a new
+    /// plan would.
+    #[test]
+    fn shared_plans_shape_like_new_ones() {
+        let blobs = blobs();
+        let fonts = Fonts::new(&blobs);
+        let buffer = |text: &str, rtl: bool| {
+            let mut buffer = UnicodeBuffer::new();
+            buffer.push_str(text);
+            buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+            buffer.set_flags(rustybuzz::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
+            buffer.guess_segment_properties();
+            buffer
+        };
+        let smcp = [Feature::new(SMALL_CAPS, 1, ..)];
+        for font in &fonts.fonts {
+            for (first, second, rtl) in [("office", "ﬁnal affix", false), ("مرحبا", "بالعالم ١٢٣", true), ("Hello", "Ελληνικά", false)]
+            {
+                for features in [&[][..], &smcp[..]] {
+                    let probe = buffer(first, rtl);
+                    let plan = ShapePlan::new(&font.face, probe.direction(), Some(probe.script()), None, features);
+                    let other = buffer(second, rtl);
+                    if other.script() != probe.script() {
+                        continue;
+                    }
+                    let planned = rustybuzz::shape_with_plan(&font.face, &plan, other);
+                    let direct = rustybuzz::shape(&font.face, features, buffer(second, rtl));
+                    let infos = |g: &rustybuzz::GlyphBuffer| g.glyph_infos().iter().map(|i| (i.glyph_id, i.cluster)).collect::<Vec<_>>();
+                    let positions = |g: &rustybuzz::GlyphBuffer| {
+                        g.glyph_positions().iter().map(|p| (p.x_advance, p.y_advance, p.x_offset, p.y_offset)).collect::<Vec<_>>()
+                    };
+                    assert_eq!(infos(&planned), infos(&direct), "{second:?}");
+                    assert_eq!(positions(&planned), positions(&direct), "{second:?}");
+                }
+            }
+        }
+    }
 }

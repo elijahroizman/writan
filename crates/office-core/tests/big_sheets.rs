@@ -12,7 +12,7 @@ fn workbook(rows: u32, cols: u32) -> Document {
     let mut big = Sheet::new("Big");
     for r in 0..rows {
         for c in 0..cols {
-            let v = if c == 0 { Value::Text(format!("row {}", r % 1000)) } else { Value::Number((r * cols + c) as f64 / 4.0) };
+            let v = if c == 0 { Value::Text(format!("row {}", r % 1000).into()) } else { Value::Number((r * cols + c) as f64 / 4.0) };
             big.set(CellRef::new(r, c), v);
         }
     }

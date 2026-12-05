@@ -9,32 +9,29 @@ import {
   Crop,
   EyeOff,
   Group,
-  Minus,
   MoveDown,
   MoveUp,
   Play,
   Plus,
-  Redo2,
   Scissors,
   SendToBack,
   Sigma,
   StickyNote,
   Trash2,
-  Undo2,
   Ungroup,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, Workbench, formatZoom } from '../../components/Workbench'
+import { FindBar, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu } from '../../components/ui'
+import type { PaintItem } from '../../engine/paint'
 import type { Element } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
-import { SlideImage } from '../../engine/slides/SlideImage'
 import { shrinkPicture } from '../../lib/pictures'
 import { usePinchZoom } from '../../lib/pinch'
 import * as platform from '../../lib/platform'
@@ -89,7 +86,8 @@ export default function PptxEditor({ tab, active }: EditorProps) {
         opened.dispose()
       }
     }
-  }, [tab.bytes])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.loadId])
   if (error) {
     return (
       <CenterState title="Couldn’t open this presentation">
@@ -193,7 +191,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [engine],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true))
+  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
+  useEffect(() => {
+    useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+  }, [tab.id, tab.loadId])
+  const onPixelScale = useCallback((s: number) => {
+    pixelScale.current = s
+  }, [])
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks
   useEffect(() => {
@@ -297,8 +301,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
   const zoomStep = (dir: 'in' | 'out' | 'fit' | 'reset') => {
     if (dir === 'fit' || dir === 'reset') return setScale(1)
-    const s = scaleRef.current
-    const next = dir === 'in' ? ZOOM_STEPS.find((z) => z > s + 0.001) : [...ZOOM_STEPS].reverse().find((z) => z < s - 0.001)
+    const next = stepZoom(ZOOM_STEPS, scaleRef.current, dir)
     if (next) zoomAround(() => setScale(next))
   }
 
@@ -623,7 +626,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       }
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
-        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={(s) => (pixelScale.current = s)}
+        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={onPixelScale}
           onOpenFrame={openFrame}
           frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
         />
@@ -644,12 +647,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       />
       {slides.length > 0 && (
         <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
-          <IconButton label="Undo (⌘Z)" size="sm" disabled={!st.canUndo} onClick={() => engine.run({ cmd: 'undo' })}>
-            <Undo2 size={14} />
-          </IconButton>
-          <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!st.canRedo} onClick={() => engine.run({ cmd: 'redo' })}>
-            <Redo2 size={14} />
-          </IconButton>
+          <UndoRedoButtons canUndo={st.canUndo} canRedo={st.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
           <span className="sep" />
           <IconButton label="Previous slide" size="sm" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}>
             <ChevronLeft size={14} />
@@ -661,15 +659,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
             <ChevronRight size={14} />
           </IconButton>
           <span className="sep" />
-          <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => zoomStep('out')} disabled={scale <= ZOOM_STEPS[0] + 0.001}>
-            <Minus size={14} />
-          </IconButton>
-          <IconButton label="Fit to window (⌘0)" size="sm" className="readout" aria-label={formatZoom(scale)} onClick={() => zoomStep('fit')}>
-            {formatZoom(scale)}
-          </IconButton>
-          <IconButton label="Zoom in (⌘+)" size="sm" onClick={() => zoomStep('in')} disabled={scale >= ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}>
-            <Plus size={14} />
-          </IconButton>
+          <ZoomControls
+            zoom={scale}
+            canZoomOut={scale > ZOOM_STEPS[0] + 0.001}
+            canZoomIn={scale < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
+            onZoomOut={() => zoomStep('out')}
+            onZoomIn={() => zoomStep('in')}
+            onReset={() => zoomStep('fit')}
+          />
           <span className="sep" />
           <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={() => setNotesOpen(!notesOpen)}>
             <StickyNote size={14} />
@@ -737,31 +734,49 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
-  // SlideImage renders straight to HTML, so MathJax must already be loaded before that first
-  // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
-  if (engine.slides.some((s, i) => !s.hidden && itemsContainLatex(engine.paintItems(i)))) await loadLatexMath()
-  // Nor after a metafile or TIFF is converted.
+  // Snapshot every visible slide once, preload LaTeX and media for that exact snapshot, and
+  // render the preloaded snapshot directly (caching back into `engine` only for unchanged slides).
+  const painted: { id: string; revision: number; items: PaintItem[] }[] = []
+  let hasLatex = false
   for (const [i, s] of engine.slides.entries()) {
+    if (s.hidden) continue
+    const items = engine.paintItems(i)
+    painted.push({ id: s.id, revision: s.revision, items })
+    if (!hasLatex && itemsContainLatex(items)) hasLatex = true
+  }
+  // Print renders straight to HTML, so MathJax must already be loaded before that first
+  // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
+  if (hasLatex) await loadLatexMath()
+  // Nor after a metafile or TIFF is converted.
+  for (const { items } of painted) {
     // The tab closed meanwhile: its document is gone.
     if (engine.media.disposed) return
-    if (!s.hidden) await engine.media.loadAll(engine.paintItems(i))
+    await engine.media.loadAll(items)
   }
   if (engine.media.disposed) return
+  const liveIndexById = new Map<string, number>()
+  for (const [i, s] of engine.slides.entries()) liveIndexById.set(s.id, i)
+  const pages = painted.map((entry) => {
+    const liveIdx = liveIndexById.get(entry.id) ?? -1
+    const html = engine.cacheHtml(liveIdx, entry.items, { id: entry.id, revision: entry.revision })
+    return { id: entry.id, revision: entry.revision, html }
+  })
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
   const host = document.createElement('div')
   root.appendChild(host)
   const width = 10 * 96 // fits Letter and A4 landscape inside the margins
+  const scale = width / engine.width
   const reactRoot = createRoot(host)
   reactRoot.render(
     <>
-      {engine.slides.map((s, i) =>
-        s.hidden ? null : (
-          <div key={s.id} className="print-page pptx-print-page">
-            <SlideImage engine={engine} index={i} revision={s.revision} width={width} lazy={false} />
+      {pages.map((p) => (
+        <div key={p.id} className="print-page pptx-print-page">
+          <div className="slide-preview" style={{ width, height: engine.height * scale }}>
+            <div className="slide-surface" style={{ width: engine.width, height: engine.height, zoom: scale }} dangerouslySetInnerHTML={{ __html: p.html }} data-revision={p.revision} />
           </div>
-        ),
-      )}
+        </div>
+      ))}
     </>,
   )
   await new Promise((r) => setTimeout(r, 400))

@@ -139,7 +139,11 @@ pub fn blocks_at_mut<'a>(root: &'a mut Vec<Block>, container: &[u32]) -> Option<
     }
 }
 
+/// The paragraph at `path`. An empty path is no paragraph.
 pub fn para<'a>(root: &'a [Block], path: &Path) -> Option<&'a Paragraph> {
+    if path.0.is_empty() {
+        return None;
+    }
     match blocks_at(root, path.container())?.get(path.block() as usize)? {
         Block::Paragraph(p) => Some(p),
         _ => None,
@@ -147,6 +151,9 @@ pub fn para<'a>(root: &'a [Block], path: &Path) -> Option<&'a Paragraph> {
 }
 
 pub fn para_mut<'a>(root: &'a mut Vec<Block>, path: &Path) -> Option<&'a mut Paragraph> {
+    if path.0.is_empty() {
+        return None;
+    }
     match blocks_at_mut(root, path.container())?.get_mut(path.block() as usize)? {
         Block::Paragraph(p) => Some(p),
         _ => None,

@@ -15,7 +15,7 @@ One pull request has one goal; put unrelated changes in their own. Write for a p
 
 ## Evidence
 
-<!-- How you know it works: the commands you ran and their results, tests you added, files you opened, what you clicked. -->
+<!-- How you know it works: the commands you ran, in backticks, and what they printed, tests you added, files you opened, what you clicked. -->
 
 -
 
@@ -25,4 +25,4 @@ One pull request has one goal; put unrelated changes in their own. Write for a p
 
 -
 
-<!-- If a model made the change, end with: Created with <model> in <harness>. -->
+<!-- If a model made the change, end with: Created with <model> in <harness>. Use the full name your harness reports, for example: Created with Claude Opus 5.5 in Claude Code. -->

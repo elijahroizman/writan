@@ -68,7 +68,7 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
     if let Some(rest) = text.strip_prefix("sep=") {
         let mut chars = rest.chars();
         if let (Some(d), Some(next)) = (chars.next(), chars.next()) {
-            if next == '\n' || next == '\r' {
+            if !matches!(d, '\r' | '\n' | '"') && (next == '\n' || next == '\r') {
                 delimiter = Some(d);
                 sep_line = true;
                 text = &rest[d.len_utf8()..];
@@ -135,6 +135,21 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
         out.push_str(&format!("sep={}{eol}", dialect.delimiter));
     }
     let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
+    if let Some(last) = rows.last() {
+        const MAX_CSV_EMITTED: u64 = 4_000_000;
+        let line_count = u64::from(last.index) + 1;
+        let mut emitted = line_count;
+        for row in rows {
+            let width = row.cells.last().map(|c| u64::from(c.col) + 1).unwrap_or(0);
+            emitted = emitted.saturating_add(width);
+            if emitted > MAX_CSV_EMITTED {
+                return Err(Error::Invalid(format!("sheet exceeds CSV export size limit ({emitted} cells/lines > {MAX_CSV_EMITTED})")));
+            }
+        }
+        if line_count > MAX_CSV_EMITTED {
+            return Err(Error::Invalid(format!("sheet exceeds CSV export line limit ({line_count} lines > {MAX_CSV_EMITTED})")));
+        }
+    }
     let count = rows.last().map(|r| r.index as usize + 1).unwrap_or(0);
     let mut next = rows.iter().peekable();
     for r in 0..count {
@@ -185,7 +200,7 @@ fn infer(field: String) -> Value {
             }
         }
     }
-    Value::Text(field)
+    Value::Text(field.into())
 }
 
 /// Splits CSV text into records. Lenient where files are commonly wrong: a quote inside an
@@ -301,6 +316,9 @@ fn sniff_delimiter(text: &str, tab_hint: bool) -> char {
 
 fn decode(bytes: &[u8]) -> Result<(String, Encoding)> {
     let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<String> {
+        if !b.len().is_multiple_of(2) {
+            return Err(Error::Invalid("truncated UTF-16 text".into()));
+        }
         let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect();
         String::from_utf16(&units).map_err(|e| Error::Invalid(format!("not valid UTF-16 text: {e}")))
     };

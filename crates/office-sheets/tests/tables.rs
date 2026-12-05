@@ -17,7 +17,7 @@ fn calculated_column_matches_worksheet_after_renaming_and_inserting_a_row() {
     let check = |view: &mut SheetsView, expected: &str| {
         let saved = view.save().unwrap();
         let reopened = SheetsView::open(&saved, "table.xlsx").unwrap();
-        assert_eq!(reopened.sheets()[1].cell(reference).unwrap().formula.as_deref(), Some(expected));
+        assert_eq!(reopened.sheets()[1].cell(reference).unwrap().formula.as_deref().map(String::as_str), Some(expected));
         let table = Package::read(&saved).unwrap().xml(TABLE).unwrap().root;
         assert_eq!(table.attr("ref"), Some("G1:H3"));
         assert_eq!(table_column(&table).child(ns::X, "calculatedColumnFormula").unwrap().text(), expected);
@@ -81,7 +81,7 @@ fn deleting_first_data_row_reanchors_calculated_column_to_the_surviving_formula(
     let check = |view: &mut SheetsView, expected: &str, totals: &str, range: &str| {
         let saved = view.save().unwrap();
         let reopened = SheetsView::open(&saved, "table.xlsx").unwrap();
-        assert_eq!(reopened.sheets()[1].cell(at).unwrap().formula.as_deref(), Some(expected));
+        assert_eq!(reopened.sheets()[1].cell(at).unwrap().formula.as_deref().map(String::as_str), Some(expected));
         let table = Package::read(&saved).unwrap().xml(TABLE).unwrap().root;
         assert_eq!(table.attr("ref"), Some(range));
         let column = table_column(&table);

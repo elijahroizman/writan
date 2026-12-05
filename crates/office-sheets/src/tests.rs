@@ -127,7 +127,7 @@ fn recalculating_long_formulas_does_not_clone_their_recursive_trees() {
         .stack_size(1024 * 1024)
         .spawn(|| {
             for (operator, term, expected) in
-                [("+", "1", Value::Number(100_000.0)), ("^", "1", Value::Number(1.0)), ("&amp;", "\"\"", Value::Text(String::new()))]
+                [("+", "1", Value::Number(100_000.0)), ("^", "1", Value::Number(1.0)), ("&amp;", "\"\"", Value::Text("".into()))]
             {
                 let formula = std::iter::repeat_n(term, 100_000).collect::<Vec<_>>().join(operator);
                 let rows = format!(r#"<row r="1"><c r="A1"><f>{formula}</f></c></row>"#);
@@ -249,42 +249,55 @@ fn exact_lookup_scans_sparsely_and_indexes_only_ranges_worth_keeping() {
         ..Default::default()
     });
     let sheets = vec![dense, sparse];
-    let formulas = HashMap::new();
+    let mut sheet_names = FxHashMap::default();
+    for (i, s) in sheets.iter().enumerate() {
+        sheet_names.insert(s.name.to_ascii_lowercase(), i);
+    }
+    let formulas = FxHashMap::default();
     let tables = Vec::new();
     let mut book = Workbook {
         sheets: &sheets,
+        sheet_names: &sheet_names,
         tables: &tables,
         names: &[],
+        parsed_names: &[],
         date_system: DateSystem::default(),
         now: None,
         formulas: &formulas,
-        done: HashMap::new(),
-        working: HashSet::new(),
+        active_subset: None,
+        empty_results: None,
+        unverified_zeros: None,
+        done: FxHashMap::default(),
+        working: FxHashSet::default(),
         path: Vec::new(),
-        reads: HashMap::new(),
+        reads: FxHashMap::default(),
+        record_reads: false,
+        saw_cycle: false,
         current: vec![0],
         deep: None,
         extents: vec![Default::default(); 2],
-        lookup_caches: HashMap::new(),
-        lookup_seen: HashSet::new(),
+        lookup_caches: FxHashMap::default(),
+        lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
 
     let key = V::Num(4999.0);
-    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key), Some(Ok(Some(4999))));
+    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key, true, false), Some(Ok(Some(4999))));
     assert_eq!(book.lookup_caches.len(), 0, "a large range is not indexed on its first use");
-    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key), Some(Ok(Some(4999))));
+    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key, true, false), Some(Ok(Some(4999))));
     assert_eq!(book.lookup_caches.len(), 1, "a repeated large range is indexed");
     for start in 1..20 {
-        assert_eq!(book.exact_lookup(None, start, 4999, 0, 0, false, &key), Some(Ok(Some((4999 - start) as usize))));
+        assert_eq!(book.exact_lookup(None, start, 4999, 0, 0, false, &key, true, false), Some(Ok(Some((4999 - start) as usize))));
         assert_eq!(book.lookup_caches.len(), 1, "one-off overlapping range {start} was retained");
     }
 
     let sparse_key = V::Num(42.0);
-    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &sparse_key), Some(Ok(Some(999_999))));
+    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &sparse_key, true, false), Some(Ok(Some(999_999))));
     assert_eq!(book.lookup_caches.len(), 2, "a mostly empty full column has a small index worth keeping");
-    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &V::Empty), Some(Ok(Some(0))));
-    assert_eq!(book.exact_lookup(Some("sparse"), 5, 5, 0, 16_383, true, &V::Num(7.0)), Some(Ok(Some(5))));
+    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &V::Empty, true, false), Some(Ok(Some(0))));
+    assert_eq!(book.exact_lookup(Some("sparse"), 5, 5, 0, 16_383, true, &V::Num(7.0), true, false), Some(Ok(Some(5))));
 }
 
 #[test]
@@ -298,28 +311,39 @@ fn an_untouched_blank_before_a_stored_one_is_the_first_blank() {
         ..Default::default()
     });
     let sheets = vec![sheet];
-    let formulas = HashMap::new();
+    let mut sheet_names = FxHashMap::default();
+    sheet_names.insert("s".into(), 0);
+    let formulas = FxHashMap::default();
     let tables = Vec::new();
     let mut book = Workbook {
         sheets: &sheets,
+        sheet_names: &sheet_names,
         tables: &tables,
         names: &[],
+        parsed_names: &[],
         date_system: DateSystem::default(),
         now: None,
         formulas: &formulas,
-        done: HashMap::new(),
-        working: HashSet::new(),
+        active_subset: None,
+        empty_results: None,
+        unverified_zeros: None,
+        done: FxHashMap::default(),
+        working: FxHashSet::default(),
         path: Vec::new(),
-        reads: HashMap::new(),
+        reads: FxHashMap::default(),
+        record_reads: false,
+        saw_cycle: false,
         current: vec![0],
         deep: None,
         extents: vec![Default::default(); 1],
-        lookup_caches: HashMap::new(),
-        lookup_seen: HashSet::new(),
+        lookup_caches: FxHashMap::default(),
+        lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     };
     // Down B1:B2, the untouched B1 is the first blank.
-    assert_eq!(book.exact_lookup(None, 0, 1, 1, 1, false, &V::Empty), Some(Ok(Some(0))));
+    assert_eq!(book.exact_lookup(None, 0, 1, 1, 1, false, &V::Empty, true, false), Some(Ok(Some(0))));
     // Across A2:B2, the untouched A2 is.
-    assert_eq!(book.exact_lookup(None, 1, 1, 0, 1, true, &V::Empty), Some(Ok(Some(0))));
+    assert_eq!(book.exact_lookup(None, 1, 1, 0, 1, true, &V::Empty, true, false), Some(Ok(Some(0))));
 }

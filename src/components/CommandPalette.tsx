@@ -1,3 +1,4 @@
+import './command-palette.css'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowDown,
@@ -17,6 +18,7 @@ import {
   CopyPlus,
   Eye,
   FileOutput,
+  FileDiff,
   FilePen,
   FileWarning,
   FilePlus,
@@ -172,6 +174,8 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'docx.comment': MessageSquarePlus,
   'docx.header': PanelTop,
   'docx.footer': PanelBottom,
+  'docx.track-changes': FileDiff,
+  'docx.markup': Eye,
   'pptx.new-slide': SquarePlus,
   'pptx.duplicate': CopyPlus,
   'pptx.group': Group,
@@ -199,6 +203,8 @@ const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac', 'open
 const COMMAND_KEYWORDS: Record<string, string> = {
   open: 'file folder',
   'zoom-reset': 'zoom actual size',
+  'docx.track-changes': 'review revisions redline suggest edits',
+  'docx.markup': 'review revisions redline no markup simple',
   'toggle-theme': 'dark light theme appearance',
   'change-theme': 'theme color colour look style appearance',
   find: 'search',

@@ -33,6 +33,15 @@ pub const FEATURES: [&str; 2] = ["say", "chat"];
 /// A message between agents is at most this many characters.
 pub const MAX_SAY: usize = 8000;
 
+/// A member's display name is at most this many bytes.
+pub const MAX_NAME: usize = 256;
+
+/// A client id is at most this many bytes.
+pub const MAX_CLIENT: usize = 128;
+
+/// A presence payload is at most this many bytes.
+pub const MAX_PRESENCE: usize = 16 * 1024;
+
 /// How many messages a session keeps for those who join later.
 const SAID_KEPT: usize = 100;
 
@@ -84,9 +93,18 @@ struct Member {
     presence: Option<Box<RawValue>>,
 }
 
+/// Who owns a client id that has joined this session.
+struct ClaimedOwner {
+    host: bool,
+    key: Option<String>,
+}
+
 struct Session {
     token: String,
     host_key: String,
+    /// The host's client id once the host has joined, protected even if the host disconnects in
+    /// `Policy::Open`.
+    host_client: Option<String>,
     snapshot: Option<Snapshot>,
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
     /// kept as text so it's serialized once.
@@ -99,6 +117,9 @@ struct Session {
     /// Who was here and left, oldest first: a change in the log names only its client, so
     /// whoever joins later can still tell whose it was.
     gone: VecDeque<GoneMember>,
+    /// Every client id that has joined this session and who owns it, retained across disconnects
+    /// so a departed guest's attribution cannot be impersonated.
+    claimed_clients: HashMap<String, ClaimedOwner>,
 }
 
 struct GoneMember {
@@ -113,12 +134,14 @@ impl Session {
         Self {
             token,
             host_key,
+            host_client: None,
             snapshot: None,
             log: Vec::new(),
             seq: 0,
             members: Vec::new(),
             said: VecDeque::new(),
             gone: VecDeque::new(),
+            claimed_clients: HashMap::new(),
         }
     }
 }
@@ -161,6 +184,8 @@ struct Hello {
     color: String,
     #[serde(default)]
     host_key: Option<String>,
+    #[serde(default)]
+    client_key: Option<String>,
     #[serde(default)]
     snapshot: Option<SnapshotIn>,
     #[serde(default)]
@@ -386,8 +411,14 @@ fn error(conn: ConnId, code: &str, message: &str) -> Outgoing {
     )
 }
 
-/// An error, then the connection closed.
-fn refuse(conn: ConnId, code: &str, message: &str) -> Vec<Outgoing> {
+/// An error, then the connection closed and removed from `conns`.
+fn refuse(
+    conns: &mut HashMap<ConnId, Conn>,
+    conn: ConnId,
+    code: &str,
+    message: &str,
+) -> Vec<Outgoing> {
+    conns.remove(&conn);
     vec![error(conn, code, message), Outgoing::Close(conn)]
 }
 
@@ -490,16 +521,31 @@ impl Relay {
             return if joined {
                 vec![error(conn, "bad-message", "Not a message the relay knows.")]
             } else {
-                refuse(conn, "bad-message", "The first message must be a hello.")
+                refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "The first message must be a hello.",
+                )
             };
         };
         if !joined {
             return match &*tag.t {
                 "hello" => match serde_json::from_str::<Hello>(text) {
                     Ok(hello) => self.hello(conn, hello),
-                    Err(e) => refuse(conn, "bad-message", &format!("Bad hello: {e}")),
+                    Err(e) => refuse(
+                        &mut self.conns,
+                        conn,
+                        "bad-message",
+                        &format!("Bad hello: {e}"),
+                    ),
                 },
-                _ => refuse(conn, "bad-message", "The first message must be a hello."),
+                _ => refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "The first message must be a hello.",
+                ),
             };
         }
         match &*tag.t {
@@ -609,6 +655,7 @@ impl Relay {
     fn hello(&mut self, conn: ConnId, hello: Hello) -> Vec<Outgoing> {
         if hello.v != VERSION {
             return refuse(
+                &mut self.conns,
                 conn,
                 "version",
                 &format!(
@@ -617,14 +664,26 @@ impl Relay {
                 ),
             );
         }
+        if hello.client.is_empty() || hello.client.len() > MAX_CLIENT {
+            return refuse(&mut self.conns, conn, "bad-message", "Invalid client id.");
+        }
+        if hello.name.len() > MAX_NAME {
+            return refuse(&mut self.conns, conn, "bad-message", "Name is too long.");
+        }
         let session_id = self.conns[&conn].session.clone();
         if !self.sessions.contains_key(&session_id) {
             match (self.policy, &hello.snapshot) {
                 (Policy::Registered, _) => {
-                    return refuse(conn, "no-session", "Nothing is shared at this address.")
+                    return refuse(
+                        &mut self.conns,
+                        conn,
+                        "no-session",
+                        "Nothing is shared at this address.",
+                    )
                 }
                 (Policy::Open, None) => {
                     return refuse(
+                        &mut self.conns,
                         conn,
                         "not-ready",
                         "The host hasn't shared the document yet.",
@@ -632,7 +691,12 @@ impl Relay {
                 }
                 (Policy::Open, Some(_)) => {
                     let Some(host_key) = hello.host_key.clone() else {
-                        return refuse(conn, "bad-message", "A new session needs a hostKey.");
+                        return refuse(
+                            &mut self.conns,
+                            conn,
+                            "bad-message",
+                            "A new session needs a hostKey.",
+                        );
                     };
                     self.sessions.insert(
                         session_id.clone(),
@@ -643,7 +707,12 @@ impl Relay {
         }
         let session = self.sessions.get_mut(&session_id).expect("made above");
         if !same(&hello.token, &session.token) {
-            return refuse(conn, "bad-token", "The invitation's token is wrong.");
+            return refuse(
+                &mut self.conns,
+                conn,
+                "bad-token",
+                "The invitation's token is wrong.",
+            );
         }
         let host = hello
             .host_key
@@ -662,6 +731,7 @@ impl Relay {
                 }
                 _ => {
                     return refuse(
+                        &mut self.conns,
                         conn,
                         "not-ready",
                         "The host hasn't shared the document yet.",
@@ -670,19 +740,42 @@ impl Relay {
             }
         }
 
-        // Only the host takes the host's place: a guest naming the host's id would put it out.
+        // Only the host takes the host's place: a guest naming the host's id would put it out,
+        // even when the host temporarily disconnected on an open relay.
         if !host
-            && session
-                .members
-                .iter()
-                .any(|m| m.host && m.client == hello.client)
+            && (session.host_client.as_deref() == Some(hello.client.as_str())
+                || session
+                    .members
+                    .iter()
+                    .any(|m| m.host && m.client == hello.client))
         {
-            return refuse(conn, "bad-message", "That client id is the host's.");
+            return refuse(
+                &mut self.conns,
+                conn,
+                "bad-message",
+                "That client id is the host's.",
+            );
         }
 
         let mut out = Vec::new();
-        // The same client id again (a reconnect, a second window): the old connection goes,
-        // and the others see it leave and come back.
+        // Once a client id has joined this session, nobody else may claim it — live or after
+        // disconnect — unless they authenticate as the host (`hostKey` for a host-owned id) or
+        // present the same non-empty `clientKey` that claimed it.
+        if let Some(owner) = session.claimed_clients.get(&hello.client) {
+            let allowed = (host && owner.host)
+                || matches!(
+                    (owner.key.as_deref(), hello.client_key.as_deref()),
+                    (Some(a), Some(b)) if !a.is_empty() && same(a, b)
+                );
+            if !allowed {
+                return refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "That client id is already in use.",
+                );
+            }
+        }
         if let Some(i) = session
             .members
             .iter()
@@ -692,6 +785,18 @@ impl Relay {
             self.conns.remove(&old.conn);
             out.push(Outgoing::Close(old.conn));
             broadcast(session, None, &leave(&old.client), &mut out);
+        }
+
+        session
+            .claimed_clients
+            .entry(hello.client.clone())
+            .or_insert_with(|| ClaimedOwner {
+                host,
+                key: hello.client_key.filter(|k| !k.is_empty()),
+            });
+
+        if host {
+            session.host_client = Some(hello.client.clone());
         }
 
         // Back again: not gone any more.
@@ -807,6 +912,9 @@ impl Relay {
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
     fn rename(&mut self, conn: ConnId, r: RenameIn) -> Vec<Outgoing> {
+        if r.name.len() > MAX_NAME {
+            return vec![error(conn, "bad-message", "Name is too long.")];
+        }
         let c = &self.conns[&conn];
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
@@ -900,6 +1008,9 @@ impl Relay {
     }
 
     fn presence(&mut self, conn: ConnId, data: &RawValue) -> Vec<Outgoing> {
+        if data.get().len() > MAX_PRESENCE {
+            return vec![error(conn, "bad-message", "Presence is too large.")];
+        }
         let c = &self.conns[&conn];
         let client = &c.joined.as_ref().expect("joined").client;
         let Some(session) = self.sessions.get_mut(&c.session) else {
@@ -916,6 +1027,42 @@ impl Relay {
             m.presence = Some(data.to_owned());
         }
         out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_session_state(
+        &self,
+        session: &str,
+    ) -> Option<(u64, usize, usize, Option<String>)> {
+        self.sessions
+            .get(session)
+            .map(|s| (s.seq, s.log.len(), s.members.len(), s.host_client.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_connected(&self, conn: ConnId) -> bool {
+        self.conns.contains_key(&conn)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_members(&self, session: &str) -> Vec<(ConnId, String, bool, usize, usize)> {
+        self.sessions
+            .get(session)
+            .map(|s| {
+                s.members
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.conn,
+                            m.client.clone(),
+                            m.host,
+                            m.name.len(),
+                            m.presence.as_ref().map_or(0, |p| p.get().len()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -1252,8 +1399,22 @@ mod tests {
     fn a_returning_client_replaces_its_old_connection() {
         let mut r = registered();
         join(&mut r, 1, &host_hello("h"));
-        join(&mut r, 2, &guest_hello("g"));
-        let out = join(&mut r, 3, &guest_hello("g"));
+        let keyed_guest = json!({
+            "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest", "color": "#0f0",
+            "clientKey": "secret-g",
+        })
+        .to_string();
+        join(&mut r, 2, &keyed_guest);
+        // An unauthenticated guest (no clientKey or wrong clientKey) cannot kick a live guest.
+        let out = join(&mut r, 99, &guest_hello("g"));
+        assert!(closed(&out, 99));
+        assert_eq!(error_code(&out, 99).as_deref(), Some("bad-message"));
+        assert!(!r.is_connected(99));
+        // A second hello on the refused connection is ignored and cannot join.
+        assert!(r.handle(99, &keyed_guest).is_empty());
+
+        // With the matching clientKey, the returning client replaces its old connection.
+        let out = join(&mut r, 3, &keyed_guest);
         assert!(closed(&out, 2));
         assert!(to(&out, 2).is_empty());
         assert_eq!(
@@ -1281,6 +1442,50 @@ mod tests {
         assert_eq!(to(&out, 2)[0]["t"], "error");
         assert!(!closed(&out, 1));
         assert!(to(&out, 1).is_empty());
+
+        // On an open relay, even after the host temporarily disconnects, a guest still can't take
+        // the host's client id.
+        let mut open = Relay::new(Policy::Open);
+        join(&mut open, 1, &host_hello("h"));
+        open.disconnect(1);
+        let out = join(&mut open, 2, &guest_hello("h"));
+        assert!(closed(&out, 2));
+        assert_eq!(error_code(&out, 2).as_deref(), Some("bad-message"));
+        assert!(!open.is_connected(2));
+    }
+
+    #[test]
+    fn refused_connection_cannot_retry_and_payloads_are_bounded() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        // Bad hello removes conn 2 so a subsequent valid hello cannot succeed.
+        r.connect(2, S);
+        let out = r.handle(2, &guest_hello("g").replace("\"tok\"", "\"wrong\""));
+        assert!(closed(&out, 2));
+        assert!(!r.is_connected(2));
+        assert!(r.handle(2, &guest_hello("g")).is_empty());
+
+        // Oversized name in hello is refused.
+        let huge_name = "x".repeat(MAX_NAME + 1);
+        let out = join(
+            &mut r,
+            3,
+            &json!({ "t": "hello", "v": 1, "token": "tok", "client": "g", "name": huge_name })
+                .to_string(),
+        );
+        assert!(closed(&out, 3));
+        assert_eq!(error_code(&out, 3).as_deref(), Some("bad-message"));
+
+        // Oversized rename and presence are rejected.
+        join(&mut r, 4, &guest_hello("g"));
+        let out = r.handle(4, &json!({ "t": "rename", "name": huge_name }).to_string());
+        assert_eq!(error_code(&out, 4).as_deref(), Some("bad-message"));
+        let huge_presence = format!(
+            r#"{{"t":"presence","data":"{}"}}"#,
+            "a".repeat(MAX_PRESENCE)
+        );
+        let out = r.handle(4, &huge_presence);
+        assert_eq!(error_code(&out, 4).as_deref(), Some("bad-message"));
     }
 
     #[test]

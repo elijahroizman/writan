@@ -55,19 +55,26 @@ export class StyleSheet {
 
   add(styles: PaintStyle[]) {
     if (!styles.length) return
-    const sheet = this.sheet.sheet
-    let css = ''
+    // Compute all font metrics before inserting any CSS rules so DOM layout reads aren't
+    // interleaved with CSSOM style invalidations.
+    const rules: string[] = []
     for (const s of styles) {
       this.sent.push(s)
       const id = this.ascents.length
       const [ascent, descent] = host.metrics(s.font)
       this.ascents.push(ascent)
       this.shifts.push(s.shift ?? 0)
-      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${(ascent + descent).toFixed(2)}px;height:${(ascent + descent).toFixed(2)}px`
+      const h = (ascent + descent).toFixed(2)
+      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
       if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
       if (s.background) rule += `;background:${s.background}`
       if (s.smallCaps) rule += `;font-variant:small-caps`
       rule += '}'
+      rules.push(rule)
+    }
+    const sheet = this.sheet.sheet
+    let css = ''
+    for (const rule of rules) {
       if (sheet) {
         try {
           sheet.insertRule(rule, sheet.cssRules.length)
@@ -192,6 +199,8 @@ export class MediaCache {
   private urls = new Map<string, string>()
   /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
   private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
+  /** Media ids that finished lazy conversion since the last `takeLateIds()` drain. */
+  private lateIds = new Set<string>()
   /** Set when the document is freed: nothing may read it after that (a print waiting on a picture). */
   disposed = false
 
@@ -214,6 +223,8 @@ export class MediaCache {
     }
     u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
     this.urls.set(id, u)
+    // Release converted byte buffers once the browser holds them in the Blob URL.
+    if (done !== undefined) this.converted.delete(id)
     return u
   }
 
@@ -237,6 +248,14 @@ export class MediaCache {
     await Promise.all(ids.map(this.load))
   }
 
+  /** Drains media ids that recently completed lazy conversion. */
+  takeLateIds(): string[] {
+    if (!this.lateIds.size) return []
+    const ids = Array.from(this.lateIds)
+    this.lateIds.clear()
+    return ids
+  }
+
   private convert(id: string, m: { bytes: Uint8Array; type: string }) {
     const job = import('../lib/images/decode')
       .then(({ webPicture }) => webPicture(m.bytes, m.type))
@@ -244,6 +263,7 @@ export class MediaCache {
       .then((shown) => {
         if (this.converted.get(id) !== job) return
         this.converted.set(id, shown && { bytes: shown.bytes, type: shown.type })
+        this.lateIds.add(id)
         this.late?.()
       })
     this.converted.set(id, job)
@@ -254,5 +274,6 @@ export class MediaCache {
     for (const u of this.urls.values()) URL.revokeObjectURL(u)
     this.urls.clear()
     this.converted.clear()
+    this.lateIds.clear()
   }
 }

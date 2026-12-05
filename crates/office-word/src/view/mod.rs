@@ -11,12 +11,13 @@ pub mod math;
 mod paginate;
 pub mod resolve;
 mod state;
+mod track;
 
 use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline, Paragraph};
 use office_core::xml::ns;
-use office_core::Compiler;
+use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
 use office_engine::flow::{self, BlockBox, Cache, FlowLayout};
@@ -167,6 +168,14 @@ pub struct WordView {
     pub(crate) collab_extra: Vec<serde_json::Value>,
     /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
     pub(crate) external_steps: Vec<String>,
+    /// Whose edits these are, for the tracked changes they make (see `track`).
+    pub(crate) author: String,
+    /// The time now, for the tracked changes edits make; the host sets it.
+    pub(crate) now: Option<String>,
+    /// A document setting outside the undo history (tracking changes) changed since saving.
+    pub(crate) settings_changed: bool,
+    /// The id the next tracked change gets, once worked out (0 before).
+    pub(crate) next_change_id: std::cell::Cell<u64>,
 }
 
 /// What changed in the body since it was last laid out, so a layout pass can keep every other
@@ -272,11 +281,9 @@ impl WordView {
 
     /// Opens a Word file whose bytes are already shared, without copying its zip again.
     pub fn open_arc(bytes: std::sync::Arc<[u8]>) -> office_core::Result<WordView> {
-        let doc = Compiler::new().with_layer(Words).read_arc(bytes, Some("document.docx"))?;
-        // The bytes say what they are, whatever the file's name: a workbook named .docx isn't a flow.
-        if doc.kind != office_core::Kind::Word {
-            return Err(office_core::Error::Invalid(format!("this is {}, not a Word document", doc.kind.described())));
-        }
+        // The bytes say what they are, whatever the file's name: a workbook named .docx fails
+        // with what it is.
+        let doc = Compiler::new().with_layer(Words).read_arc_as::<Docx>(bytes, Some("document.docx"))?;
         Ok(WordView::from_document(doc))
     }
 
@@ -284,7 +291,7 @@ impl WordView {
     pub fn blank() -> WordView {
         let mut doc = Document::new(office_core::Kind::Word);
         doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::default())] };
-        let bytes = Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).expect("a blank document writes");
+        let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&doc).expect("a blank document writes");
         WordView::open(&bytes).expect("a blank document reads")
     }
 
@@ -327,6 +334,10 @@ impl WordView {
             replica: None,
             collab_extra: Vec::new(),
             external_steps: Vec::new(),
+            author: String::new(),
+            now: None,
+            settings_changed: false,
+            next_change_id: Default::default(),
         };
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
@@ -336,17 +347,18 @@ impl WordView {
 
     /// The document's bytes, saved as Word.
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Words).write(&self.doc, office_core::Kind::Word)
+        Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
     }
 
     pub fn mark_saved(&mut self) {
         self.saved = self.history.version();
         self.others_changed = false;
+        self.settings_changed = false;
     }
 
     /// Changed since it was opened or last saved.
     pub fn is_dirty(&self) -> bool {
-        self.history.version() != self.saved || self.others_changed
+        self.history.version() != self.saved || self.others_changed || self.settings_changed
     }
 
     // ---- stories ----
@@ -427,6 +439,10 @@ impl WordView {
             _ => &[],
         };
         let dirty_snapshot = if self.unrecorded { Dirty::Full } else { self.dirty.clone() };
+        // Styles or lists may have changed, and with them what list a paragraph's style puts it in.
+        if matches!(dirty_snapshot, Dirty::Full) {
+            self.list_memo.clear();
+        }
         let moved = !matches!(dirty_snapshot, Dirty::Clean | Dirty::Blocks { delta: 0, .. });
         let skip_labels = match &dirty_snapshot {
             Dirty::Clean if !self.last_lists.is_empty() || body_now.is_empty() => true,
@@ -453,9 +469,33 @@ impl WordView {
             false
         };
         let t_labels = timing::now();
-        let sections = crate::sections(&self.doc);
-        let places = section_ends(&self.doc);
         let body = body_now;
+        let single_section_fast = !self.unrecorded
+            && self.sections.len() == 1
+            && matches!(self.dirty, Dirty::Blocks { first, end, .. } if {
+                let lo = (first as usize).min(body.len());
+                let hi = (end as usize).saturating_add(1).min(body.len());
+                body[lo..hi].iter().all(|b| !matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some()))
+            });
+        let (sections, places) = if single_section_fast {
+            (vec![self.sections[0].section.clone()], vec![None])
+        } else {
+            let places = section_ends(&self.doc);
+            let sections: Vec<crate::Section> = places
+                .iter()
+                .map(|&place| {
+                    let sect = match place {
+                        Some(i) => match &body[i] {
+                            Block::Paragraph(p) => p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])),
+                            _ => None,
+                        },
+                        None => self.doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])),
+                    };
+                    sect.map(crate::Section::parse).unwrap_or_default()
+                })
+                .collect();
+            (sections, places)
+        };
         let mut ranges = Vec::with_capacity(sections.len());
         let mut first = 0u32;
         for i in 0..sections.len() {
@@ -733,6 +773,10 @@ impl WordView {
             (p.top, p.bottom),
             &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
         );
+        if !self.specs.hide_markup {
+            // Word's change bars: a line in the margin beside each line with a tracked change.
+            change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
+        }
         paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items);
         self.paint_footnotes(host, &p, &mut items);
         self.paint_notes(host, &p, &p.endnotes, p.endnotes_y, &mut items);
@@ -778,7 +822,7 @@ impl WordView {
             _ => &[],
         };
         let section_of = |path: &Path| {
-            let b = path.0[0];
+            let b = *path.0.first()?;
             let i = sections.partition_point(|s| s.last < b);
             sections.get(i).filter(|s| b >= s.first).map(|_| i)
         };
@@ -993,6 +1037,88 @@ impl WordView {
     }
 }
 
+/// The stretches of a paragraph's flat text with tracked changes in them. A paragraph mark's
+/// change is the empty stretch at the end.
+fn changed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
+    let changed = |el: &office_core::xml::Element| {
+        el.in_ns(ns::W) && matches!(el.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo") || el.descendant(ns::W, "rPrChange").is_some()
+    };
+    let mut out = Vec::new();
+    let len = text::len(p);
+    if let Some(ppr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")) {
+        if ppr.child(ns::W, "pPrChange").is_some() {
+            out.push((0, len));
+        }
+        if ppr.child(ns::W, "rPr").is_some_and(|r| r.child(ns::W, "ins").is_some() || r.child(ns::W, "del").is_some()) {
+            out.push((len, len));
+        }
+    }
+    let mut at = 0;
+    for inline in &p.content {
+        let n = text::inline_len(inline);
+        let hit = match inline {
+            Inline::Text(r) => !r.tracked.is_empty() || r.origin.get().is_some_and(|o| o.path(ns::W, &["rPr", "rPrChange"]).is_some()),
+            Inline::Raw { xml } => changed(xml),
+            _ => false,
+        };
+        if hit {
+            match out.last_mut() {
+                Some(last) if last.1 == at && last.0 < last.1 => last.1 = at + n,
+                _ => out.push((at, at + n)),
+            }
+        }
+        at += n;
+    }
+    out
+}
+
+/// Change bars at page x `bar_x` beside the lines of `flow` (drawn at `y`) with tracked changes,
+/// within `rows` of the flow.
+fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f64, f64), out: &mut Vec<Item>) {
+    let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
+    for b in &flow.blocks[start..] {
+        if b.top_y() >= rows.1 + 0.01 {
+            break;
+        }
+        match b {
+            BlockBox::Para(pb) => {
+                let Some(p) = pos::para(blocks, &pb.path) else { continue };
+                let ranges = changed_ranges(p);
+                if ranges.is_empty() {
+                    continue;
+                }
+                for line in &pb.layout.lines {
+                    let top = pb.y + line.top;
+                    if top >= rows.1 - 0.01 || top + line.height <= rows.0 + 0.01 {
+                        continue;
+                    }
+                    let hit =
+                        ranges.iter().any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
+                    if hit {
+                        let (y1, y2) = (display::r(y + top), display::r(y + top + line.height));
+                        out.push(Item::Line {
+                            x1: display::r(bar_x),
+                            y1,
+                            x2: display::r(bar_x),
+                            y2,
+                            color: "#6b6b6b".into(),
+                            w: 1.0,
+                            dash: "solid",
+                        });
+                    }
+                }
+            }
+            BlockBox::Table(t) => {
+                for cell in &t.cells {
+                    let off = t.y + cell.y + cell.content_y;
+                    change_bars(blocks, &cell.content, bar_x, y + off, (rows.0 - off, rows.1 - off), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn para_has_notes(p: &Paragraph) -> bool {
     p.content.iter().any(|i| matches!(i, Inline::Raw { .. }))
 }
@@ -1031,18 +1157,20 @@ fn relayout_in_place(
         let hi = end.min(sec_end.saturating_sub(1)) - first;
         for (k, block) in slice.iter().enumerate().take(hi as usize + 1).skip(lo as usize) {
             let i = first + k as u32;
-            let new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
             let prev = &mut old.flow.blocks[k];
             if same_breaks && !para_matches_geometry(prev, &new_box, block) {
                 same_breaks = false;
             }
+            if let (BlockBox::Para(op), BlockBox::Para(np)) = (&*prev, &mut new_box) {
+                np.y = op.y;
+            }
             *prev = new_box;
         }
     }
-    // The replaced blocks were laid out at the top; stacking puts every block back in place. It
-    // is arithmetic over the section's blocks, and the same stacking a full layout does (spacing
-    // carries across a block that isn't a paragraph).
-    let height = flow::restack(&mut old.flow.blocks);
+    // When every replaced paragraph kept its exact height and spacing, every block's `y` and the
+    // total section height are unchanged, so restacking the whole section is unnecessary.
+    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
@@ -1275,10 +1403,7 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
 
 /// A picture's crop (`a:srcRect`), as shares of its size cut from each side.
 pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
-    let rect = img.origin.get()?.descendant(ns::A, "srcRect")?;
-    let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-    let c = [v("l"), v("t"), v("r"), v("b")];
-    c.iter().any(|x| *x != 0.0).then_some(c)
+    office_core::formats::dml::read_src_rect(img.origin.get()?).filter(|c| c.iter().any(|x| *x != 0.0))
 }
 
 /// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
@@ -1344,10 +1469,7 @@ fn paint_floating(ctx: &mut Ctx, doc: &Document, page: &Page, blocks: &[Block], 
                 continue;
             }
             let Some(media) = media else { continue };
-            let crop = anchor.descendant(ns::A, "srcRect").map(|rect| {
-                let v = |k: &str| rect.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [v("l"), v("t"), v("r"), v("b")]
-            });
+            let crop = office_core::formats::dml::read_src_rect(anchor);
             out.push(Item::Image { x, y, w: display::r(w), h: display::r(h), media, crop, id: None });
         }
     }
@@ -1369,13 +1491,17 @@ fn section_ends(doc: &Document) -> Vec<Option<usize>> {
     out
 }
 
-/// Which list each paragraph is in, remembered by what decides it: its markup, style and level.
-pub(crate) type ListMemo = HashMap<(usize, u64, Option<u8>), Option<(String, u8)>>;
+/// Which list each paragraph is in, remembered by what decides it: the list its markup names,
+/// its style and its level. By what they say, not where its markup is in memory: a paragraph's
+/// new markup can be where another's freed markup was.
+pub(crate) type ListMemo = HashMap<(u64, Option<u8>), Option<(String, u8)>>;
 
-fn list_key(p: &Paragraph) -> (usize, u64, Option<u8>) {
+fn list_key(p: &Paragraph) -> (u64, Option<u8>) {
     let mut h = fingerprint::Fnv::default();
+    let own = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr", "numId"])).and_then(office_core::formats::docx::val);
+    std::hash::Hash::hash(&own, &mut h);
     std::hash::Hash::hash(&p.props.style, &mut h);
-    (p.origin.id(), std::hash::Hasher::finish(&h), p.props.level)
+    (std::hash::Hasher::finish(&h), p.props.level)
 }
 
 /// List labels for the body's paragraphs, by path. Answers `None` when every paragraph is in the
@@ -1468,15 +1594,19 @@ fn read_parts_extras(doc: &Document) -> Extras {
     let edited_numbering = crate::word(doc).filter(|w| w.numbering_changed).and_then(|w| w.numbering_xml.clone());
     let Some(pkg) = &doc.package else { return Extras::read(edited_styles.as_ref(), edited_numbering.as_ref(), None) };
     let Ok(main) = pkg.main_part() else { return Extras::read(None, None, None) };
-    let part = |kind: &str| -> Option<office_core::xml::XmlDoc> {
+    let part = |kind: &str| -> Option<std::sync::Arc<office_core::xml::XmlDoc>> {
         let (_, p) = pkg.related(&main, kind).ok()?.into_iter().next()?;
-        pkg.xml(&p).ok()
+        pkg.xml_shared(&p).ok()
     };
     use office_core::opc::rels::kind;
-    let styles = edited_styles.or_else(|| part(kind::STYLES));
-    let numbering = edited_numbering.or_else(|| part(kind::NUMBERING));
+    let styles_shared = if edited_styles.is_none() { part(kind::STYLES) } else { None };
+    let numbering_shared = if edited_numbering.is_none() { part(kind::NUMBERING) } else { None };
     let settings = part(kind::SETTINGS);
-    Extras::read(styles.as_ref(), numbering.as_ref(), settings.as_ref())
+    Extras::read(
+        edited_styles.as_ref().or(styles_shared.as_deref()),
+        edited_numbering.as_ref().or(numbering_shared.as_deref()),
+        settings.as_deref(),
+    )
 }
 
 /// Phase timings of a layout pass, printed when `OFFICE_TIMING` is set (native builds only).
@@ -1501,6 +1631,8 @@ mod timing {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod track_tests;
 
 /// Where a page's footnotes start: under the body, at the bottom of the text area.
 fn footnotes_y(p: &Page) -> f64 {

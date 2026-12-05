@@ -358,9 +358,10 @@ export async function viewSlide(e: SlidesEngine, args: Args): Promise<Answer> {
   // A small shape close up is drawn at most three times its size, unless a width asks for more.
   const scale = Math.min(want / (view?.w ?? e.width), view && num(args, 'width') === undefined ? 3 : Infinity)
   const canvas = await draw({ width: e.width, height: e.height, items: e.paintItems(i), styles: e.styles, media: e.media }, scale, marks, view)
+  const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas)
   const text = [
-    `Slide ${i + 1}${id ? `, shape "${id}"` : ''}, ${canvas.width} × ${canvas.height} (the slide is ${r(e.width)} × ${r(e.height)} pixels).${labels ? ' Each shape is outlined in pink with its id.' : ''}`,
+    `Slide ${i + 1}${id ? `, shape "${id}"` : ''}, ${w} × ${h} (the slide is ${r(e.width)} × ${r(e.height)} pixels).${labels ? ' Each shape is outlined in pink with its id.' : ''}`,
     ...slideLines(e, i).slice(1),
   ].join('\n')
   return { text, pictures: [picture] }

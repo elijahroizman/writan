@@ -17,7 +17,7 @@ use office_word::view::math;
 use office_word::{ListKind, Words};
 use wasm_bindgen::prelude::*;
 
-use crate::err;
+use office_wasm::err;
 
 /// Converts a document (`docx`, `pptx`, `ppt`, `xlsx`, `xlsm`, `csv`, `tsv`, `md`, `txt`) into
 /// `target` (`docx`, `pptx`, `xlsx`, `csv`, `md`, `txt`).
@@ -105,7 +105,7 @@ fn recalculate_missing_formulas(doc: &mut Document) {
     }
 }
 
-fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Result<Vec<u8>> {
+pub fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Result<Vec<u8>> {
     match target {
         "md" | "markdown" => Ok(to_markdown_inner(bytes, name)?.into_bytes()),
         "txt" => {
@@ -132,7 +132,7 @@ fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Result<
     }
 }
 
-fn to_markdown_inner(bytes: &[u8], name: &str) -> office_core::Result<String> {
+pub fn to_markdown_inner(bytes: &[u8], name: &str) -> office_core::Result<String> {
     let ext = ext_lower(name);
     if matches!(ext.as_str(), "md" | "markdown") {
         return Ok(normalize_markdown(&String::from_utf8_lossy(bytes)));
@@ -1214,8 +1214,34 @@ fn is_table_separator(line: &str) -> bool {
 }
 
 fn split_pipe_row(line: &str) -> Vec<String> {
-    let t = line.trim().trim_start_matches('|').trim_end_matches('|');
-    t.split('|').map(|c| c.trim().replace("\\|", "|")).collect()
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.trim().chars().peekable();
+    if chars.peek() == Some(&'|') {
+        chars.next();
+    }
+    let mut ended_with_sep = false;
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+            ended_with_sep = false;
+        } else if c == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+            ended_with_sep = true;
+        } else {
+            cur.push(c);
+            ended_with_sep = false;
+        }
+    }
+    if !ended_with_sep || !cur.trim().is_empty() {
+        cells.push(cur.trim().to_string());
+    }
+    if cells.is_empty() {
+        cells.push(String::new());
+    }
+    cells
 }
 
 fn parse_list_line(line: &str) -> Option<(ListKind, u8, &str)> {
@@ -1266,7 +1292,7 @@ fn parse_inline_markdown(input: &str) -> Paragraph {
                     let label = &input[i + 1..i + 1 + close_bracket];
                     let url = &input[after_mid..after_mid + close_paren];
                     let mut run = Run::new(label);
-                    run.link = Some(Link { url: Some(url.to_string()), ..Default::default() });
+                    run.link = Some(Box::new(Link { url: Some(url.to_string()), ..Default::default() }));
                     content.push(Inline::Text(run));
                     i = after_mid + close_paren + 1;
                     continue;

@@ -1,4 +1,4 @@
-import { PanelLeft, PanelRight, Search, X, ChevronUp, ChevronDown, ChevronRight } from 'lucide-react'
+import { PanelLeft, PanelRight, Search, X, ChevronUp, ChevronDown, ChevronRight, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { DocKind } from '../lib/kinds'
@@ -171,6 +171,7 @@ export function FindBar({
   onPrev,
   count,
   current,
+  searching,
   placeholder = 'Find in document',
   replacing = false,
   onReplace,
@@ -184,6 +185,8 @@ export function FindBar({
   onPrev: () => void
   count: number | null
   current: number | null
+  /** True while an incremental search is still scanning remaining pages. */
+  searching?: boolean
   placeholder?: string
   /** Opened by Find and replace: show the replace row. */
   replacing?: boolean
@@ -215,7 +218,7 @@ export function FindBar({
     return true
   }
   return (
-    <div className="find-bar" role="search">
+    <div className="find-bar" role="search" data-searching={searching ? 'true' : undefined}>
       <div className="find-row">
         {canReplace ? (
           <IconButton label={showReplace ? 'Hide replace' : withKeys('Replace', 'replace')} size="sm" onClick={() => setShowReplace((v) => !v)}>
@@ -288,4 +291,68 @@ export function FindBar({
 
 export function formatZoom(zoom: number) {
   return `${Math.round(zoom * 100)}%`
+}
+
+export function stepZoom(steps: readonly number[], current: number, dir: 'in' | 'out'): number | undefined {
+  return dir === 'in'
+    ? steps.find((z) => z > current + 0.001)
+    : [...steps].reverse().find((z) => z < current - 0.001)
+}
+
+export function UndoRedoButtons({
+  canUndo = true,
+  canRedo = true,
+  onUndo,
+  onRedo,
+  keepFocus,
+}: {
+  canUndo?: boolean
+  canRedo?: boolean
+  onUndo: () => void
+  onRedo: () => void
+  keepFocus?: boolean
+}) {
+  const onMouseDown = keepFocus ? (e: React.MouseEvent) => e.preventDefault() : undefined
+  return (
+    <>
+      <IconButton label={shortcut('Undo (⌘Z)')} size="sm" disabled={!canUndo} onMouseDown={onMouseDown} onClick={onUndo}>
+        <Undo2 size={14} />
+      </IconButton>
+      <IconButton label={shortcut('Redo (⇧⌘Z)')} size="sm" disabled={!canRedo} onMouseDown={onMouseDown} onClick={onRedo}>
+        <Redo2 size={14} />
+      </IconButton>
+    </>
+  )
+}
+
+export function ZoomControls({
+  zoom,
+  canZoomOut,
+  canZoomIn,
+  onZoomOut,
+  onZoomIn,
+  onReset,
+  resetLabel = 'Fit to window (⌘0)',
+}: {
+  zoom: number
+  canZoomOut: boolean
+  canZoomIn: boolean
+  onZoomOut: () => void
+  onZoomIn: () => void
+  onReset: () => void
+  resetLabel?: string
+}) {
+  return (
+    <>
+      <IconButton label={shortcut('Zoom out (⌘−)')} size="sm" onClick={onZoomOut} disabled={!canZoomOut}>
+        <Minus size={14} />
+      </IconButton>
+      <IconButton label={shortcut(resetLabel)} size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={onReset}>
+        {formatZoom(zoom)}
+      </IconButton>
+      <IconButton label={shortcut('Zoom in (⌘+)')} size="sm" onClick={onZoomIn} disabled={!canZoomIn}>
+        <Plus size={14} />
+      </IconButton>
+    </>
+  )
 }

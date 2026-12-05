@@ -153,6 +153,22 @@ const SUBSTITUTES: &[(&str, &str)] = &[
 /// shipped font with its metrics (or the closest kind), then a generic family.
 pub fn css_family(name: &str) -> String {
     let name = name.trim().trim_matches('"');
+    // Fast path for the most common Office font names without allocating lowercase/quoted copies.
+    match name {
+        "Calibri" => return "\"Calibri\", \"Carlito\", sans-serif".to_string(),
+        "Calibri Light" => return "\"Calibri Light\", \"Carlito\", sans-serif".to_string(),
+        "Times New Roman" => return "\"Times New Roman\", \"Liberation Serif\", serif".to_string(),
+        "Arial" => return "\"Arial\", \"Liberation Sans\", sans-serif".to_string(),
+        "Cambria" => return "\"Cambria\", \"Caladea\", serif".to_string(),
+        "Cambria Math" => return "\"Cambria Math\", \"Caladea\", serif".to_string(),
+        "Courier New" => return "\"Courier New\", \"Liberation Mono\", monospace".to_string(),
+        "Helvetica" => return "\"Helvetica\", \"Liberation Sans\", sans-serif".to_string(),
+        "Carlito" | "" => return "\"Carlito\", sans-serif".to_string(),
+        "Liberation Sans" => return "\"Liberation Sans\", sans-serif".to_string(),
+        "Liberation Serif" => return "\"Liberation Serif\", serif".to_string(),
+        "Liberation Mono" => return "\"Liberation Mono\", monospace".to_string(),
+        _ => {}
+    }
     let lower = name.to_ascii_lowercase();
     let generic = generic_family(&lower);
     let substitute = SUBSTITUTES.iter().find(|(n, _)| *n == lower).map(|(_, s)| *s).unwrap_or(match generic {

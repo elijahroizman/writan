@@ -19,4 +19,5 @@
 - [Editing together: how sharing works](internals/collaboration.md)
 - [Editing together: limits and what's left](internals/collaboration-todo.md)
 - [The web build: editing a shared document in a browser](internals/web.md)
+- [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
 - [Writing a plugin](../plugins/README.md)
