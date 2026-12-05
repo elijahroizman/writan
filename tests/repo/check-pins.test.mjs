@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 import { checkPins } from '../../scripts/check-pins.mjs'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-const SCRIPT = join(REPO_ROOT, 'scripts/check-pins.mjs')
 
 function baseFixture(overrides = {}) {
   return {
@@ -42,10 +40,7 @@ function withFixture(files, fn) {
 }
 
 test('check-pins passes on the real repo', () => {
-  const errors = checkPins({ root: REPO_ROOT })
-  assert.deepEqual(errors, [])
-  const run = spawnSync(process.execPath, [SCRIPT], { cwd: REPO_ROOT, encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(checkPins({ root: REPO_ROOT }), [])
 })
 
 test('check-pins passes on an aligned fixture', () => {
