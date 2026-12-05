@@ -15,6 +15,7 @@ import { useRenderReport } from '../state/renderReport'
 import { ChatButton } from './AgentChat'
 import { canShare, ShareButton } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
+import { warmEditor } from './editorLoader'
 import { IconButton, KindIcon, PopoverMenu } from './ui'
 
 interface TabItemProps {
@@ -440,7 +441,7 @@ export function TitleBar() {
           items={[
             ...enabledKinds(plugins)
               .filter((k) => k.create)
-              .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onSelect: () => newDocument(k.id) })),
+              .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onIntent: () => warmEditor(k.id), onSelect: () => newDocument(k.id) })),
             { label: 'Open…', icon: <FolderOpen size={14} />, shortcut: keysFor('open'), onSelect: () => void openDialog(), separatorBefore: true },
           ]}
         />

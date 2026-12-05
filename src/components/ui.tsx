@@ -424,6 +424,8 @@ export interface MenuEntry {
   separatorBefore?: boolean
   danger?: boolean
   disabled?: boolean
+  /** Optional warm-up triggered on pointerdown or after a brief hover/focus dwell. */
+  onIntent?: () => void
 }
 
 /**
@@ -444,8 +446,25 @@ export function PopoverMenu({
   opener?: HTMLElement | null
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [pos, setPos] = useState(anchor)
   const managesFocus = opener != null
+
+  const clearIntent = () => {
+    if (intentTimer.current !== undefined) {
+      clearTimeout(intentTimer.current)
+      intentTimer.current = undefined
+    }
+  }
+  const scheduleIntent = (fn?: () => void) => {
+    clearIntent()
+    if (!fn) return
+    intentTimer.current = setTimeout(() => {
+      intentTimer.current = undefined
+      fn()
+    }, 75)
+  }
+  useEffect(() => clearIntent, [])
 
   useEffect(() => {
     if (!opener) return
@@ -506,7 +525,20 @@ export function PopoverMenu({
               role="menuitem"
               className={`menu-item ${item.danger ? 'danger' : ''}`}
               disabled={item.disabled}
+              onPointerEnter={item.onIntent ? () => scheduleIntent(item.onIntent) : undefined}
+              onPointerLeave={item.onIntent ? clearIntent : undefined}
+              onFocus={item.onIntent ? () => scheduleIntent(item.onIntent) : undefined}
+              onBlur={item.onIntent ? clearIntent : undefined}
+              onPointerDown={
+                item.onIntent
+                  ? () => {
+                      clearIntent()
+                      item.onIntent?.()
+                    }
+                  : undefined
+              }
               onClick={() => {
+                clearIntent()
                 onClose()
                 item.onSelect()
               }}
@@ -670,9 +702,41 @@ export function ActionCard({
 }
 
 /** A compact action in a list of them: icon, title and hint on one line (Home's New panel). */
-export function ActionRow({ icon, title, hint, label, onClick }: { icon: ReactNode; title: ReactNode; hint?: ReactNode; label?: string; onClick: () => void }) {
+export function ActionRow({
+  icon,
+  title,
+  hint,
+  label,
+  onClick,
+  onPointerEnter,
+  onPointerLeave,
+  onPointerDown,
+  onFocus,
+  onBlur,
+}: {
+  icon: ReactNode
+  title: ReactNode
+  hint?: ReactNode
+  label?: string
+  onClick: () => void
+  onPointerEnter?: () => void
+  onPointerLeave?: () => void
+  onPointerDown?: () => void
+  onFocus?: () => void
+  onBlur?: () => void
+}) {
   return (
-    <button type="button" className="action-row" aria-label={label} onClick={onClick}>
+    <button
+      type="button"
+      className="action-row"
+      aria-label={label}
+      onClick={onClick}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onPointerDown={onPointerDown}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
       {icon}
       <span className="action-row-text">
         <strong>{title}</strong>

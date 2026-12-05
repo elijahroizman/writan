@@ -2,6 +2,8 @@
 // lines it breaks are the lines that show. Fonts load on first use; when one arrives the engine
 // is told to measure again (onFontsChanged).
 
+import './fonts/fonts.css'
+
 const canvas: OffscreenCanvas | HTMLCanvasElement = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
 const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
 let current = ''
