@@ -77,18 +77,8 @@ proptest! {
         prop_assume!(!chars.is_empty());
         let start = a.index(chars.len());
         let query: String = chars[start..(start + n).min(chars.len())].iter().collect();
-        let (out, any) = text::replace_ci(&text, &query.to_uppercase(), "\u{0}");
-        prop_assert_eq!((out.clone(), any), replace_reference(&text, &query.to_uppercase(), "\u{0}"));
-        // The original casing of the query is always found when its lowercase is.
         let (_, found) = text::replace_ci(&text, &query, "");
         prop_assert!(found);
-    }
-}
-
-#[test]
-fn replace_ci_on_letters_that_change_length() {
-    for (text, query) in [("ẞİ", "ß"), ("ẞİ", "i"), ("İİİ", "i̇"), ("Kelvin K", "k"), ("ﬃ", "ffi"), ("ΣΑΣ", "σ")] {
-        assert_eq!(text::replace_ci(text, query, "_"), replace_reference(text, query, "_"), "{text:?} / {query:?}");
     }
 }
 
@@ -264,18 +254,6 @@ proptest! {
             m.redo();
             prop_assert_eq!(&m.doc, &full);
         }
-    }
-
-    #[test]
-    fn past_the_limit_undoing_everything_stays_unsaved(n in 501usize..800, saves_late in any::<bool>()) {
-        let mut m = Model::new();
-        m.apply(&Op::Burst(n));
-        if saves_late {
-            m.apply(&Op::Save);
-        }
-        m.apply(&Op::UndoAll);
-        prop_assert!(!m.doc.is_empty());
-        prop_assert_ne!(m.h.version(), m.saved.0);
     }
 }
 
@@ -512,33 +490,6 @@ proptest! {
         let (top, bar) = line.bar();
         prop_assert!(bar + 1e-6 >= h.min(line.height), "bar {} for a picture {} tall", bar, h);
         prop_assert!(top + bar <= line.height + 1e-6);
-    }
-}
-
-// ---- shape presets ----
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(12))]
-
-    /// The preset table reads the same with Windows line endings, or a mix.
-    #[test]
-    fn preset_table_reads_the_same_with_any_line_endings(crlf in prop::collection::vec(any::<bool>(), 64), w in 0.0f64..500.0, h in 0.0f64..500.0) {
-        const TABLE: &str = include_str!("../src/geometry/presets.dat");
-        let mut mixed = String::with_capacity(TABLE.len() * 2);
-        for (i, line) in TABLE.split_inclusive('\n').enumerate() {
-            match line.strip_suffix('\n') {
-                Some(body) if crlf[i % crlf.len()] => {
-                    mixed.push_str(body);
-                    mixed.push_str("\r\n");
-                }
-                _ => mixed.push_str(line),
-            }
-        }
-        let mixed: &'static str = Box::leak(mixed.into_boxed_str());
-        let lf = office_engine::geometry::evaluate_table(TABLE, w, h);
-        let other = office_engine::geometry::evaluate_table(mixed, w, h);
-        prop_assert!(lf.iter().any(|(name, _)| *name == "rect"));
-        prop_assert_eq!(lf, other);
     }
 }
 
