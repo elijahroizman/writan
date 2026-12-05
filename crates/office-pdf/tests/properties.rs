@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use lopdf::{Document, Object};
 use office_pdf::{
@@ -8,20 +9,23 @@ use office_pdf::{
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
-fn fonts() -> HashMap<String, Vec<u8>> {
-    macro_rules! font {
-        ($file:literal) => {
-            include_bytes!(concat!("../../../src/engine/fonts/", $file)).to_vec()
-        };
-    }
-    HashMap::from([
-        ("carlito:regular".into(), font!("Carlito-Regular.ttf")),
-        ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.ttf")),
-        ("liberation-sans:regular".into(), font!("LiberationSans-Regular.ttf")),
-        ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.ttf")),
-        ("noto-math:regular".into(), font!("pdf/NotoSansMath-Regular.ttf")),
-        ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.ttf")),
-    ])
+fn fonts() -> &'static HashMap<String, Vec<u8>> {
+    static FONTS: OnceLock<HashMap<String, Vec<u8>>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        macro_rules! font {
+            ($file:literal) => {
+                include_bytes!(concat!("../../../src/engine/fonts/", $file)).to_vec()
+            };
+        }
+        HashMap::from([
+            ("carlito:regular".into(), font!("Carlito-Regular.ttf")),
+            ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.ttf")),
+            ("liberation-sans:regular".into(), font!("LiberationSans-Regular.ttf")),
+            ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.ttf")),
+            ("noto-math:regular".into(), font!("pdf/NotoSansMath-Regular.ttf")),
+            ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.ttf")),
+        ])
+    })
 }
 
 fn minimal_png() -> Vec<u8> {
@@ -188,8 +192,7 @@ proptest! {
             Just("18pt Arial"),
         ],
     ) {
-        let blobs = fonts();
-        let (fast, slow) = shape_fast_vs_slow(&blobs, css_font, &text, rtl, false, spacing).unwrap();
+        let (fast, slow) = shape_fast_vs_slow(fonts(), css_font, &text, rtl, false, spacing).unwrap();
         prop_assert_eq!(fast, slow, "fast vs slow diverged for text={:?}", text);
     }
 
@@ -228,8 +231,8 @@ proptest! {
                 rtl: false,
             }],
         };
-        let out1 = inject_ocr_text_layer(&pdf1, std::slice::from_ref(&layer), &blobs, false).unwrap();
-        let out2 = inject_ocr_text_layer(&pdf2, std::slice::from_ref(&layer), &blobs, false).unwrap();
+        let out1 = inject_ocr_text_layer(&pdf1, std::slice::from_ref(&layer), blobs, false).unwrap();
+        let out2 = inject_ocr_text_layer(&pdf2, std::slice::from_ref(&layer), blobs, false).unwrap();
         assert_valid_pdf_without_non_finite_or_empty_functions(&out1);
         assert_valid_pdf_without_non_finite_or_empty_functions(&out2);
 
@@ -274,7 +277,7 @@ proptest! {
                 rtl: false,
             }],
         };
-        prop_assert!(inject_ocr_text_layer(&pdf, &[layer], &blobs, false).is_err());
+        prop_assert!(inject_ocr_text_layer(&pdf, &[layer], blobs, false).is_err());
     }
 
     #[test]
@@ -311,7 +314,7 @@ proptest! {
             "metadata": {}
         }))
         .unwrap();
-        if let Ok(bytes) = render_document_to_pdf(&input, &HashMap::new(), &blobs) {
+        if let Ok(bytes) = render_document_to_pdf(&input, &HashMap::new(), blobs) {
             assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
         }
     }
@@ -349,7 +352,7 @@ proptest! {
             page_height_pt: 792.0,
             words: vec![word],
         };
-        if let Ok(bytes) = inject_ocr_text_layer(&pdf, &[layer], &blobs, false) {
+        if let Ok(bytes) = inject_ocr_text_layer(&pdf, &[layer], blobs, false) {
             assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
         }
     }

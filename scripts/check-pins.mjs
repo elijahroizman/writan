@@ -148,7 +148,7 @@ export function checkPins({ root = REPO_ROOT, tracked } = {}) {
         scanPatterns(root, file, scriptPatterns, pin, errors)
       } else if (/^crates\/(?:.*\/)?Cargo\.toml$/.test(file)) {
         scanPatterns(root, file, cargoPatterns, pin, errors)
-      } else if (file.endsWith('.md') && file !== 'CHANGELOG.md' && !file.startsWith('tests/stress/samples/') && !file.startsWith('tests/agent-eval/')) {
+      } else if (file.endsWith('.md') && file !== 'CHANGELOG.md' && !file.startsWith('tests/stress/samples/')) {
         scanPatterns(root, file, mdPatterns, pin, errors)
       }
     }

@@ -1700,7 +1700,9 @@ impl WordView {
         let (table, row, col) = self.sel.focus.path.cell()?;
         let blocks = self.blocks(self.story);
         match pos::blocks_at(blocks, table.container())?.get(table.block() as usize)? {
-            Block::Table(t) => Some((table, row, col, t)),
+            Block::Table(t) if (row as usize) < t.rows.len() && (col as usize) < t.rows[row as usize].cells.len() => {
+                Some((table, row, col, t))
+            }
             _ => None,
         }
     }
@@ -1864,13 +1866,18 @@ impl WordView {
                 return;
             }
         }
+        let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
         let mut c = path.0.clone();
         c.extend([caret.0 as u32, caret.1 as u32]);
         let blocks = self.blocks(self.story);
-        let target = pos::first_para_from(blocks, &c, 0).map(|p| Pos::new(p, 0)).unwrap_or_else(|| self.sel.focus.clone());
-        self.record(vec![s], Some(if keep { self.clamp(self.sel.clone()) } else { Selection::caret(target) }), None);
+        let target = pos::first_para_from(blocks, &c, 0).or_else(|| pos::first_para_from(blocks, &path.0, 0)).map(|p| Pos::new(p, 0));
+        let next = match target {
+            Some(pos) if !keep => Selection::caret(pos),
+            _ => self.clamp(self.sel.clone()),
+        };
+        self.record(vec![s], Some(next), None);
     }
 
     /// The cells the selection covers in the caret's table: a rectangle between the anchor's

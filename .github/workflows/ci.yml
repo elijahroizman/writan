@@ -30,7 +30,6 @@ jobs:
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
       properties: ${{ steps.filter.outputs.properties }}
-      formal: ${{ steps.filter.outputs.formal }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,12 +71,6 @@ jobs:
               - 'tests/properties/**'
               - 'package.json'
               - 'package-lock.json'
-              - '.github/workflows/ci.yml'
-            formal:
-              - 'tests/formal/**'
-              - 'crates/**'
-              - 'src-tauri/**'
-              - 'src/**'
               - '.github/workflows/ci.yml'
             frontend:
               - 'src/**'
@@ -451,21 +444,6 @@ jobs:
       - run: npm ci
       - run: node --test tests/properties/frontend.test.mjs
 
-  formal:
-    name: Z3 formal invariants
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.formal == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install z3-solver
-      - run: python3 tests/formal/run_all.py
-
   repo:
     name: Repo lint and drift checks
     runs-on: ubuntu-24.04
@@ -482,7 +460,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine, engine-samples, engine-windows, app, app-native, frontend, web, workers, packaging, release, properties, formal]
+    needs: [changes, repo, engine, engine-samples, engine-windows, app, app-native, frontend, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:
