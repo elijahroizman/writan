@@ -8,9 +8,11 @@
 // ENGINE_IDLE_MS, its instance and memory are dropped for a fresh one started from the compiled
 // code, which stays loaded so the next document of that format opens as fast as before.
 
-import './fonts/fonts.css'
 import { noteEngineStarted } from '../lib/analytics/documents'
 import type { EngineKind } from './kind'
+import wordWasmUrl from './wasm/office_word_wasm_bg.wasm?url'
+import slidesWasmUrl from './wasm/office_slides_wasm_bg.wasm?url'
+import sheetsWasmUrl from './wasm/office_sheets_wasm_bg.wasm?url'
 
 export { engineKindOf, type EngineKind } from './kind'
 
@@ -25,11 +27,18 @@ export type Engine<K extends EngineKind = EngineKind> = Engines[K]
 
 export const ENGINE_IDLE_MS = 30_000
 
-/** The glue code and the address of the module, imported apart so each lands in its own chunk. */
-const IMPORTS: { [K in EngineKind]: () => Promise<[Engines[K], string]> } = {
-  word: () => Promise.all([import('./wasm/office_word_wasm'), import('./wasm/office_word_wasm_bg.wasm?url').then((m) => m.default)]),
-  slides: () => Promise.all([import('./wasm/office_slides_wasm'), import('./wasm/office_slides_wasm_bg.wasm?url').then((m) => m.default)]),
-  sheets: () => Promise.all([import('./wasm/office_sheets_wasm'), import('./wasm/office_sheets_wasm_bg.wasm?url').then((m) => m.default)]),
+/** Build-time URLs for each format's .wasm asset (strings only; nothing is fetched until loadEngine). */
+const WASM_URLS: Record<EngineKind, string> = {
+  word: wordWasmUrl,
+  slides: slidesWasmUrl,
+  sheets: sheetsWasmUrl,
+}
+
+/** Each format's JS glue, dynamically imported so opening one format never loads another's code. */
+const GLUE_IMPORTS: { [K in EngineKind]: () => Promise<Engines[K]> } = {
+  word: () => import('./wasm/office_word_wasm'),
+  slides: () => import('./wasm/office_slides_wasm'),
+  sheets: () => import('./wasm/office_sheets_wasm'),
 }
 
 interface EngineState<K extends EngineKind> {
@@ -43,14 +52,35 @@ interface EngineState<K extends EngineKind> {
 const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, loaded: null, holders: 0, idleTimer: undefined })
 const states: { [K in EngineKind]: EngineState<K> } = { word: newState(), slides: newState(), sheets: newState() }
 
+async function compileWasm(url: string): Promise<WebAssembly.Module> {
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(fetch(url))
+    } catch (err) {
+      // Only fall back when the server served the wrong MIME type; rethrow network/abort errors
+      // so loadEngine clears state.ready and retries cleanly without making a duplicate request.
+      if (!(err instanceof TypeError) || !/MIME|content-type/i.test(err.message)) throw err
+    }
+  }
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`failed to fetch Wasm: ${res.status} ${res.statusText} fetching '${url}'`)
+  return await WebAssembly.compile(await res.arrayBuffer())
+}
+
 /** Fetches, compiles and starts a format's module, once. */
 export function loadEngine<K extends EngineKind>(kind: K): Promise<Engines[K]> {
   const state: EngineState<K> = states[kind]
   if (!state.ready) {
     noteEngineStarted(kind)
-    state.ready = IMPORTS[kind]()
-      .then(async ([engine, url]) => {
-        await engine.default({ module_or_path: url })
+    // Stream-compile the .wasm on a background thread immediately in parallel with loading the JS
+    // glue chunk, so compilation finishes before or alongside the glue rather than starting after it.
+    const wasmModule = compileWasm(WASM_URLS[kind])
+    // Prevent an unhandled rejection if fetch/compile fails before GLUE_IMPORTS settles;
+    // engine.default() still observes the rejection and clears state.ready below.
+    wasmModule.catch(() => {})
+    state.ready = GLUE_IMPORTS[kind]()
+      .then(async (engine) => {
+        await engine.default({ module_or_path: wasmModule })
         state.loaded = engine
         return engine
       })

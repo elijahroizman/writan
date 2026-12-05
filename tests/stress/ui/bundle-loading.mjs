@@ -93,3 +93,47 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
     await done(browser, logs)
   }
 }
+
+// 4. Home New intent preloading: brief pass-over must not fetch unrelated WASM; hover dwell warms
+// only the targeted format, and creating a new workbook renders cleanly.
+{
+  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  try {
+    const urls = trackRequests(page)
+    await start(page)
+    const docxBtn = page.locator('button[aria-label="New document"]')
+    const pptxBtn = page.locator('button[aria-label="New presentation"]')
+    const xlsxBtn = page.locator('button[aria-label="New workbook"]')
+    const mdBtn = page.locator('button[aria-label="New Markdown"]')
+
+    // Quickly sweep across Word and PowerPoint without dwelling, then leave the list.
+    await docxBtn.dispatchEvent('pointerenter')
+    await docxBtn.dispatchEvent('pointerleave')
+    await pptxBtn.dispatchEvent('pointerenter')
+    await pptxBtn.dispatchEvent('pointerleave')
+    await page.waitForTimeout(150)
+    const afterSweep = wasms(urls)
+    check('passing over New document/presentation without dwelling fetches zero WASM', afterSweep.length === 0, afterSweep.join(', '))
+
+    // Hovering New workbook past the dwell window warms ONLY office_sheets_wasm before click.
+    await xlsxBtn.hover()
+    await page.waitForTimeout(250)
+    const afterDwell = wasms(urls)
+    check('dwelling on New workbook preloads office_sheets_wasm only', afterDwell.length === 1 && /^office_sheets_wasm_bg-/.test(afterDwell[0]), afterDwell.join(', '))
+
+    // Clicking New workbook renders the grid cleanly without loading Word or Slides WASM.
+    await xlsxBtn.click()
+    await page.locator('.view[data-active=true] .sg-scroller').waitFor({ timeout: 10000 })
+    const afterCreateXlsx = wasms(urls)
+    check('creating new workbook keeps office_sheets_wasm isolated', afterCreateXlsx.length === 1 && /^office_sheets_wasm_bg-/.test(afterCreateXlsx[0]), afterCreateXlsx.join(', '))
+
+    // Returning Home and creating a Markdown note loads zero extra WASM.
+    await page.locator('.tab-home').click()
+    await mdBtn.click()
+    await page.locator('.view[data-active=true] .cm-editor').waitFor({ timeout: 10000 })
+    const afterCreateMd = wasms(urls)
+    check('creating new Markdown note fetches no additional WASM', afterCreateMd.length === 1, afterCreateMd.join(', '))
+  } finally {
+    await done(browser, logs)
+  }
+}
