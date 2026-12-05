@@ -111,7 +111,11 @@ export function Grid({
     const el = scroller.current!
     const measure = () => {
       if (el.clientWidth === 0 || el.clientHeight === 0) return
-      setView({ left: el.scrollLeft, top: el.scrollTop, w: el.clientWidth, h: el.clientHeight })
+      const left = el.scrollLeft
+      const top = el.scrollTop
+      const w = el.clientWidth
+      const h = el.clientHeight
+      setView((prev) => (prev.left === left && prev.top === top && prev.w === w && prev.h === h ? prev : { left, top, w, h }))
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -141,15 +145,24 @@ export function Grid({
   useLayoutEffect(() => {
     const el = cellsRef.current
     if (!el) return
+    const sc = scroller.current
+    // On the initial commit, measure() above has queued a state update for the real scroller size;
+    // use the live dimensions directly so wide windows paint once instead of twice.
+    const liveW = drawn.current === null && sc && sc.clientWidth > 0 ? sc.clientWidth : view.w
+    const liveH = drawn.current === null && sc && sc.clientHeight > 0 ? sc.clientHeight : view.h
+    const vr0 = Math.max(0, g.rowAt(view.top / z))
+    const vr1 = Math.min(g.info.rows, g.rowAt((view.top + liveH) / z))
+    const vc0 = Math.max(0, g.colAt(view.left / z))
+    const vc1 = Math.min(g.info.cols, g.colAt((view.left + liveW) / z))
     const key = `${sheet}:${engine.revision}`
     const block = drawn.current as (null | { key: string; r0: number; r1: number; c0: number; c1: number })
-    const inside = block && block.key === key && r0 >= block.r0 && r1 <= block.r1 && c0 >= block.c0 && c1 <= block.c1
+    const inside = block && block.key === key && vr0 >= block.r0 && vr1 <= block.r1 && vc0 >= block.c0 && vc1 <= block.c1
     if (inside) return
     // Pad once around the viewport so small scrolls reuse the painted DOM block.
-    const br0 = Math.max(0, r0 - MARGIN_ROWS)
-    const br1 = Math.min(g.info.rows, r1 + MARGIN_ROWS)
-    const bc0 = Math.max(0, c0 - MARGIN_COLS)
-    const bc1 = Math.min(g.info.cols, c1 + MARGIN_COLS)
+    const br0 = Math.max(0, vr0 - MARGIN_ROWS)
+    const br1 = Math.min(g.info.rows, vr1 + MARGIN_ROWS)
+    const bc0 = Math.max(0, vc0 - MARGIN_COLS)
+    const bc1 = Math.min(g.info.cols, vc1 + MARGIN_COLS)
     el.innerHTML = engine.paint(sheet, br0, br1, bc0, bc1)
     drawn.current = { key, r0: br0, r1: br1, c0: bc0, c1: bc1 } as never
   })

@@ -34,7 +34,7 @@ export function noteEngineStarted(kind: EngineKind) {
 }
 
 /** Whether an Office file's engine module hadn't started loading yet; undefined for other files. */
-function engineCold(kind: string): boolean | undefined {
+export function isEngineCold(kind: string): boolean | undefined {
   const engine = engineKindOf(kind)
   return engine ? !enginesStarted.has(engine) : undefined
 }
@@ -42,7 +42,14 @@ function engineCold(kind: string): boolean | undefined {
 export const openClock = () => performance.now()
 
 /** A file was read into a new tab. `started` is when it was asked for (`openClock`). */
-export function openRead(tabId: string, path: string, kind: string, bytes: number, started: number, opts: { source: OpenSource; background: boolean }) {
+export function openRead(
+  tabId: string,
+  path: string,
+  kind: string,
+  bytes: number,
+  started: number,
+  opts: { source: OpenSource; background: boolean; engineCold?: boolean },
+) {
   const now = performance.now()
   for (const [id, p] of pending) if (now - p.started > STALE_MS) pending.delete(id)
   pending.set(tabId, {
@@ -52,7 +59,7 @@ export function openRead(tabId: string, path: string, kind: string, bytes: numbe
     source: opts.source,
     started,
     background: opts.background,
-    engineCold: engineCold(kind),
+    engineCold: opts.engineCold ?? isEngineCold(kind),
     waited: false,
   })
 }
@@ -63,7 +70,7 @@ export function editorShown(tabId: string) {
   if (p?.background) {
     p.background = false
     p.started = performance.now()
-    p.engineCold = engineCold(p.kind)
+    p.engineCold = isEngineCold(p.kind)
   }
 }
 

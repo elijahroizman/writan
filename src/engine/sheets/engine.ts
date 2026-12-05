@@ -189,11 +189,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   static open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
     return openHeldEngine<SheetsEngine>('sheets', async (release, track, trackDoc) => {
       const t = timer()
-      const engine = await loadEngine('sheets')
-      t('engine')
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
-      await preloadFonts(BASE_FONTS)
-      t('fonts')
+      const [engine] = await Promise.all([loadEngine('sheets'), preloadFonts(BASE_FONTS)])
+      t('engine+fonts')
       const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow()))
       t('read')
       const e = track(new SheetsEngine(doc, release))
