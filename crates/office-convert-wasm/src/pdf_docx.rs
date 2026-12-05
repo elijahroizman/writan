@@ -271,6 +271,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
     for (index, page) in input.pages.into_iter().enumerate() {
         let figures: Vec<BBox> = page.pictures.iter().filter(|p| p.figure).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         let mut pieces = Vec::new();
+        let rules = RulesByY::new(&page.rules);
         for (f, fragment) in page.fragments.into_iter().enumerate() {
             if hidden.contains(&(index, f)) {
                 continue;
@@ -279,7 +280,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
             if figures.iter().any(|b| inside(*b, cx, cy)) {
                 continue;
             }
-            if let Some(piece) = piece_from(fragment, index, &page.rules) {
+            if let Some(piece) = piece_from(fragment, index, &rules) {
                 pieces.push(piece);
             }
         }
@@ -388,7 +389,54 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
     compiler.with_layer(OcrNumbering(numbering)).write(&document, Kind::Word)
 }
 
-fn piece_from(fragment: FragmentIn, page: usize, rules: &[BBox]) -> Option<Piece> {
+/// A page's rules sorted from top to bottom, to find the few just under a line of text without
+/// looking at every rule for every span.
+struct RulesByY {
+    sorted: Vec<BBox>,
+}
+
+impl RulesByY {
+    fn new(rules: &[BBox]) -> Self {
+        // A rule at no height (NaN) is under nothing.
+        let mut sorted: Vec<BBox> = rules.iter().copied().filter(|r| !r.y.is_nan()).collect();
+        sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+        Self { sorted }
+    }
+
+    /// The rules whose top is from `low` to `high`.
+    fn between(&self, low: f64, high: f64) -> &[BBox] {
+        if low.is_nan() || high.is_nan() {
+            return &[];
+        }
+        let start = self.sorted.partition_point(|r| r.y < low);
+        let end = self.sorted.partition_point(|r| r.y <= high);
+        self.sorted.get(start..end.max(start)).unwrap_or(&[])
+    }
+
+    /// Whether a rule underlines the text from `x`, `w` wide, on `baseline` at `size`.
+    fn underlines(&self, x: f64, w: f64, baseline: f64, size: f64) -> bool {
+        let (low, high) = underline_band(baseline, size);
+        self.between(low, high).iter().any(|r| underlines(r, x, w, baseline, size))
+    }
+}
+
+/// Where an underline's top may be: from just above the baseline to well below it.
+fn underline_band(baseline: f64, size: f64) -> (f64, f64) {
+    (baseline - size * 0.05, baseline + size * 0.3)
+}
+
+/// Whether rule `r` underlines the text from `x`, `w` wide, on `baseline` at `size`: thin, just
+/// under the baseline, under most of the text and not much longer than it.
+fn underlines(r: &BBox, x: f64, w: f64, baseline: f64, size: f64) -> bool {
+    let (low, high) = underline_band(baseline, size);
+    r.h <= size * 0.15 + 0.5
+        && r.y >= low
+        && r.y <= high
+        && overlap_x(*r, BBox { x, y: 0.0, w, h: 0.0 }) >= w * 0.8
+        && r.w <= w + size * 3.0
+}
+
+fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Piece> {
     let mut spans = Vec::new();
     let mut at = fragment.x;
     let total: usize = fragment.spans.iter().map(|s| s.text.chars().count()).sum::<usize>().max(1);
@@ -403,23 +451,19 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &[BBox]) -> Option<Piece
         at = x + w;
         let baseline = span.baseline.unwrap_or(fragment.baseline);
         let size = if span.size.is_finite() && span.size > 0.5 { span.size } else { fragment.size };
-        let underline = !text.trim().is_empty()
-            && rules.iter().any(|r| {
-                r.h <= size * 0.15 + 0.5
-                    && r.y >= baseline - size * 0.05
-                    && r.y <= baseline + size * 0.3
-                    && overlap_x(*r, BBox { x, y: 0.0, w, h: 0.0 }) >= w * 0.8
-                    && r.w <= w + size * 3.0
-            });
+        let underline = !text.trim().is_empty() && rules.underlines(x, w, baseline, size);
         spans.push(Span {
             text,
             baseline,
             size,
-            font: span.font.filter(|f| !f.trim().is_empty()),
+            font: span.font.map(|f| xml_text(&f)).filter(|f| !f.trim().is_empty()),
             bold: span.bold,
             italic: span.italic,
             color: span.color.as_deref().and_then(Rgb::parse),
-            link: span.link.filter(|l| l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")),
+            link: span
+                .link
+                .map(|l| xml_text(&l))
+                .filter(|l| l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")),
             underline,
         });
     }
@@ -523,7 +567,11 @@ impl Geometry {
     fn of(pages: &[Page], pictures: &[PictureIn]) -> Geometry {
         let mut sizes: HashMap<(i64, i64), (usize, f64, f64)> = HashMap::new();
         for page in pages {
-            sizes.entry((page.width.round() as i64, page.height.round() as i64)).or_insert((0, page.width, page.height)).0 += 1;
+            if page.width.is_finite() && page.width > 0.0 && page.height.is_finite() && page.height > 0.0 {
+                let w = page.width.min(1e6);
+                let h = page.height.min(1e6);
+                sizes.entry((w.round() as i64, h.round() as i64)).or_insert((0, w, h)).0 += 1;
+            }
         }
         let (width, height) = sizes.into_values().max_by_key(|&(n, _, _)| n).map_or((612.0, 792.0), |(_, w, h)| (w, h));
         let (mut left, mut right, mut top, mut bottom) = (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
@@ -533,10 +581,20 @@ impl Geometry {
                 BBox { x: p.x, y: p.y, w: p.w, h: p.h }
             }));
             for b in boxes {
-                left = left.min(b.x);
-                right = right.min(page.width - b.right());
-                top = top.min(b.y);
-                bottom = bottom.min(page.height - b.bottom());
+                let r = page.width - b.right();
+                let bt = page.height - b.bottom();
+                if b.x.is_finite() {
+                    left = left.min(b.x);
+                }
+                if r.is_finite() {
+                    right = right.min(r);
+                }
+                if b.y.is_finite() {
+                    top = top.min(b.y);
+                }
+                if bt.is_finite() {
+                    bottom = bottom.min(bt);
+                }
             }
         }
         // Margins of at least 18 points (less on a label-sized page), leaving room for text.
@@ -557,7 +615,12 @@ impl Geometry {
     }
 
     fn text_width(&self) -> f64 {
-        self.width - self.left - self.right
+        let w = self.width - self.left - self.right;
+        if w.is_finite() {
+            w.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     fn section(&self) -> Section {
@@ -1111,7 +1174,7 @@ fn break_paragraph() -> Paragraph {
     paragraph.props.line_spacing = Some(LineSpacing::Exactly(Emu::from_points(1.0)));
     paragraph.props.space_before = Some(Emu(0));
     paragraph.props.space_after = Some(Emu(0));
-    paragraph.mark = Some(RunProps { size: Some(FontSize::from_points(1.0)), ..Default::default() });
+    paragraph.mark = Some(Box::new(RunProps { size: Some(FontSize::from_points(1.0)), ..Default::default() }));
     paragraph
 }
 
@@ -1199,7 +1262,7 @@ fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool) {
         let run = Run {
             text: span.text.clone(),
             props: run_props(span, line, heading),
-            link: span.link.clone().map(|url| Link { url: Some(url), ..Default::default() }),
+            link: span.link.clone().map(|url| Box::new(Link { url: Some(url), ..Default::default() })),
             ..Default::default()
         };
         if let Some(Inline::Text(prev)) = content.last_mut() {
@@ -1263,10 +1326,13 @@ fn build_paragraph(
     if let Some((m, marks, rest)) = list_marker(&text[lead..]) {
         marker = Some(m);
         // Drop the label (it may be a run of its own, in bold) and the space after it.
-        let mut cut = text.len() - rest.len() - marks.len();
+        let mut cut = text.len() - rest.len();
         for inline in content.iter_mut() {
             let Inline::Text(run) = inline else { continue };
-            let take = cut.min(run.text.len());
+            let mut take = cut.min(run.text.len());
+            while take > 0 && !run.text.is_char_boundary(take) {
+                take -= 1;
+            }
             run.text.replace_range(..take, "");
             cut -= take;
             if cut == 0 {
@@ -1366,17 +1432,18 @@ fn build_paragraph(
         let first_start = edge(first);
         let pt = |v: f64| Emu::from_points(v.round());
         // A marker in the same run of text as the item: its next line shows where the text starts.
+        let max_indent = (geometry.text_width() * 0.8).max(0.0);
         let text_at = first.text_at.or((marker.is_some() && lines.len() >= 2).then(|| lines[1].start()));
         if let Some(at) = text_at {
             let text_start = if rtl { right - at } else { at - left };
-            paragraph.props.indent_start = Some(pt(text_start.clamp(0.0, geometry.text_width() * 0.8)));
+            paragraph.props.indent_start = Some(pt(text_start.clamp(0.0, max_indent)));
             paragraph.props.indent_first_line = Some(pt(-(text_start - first_start).max(0.0)));
         } else if marker.is_some() {
-            paragraph.props.indent_start = Some(pt((first_start + 18.0).clamp(0.0, geometry.text_width() * 0.8)));
+            paragraph.props.indent_start = Some(pt((first_start + 18.0).clamp(0.0, max_indent)));
             paragraph.props.indent_first_line = Some(pt(-18.0));
         } else {
             if body_start > s * 0.3 {
-                paragraph.props.indent_start = Some(pt(body_start.clamp(0.0, geometry.text_width() * 0.8)));
+                paragraph.props.indent_start = Some(pt(body_start.clamp(0.0, max_indent)));
             }
             let first_line = first_start - body_start;
             if lines.len() >= 2 && first_line.abs() > s * 0.3 {
@@ -1582,6 +1649,57 @@ fn build_picture(item: &Item, media: String, n: usize, geometry: &Geometry) -> P
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// The rules found by height are the rules a look at every one of them finds.
+    #[test]
+    fn underlines_found_by_height_match_every_rule() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let odd = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 0.0];
+        for round in 0..300 {
+            let mut value = |scale: f64| {
+                let n = next();
+                if n % 41 == 0 {
+                    odd[(n / 41 % odd.len() as u64) as usize]
+                } else {
+                    (n % 10_000) as f64 / 10_000.0 * scale - scale * 0.1
+                }
+            };
+            let rules: Vec<BBox> =
+                (0..round % 60).map(|_| BBox { x: value(600.0), y: value(800.0), w: value(300.0), h: value(4.0) }).collect();
+            let index = RulesByY::new(&rules);
+            for _ in 0..40 {
+                let (x, w, baseline, size) = (value(600.0), value(300.0), value(800.0), value(30.0).abs() + 0.5);
+                let every = rules.iter().any(|r| underlines(r, x, w, baseline, size));
+                assert_eq!(index.underlines(x, w, baseline, size), every, "round {round}: {x} {w} {baseline} {size} over {rules:?}");
+            }
+            // And for spans sitting right on each rule.
+            for r in &rules {
+                let (x, w, size) = (r.x, r.w * 0.9, 10.0);
+                let baseline = r.y - 0.2;
+                let every = rules.iter().any(|q| underlines(q, x, w, baseline, size));
+                assert_eq!(index.underlines(x, w, baseline, size), every);
+            }
+        }
+    }
+
+    #[test]
+    fn rules_between_heights() {
+        let rule = |y: f64| BBox { x: 0.0, y, w: 10.0, h: 0.5 };
+        let index = RulesByY::new(&[rule(30.0), rule(10.0), rule(f64::NAN), rule(20.0), rule(20.0), rule(-0.0)]);
+        let ys = |low: f64, high: f64| index.between(low, high).iter().map(|r| r.y).collect::<Vec<_>>();
+        assert_eq!(ys(10.0, 20.0), [10.0, 20.0, 20.0]);
+        assert_eq!(ys(0.0, 0.0), [-0.0]);
+        assert_eq!(ys(21.0, 29.0), Vec::<f64>::new());
+        assert_eq!(ys(25.0, 15.0), Vec::<f64>::new());
+        assert_eq!(ys(f64::NAN, 100.0), Vec::<f64>::new());
+        assert_eq!(ys(f64::NEG_INFINITY, f64::INFINITY), [-0.0, 10.0, 20.0, 20.0, 30.0]);
+    }
 
     fn span(text: &str, size: f64) -> Value {
         json!({ "text": text, "size": size, "font": "Arial" })

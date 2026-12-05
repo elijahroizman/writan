@@ -8,13 +8,14 @@ import { keysFor, withKeys } from '../state/shortcuts'
 import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
 import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
-import { keeperOf, useCollab } from '../collab/session'
+import { keeperOf, useCollab } from '../collab/state'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
 import { ChatButton } from './AgentChat'
 import { canShare, ShareButton } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
+import { warmEditor } from './editorLoader'
 import { IconButton, KindIcon, PopoverMenu } from './ui'
 
 interface TabItemProps {
@@ -440,7 +441,7 @@ export function TitleBar() {
           items={[
             ...enabledKinds(plugins)
               .filter((k) => k.create)
-              .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onSelect: () => newDocument(k.id) })),
+              .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onIntent: () => warmEditor(k.id), onSelect: () => newDocument(k.id) })),
             { label: 'Open…', icon: <FolderOpen size={14} />, shortcut: keysFor('open'), onSelect: () => void openDialog(), separatorBefore: true },
           ]}
         />

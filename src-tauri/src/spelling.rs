@@ -75,14 +75,12 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
     app: AppHandle<R>,
     f: impl FnOnce(&mut dyn Speller) -> T + Send + 'static,
 ) -> Result<T, String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
         let _ = tx.send(f(&mut mac::Mac));
     })
     .map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_default())
-        .await
-        .map_err(|e| e.to_string())
+    Ok(rx.await.unwrap_or_default())
 }
 
 #[cfg(target_os = "macos")]

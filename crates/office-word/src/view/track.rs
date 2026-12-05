@@ -1,0 +1,755 @@
+//! Recording edits as tracked changes, the way Word's Track Changes does.
+//!
+//! With tracking on (the document's `w:trackRevisions` setting), an edit to the body is made as
+//! usual and then marked: text typed or pasted is marked inserted, text deleted stays, marked
+//! deleted, and a run whose formatting changes keeps its old formatting in a `w:rPrChange`.
+//! Text the same author inserted and hasn't been accepted yet goes when it's deleted, as in
+//! Word. Every mark is part of the edit's splices, so undo, redo and sharing carry them.
+
+use std::collections::BTreeSet;
+
+use office_core::formats::docx::{patch_run_props, RPR};
+use office_core::model::{Block, Change, Inline, Origin, Paragraph, Tracked};
+use office_core::xml::{ns, Element, Node};
+use office_engine::edit::{self, Edit, Splice};
+use office_engine::pos::{self, Path, Pos, Selection};
+use office_engine::text;
+use serde_json::json;
+
+use super::{Dirty, StoryId, WordView};
+use crate::word;
+
+/// The author name used when the host hasn't said whose edits these are.
+const ANONYMOUS: &str = "Author";
+
+/// Markup that marks a place rather than holding content: kept where text is marked deleted.
+fn is_marker(xml: &Element) -> bool {
+    xml.in_ns(ns::W)
+        && matches!(
+            xml.local.as_str(),
+            "bookmarkStart"
+                | "bookmarkEnd"
+                | "commentRangeStart"
+                | "commentRangeEnd"
+                | "proofErr"
+                | "permStart"
+                | "permEnd"
+                | "moveFromRangeStart"
+                | "moveFromRangeEnd"
+                | "moveToRangeStart"
+                | "moveToRangeEnd"
+                | "del"
+                | "moveFrom"
+        )
+}
+
+/// A revision element for a change: `<w:ins w:id w:author w:date/>` and the like.
+fn change_element(local: &str, c: &Change) -> Element {
+    let mut el = Element::new(ns::W, local).with_attr(ns::W, "id", &c.id).with_attr(ns::W, "author", &c.author);
+    if let Some(date) = &c.date {
+        el.set_attr(ns::W, "date", date);
+    }
+    el
+}
+
+/// Deleted text in markup: `w:t` as `w:delText`, field codes as `w:delInstrText`.
+fn as_deleted(mut el: Element) -> Element {
+    fn walk(e: &mut Element) {
+        if e.in_ns(ns::W) {
+            match e.local.as_str() {
+                "t" => e.local = "delText".into(),
+                "instrText" => e.local = "delInstrText".into(),
+                _ => {}
+            }
+        }
+        for c in e.elements_mut() {
+            walk(c);
+        }
+    }
+    walk(&mut el);
+    el
+}
+
+/// Raw markup marked deleted: a run (a field's code, a note's reference) inside `w:del`, and
+/// another author's raw insertion with its content in a `w:del` inside it.
+fn wrap_deleted(xml: &Element, c: &Change) -> Element {
+    if xml.is(ns::W, "ins") {
+        let mut ins = xml.clone();
+        let mut del = change_element("del", c);
+        del.children = std::mem::take(&mut ins.children)
+            .into_iter()
+            .map(|n| if let Node::Element(e) = n { Node::Element(as_deleted(e)) } else { n })
+            .collect();
+        ins.push(del);
+        return ins;
+    }
+    change_element("del", c).with_child(as_deleted(xml.clone()))
+}
+
+/// Raw markup that can sit inside a `w:del`.
+fn can_wrap(xml: &Element) -> bool {
+    xml.in_ns(ns::W) && matches!(xml.local.as_str(), "r" | "ins" | "sdt" | "smartTag" | "customXml")
+}
+
+/// Both changes a paragraph's mark can have: inserted by one author, deleted by another.
+fn mark_changes(p: &Paragraph) -> (Option<Change>, Option<Change>) {
+    let Some(rpr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "rPr")) else { return (None, None) };
+    let change = |local: &str| {
+        rpr.child(ns::W, local).map(|el| Change {
+            id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
+            author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
+            date: el.attr_ns(ns::W, "date").map(str::to_string),
+        })
+    };
+    (change("ins"), change("del"))
+}
+
+/// Marks a paragraph's mark deleted, keeping another author's insertion of it.
+fn delete_mark(p: &mut Paragraph, c: &Change) {
+    let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+    let ppr = o.child_or_insert(ns::W, "pPr");
+    if ppr.child(ns::W, "rPr").is_none() {
+        ppr.place(Element::new(ns::W, "rPr"), office_core::formats::docx::PPR);
+    }
+    ppr.child_mut(ns::W, "rPr").unwrap().place(change_element("del", c), RPR);
+    p.mark = Some(p.mark.clone().unwrap_or_default());
+    p.origin = Origin::new(o);
+}
+
+/// Sets (or with `None`, clears) the change on a paragraph's mark.
+pub(crate) fn set_mark_change(p: &mut Paragraph, change: Option<(&str, &Change)>) {
+    let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+    let ppr = o.child_or_insert(ns::W, "pPr");
+    if ppr.child(ns::W, "rPr").is_none() {
+        ppr.place(Element::new(ns::W, "rPr"), office_core::formats::docx::PPR);
+    }
+    let rpr = ppr.child_mut(ns::W, "rPr").unwrap();
+    rpr.remove_children(ns::W, "ins");
+    rpr.remove_children(ns::W, "del");
+    if let Some((local, c)) = change {
+        rpr.place(change_element(local, c), RPR);
+    }
+    // The writer leaves the mark's properties alone while the model's say the same.
+    p.mark = Some(p.mark.clone().unwrap_or_default());
+    p.origin = Origin::new(o);
+}
+
+/// Joins neighboring runs that look the same and carry the same marks, around inlines `lo..=hi`.
+fn join_around(p: &mut Paragraph, lo: usize, hi: usize) {
+    let mut i = lo.saturating_sub(1);
+    let mut hi = hi.min(p.content.len());
+    while i + 1 < p.content.len() && i <= hi {
+        let join = match (&p.content[i], &p.content[i + 1]) {
+            // Text inserted in one change is one run, whatever runs it was typed into.
+            (Inline::Text(a), Inline::Text(b)) => {
+                a.props == b.props
+                    && a.link == b.link
+                    && a.tracked == b.tracked
+                    && (a.origin.id() == b.origin.id() || (a.tracked.inserted.is_some() && a.tracked.deleted.is_none()))
+            }
+            _ => false,
+        };
+        if join {
+            let Inline::Text(b) = p.content.remove(i + 1) else { unreachable!() };
+            if let Inline::Text(a) = &mut p.content[i] {
+                a.text.push_str(&b.text);
+            }
+            hi = hi.saturating_sub(1);
+        } else {
+            i += 1;
+        }
+    }
+    p.content.retain(|x| !matches!(x, Inline::Text(r) if r.text.is_empty()));
+}
+
+/// Hands out new changes by this copy's author, each under an id of its own: Word gives every
+/// `w:ins`, `w:del` and `w:rPrChange` its own. A shared copy only uses ids ending in its own
+/// three digits, so two copies making changes at the same time never pick the same one.
+pub(crate) struct ChangeIds {
+    next: u64,
+    site: Option<u64>,
+    /// Ids in use past [`ID_CEILING`], which new ids can reach and mustn't take.
+    high: BTreeSet<u64>,
+    author: String,
+    date: Option<String>,
+}
+
+/// The highest id Word itself writes (a 32-bit number). Ids past it in a file don't move where
+/// new ids start, so a file can't push them to the end of the numbers.
+const ID_CEILING: u64 = i32::MAX as u64;
+
+impl ChangeIds {
+    pub(crate) fn take(&mut self) -> Change {
+        let mut id = self.next.max(1);
+        loop {
+            if let Some(site) = self.site {
+                id = if id <= site { site } else { (id - site).div_ceil(1000).saturating_mul(1000).saturating_add(site) };
+            }
+            if !self.high.contains(&id) || id == u64::MAX {
+                break;
+            }
+            id += 1;
+        }
+        self.next = id.saturating_add(1);
+        Change { id: id.to_string(), author: self.author.clone(), date: self.date.clone() }
+    }
+}
+
+/// Text that joins a change of `author`'s next to it takes that change; other text gets a new
+/// one for each stretch of it. `mark` is the change on a run, if it has one.
+struct Stretches<'a> {
+    author: &'a str,
+    current: Option<Change>,
+}
+
+impl Stretches<'_> {
+    fn mine(&self, c: Option<&Change>) -> Option<Change> {
+        c.filter(|c| c.author == self.author).cloned()
+    }
+
+    fn change(&mut self, ids: &mut ChangeIds) -> Change {
+        self.current.get_or_insert_with(|| ids.take()).clone()
+    }
+
+    fn breaks(&mut self) {
+        self.current = None;
+    }
+}
+
+/// Marks the text between two offsets inserted by this author. Joining an insertion of theirs
+/// right before or after it, it takes that one's change, so typing a word is one change.
+fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
+    if a >= b {
+        return;
+    }
+    let i = text::boundary(p, a);
+    let j = text::boundary(p, b);
+    let author = ids.author.clone();
+    let inserted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
+        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.tracked.deleted.is_none() && r.link == l.link => {
+            r.tracked.inserted.clone().filter(|c| c.author == author)
+        }
+        _ => None,
+    };
+    // One stretch, in or out of one link: only then can the text after it lend its change.
+    let first_link = match p.content.get(i) {
+        Some(Inline::Text(r)) => Some(r.link.clone()),
+        _ => None,
+    };
+    let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(r) if Some(&r.link) == first_link.as_ref()));
+    let before = i.checked_sub(1).and_then(|k| inserted(k, i));
+    let after = if whole && j > i { inserted(j, j - 1) } else { None };
+    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
+    let mut link = None;
+    for inline in &mut p.content[i..j] {
+        match inline {
+            Inline::Text(r) => {
+                // Text in a link and out of it are in different elements, each its own change.
+                if link.as_ref().is_some_and(|l| *l != r.link) {
+                    s.breaks();
+                }
+                link = Some(r.link.clone());
+                r.tracked = Tracked { inserted: Some(Box::new(s.change(ids))), deleted: None }
+            }
+            _ => s.breaks(),
+        }
+    }
+    join_around(p, i, j);
+}
+
+/// Marks the text between two offsets deleted by this author. Text they inserted goes, as do
+/// objects that can't be marked (pictures, breaks). Returns how many bytes went.
+fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32 {
+    if a >= b {
+        return 0;
+    }
+    let i = text::boundary(p, a);
+    let mut end = text::boundary(p, b);
+    let author = ids.author.clone();
+    let deleted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
+        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.link == l.link => r.tracked.deleted.clone().filter(|c| c.author == author),
+        _ => None,
+    };
+    let kept = |x: &Inline| match x {
+        Inline::Text(r) => r.tracked.deleted.is_some(),
+        Inline::Raw { xml } => is_marker(xml) || can_wrap(xml),
+        _ => false,
+    };
+    let first_link = p.content[i..end].iter().find_map(|x| match x {
+        Inline::Text(r) => Some(r.link.clone()),
+        _ => None,
+    });
+    let one_link = p.content[i..end].iter().all(|x| !matches!(x, Inline::Text(r) if Some(&r.link) != first_link.as_ref()));
+    let whole = one_link && !p.content[i..end].iter().any(kept);
+    let before = i.checked_sub(1).and_then(|k| deleted(k, i));
+    let after = if whole && end > i { deleted(end, end - 1) } else { None };
+    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
+    let mut removed = 0;
+    let mut k = i;
+    let mut link = None;
+    while k < end {
+        let n = text::inline_len(&p.content[k]);
+        if let Inline::Text(r) = &p.content[k] {
+            if link.as_ref().is_some_and(|l| *l != r.link) {
+                s.breaks();
+            }
+            link = Some(r.link.clone());
+        }
+        let goes = match &mut p.content[k] {
+            Inline::Text(r) if r.tracked.deleted.is_some() => {
+                s.breaks();
+                false
+            }
+            Inline::Text(r) if s.mine(r.tracked.inserted.as_deref()).is_some() => true,
+            Inline::Text(r) => {
+                r.tracked.deleted = Some(Box::new(s.change(ids)));
+                false
+            }
+            Inline::Raw { xml } if is_marker(xml) => {
+                s.breaks();
+                false
+            }
+            Inline::Raw { xml } if xml.is(ns::W, "ins") && xml.attr_ns(ns::W, "author") == Some(author.as_str()) => true,
+            Inline::Raw { xml } if can_wrap(xml) => {
+                s.breaks();
+                *xml = wrap_deleted(xml, &ids.take());
+                false
+            }
+            Inline::Raw { .. } | Inline::Image(_) | Inline::Break { .. } => true,
+        };
+        if goes {
+            p.content.remove(k);
+            end -= 1;
+            removed += n;
+        } else {
+            k += 1;
+        }
+    }
+    join_around(p, i, end);
+    removed
+}
+
+/// Records a formatting change on each run of `new` whose formatting differs from what it was
+/// in `old` (the same paragraph before), keeping the old formatting in `w:rPrChange`. A run
+/// with a change recorded keeps the first; text this author inserted needs none. The paragraph
+/// mark keeps its formatting, which a change record there couldn't be rejected from.
+fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, theme: &office_core::drawing::Theme) -> bool {
+    let mut changed = false;
+    if new.mark != old.mark {
+        if text::len(new) > 0 {
+            new.mark = old.mark.clone();
+            changed = true;
+        } else if new.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "rPrChange"])).is_none() {
+            // An empty paragraph shows its mark's formatting: that change is recorded there.
+            let mut o = new.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+            let had = o.path(ns::W, &["pPr", "rPr"]).cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+            let mut old_rpr = Element::new(ns::W, "rPr");
+            old_rpr.children = had
+                .children
+                .iter()
+                .filter(|n| !matches!(n, Node::Element(e) if e.is(ns::W, "ins") || e.is(ns::W, "del")))
+                .cloned()
+                .collect();
+            patch_run_props(&old.mark.clone().unwrap_or_default(), &mut old_rpr, theme);
+            let mut now = had;
+            patch_run_props(&new.mark.clone().unwrap_or_default(), &mut now, theme);
+            now.place(change_element("rPrChange", &ids.take()).with_child(old_rpr), RPR);
+            let ppr = o.child_or_insert(ns::W, "pPr");
+            ppr.clear(ns::W, &["rPr"]);
+            ppr.place(now, office_core::formats::docx::PPR);
+            new.origin = Origin::new(o);
+            changed = true;
+        }
+    }
+    let mut at = 0;
+    for inline in &mut new.content {
+        let n = text::inline_len(inline);
+        if let Inline::Text(r) = inline {
+            let before = text::props_at(old, at + 1);
+            let own = r.tracked.inserted.as_ref().is_some_and(|c| c.author == ids.author);
+            let has = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "rPrChange"])).is_some();
+            if n > 0 && before != r.props && !own && !has {
+                let mut o = r.origin.get().cloned().filter(|o| o.is(ns::W, "r")).unwrap_or_else(|| Element::new(ns::W, "r"));
+                let mut old_rpr = o.child(ns::W, "rPr").cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+                patch_run_props(&before, &mut old_rpr, theme);
+                if o.child(ns::W, "rPr").is_none() {
+                    o.children.insert(0, Node::Element(Element::new(ns::W, "rPr")));
+                }
+                let mut now = o.child(ns::W, "rPr").cloned().unwrap();
+                patch_run_props(&r.props, &mut now, theme);
+                now.place(change_element("rPrChange", &ids.take()).with_child(old_rpr), RPR);
+                *o.child_mut(ns::W, "rPr").unwrap() = now;
+                r.origin = Origin::new(o);
+                changed = true;
+            }
+        }
+        at += n;
+    }
+    changed
+}
+
+/// The highest revision id in use up to [`ID_CEILING`], counting marks in markup and on runs,
+/// and the ids in use past it.
+fn max_id(blocks: &[Block]) -> (u64, BTreeSet<u64>) {
+    let mut ids = Ids::default();
+    ids.walk(blocks);
+    (ids.max, ids.high)
+}
+
+#[derive(Default)]
+struct Ids {
+    max: u64,
+    high: BTreeSet<u64>,
+}
+
+impl Ids {
+    fn note(&mut self, n: u64) {
+        if n > ID_CEILING {
+            self.high.insert(n);
+        } else {
+            self.max = self.max.max(n);
+        }
+    }
+
+    fn el(&mut self, e: &Element) {
+        let revision = e.in_ns(ns::W)
+            && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo")
+                || e.local.ends_with("Change")
+                || e.local.ends_with("RangeStart"));
+        if revision {
+            if let Some(n) = e.attr_ns(ns::W, "id").and_then(|v| v.parse::<u64>().ok()) {
+                self.note(n);
+            }
+        }
+        for c in e.elements() {
+            self.el(c);
+        }
+    }
+
+    fn origin(&mut self, o: &Origin) {
+        if let Some(e) = o.get() {
+            self.el(e);
+        }
+    }
+
+    fn walk(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    self.origin(&p.origin);
+                    for i in &p.content {
+                        match i {
+                            Inline::Text(r) => {
+                                for c in [&r.tracked.inserted, &r.tracked.deleted].into_iter().flatten() {
+                                    if let Ok(n) = c.id.parse::<u64>() {
+                                        self.note(n);
+                                    }
+                                }
+                                self.origin(&r.origin);
+                            }
+                            Inline::Raw { xml } => self.el(xml),
+                            _ => {}
+                        }
+                    }
+                }
+                Block::Table(t) => {
+                    self.origin(&t.origin);
+                    for row in &t.rows {
+                        self.origin(&row.origin);
+                        for cell in &row.cells {
+                            self.origin(&cell.origin);
+                            self.walk(&cell.blocks);
+                        }
+                    }
+                }
+                Block::Raw { xml, .. } => self.el(xml),
+            }
+        }
+    }
+}
+
+impl WordView {
+    /// Whether edits are recorded as tracked changes: the document's own setting.
+    pub fn tracking(&self) -> bool {
+        word(&self.doc).is_some_and(|w| w.track_revisions())
+    }
+
+    /// Turns recording tracked changes on or off. It's the document's setting: saved with it,
+    /// and shared with the other copies.
+    pub fn set_tracking(&mut self, on: bool) {
+        if self.tracking() == on {
+            return;
+        }
+        crate::word_mut(&mut self.doc).set_track_revisions(on);
+        self.settings_changed = true;
+        self.shared_extra(json!({ "track": on }));
+    }
+
+    /// Whose edits these are, for the tracked changes they make.
+    pub fn set_author(&mut self, name: &str) {
+        self.author = name.trim().to_string();
+    }
+
+    /// The time now (a W3C date-time), for the tracked changes edits make.
+    pub fn set_now(&mut self, date: &str) {
+        self.now = Some(date.to_string()).filter(|d| !d.is_empty());
+    }
+
+    /// Whether tracked changes show with their marks (Word's "All Markup"), or as the text
+    /// would be with them all accepted ("No Markup").
+    /// The color (`RRGGBB`) an author's tracked changes show in.
+    pub fn author_color(&mut self, author: &str) -> &'static str {
+        self.specs.author_color(author)
+    }
+
+    pub fn markup_shown(&self) -> bool {
+        !self.specs.hide_markup
+    }
+
+    pub fn show_markup(&mut self, show: bool) {
+        if self.specs.hide_markup != show {
+            return;
+        }
+        self.specs.hide_markup = !show;
+        self.specs.clear();
+        self.dirty = Dirty::Full;
+        self.stale = true;
+        self.revision += 1;
+    }
+
+    /// Where the tracked change at `index` in [`WordView::revisions`] is: its text selected, or
+    /// the caret at it (a paragraph mark's, a table's). Moves the caret to the body.
+    pub fn select_revision(&mut self, index: usize) -> bool {
+        let Some((_, Some(place))) = crate::revisions::list_placed(&self.doc).into_iter().nth(index) else { return false };
+        if self.story != StoryId::Body {
+            self.exit_header_footer();
+        }
+        let path = Path(place.path);
+        self.set_selection(Selection { anchor: Pos::new(path.clone(), place.from), focus: Pos::new(path, place.to) });
+        true
+    }
+
+    /// Edits are being recorded: tracking is on and the caret is in the body (the inspector
+    /// lists the body's changes; headers, footers and notes are edited directly).
+    pub(crate) fn recording(&self) -> bool {
+        self.story == StoryId::Body && self.tracking()
+    }
+
+    fn author_name(&self) -> String {
+        if self.author.is_empty() {
+            ANONYMOUS.to_string()
+        } else {
+            self.author.clone()
+        }
+    }
+
+    /// A new change by this copy's author, under an id no revision in the body has.
+    ///
+    /// The next id is kept between edits; a shared copy looks again each time, since the others
+    /// add changes of their own.
+    pub(crate) fn change_ids(&self) -> ChangeIds {
+        let mut next = self.next_change_id.get();
+        let mut high = BTreeSet::new();
+        // Past the ceiling, new ids could meet ids of the file's: look at them again.
+        if next == 0 || self.replica.is_some() || next > ID_CEILING {
+            let (max, h) = max_id(self.blocks(StoryId::Body));
+            next = next.max(max + 1);
+            high = h;
+        }
+        let site = self.replica.as_ref().map(|r| {
+            let mut h = super::fingerprint::Fnv::default();
+            std::hash::Hash::hash(r.client(), &mut h);
+            std::hash::Hasher::finish(&h) % 999 + 1
+        });
+        ChangeIds { next, site, high, author: self.author_name(), date: self.now.clone() }
+    }
+
+    /// Keeps where `ids` got to, for the next edit.
+    pub(crate) fn ids_used(&self, ids: ChangeIds) {
+        self.next_change_id.set(ids.next);
+    }
+
+    /// Marks `sel` deleted instead of removing it. The caret goes to the start, or with
+    /// `to_end`, past the deleted text (where Word types over a selection, and where Delete
+    /// moves to).
+    pub(crate) fn tracked_delete(&mut self, sel: &Selection, to_end: bool) -> Edit {
+        let (from, to) = sel.ordered();
+        if from == to {
+            return Edit { splices: Vec::new(), selection: Some(Selection::caret(from)) };
+        }
+        let mut ids = self.change_ids();
+        let mine = ids.author.clone();
+        let root = self.blocks_mut(StoryId::Body);
+        let paths = pos::paras_between(root, &from.path, &to.path);
+        let mut splices = Vec::new();
+        let mut end = to.clone();
+        for (k, path) in paths.iter().enumerate().rev() {
+            let Some(len) = pos::para(root, path).map(text::len) else { continue };
+            let last = k + 1 == paths.len();
+            let a = if k == 0 { from.offset } else { 0 };
+            let b = if last { to.offset } else { len };
+            // The mark between this paragraph and the next goes too, when they're neighbors.
+            let next = (!last).then(|| paths[k + 1].clone()).filter(|n| *n == path.sibling(path.block() + 1));
+            let mut join = false;
+            let mut removed = 0;
+            if let Some(s) = edit::change_para(root, path, |p| {
+                removed = delete_in_para(p, a, b, &mut ids);
+                if next.is_some() {
+                    match mark_changes(p) {
+                        (_, Some(_)) => {}
+                        (Some(c), None) if c.author == mine => join = true,
+                        _ => delete_mark(p, &ids.take()),
+                    }
+                }
+            }) {
+                splices.push(s);
+            }
+            if last {
+                end.offset = end.offset.saturating_sub(removed);
+            }
+            if let (true, Some(next)) = (join, next) {
+                // A paragraph mark this author inserted goes: the paragraphs join, taking the
+                // next one's mark and properties, as Word does.
+                let (Some(p), Some(n)) = (pos::para(root, path).cloned(), pos::para(root, &next).cloned()) else { continue };
+                let shift = text::len(&p);
+                let mut joined = n;
+                let mut content = p.content;
+                let at = content.len();
+                content.append(&mut joined.content);
+                joined.content = content;
+                join_around(&mut joined, at, at);
+                splices.push(edit::replace(root, path.container(), path.block(), 2, vec![Block::Paragraph(joined)]));
+                let level = path.0.len() - 1;
+                if end.path == next {
+                    end = Pos::new(path.clone(), end.offset + shift);
+                } else if end.path.0.len() > level && end.path.0[..level] == path.0[..level] && end.path.0[level] > next.block() {
+                    end.path.0[level] -= 1;
+                }
+            }
+        }
+        self.ids_used(ids);
+        let at = if to_end { end } else { from };
+        Edit { splices, selection: Some(Selection::caret(at)) }
+    }
+
+    /// Marks what an edit put in between `from` and `to` inserted: the text, and the paragraph
+    /// marks of the paragraphs it ended.
+    pub(crate) fn mark_inserted(&mut self, from: &Pos, to: &Pos) -> Vec<Splice> {
+        if from >= to {
+            return Vec::new();
+        }
+        let mut ids = self.change_ids();
+        let root = self.blocks_mut(StoryId::Body);
+        let paths = pos::paras_between(root, &from.path, &to.path);
+        // The paragraph the edit split keeps its markup, but its mark now ends the last
+        // paragraph: a change already on that mark (an earlier insertion of it) goes there too.
+        let carried = match (paths.first(), paths.last()) {
+            (Some(first), Some(last)) if paths.len() > 1 && first.container() == last.container() => {
+                pos::para(root, first).map(mark_changes).filter(|(ins, del)| ins.is_some() || del.is_some())
+            }
+            _ => None,
+        };
+        let mut splices = Vec::new();
+        for (k, path) in paths.iter().enumerate() {
+            let Some(len) = pos::para(root, path).map(text::len) else { continue };
+            let last = k + 1 == paths.len();
+            let a = if k == 0 { from.offset } else { 0 };
+            let b = if last { to.offset } else { len };
+            let ends = !last && paths[k + 1] == path.sibling(path.block() + 1);
+            if let Some(s) = edit::change_para(root, path, |p| {
+                insert_in_para(p, a, b, &mut ids);
+                if ends {
+                    set_mark_change(p, Some(("ins", &ids.take())));
+                }
+                if let (true, Some((ins, del))) = (last, &carried) {
+                    set_mark_change(p, ins.as_ref().map(|c| ("ins", c)));
+                    if let Some(del) = del {
+                        delete_mark(p, del);
+                    }
+                }
+            }) {
+                edit::push(&mut splices, s);
+            }
+        }
+        self.ids_used(ids);
+        splices
+    }
+
+    /// Records the formatting changes `splices` (from `edit::format_runs`) made, as more splices.
+    pub(crate) fn mark_formatted(&mut self, splices: &[Splice]) -> Vec<Splice> {
+        let mut ids = self.change_ids();
+        let theme = self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office);
+        let root = self.blocks_mut(StoryId::Body);
+        let mut out = Vec::new();
+        for s in splices {
+            for (i, (old, new)) in s.removed.iter().zip(&s.inserted).enumerate() {
+                let (Block::Paragraph(old), Block::Paragraph(_)) = (old, new) else { continue };
+                let mut path = s.container.clone();
+                path.push(s.index + i as u32);
+                // Only the runs' markup changes, which comparing blocks doesn't see.
+                let path = Path(path);
+                let Some(mut p) = pos::para(root, &path).cloned() else { continue };
+                if format_in_para(old, &mut p, &mut ids, &theme) {
+                    out.push(edit::replace(root, path.container(), path.block(), 1, vec![Block::Paragraph(p)]));
+                }
+            }
+        }
+        self.ids_used(ids);
+        out
+    }
+
+    /// Copied text as it reads: tracked deletions left out and insertions as plain text.
+    pub(crate) fn without_changes(blocks: &mut [Block]) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    p.content.retain(|i| !matches!(i, Inline::Text(r) if r.tracked.deleted.is_some()));
+                    p.content.retain(|i| !matches!(i, Inline::Raw { xml } if xml.is(ns::W, "del") || xml.is(ns::W, "moveFrom")));
+                    // Inserted markup the model keeps whole comes out of its wrapper, its
+                    // deleted parts left out.
+                    p.content = std::mem::take(&mut p.content)
+                        .into_iter()
+                        .flat_map(|i| match i {
+                            Inline::Raw { xml } if xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo") => xml
+                                .elements()
+                                .filter(|e| !e.is(ns::W, "del") && !e.is(ns::W, "moveFrom"))
+                                .map(|e| Inline::Raw { xml: e.clone() })
+                                .collect(),
+                            i => vec![i],
+                        })
+                        .collect();
+                    fn unformat(e: &mut Element) {
+                        e.remove_children(ns::W, "rPrChange");
+                        e.elements_mut().for_each(unformat);
+                    }
+                    for i in &mut p.content {
+                        if let Inline::Raw { xml } = i {
+                            unformat(xml);
+                        }
+                    }
+                    for r in p.runs_mut() {
+                        r.tracked = Tracked::default();
+                        let has = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "rPrChange"])).is_some();
+                        if has {
+                            let mut o = r.origin.get().cloned().unwrap();
+                            o.child_mut(ns::W, "rPr").unwrap().remove_children(ns::W, "rPrChange");
+                            r.origin = Origin::new(o);
+                        }
+                    }
+                }
+                Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| Self::without_changes(&mut c.blocks)),
+                Block::Raw { .. } => {}
+            }
+        }
+    }
+
+    /// Another copy turned tracking on or off.
+    pub(crate) fn take_tracking(&mut self, on: bool) -> bool {
+        if self.tracking() == on {
+            return false;
+        }
+        crate::word_mut(&mut self.doc).set_track_revisions(on);
+        self.settings_changed = true;
+        true
+    }
+}

@@ -274,7 +274,10 @@ fn add_fallback_layout(
     let rid = pkg.relate(master, kind::SLIDE_LAYOUT, part)?;
     let mut master_xml = pkg.xml(master)?;
     let ids = master_xml.root.child_or_insert(ns::P, "sldLayoutIdLst");
-    let id = ids.children_named(ns::P, "sldLayoutId").filter_map(|e| e.attr("id")?.parse::<u32>().ok()).max().unwrap_or(2147483648) + 1;
+    let used: std::collections::HashSet<u32> =
+        ids.children_named(ns::P, "sldLayoutId").filter_map(|e| e.attr("id")?.parse::<u32>().ok()).collect();
+    let max = used.iter().copied().max().unwrap_or(2_147_483_648);
+    let id = max.checked_add(1).unwrap_or_else(|| (2_147_483_649..=u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX));
     ids.push(Element::new(ns::P, "sldLayoutId").with_attr("", "id", id.to_string()).with_attr(ns::R, "id", rid));
     pkg.put_xml(master, &master_xml, types::PPTX_MASTER);
     Template::read(pkg, part)
@@ -403,7 +406,7 @@ fn restore_plain_frame(frame: &mut Frame, plain: &Frame, moved: bool) {
             if let Some(mark) = &mut p.mark {
                 let mut restored = props.clone();
                 restored.overlay(mark);
-                *mark = restored;
+                **mark = restored;
             }
         }
     }

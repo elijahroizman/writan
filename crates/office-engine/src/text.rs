@@ -61,8 +61,19 @@ pub fn boundary(p: &mut Paragraph, offset: u32) -> usize {
                 while !run.text.is_char_boundary(cut) {
                     cut -= 1;
                 }
+                // Inside the run's first character: the run starts here, so don't leave an
+                // empty run before it.
+                if cut == 0 {
+                    return i;
+                }
                 let tail = run.text.split_off(cut);
-                let second = Run { text: tail, props: run.props.clone(), link: run.link.clone(), origin: run.origin.clone() };
+                let second = Run {
+                    text: tail,
+                    props: run.props.clone(),
+                    link: run.link.clone(),
+                    tracked: run.tracked.clone(),
+                    origin: run.origin.clone(),
+                };
                 p.content.insert(i + 1, Inline::Text(second));
                 return i + 1;
             }
@@ -91,12 +102,12 @@ pub fn props_at(p: &Paragraph, offset: u32) -> RunProps {
         }
         at += n;
     }
-    before.or(after).map(|r| r.props.clone()).or_else(|| p.mark.clone()).unwrap_or_default()
+    before.or(after).map(|r| r.props.clone()).or_else(|| p.mark.as_deref().cloned()).unwrap_or_default()
 }
 
 /// The link on the text before `offset`, if text typed there should join it: only inside a
 /// link, not at its end (typing after a link isn't part of it).
-fn link_inside(p: &Paragraph, offset: u32) -> Option<office_core::model::Link> {
+fn link_inside(p: &Paragraph, offset: u32) -> Option<Box<office_core::model::Link>> {
     let mut at = 0;
     for inline in &p.content {
         let n = inline_len(inline);
@@ -162,7 +173,10 @@ pub fn insert_text(p: &mut Paragraph, offset: u32, text: &str, props: Option<&Ru
     for i in 0..p.content.len() {
         let n = inline_len(&p.content[i]);
         if let Inline::Text(run) = &mut p.content[i] {
-            if at <= offset && offset <= at + n && run.props == props && run.link == link && (offset < at + n || link.is_none()) {
+            // Text in a tracked change is left alone: new text gets its own run, and the Word
+            // layer marks it as tracking says.
+            let joins = run.props == props && run.link == link && run.tracked.is_empty();
+            if at <= offset && offset <= at + n && joins && (offset < at + n || link.is_none()) {
                 let mut cut = (offset - at) as usize;
                 while !run.text.is_char_boundary(cut) {
                     cut -= 1;
@@ -204,7 +218,9 @@ fn tidy(p: &mut Paragraph, at: usize) {
     let mut i = lo;
     while i + 1 < p.content.len() && i <= at {
         let join = match (&p.content[i], &p.content[i + 1]) {
-            (Inline::Text(a), Inline::Text(b)) => a.props == b.props && a.link == b.link && a.origin.id() == b.origin.id(),
+            (Inline::Text(a), Inline::Text(b)) => {
+                a.props == b.props && a.link == b.link && a.tracked == b.tracked && a.origin.id() == b.origin.id()
+            }
             _ => false,
         };
         if join {
@@ -239,7 +255,7 @@ pub fn split(p: &Paragraph, offset: u32) -> (Paragraph, Paragraph) {
     let second = Paragraph {
         props: p.props.clone(),
         content: tail,
-        mark: (!at_cut.is_empty()).then_some(at_cut).or(p.mark.clone()),
+        mark: (!at_cut.is_empty()).then(|| Box::new(at_cut)).or_else(|| p.mark.clone()),
         ..Default::default()
     };
     (first, second)
@@ -284,6 +300,7 @@ pub fn format(p: &mut Paragraph, from: u32, to: u32, f: &dyn Fn(&mut RunProps)) 
 
 /// Sets or removes the link on the text between two offsets.
 pub fn set_link(p: &mut Paragraph, from: u32, to: u32, link: Option<office_core::model::Link>) {
+    let link = link.map(Box::new);
     let a = boundary(p, from);
     let b = boundary(p, to);
     for inline in &mut p.content[a..b] {
@@ -306,6 +323,121 @@ pub fn inline_at(p: &Paragraph, offset: u32) -> Option<(usize, u32)> {
         at += n;
     }
     None
+}
+
+fn fold_char(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+}
+
+fn lower_with_map(text: &str) -> (String, Vec<Option<usize>>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut source: Vec<Option<usize>> = Vec::with_capacity(text.len() + 1);
+    for (i, c) in text.char_indices() {
+        let at = lower.len();
+        lower.extend(fold_char(c));
+        source.push(Some(i));
+        source.resize(lower.len(), None);
+        debug_assert!(lower.len() > at);
+    }
+    source.push(Some(text.len()));
+    (lower, source)
+}
+
+/// Whether `text` contains a case-insensitive occurrence of `query` on whole character boundaries,
+/// using the same matcher as [`replace_ci`] (including folding Greek final sigma `ς` with `σ`).
+pub fn contains_ci(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
+    let mut search = 0;
+    while let Some(found) = lower[search..].find(&q) {
+        let a = search + found;
+        let b = a + q.len();
+        if source[a].is_some() && source[b].is_some() {
+            return true;
+        }
+        search = a + lower[a..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning
+/// `(result, any_replaced)`. Characters are compared by their folded lowercase, one at a time,
+/// and a match always covers whole characters of `text`, even where lowercasing changes a
+/// character's length (`İ` is two characters in lowercase, `ẞ` is three bytes in both cases but
+/// `ß` two, and Greek `Σ`/`σ`/`ς` fold together).
+pub fn replace_ci(text: &str, query: &str, by: &str) -> (String, bool) {
+    if query.is_empty() {
+        return (text.to_string(), false);
+    }
+    let q: String = query.chars().flat_map(fold_char).collect();
+    let (lower, source) = lower_with_map(text);
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut search = 0;
+    let mut any = false;
+    while let Some(found) = lower[search..].find(&q) {
+        let a = search + found;
+        let b = a + q.len();
+        match (source[a], source[b]) {
+            (Some(sa), Some(sb)) => {
+                out.push_str(&text[copied..sa]);
+                out.push_str(by);
+                copied = sb;
+                search = b;
+                any = true;
+            }
+            _ => search = a + lower[a..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    out.push_str(&text[copied..]);
+    (out, any)
+}
+
+/// One cell of a linked Excel range, deserialized from `SheetsDoc::rangeSnapshot`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedCell {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub align: Option<String>,
+}
+
+/// Builds a table [`office_core::model::Cell`] from an optional [`LinkedCell`].
+pub fn linked_cell_to_cell(c: Option<&LinkedCell>) -> office_core::model::Cell {
+    use office_core::drawing::{Color, Rgb};
+    use office_core::model::{Align, Block, Cell, ParaProps};
+    let text = c.map(|x| x.text.as_str()).unwrap_or("");
+    let props = RunProps {
+        bold: c.is_some_and(|x| x.bold).then_some(true),
+        italic: c.is_some_and(|x| x.italic).then_some(true),
+        color: c.and_then(|x| x.color.as_deref()).and_then(Rgb::parse).map(Color::rgb),
+        ..Default::default()
+    };
+    let align = match c.and_then(|x| x.align.as_deref()) {
+        Some("center") => Some(Align::Center),
+        Some("right") => Some(Align::Right),
+        Some("left") => Some(Align::Left),
+        _ => None,
+    };
+    let p = Paragraph {
+        props: ParaProps { align, ..Default::default() },
+        content: if text.is_empty() { Vec::new() } else { vec![Inline::Text(Run { text: text.into(), props, ..Default::default() })] },
+        ..Default::default()
+    };
+    let fill = c.and_then(|x| x.fill.as_deref()).and_then(Rgb::parse).map(Color::rgb);
+    Cell { blocks: vec![Block::Paragraph(p)], fill, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -398,7 +530,7 @@ mod tests {
         let mut p = para(&[("see ", false)]);
         p.content.push(Inline::Text(Run {
             text: "here".into(),
-            link: Some(office_core::model::Link { url: Some("https://x".into()), ..Default::default() }),
+            link: Some(Box::new(office_core::model::Link { url: Some("https://x".into()), ..Default::default() })),
             ..Default::default()
         }));
         if let Some(Inline::Text(r)) = p.content.last_mut() {
@@ -410,6 +542,21 @@ mod tests {
         assert!(p.runs().last().unwrap().props.color.is_none(), "takes the look of the text before the link");
         insert_text(&mut p, 6, "e", None);
         assert_eq!(p.runs().nth(1).unwrap().text, "heere");
+    }
+
+    #[test]
+    fn replacing_across_case_changes_of_length() {
+        assert_eq!(replace_ci("ẞİ", "ß", "s"), ("sİ".into(), true));
+        assert_eq!(replace_ci("ẞİ", "i", "x"), ("ẞİ".into(), false));
+        assert_eq!(replace_ci("aİb", "İ", "-"), ("a-b".into(), true));
+        assert_eq!(replace_ci("Hello HELLO", "hello", "bye"), ("bye bye".into(), true));
+    }
+
+    #[test]
+    fn splitting_inside_the_first_character_leaves_no_empty_run() {
+        let mut p = para(&[("é", false)]);
+        assert_eq!(boundary(&mut p, 1), 0);
+        assert_eq!(p.content.len(), 1);
     }
 
     #[test]

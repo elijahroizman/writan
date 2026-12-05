@@ -216,7 +216,7 @@ test('files a new report as a Linear issue with private, expiring file links', (
     assert.deepEqual(await res.json(), { ok: true })
     assert.equal(env.REPORTS_BUCKET.objects.size, 2, 'document and screenshot')
     const [issue] = linear.issues
-    assert.equal(issue.title, 'Rendering report 0001 · Word · Windows')
+    assert.equal(issue.title, 'Rendering report 0001')
     assert.equal(issue.teamId, 'team-1')
     assert.match(issue.id, /^[0-9a-f-]{36}$/, 'the worker chooses the issue id')
     assert.deepEqual(issue.labelIds, ['label-1'])
@@ -266,7 +266,7 @@ for (const state of ['completed', 'canceled', 'trashed', 'missing']) {
       const res = await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
       assert.equal(res.status, 201)
       assert.equal(linear.issues.length, 1)
-      assert.equal(linear.issues[0].title, 'Rendering report 0002 · Word · Windows')
+      assert.equal(linear.issues[0].title, 'Rendering report 0002')
       assert.equal(linear.of('commentCreate').length, 0)
     })
   })
@@ -385,7 +385,7 @@ test('a pending issue Linear shows as closed gets a fresh issue with a new id', 
   await withLinear({ closedIds: [firstId], existingIds: [firstId] }, async (linear) => {
     assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 201)
     assert.notEqual(linear.issues[0].id, firstId)
-    assert.equal(linear.issues[0].title, 'Rendering report 0002 · Word · Windows')
+    assert.equal(linear.issues[0].title, 'Rendering report 0002')
   })
 })
 
@@ -466,7 +466,7 @@ test('an unconfirmed issue that never got made is created with its original id',
   await withLinear({}, async (linear) => {
     assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 201)
     assert.equal(linear.issues[0].id, firstId)
-    assert.equal(linear.issues[0].title, 'Rendering report 0001 · Word · Windows')
+    assert.equal(linear.issues[0].title, 'Rendering report 0001')
   })
 })
 

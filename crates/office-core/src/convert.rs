@@ -66,7 +66,8 @@ pub fn table_to_sheet(table: &Table, name: &str) -> Sheet {
                 sheet.set(CellRef::new(r as u32, c as u32), text_value(text));
             }
             if cell.col_span > 1 || cell.row_span > 1 {
-                let end = CellRef::new(r as u32 + cell.row_span - 1, c as u32 + cell.col_span - 1);
+                let end =
+                    CellRef::new((r as u32).saturating_add(cell.row_span.max(1) - 1), (c as u32).saturating_add(cell.col_span.max(1) - 1));
                 sheet.merges.push(Range { start: CellRef::new(r as u32, c as u32), end });
             }
         }
@@ -78,13 +79,17 @@ pub fn table_to_sheet(table: &Table, name: &str) -> Sheet {
 fn text_value(text: String) -> Value {
     match text.trim().parse::<f64>() {
         Ok(n) if n.is_finite() && format_number(n) == text.trim() => Value::Number(n),
-        _ => Value::Text(text),
+        _ => Value::Text(text.into()),
     }
 }
 
 /// A sheet's used range as a table of text, its merged ranges as spans. Columns share `width`.
 pub fn sheet_to_table(sheet: &Sheet, width: Emu) -> Result<Table> {
-    let used = sheet.merges.iter().copied().fold(sheet.used_range(), |used, merge| {
+    let used = sheet.merges.iter().copied().fold(sheet.used_range(), |used, m| {
+        let merge = Range {
+            start: CellRef::new(m.start.row.min(m.end.row), m.start.col.min(m.end.col)),
+            end: CellRef::new(m.start.row.max(m.end.row), m.start.col.max(m.end.col)),
+        };
         Some(match used {
             Some(range) => Range {
                 start: CellRef::new(range.start.row.min(merge.start.row), range.start.col.min(merge.start.col)),
@@ -104,6 +109,10 @@ pub fn sheet_to_table(sheet: &Sheet, width: Emu) -> Result<Table> {
     table.columns.resize(cols, Emu::default());
     table.columns.fill(Emu(width.0 / cols.max(1) as i64));
     for m in &sheet.merges {
+        let m = Range {
+            start: CellRef::new(m.start.row.min(m.end.row), m.start.col.min(m.end.col)),
+            end: CellRef::new(m.start.row.max(m.end.row), m.start.col.max(m.end.col)),
+        };
         let (r0, c0) = (m.start.row as usize, m.start.col as usize);
         if r0 >= rows || c0 >= cols {
             continue;
@@ -129,7 +138,7 @@ fn blocks_to_sheets(blocks: &[Block]) -> Vec<Sheet> {
         let mut sheet = Sheet::new("Sheet1");
         let lines = blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None });
         for (r, line) in lines.enumerate().filter(|(_, l)| !l.is_empty()) {
-            sheet.set(CellRef::new(r as u32, 0), Value::Text(line));
+            sheet.set(CellRef::new(r as u32, 0), Value::Text(line.into()));
         }
         return vec![sheet];
     }
@@ -244,6 +253,7 @@ fn split_paragraph(p: Paragraph, max_height: i64) -> impl Iterator<Item = Paragr
                                 text: run.text[start..at].into(),
                                 props: run.props.clone(),
                                 link: run.link.clone(),
+                                tracked: run.tracked.clone(),
                                 origin: Origin::default(),
                             }));
                         }
@@ -340,20 +350,20 @@ impl Deck {
 
     /// A table, split across slides by rows when it's too tall, the header row on each part.
     fn table(&mut self, t: Table) {
-        let total: i64 = t.columns.iter().map(|c| c.0).sum();
+        let total: i128 = t.columns.iter().map(|c| i128::from(c.0)).sum();
         let mut t = t;
         // Fit the table to the slide's width.
-        if total > self.area.width.0 && total > 0 {
+        if total > i128::from(self.area.width.0) && total > 0 {
             for c in &mut t.columns {
-                c.0 = c.0 * self.area.width.0 / total;
+                c.0 = (i128::from(c.0) * i128::from(self.area.width.0) / total) as i64;
             }
         }
-        let width: i64 = t.columns.iter().map(|c| c.0).sum();
+        let width: i64 = t.columns.iter().fold(0i64, |acc, c| acc.saturating_add(c.0));
         let header = t.rows.first().is_some_and(|r| r.header);
         let per_slide = (self.area.height.0 / ROW).max(2) as usize;
         let mut start = 0;
         while start < t.rows.len() {
-            let room = ((self.room() / ROW) as usize).max(if self.frames.is_empty() { per_slide } else { 0 });
+            let room = ((self.room().max(0) / ROW) as usize).max(if self.frames.is_empty() { per_slide } else { 0 });
             // Too little room for more than the header: begin on a new slide.
             let fits = room.saturating_sub(if header && start > 0 { 1 } else { 0 });
             if fits == 0 {
@@ -363,7 +373,15 @@ impl Deck {
             let end = (start + fits).min(t.rows.len());
             let mut part = slice_table(&t, start, end);
             if header && start > 0 {
-                part.rows.insert(0, t.rows[0].clone());
+                let mut hdr = t.rows[0].clone();
+                for cell in &mut hdr.cells {
+                    cell.origin = Origin::default();
+                    if !cell.covered {
+                        cell.row_span = 1;
+                    }
+                }
+                hdr.origin = Origin::default();
+                part.rows.insert(0, hdr);
             }
             let height = part.rows.len() as i64 * ROW;
             self.place(width, height, |id, xfrm| Frame {

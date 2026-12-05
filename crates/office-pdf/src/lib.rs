@@ -11,6 +11,23 @@ pub use model::*;
 pub use ocr_layer::{inject_ocr_text_layer, inject_ocr_text_layer_slices, inspect_pdf};
 pub use writer::{render_document_to_pdf, render_document_to_pdf_slices};
 
+#[doc(hidden)]
+pub fn shape_fast_vs_slow(
+    blobs: &HashMap<String, Vec<u8>>,
+    css_font: &str,
+    text: &str,
+    rtl: Option<bool>,
+    small_caps: bool,
+    spacing: f64,
+) -> Result<(fonts::ShapedSnapshot, fonts::ShapedSnapshot), String> {
+    let spec = fonts::FontSpec::parse(css_font);
+    let mut fast_fonts = fonts::Fonts::new(blobs);
+    let mut slow_fonts = fonts::Fonts::new(blobs);
+    let fast = fast_fonts.shape_inner(text, &spec, rtl, small_caps, spacing, true)?.snapshot();
+    let slow = slow_fonts.shape_inner(text, &spec, rtl, small_caps, spacing, false)?.snapshot();
+    Ok((fast, slow))
+}
+
 use std::collections::HashMap;
 use std::io::Write;
 

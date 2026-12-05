@@ -22,7 +22,7 @@ pub struct Paragraph {
     /// Formatting of the paragraph mark (Word's `w:pPr/w:rPr`, PowerPoint's `a:endParaRPr`): what
     /// an empty paragraph's text looks like, and what typing at its end starts with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<RunProps>,
+    pub mark: Option<Box<RunProps>>,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
 }
@@ -62,9 +62,41 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "RunProps::is_empty")]
     pub props: RunProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub link: Option<Link>,
+    pub link: Option<Box<Link>>,
+    /// Word's tracked changes on the text: inserted (`w:ins`), deleted (`w:del`), or both.
+    #[serde(default, skip_serializing_if = "Tracked::is_empty")]
+    pub tracked: Tracked,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
+}
+
+/// A run's tracked changes. Word wraps inserted runs in `w:ins` and deleted ones in `w:del` (with
+/// their text as `w:delText`); here they're a property of the text, like a link. Text another
+/// author inserted and someone then deleted has both.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tracked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserted: Option<Box<Change>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<Box<Change>>,
+}
+
+impl Tracked {
+    pub fn is_empty(&self) -> bool {
+        self.inserted.is_none() && self.deleted.is_none()
+    }
+}
+
+/// Who made a tracked change and when, under Word's revision id (`w:id`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub id: String,
+    pub author: String,
+    /// A W3C date-time (`2026-11-28T10:05:00Z`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
 }
 
 /// A hyperlink on a run. Word wraps runs in `w:hyperlink`; PowerPoint puts `a:hlinkClick` in each
@@ -84,7 +116,7 @@ pub struct Link {
 
 /// Direct formatting on a run: only what the run itself says. What a style or placeholder
 /// would add is the layers' business.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProps {
     /// Latin font. Theme fonts are written DrawingML's way: `+mj-lt`, `+mn-lt`.
@@ -170,7 +202,7 @@ impl RunProps {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Strike {
     None,
@@ -178,7 +210,7 @@ pub enum Strike {
     Double,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Baseline {
     Superscript,
@@ -274,7 +306,11 @@ impl Paragraph {
         let mut merged: Vec<Inline> = Vec::with_capacity(self.content.len());
         for inline in self.content.drain(..) {
             if let (Some(Inline::Text(prev)), Inline::Text(run)) = (merged.last_mut(), &inline) {
-                if prev.props == run.props && prev.link == run.link && same_run_formatting(&prev.origin, &run.origin) {
+                if prev.props == run.props
+                    && prev.link == run.link
+                    && prev.tracked == run.tracked
+                    && same_run_formatting(&prev.origin, &run.origin)
+                {
                     prev.text.push_str(&run.text);
                     continue;
                 }

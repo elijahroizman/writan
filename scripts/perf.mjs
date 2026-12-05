@@ -55,7 +55,8 @@ try {
     if (Date.now() > deadline) throw new Error('Vite preview did not become ready')
     await new Promise((r) => setTimeout(r, 100))
   }
-  const scripts = ['startup', 'docx', 'xlsx']
+  const requested = process.argv.slice(2).filter((a) => !a.startsWith('--'))
+  const scripts = requested.length ? requested : ['startup', 'docx', 'xlsx', 'formula-xlsx', 'pptx', 'pdf']
   let failed = 0
   for (const type of scripts) {
     const child = spawn(process.execPath, ['tests/stress/perf/bench.mjs', `--type=${type}`], {

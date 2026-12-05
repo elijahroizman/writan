@@ -15,7 +15,7 @@ mod templates;
 mod text;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
-use office_core::Compiler;
+use office_core::{Compiler, Pptx};
 use office_engine::display::{self, Item};
 use office_engine::flow;
 use office_engine::history::{History, Step};
@@ -55,7 +55,27 @@ pub enum SStep {
         before: Box<Slide>,
         after: Box<Slide>,
     },
-    /// Slides were added, removed or moved.
+    /// Slides were inserted starting at `at`.
+    InsertSlides {
+        at: usize,
+        slides: Vec<Slide>,
+    },
+    /// Slides were removed at their pre-removal sorted `(index, slide)` positions, with an
+    /// optional blank fallback slide appended when all slides were removed.
+    RemoveSlides {
+        removed: Vec<(usize, Slide)>,
+        fallback: Option<Box<Slide>>,
+    },
+    /// A single slide was moved from `from` to `to`.
+    MoveSlide {
+        from: usize,
+        to: usize,
+    },
+    /// One or more slides had their `hidden` flag changed: `(index, before, after)`.
+    SetHidden {
+        changes: Vec<(usize, bool, bool)>,
+    },
+    /// Whole-deck replacement (used for collaborative wire sync).
     Deck {
         before: Vec<Slide>,
         after: Vec<Slide>,
@@ -101,6 +121,7 @@ pub struct SlidesView {
     pub(crate) layouts_ver: u64,
     pub(crate) slides_meta_ver: u64,
     pub(crate) elements_ver: u64,
+    pub(crate) slides_rev_ver: u64,
     /// The empty paragraph whose bullet shows because the caret is in it (slide, frame,
     /// paragraph), as last drawn.
     pub(crate) caret_shown: Option<(usize, u32, u32)>,
@@ -134,10 +155,7 @@ impl SlidesView {
 
     /// Opens a PowerPoint file whose bytes are already shared, without copying its zip again.
     pub fn open_arc(bytes: std::sync::Arc<[u8]>) -> office_core::Result<SlidesView> {
-        let doc = Compiler::new().with_layer(Decks).read_arc(bytes, Some("deck.pptx"))?;
-        if doc.kind != Kind::Slides {
-            return Err(office_core::Error::Invalid(format!("this is {}, not a PowerPoint presentation", doc.kind.described())));
-        }
+        let doc = Compiler::new().with_layer(Decks).read_arc_as::<Pptx>(bytes, Some("deck.pptx"))?;
         Ok(SlidesView::from_document(doc))
     }
 
@@ -148,7 +166,7 @@ impl SlidesView {
         let title = templates::initial_slide("title", templates::plain_title(1.0, 1.0));
         let content = templates::initial_slide("titleAndContent", templates::plain_content(1.0, 1.0));
         doc.body = Body::Slides { size, slides: vec![title, content] };
-        let bytes = Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).expect("a new deck writes");
+        let bytes = Compiler::new().with_layer(Decks).write_as::<Pptx>(&doc).expect("a new deck writes");
         SlidesView::open(&bytes).expect("a new deck reads")
     }
 
@@ -173,6 +191,7 @@ impl SlidesView {
             layouts_ver: 1,
             slides_meta_ver: 1,
             elements_ver: 1,
+            slides_rev_ver: 1,
             caret_shown: None,
             goal_x: None,
             pending: None,
@@ -184,7 +203,7 @@ impl SlidesView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Decks).write(&self.doc, Kind::Slides)
+        Compiler::new().with_layer(Decks).write_as::<Pptx>(&self.doc)
     }
 
     pub fn mark_saved(&mut self) {
@@ -220,18 +239,22 @@ impl SlidesView {
         &self.revisions
     }
 
-    pub fn versions(&self) -> [u64; 4] {
-        [self.theme_ver, self.layouts_ver, self.slides_meta_ver, self.elements_ver]
+    pub fn versions(&self) -> [u64; 5] {
+        [self.theme_ver, self.layouts_ver, self.slides_meta_ver, self.elements_ver, self.slides_rev_ver]
     }
 
-    /// Notes that slide `index` changed.
+    /// Notes that slide `index`'s drawn content changed (does not force full-deck metadata
+    /// serialization unless the slide has no part name and synthesizes its id from its revision).
     pub(crate) fn touch(&mut self, index: usize) {
         if let Some(r) = self.revisions.get_mut(index) {
             *r = self.next_revision;
             self.next_revision += 1;
         }
-        self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
+        if self.slides().get(index).is_some_and(|s| s.part.is_none()) {
+            self.slides_meta_ver += 1;
+        }
     }
 
     /// Every slide changed (theme or fonts changed).
@@ -240,6 +263,7 @@ impl SlidesView {
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
         self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
     }
 
@@ -253,6 +277,7 @@ impl SlidesView {
             }
         }
         self.slides_meta_ver += 1;
+        self.slides_rev_ver += 1;
         self.elements_ver += 1;
     }
 
@@ -286,12 +311,16 @@ impl SlidesView {
     /// Draws a slide.
     pub fn paint(&mut self, host: &mut dyn Measurer, index: usize) -> SlidePaint {
         let (w, h) = self.size();
-        let Some(slide) = self.slides().get(index).cloned() else { return SlidePaint { width: w, height: h, items: Vec::new() } };
-        let mut items = Vec::new();
         let caret = self.caret_para(index);
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let mut d = draw::Drawer { doc: &self.doc, art: &self.art, tables: &self.tables, ctx: &mut ctx, cache: &mut self.cache, caret };
-        d.slide(&slide, &mut items, w, h);
+        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let Body::Slides { slides, .. } = &doc.body else {
+            return SlidePaint { width: w, height: h, items: Vec::new() };
+        };
+        let Some(slide) = slides.get(index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
+        let mut items = Vec::new();
+        let mut ctx = Ctx { host, measure, styles };
+        let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        d.slide(slide, &mut items, w, h);
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 
@@ -398,17 +427,22 @@ pub(crate) fn find_frame_mut(frames: &mut [Frame], id: u32) -> Option<&mut Frame
 
 /// A frame id no frame on the slide (or in its groups) has.
 pub(crate) fn free_id(frames: &[Frame]) -> u32 {
-    fn max(frames: &[Frame]) -> u32 {
-        frames
-            .iter()
-            .map(|f| match &f.content {
-                FrameContent::Group { frames } => f.id.max(max(frames)),
-                _ => f.id,
-            })
-            .max()
-            .unwrap_or(1)
+    fn collect(frames: &[Frame], used: &mut std::collections::HashSet<u32>, max: &mut u32) {
+        for f in frames {
+            used.insert(f.id);
+            *max = (*max).max(f.id);
+            if let FrameContent::Group { frames } = &f.content {
+                collect(frames, used, max);
+            }
+        }
     }
-    max(frames) + 1
+    let mut used = std::collections::HashSet::new();
+    let mut max = 1u32;
+    collect(frames, &mut used, &mut max);
+    if let Some(next) = max.checked_add(1) {
+        return next;
+    }
+    (2..=u32::MAX).find(|id| !used.contains(id)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

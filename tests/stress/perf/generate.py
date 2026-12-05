@@ -2,7 +2,9 @@
 """Writes the deterministic performance corpus (standard library only)."""
 import io
 import os
+import struct
 import zipfile
+import zlib
 
 out = os.path.join(os.path.dirname(__file__), "generated")
 os.makedirs(out, exist_ok=True)
@@ -21,7 +23,7 @@ def zipped(parts):
         for name, data in parts:
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, data.encode())
+            z.writestr(info, data.encode() if isinstance(data, str) else data)
     return b.getvalue()
 
 
@@ -88,5 +90,626 @@ for r in range(1, 20_001):
     rows.append(f'<row r="{r}">{"".join(cells)}</row>')
 with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
+
+
+def make_png(width, height, seed):
+    """Build a valid deterministic RGB PNG using only stdlib zlib/struct."""
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)  # filter type None
+        for x in range(width):
+            r = (x * 3 + seed * 37) & 0xFF
+            g = (y * 5 + seed * 61) & 0xFF
+            b = ((x + y) * 2 + seed * 89) & 0xFF
+            raw.extend((r, g, b))
+
+    def chunk(tag, data):
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Multi-sheet formula-dense Excel workbook (40 sheets, ~40k formulas,
+#    cross-sheet VLOOKUP, INDEX/MATCH, SUMIFS, COUNTIFS, AVERAGEIF, CF)
+# ---------------------------------------------------------------------------
+def build_formula_workbook():
+    main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    ws_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    styles_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+    styles_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+
+    num_depts = 38
+    rows_per_dept = 200
+    num_skus = 500
+    regions = ("North", "South", "East", "West")
+
+    # Lookup table values (SKU-001 .. SKU-500)
+    sku_cost = {}
+    sku_margin = {}
+    lookup_rows = [
+        '<row r="1">'
+        '<c r="A1" t="inlineStr"><is><t>SKU</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>Category</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>UnitCost</t></is></c>'
+        '<c r="D1" t="inlineStr"><is><t>DiscountRate</t></is></c>'
+        '</row>'
+    ]
+    for i in range(1, num_skus + 1):
+        r = i + 1
+        sku = f"SKU-{i:03d}"
+        cat = f"Cat{(i % 12) + 1:02d}"
+        cost = round(10.0 + ((i * 17) % 190) * 0.5, 2)
+        disc = round(0.02 + ((i * 7) % 15) * 0.01, 2)
+        sku_cost[sku] = cost
+        sku_margin[sku] = disc
+        lookup_rows.append(
+            f'<row r="{r}">'
+            f'<c r="A{r}" t="inlineStr"><is><t>{sku}</t></is></c>'
+            f'<c r="B{r}" t="inlineStr"><is><t>{cat}</t></is></c>'
+            f'<c r="C{r}"><v>{cost}</v></c>'
+            f'<c r="D{r}"><v>{disc}</v></c>'
+            f'</row>'
+        )
+
+    sheets = []  # (name, xml_body)
+    dept_totals = []
+
+    # Build Dept01..Dept38
+    for d in range(1, num_depts + 1):
+        dname = f"Dept{d:02d}"
+        srows = [
+            '<row r="1">'
+            '<c r="A1" t="inlineStr"><is><t>ID</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>SKU</t></is></c>'
+            '<c r="C1" t="inlineStr"><is><t>Region</t></is></c>'
+            '<c r="D1" t="inlineStr"><is><t>Units</t></is></c>'
+            '<c r="E1" t="inlineStr"><is><t>Price</t></is></c>'
+            '<c r="F1" t="inlineStr"><is><t>Revenue</t></is></c>'
+            '<c r="G1" t="inlineStr"><is><t>UnitCost</t></is></c>'
+            '<c r="H1" t="inlineStr"><is><t>Discount</t></is></c>'
+            '<c r="I1" t="inlineStr"><is><t>NetProfit</t></is></c>'
+            '<c r="J1" t="inlineStr"><is><t>Status</t></is></c>'
+            '</row>'
+        ]
+        sum_rev = 0.0
+        sum_net = 0.0
+        sum_north_rev = 0.0
+        cnt_south_profit = 0
+        east_net_sum = 0.0
+        east_cnt = 0
+
+        for idx in range(rows_per_dept):
+            r = idx + 2
+            sku_i = ((d * 31 + idx * 13) % num_skus) + 1
+            sku = f"SKU-{sku_i:03d}"
+            reg = regions[(d + idx) & 3]
+            units = 5 + ((d * 11 + idx * 7) % 45)
+            cost = sku_cost[sku]
+            disc = sku_margin[sku]
+            price = round(cost * (0.9 + ((d + idx * 3) % 9) * 0.1), 2)
+            rev = units * price
+            net = (rev * (1.0 - disc) - units * cost) if rev > 5000 else (rev - units * cost)
+            status = "Profit" if net > 0 else "Loss"
+
+            sum_rev += rev
+            sum_net += net
+            if reg == "North" and units > 10:
+                sum_north_rev += rev
+            if reg == "South" and status == "Profit":
+                cnt_south_profit += 1
+            if reg == "East":
+                east_net_sum += net
+                east_cnt += 1
+
+            srows.append(
+                f'<row r="{r}">'
+                f'<c r="A{r}" t="inlineStr"><is><t>D{d:02d}-{idx + 1:03d}</t></is></c>'
+                f'<c r="B{r}" t="inlineStr"><is><t>{sku}</t></is></c>'
+                f'<c r="C{r}" t="inlineStr"><is><t>{reg}</t></is></c>'
+                f'<c r="D{r}"><v>{units}</v></c>'
+                f'<c r="E{r}"><v>{price}</v></c>'
+                f'<c r="F{r}"><f>D{r}*E{r}</f><v>{rev:.4f}</v></c>'
+                f'<c r="G{r}"><f>VLOOKUP(B{r},Lookup!$A$2:$D$501,3,FALSE)</f><v>{cost}</v></c>'
+                f'<c r="H{r}"><f>INDEX(Lookup!$D$2:$D$501,MATCH(B{r},Lookup!$A$2:$A$501,0))</f><v>{disc}</v></c>'
+                f'<c r="I{r}"><f>IF(F{r}&gt;5000,F{r}*(1-H{r})-D{r}*G{r},F{r}-D{r}*G{r})</f><v>{net:.4f}</v></c>'
+                f'<c r="J{r}" t="str"><f>IF(I{r}&gt;0,&quot;Profit&quot;,&quot;Loss&quot;)</f><v>{status}</v></c>'
+                f'</row>'
+            )
+
+        avg_east = east_net_sum / east_cnt if east_cnt else 0.0
+        srows.append(
+            f'<row r="203">'
+            f'<c r="A203" t="inlineStr"><is><t>Totals</t></is></c>'
+            f'<c r="F203"><f>SUM(F2:F201)</f><v>{sum_rev:.4f}</v></c>'
+            f'<c r="I203"><f>SUM(I2:I201)</f><v>{sum_net:.4f}</v></c>'
+            f'</row>'
+        )
+        srows.append(
+            f'<row r="204">'
+            f'<c r="A204" t="inlineStr"><is><t>NorthRevGt10</t></is></c>'
+            f'<c r="F204"><f>SUMIFS(F2:F201,C2:C201,&quot;North&quot;,D2:D201,&quot;&gt;10&quot;)</f><v>{sum_north_rev:.4f}</v></c>'
+            f'</row>'
+        )
+        srows.append(
+            f'<row r="205">'
+            f'<c r="A205" t="inlineStr"><is><t>SouthProfitCnt</t></is></c>'
+            f'<c r="F205"><f>COUNTIFS(C2:C201,&quot;South&quot;,J2:J201,&quot;Profit&quot;)</f><v>{cnt_south_profit}</v></c>'
+            f'</row>'
+        )
+        srows.append(
+            f'<row r="206">'
+            f'<c r="A206" t="inlineStr"><is><t>EastAvgNet</t></is></c>'
+            f'<c r="F206"><f>AVERAGEIF(C2:C201,&quot;East&quot;,I2:I201)</f><v>{avg_east:.4f}</v></c>'
+            f'</row>'
+        )
+        cf = (
+            '<conditionalFormatting sqref="I2:I201">'
+            '<cfRule type="cellIs" dxfId="0" priority="1" operator="lessThan"><formula>0</formula></cfRule>'
+            '<cfRule type="cellIs" dxfId="1" priority="2" operator="greaterThan"><formula>2000</formula></cfRule>'
+            '</conditionalFormatting>'
+        )
+        sheets.append((dname, f'<sheetData>{"".join(srows)}</sheetData>{cf}'))
+        dept_totals.append((dname, sum_rev, sum_net, sum_north_rev, cnt_south_profit, avg_east))
+
+    # Build Summary sheet (first sheet!)
+    grand_rev = sum(t[1] for t in dept_totals)
+    grand_net = sum(t[2] for t in dept_totals)
+    grand_north = sum(t[3] for t in dept_totals)
+    grand_south = sum(t[4] for t in dept_totals)
+    summary_rows = [
+        '<row r="1">'
+        '<c r="A1" t="inlineStr"><is><t>Department</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>Revenue</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>NetProfit</t></is></c>'
+        '<c r="D1" t="inlineStr"><is><t>NorthRevGt10</t></is></c>'
+        '<c r="E1" t="inlineStr"><is><t>SouthProfitCnt</t></is></c>'
+        '<c r="F1" t="inlineStr"><is><t>EastAvgNet</t></is></c>'
+        '<c r="G1" t="inlineStr"><is><t>RevShare</t></is></c>'
+        '<c r="H1" t="inlineStr"><is><t>MarginPct</t></is></c>'
+        '</row>'
+    ]
+    for i, (dname, srev, snet, snorth, ssouth, seast) in enumerate(dept_totals):
+        r = i + 2
+        share = srev / grand_rev if grand_rev else 0.0
+        mpct = snet / srev if srev else 0.0
+        summary_rows.append(
+            f'<row r="{r}">'
+            f'<c r="A{r}" t="inlineStr"><is><t>{dname}</t></is></c>'
+            f'<c r="B{r}"><f>{dname}!F203</f><v>{srev:.4f}</v></c>'
+            f'<c r="C{r}"><f>{dname}!I203</f><v>{snet:.4f}</v></c>'
+            f'<c r="D{r}"><f>{dname}!F204</f><v>{snorth:.4f}</v></c>'
+            f'<c r="E{r}"><f>{dname}!F205</f><v>{ssouth}</v></c>'
+            f'<c r="F{r}"><f>{dname}!F206</f><v>{seast:.4f}</v></c>'
+            f'<c r="G{r}"><f>B{r}/$B$41</f><v>{share:.6f}</v></c>'
+            f'<c r="H{r}"><f>IF(B{r}&gt;0,C{r}/B{r},0)</f><v>{mpct:.6f}</v></c>'
+            f'</row>'
+        )
+    summary_rows.append(
+        f'<row r="41">'
+        f'<c r="A41" t="inlineStr"><is><t>GrandTotal</t></is></c>'
+        f'<c r="B41"><f>SUM(B2:B39)</f><v>{grand_rev:.4f}</v></c>'
+        f'<c r="C41"><f>SUM(C2:C39)</f><v>{grand_net:.4f}</v></c>'
+        f'<c r="D41"><f>SUM(D2:D39)</f><v>{grand_north:.4f}</v></c>'
+        f'<c r="E41"><f>SUM(E2:E39)</f><v>{grand_south}</v></c>'
+        f'<c r="F41"><f>AVERAGE(F2:F39)</f><v>{sum(t[5] for t in dept_totals) / len(dept_totals):.4f}</v></c>'
+        f'<c r="G41"><f>SUM(G2:G39)</f><v>1</v></c>'
+        f'<c r="H41"><f>C41/B41</f><v>{grand_net / grand_rev:.6f}</v></c>'
+        f'</row>'
+    )
+
+    all_sheets = [
+        ("Summary", f'<sheetData>{"".join(summary_rows)}</sheetData>'),
+        ("Lookup", f'<sheetData>{"".join(lookup_rows)}</sheetData>'),
+    ] + sheets
+
+    styles_xml = (
+        f'{DECL}<styleSheet xmlns="{X}">'
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+        '<dxfs count="2">'
+        '<dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>'
+        '<dxf><fill><patternFill><bgColor rgb="FFC6EFCE"/></patternFill></fill></dxf>'
+        '</dxfs>'
+        '</styleSheet>'
+    )
+
+    sheet_entries = "".join(
+        f'<sheet name="{name}" sheetId="{i + 1}" r:id="rId{i + 1}"/>'
+        for i, (name, _) in enumerate(all_sheets)
+    )
+    wb_rels = [(f"rId{i + 1}", ws_rel, f"worksheets/sheet{i + 1}.xml") for i in range(len(all_sheets))]
+    wb_rels.append(("rIdStyles", styles_rel, "styles.xml"))
+    overrides = [
+        ("/xl/workbook.xml", main_ct),
+        ("/xl/styles.xml", styles_ct),
+    ] + [(f"/xl/worksheets/sheet{i + 1}.xml", sheet_ct) for i in range(len(all_sheets))]
+
+    parts = [
+        ("[Content_Types].xml", types(overrides)),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets>{sheet_entries}</sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels(wb_rels)),
+        ("xl/styles.xml", styles_xml),
+    ]
+    for i, (_, body) in enumerate(all_sheets):
+        parts.append((f"xl/worksheets/sheet{i + 1}.xml", f'{DECL}<worksheet xmlns="{X}">{body}</worksheet>'))
+    return zipped(parts)
+
+
+with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
+    f.write(build_formula_workbook())
+
+
+# ---------------------------------------------------------------------------
+# 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
+#    text, tables, embedded PNG images, speaker notes)
+# ---------------------------------------------------------------------------
+def build_large_deck():
+    P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+    SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+    MASTER_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
+    LAYOUT_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
+    THEME_CT = "application/vnd.openxmlformats-officedocument.theme+xml"
+    NOTES_CT = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
+
+    R_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    R_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+    R_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+    R_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
+    R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    R_NOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+
+    num_slides = 120
+    num_images = 8
+    palette = ("1F4E79", "2E75B6", "C55A11", "548235", "7030A0", "BF9000")
+
+    theme_xml = (
+        f'{DECL}<a:theme xmlns:a="{A}" name="Office Theme">'
+        '<a:themeElements>'
+        '<a:clrScheme name="Office">'
+        '<a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+        '<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2>'
+        '<a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>'
+        '<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>'
+        '<a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>'
+        '<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>'
+        '</a:clrScheme>'
+        '<a:fontScheme name="Office">'
+        '<a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
+        '<a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'
+        '</a:fontScheme>'
+        '<a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+        '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+        '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
+        '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>'
+        '</a:fmtScheme>'
+        '</a:themeElements></a:theme>'
+    )
+
+    master_xml = (
+        f'{DECL}<p:sldMaster xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+        '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
+        '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+        '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+        '</p:sldMaster>'
+    )
+
+    layout_xml = (
+        f'{DECL}<p:sldLayout xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" type="blank">'
+        '<p:cSld name="Blank"><p:spTree>'
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+        '</p:spTree></p:cSld></p:sldLayout>'
+    )
+
+    overrides = [
+        ("/ppt/presentation.xml", PRES_CT),
+        ("/ppt/slideMasters/slideMaster1.xml", MASTER_CT),
+        ("/ppt/slideLayouts/slideLayout1.xml", LAYOUT_CT),
+        ("/ppt/theme/theme1.xml", THEME_CT),
+    ]
+    pres_rels = [("rIdM1", R_MASTER, "slideMasters/slideMaster1.xml")]
+    sld_ids = []
+    parts = [
+        ("_rels/.rels", rels([("rId1", OD, "ppt/presentation.xml")])),
+        ("ppt/theme/theme1.xml", theme_xml),
+        ("ppt/slideMasters/slideMaster1.xml", master_xml),
+        ("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([("rId1", R_LAYOUT, "../slideLayouts/slideLayout1.xml"), ("rId2", R_THEME, "../theme/theme1.xml")])),
+        ("ppt/slideLayouts/slideLayout1.xml", layout_xml),
+        ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([("rId1", R_MASTER, "../slideMasters/slideMaster1.xml")])),
+    ]
+
+    for img_i in range(1, num_images + 1):
+        parts.append((f"ppt/media/image{img_i}.png", make_png(240, 150, img_i)))
+
+    def shape_box(sid, name, x, y, cx, cy, fill_hex, text_paras, geom="roundRect"):
+        paras_xml = "".join(text_paras)
+        return (
+            f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
+            f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+            f'<a:prstGeom prst="{geom}"><a:avLst/></a:prstGeom>'
+            f'<a:solidFill><a:srgbClr val="{fill_hex}"/></a:solidFill>'
+            f'<a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></p:spPr>'
+            f'<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720"/><a:lstStyle/>{paras_xml}</p:txBody></p:sp>'
+        )
+
+    def slide_table(sid, x, y, cx, cy, slide_n):
+        cols = 5
+        rows_n = 4
+        col_w = cx // cols
+        row_h = cy // rows_n
+        grid = "".join(f'<a:gridCol w="{col_w}"/>' for _ in range(cols))
+        trs = []
+        for r in range(rows_n):
+            tcs = []
+            for c in range(cols):
+                val = f"Q{c + 1} Metric" if r == 0 else f"{(slide_n * 13 + r * 7 + c * 3) % 997}"
+                bg = "1F4E79" if r == 0 else ("FFFFFF" if r % 2 == 1 else "F1F5F9")
+                fg = "FFFFFF" if r == 0 else "1E293B"
+                tcs.append(
+                    f'<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>'
+                    f'<a:p><a:r><a:rPr lang="en-US" sz="1200" b="{"1" if r == 0 else "0"}"><a:solidFill><a:srgbClr val="{fg}"/></a:solidFill></a:rPr><a:t>{val}</a:t></a:r></a:p>'
+                    f'</a:txBody><a:tcPr><a:solidFill><a:srgbClr val="{bg}"/></a:solidFill></a:tcPr></a:tc>'
+                )
+            trs.append(f'<a:tr h="{row_h}">{"".join(tcs)}</a:tr>')
+        return (
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="Table {sid}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+            f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></p:xfrm>'
+            f'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+            f'<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>{grid}</a:tblGrid>{"".join(trs)}</a:tbl>'
+            f'</a:graphicData></a:graphic></p:graphicFrame>'
+        )
+
+    for s in range(1, num_slides + 1):
+        accent = palette[s % len(palette)]
+        s_rels = [("rId1", R_LAYOUT, "../slideLayouts/slideLayout1.xml")]
+        shapes = []
+
+        # Title banner
+        shapes.append(
+            shape_box(
+                2,
+                "Title",
+                457200,
+                274320,
+                11277600,
+                822960,
+                accent,
+                [
+                    f'<a:p><a:r><a:rPr lang="en-US" sz="2800" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr>'
+                    f'<a:t>Slide {s:03d}: Regional Performance &amp; Operational Review</a:t></a:r></a:p>'
+                ],
+                geom="rect",
+            )
+        )
+
+        # Two rich multi-paragraph text cards
+        for card in range(2):
+            bullets = []
+            for b in range(5):
+                bullets.append(
+                    f'<a:p><a:pPr marL="228600" indent="-171450"><a:buChar char="•"/></a:pPr>'
+                    f'<a:r><a:rPr lang="en-US" sz="1400" b="1"><a:solidFill><a:srgbClr val="{accent}"/></a:solidFill></a:rPr><a:t>Key {s}.{card}.{b}: </a:t></a:r>'
+                    f'<a:r><a:rPr lang="en-US" sz="1400"><a:solidFill><a:srgbClr val="334155"/></a:solidFill></a:rPr>'
+                    f'<a:t>Quarterly operational throughput rose {(s * 7 + b * 3) % 42}% across distributed teams.</a:t></a:r></a:p>'
+                )
+            shapes.append(
+                shape_box(
+                    10 + card,
+                    f"Card {card}",
+                    457200 + card * 5715000,
+                    1280160,
+                    5562600,
+                    2438400,
+                    "FFFFFF",
+                    bullets,
+                )
+            )
+
+        # Decorative KPI badges
+        for k in range(3):
+            shapes.append(
+                shape_box(
+                    20 + k,
+                    f"KPI {k}",
+                    457200 + k * 1905000,
+                    3886200,
+                    1752600,
+                    762000,
+                    "E2E8F0",
+                    [
+                        f'<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="1800" b="1"><a:solidFill><a:srgbClr val="{accent}"/></a:solidFill></a:rPr>'
+                        f'<a:t>${(s * 11 + k * 29) % 950}K</a:t></a:r></a:p>'
+                    ],
+                    geom="ellipse" if k == 2 else "roundRect",
+                )
+            )
+
+        # Every 2nd slide gets an embedded PNG picture
+        if s % 2 == 0:
+            img_idx = ((s // 2) % num_images) + 1
+            s_rels.append(("rIdImg", R_IMAGE, f"../media/image{img_idx}.png"))
+            shapes.append(
+                '<p:pic>'
+                '<p:nvPicPr><p:cNvPr id="30" name="Chart Image"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+                '<p:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+                '<p:spPr><a:xfrm><a:off x="6172200" y="3886200"/><a:ext cx="5562600" cy="2590800"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+            )
+
+        # Every 3rd slide gets a 4x5 table
+        if s % 3 == 0:
+            shapes.append(slide_table(40, 457200, 4800600, 5562600, 1752600, s))
+
+        # Every 4th slide gets speaker notes
+        if s % 4 == 0:
+            s_rels.append(("rIdNotes", R_NOTES, f"../notesSlides/notesSlide{s}.xml"))
+            overrides.append((f"/ppt/notesSlides/notesSlide{s}.xml", NOTES_CT))
+            notes_xml = (
+                f'{DECL}<p:notes xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+                '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+                '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>'
+                '<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>'
+                f'<a:p><a:r><a:t>Presenter notes for slide {s}: walk through regional metrics and next quarter targets.</a:t></a:r></a:p>'
+                '</p:txBody></p:sp></p:spTree></p:cSld></p:notes>'
+            )
+            parts.append((f"ppt/notesSlides/notesSlide{s}.xml", notes_xml))
+            parts.append((f"ppt/notesSlides/_rels/notesSlide{s}.xml.rels", rels([("rId1", R_SLIDE, f"../slides/slide{s}.xml")])))
+
+        slide_xml = (
+            f'{DECL}<p:sld xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+            '<p:cSld><p:spTree>'
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            f'{"".join(shapes)}'
+            '</p:spTree></p:cSld></p:sld>'
+        )
+        parts.append((f"ppt/slides/slide{s}.xml", slide_xml))
+        parts.append((f"ppt/slides/_rels/slide{s}.xml.rels", rels(s_rels)))
+        overrides.append((f"/ppt/slides/slide{s}.xml", SLIDE_CT))
+        pres_rels.append((f"rIdS{s}", R_SLIDE, f"slides/slide{s}.xml"))
+        sld_ids.append(f'<p:sldId id="{255 + s}" r:id="rIdS{s}"/>')
+
+    pres_xml = (
+        f'{DECL}<p:presentation xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+        '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdM1"/></p:sldMasterIdLst>'
+        f'<p:sldIdLst>{"".join(sld_ids)}</p:sldIdLst>'
+        '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>'
+        '</p:presentation>'
+    )
+    parts.append(("ppt/presentation.xml", pres_xml))
+    parts.append(("ppt/_rels/presentation.xml.rels", rels(pres_rels)))
+    ct_defaults = (
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="png" ContentType="image/png"/>'
+    )
+    ct_overrides = "".join(f'<Override PartName="{p}" ContentType="{t}"/>' for p, t in overrides)
+    parts.insert(0, ("[Content_Types].xml", f'{DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">{ct_defaults}{ct_overrides}</Types>'))
+    return zipped(parts)
+
+
+with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
+    f.write(build_large_deck())
+
+
+# ---------------------------------------------------------------------------
+# 5. Heavy 150-page PDF with outlines, vector tables, compressed streams,
+#    repeated searchable keywords, and unique per-page tokens
+# ---------------------------------------------------------------------------
+def build_large_pdf():
+    num_pages = 150
+    chapters = 15
+    # Object numbering:
+    # 1: Catalog
+    # 2: Pages
+    # 3: Font F1 (Helvetica)
+    # 4: Font F2 (Helvetica-Bold)
+    # 5: Outlines root
+    # 6 .. 6+2*num_pages-1: (Page, Content) pairs
+    # Remaining: chapter outline items
+    objs = [None, None, None, None, None]
+    objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    objs[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"
+
+    page_obj_nums = []
+    for p in range(1, num_pages + 1):
+        page_num = len(objs) + 1
+        content_num = page_num + 1
+        page_obj_nums.append(page_num)
+
+        cmds = [
+            "0.12 0.31 0.47 rg 36 740 540 28 re f",
+            f"1 1 1 rg BT /F2 13 Tf 48 749 Td (Annual Operational Report - Page {p:03d} of {num_pages}) Tj ET",
+            "0.1 0.1 0.1 rg",
+        ]
+        y = 708
+        for line in range(18):
+            kw = "quarterly revenue forecast" if (p % 5 == 0 and line == 4) else "operational efficiency metric"
+            txt = f"Section {(p - 1) // 10 + 1}.{line + 1}: Tracking {kw} for unit {p:03d} with token pdfpage{p:03d}row{line:02d}."
+            cmds.append(f"BT /F1 10 Tf 42 {y} Td ({txt}) Tj ET")
+            y -= 18
+
+        # Simple 4x6 vector table in the lower half of each page
+        top_y = 350
+        row_h = 24
+        col_x = (42, 170, 300, 430, 560)
+        cmds.append("0.75 0.78 0.82 RG 0.5 w")
+        for r in range(7):
+            ry = top_y - r * row_h
+            cmds.append(f"{col_x[0]} {ry} m {col_x[-1]} {ry} l S")
+        for cx in col_x:
+            cmds.append(f"{cx} {top_y} m {cx} {top_y - 6 * row_h} l S")
+        for r in range(6):
+            ty = top_y - r * row_h - 16
+            font = "/F2" if r == 0 else "/F1"
+            vals = ("Region", "Units", "Revenue", "Variance") if r == 0 else (
+                f"Zone-{r}",
+                str((p * 19 + r * 7) % 900 + 100),
+                f"${(p * 37 + r * 13) % 9500 + 500}",
+                f"+{(p + r * 3) % 18}%",
+            )
+            for c, val in enumerate(vals):
+                cmds.append(f"BT {font} 9 Tf {col_x[c] + 6} {ty} Td ({val}) Tj ET")
+
+        stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
+        page_dict = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_num} 0 R >>"
+        ).encode("ascii")
+        content_obj = (
+            f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"\nendstream"
+        )
+        objs.append(page_dict)
+        objs.append(content_obj)
+
+    # Chapter outlines
+    outline_nums = []
+    first_outline = len(objs) + 1
+    for ch in range(chapters):
+        num = first_outline + ch
+        outline_nums.append(num)
+        target_page = page_obj_nums[ch * 10]
+        prev_s = f" /Prev {num - 1} 0 R" if ch > 0 else ""
+        next_s = f" /Next {num + 1} 0 R" if ch + 1 < chapters else ""
+        objs.append(
+            f"<< /Title (Chapter {ch + 1}: Regional Breakdown) /Parent 5 0 R{prev_s}{next_s} /Dest [{target_page} 0 R /Fit] >>".encode("ascii")
+        )
+
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>"
+    kids = " ".join(f"{n} 0 R" for n in page_obj_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
+    objs[4] = f"<< /Type /Outlines /First {outline_nums[0]} 0 R /Last {outline_nums[-1]} 0 R /Count {chapters} >>".encode("ascii")
+
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+with open(os.path.join(out, "large-document.pdf"), "wb") as f:
+    f.write(build_large_pdf())
 
 print(out)

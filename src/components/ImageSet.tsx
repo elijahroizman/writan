@@ -2,6 +2,7 @@
 // thumbnail, in the order Export as PDF puts them. Click one to bring it to the front, drag one to
 // move it, and Export as PDF makes a PDF with a page for each.
 
+import './image-set.css'
 import { FileDown, X } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { DocTab } from '../state/workspace'

@@ -1,3 +1,4 @@
+import '../components/settings.css'
 // The web build's whole app (npm run build:web): someone opens a link to a document shared from
 // Writan and edits it in their browser, with no download. One link is one document, and each
 // browser tab is its own. It's the app's editors and sharing with the rest left out: no tabs,

@@ -13,7 +13,7 @@ use office_core::drawing::{Rgb, Rgba};
 use office_core::model::{Body, CellRef, Document, Kind, Range, RunProps, Sheet, Value};
 use office_core::units::FontSize;
 use office_core::xml::ns;
-use office_core::Compiler;
+use office_core::{Compiler, Csv, Xlsx};
 use office_engine::display::{self, r, Item, NoObjects, Sink};
 use office_engine::flow::{self, BlockBox, FlowLayout, Keep, ParaBox};
 use office_engine::history::{History, Step};
@@ -110,7 +110,7 @@ impl Grid {
 }
 
 pub struct SheetsView {
-    pub doc: Document,
+    pub(crate) doc: Document,
     /// What it saves as: a workbook, or CSV.
     pub kind: Kind,
     pub(crate) measure: Measure,
@@ -132,6 +132,11 @@ pub struct SheetsView {
     pending_cut: Option<commands::PendingCut>,
     /// The formulas in a circular reference, as of the last recalculation.
     pub(crate) circular: Vec<(usize, CellRef)>,
+    /// Whether the workbook may currently contain any formulas. When false, editing plain values
+    /// skips scanning all cells in [`Self::recalculate`].
+    pub(crate) has_formulas: bool,
+    /// Persistent parsed ASTs & reverse dependency graph for incremental recalculation.
+    pub(crate) calc: Option<crate::calc::CalcEngine>,
     /// Set while the workbook is shared with other copies (see `collab`).
     /// While shared: style indexes below this were in the workbook when sharing started, so every
     /// copy has them (see `collab`).
@@ -195,11 +200,15 @@ impl SheetsView {
 
     /// Opens a workbook whose bytes are already shared, without copying its zip again.
     pub fn open_with_now_arc(bytes: std::sync::Arc<[u8]>, name: &str, now: Option<f64>) -> office_core::Result<SheetsView> {
-        let mut doc = Compiler::new().with_layer(Sheets).read_arc(bytes, Some(name))?;
+        // Only a workbook (a zip) or CSV (text): a zip that's another kind of document fails
+        // with what it is.
+        let compiler = Compiler::new().with_layer(Sheets);
+        let mut doc = if office_core::is_zip(&bytes) {
+            compiler.read_arc_as::<Xlsx>(bytes, Some(name))?
+        } else {
+            compiler.read_arc_as::<Csv>(bytes, Some(name))?
+        };
         let kind = doc.kind;
-        if !matches!(kind, Kind::Sheets | Kind::Csv) {
-            return Err(office_core::Error::Invalid(format!("this is {}, not an Excel workbook", kind.described())));
-        }
         if kind == Kind::Csv {
             // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
             crate::excel_mut(&mut doc);
@@ -210,7 +219,7 @@ impl SheetsView {
     /// A new, empty workbook (or CSV file).
     pub fn blank(kind: Kind) -> SheetsView {
         let doc = Document::new(Kind::Sheets);
-        let bytes = Compiler::new().with_layer(Sheets).write(&doc, Kind::Sheets).expect("a new workbook writes");
+        let bytes = Compiler::new().with_layer(Sheets).write_as::<Xlsx>(&doc).expect("a new workbook writes");
         let mut v = SheetsView::open(&bytes, "Book.xlsx").expect("a new workbook reads");
         v.kind = kind;
         v
@@ -221,20 +230,9 @@ impl SheetsView {
     }
 
     pub fn from_document_with_now(mut doc: Document, kind: Kind, now: Option<f64>) -> SheetsView {
-        // With the clock known at open (see set_now), the circular check and the formulas with no
-        // stored result are one pass, not one now and another when the clock arrives.
-        let circular = crate::circular_references(&doc, now);
-        if now.is_some() {
-            if let Body::Workbook { sheets } = &mut doc.body {
-                for &(s, c) in &circular {
-                    let cell = sheets[s].cell_mut(c);
-                    if cell.value != Value::Number(0.0) {
-                        cell.value = Value::Number(0.0);
-                    }
-                }
-            }
-            crate::calculate_uncached(&mut doc, now);
-        }
+        // With the clock known at open (see set_now), the static cycle pre-check and uncached
+        // formula pass share one parsed AST graph, and formula-free workbooks skip evaluation.
+        let (has_formulas, circular, calc) = crate::open_evaluate_with_engine(&mut doc, now);
         SheetsView {
             doc,
             kind,
@@ -252,6 +250,8 @@ impl SheetsView {
             pending_cut: None,
             now,
             circular,
+            has_formulas,
+            calc,
             shared_styles: 0,
             others_changed: false,
             replica: None,
@@ -259,7 +259,12 @@ impl SheetsView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Sheets).write(&self.doc, if self.kind == Kind::Csv { Kind::Csv } else { Kind::Sheets })
+        let compiler = Compiler::new().with_layer(Sheets);
+        if self.kind == Kind::Csv {
+            compiler.write_as::<Csv>(&self.doc)
+        } else {
+            compiler.write_as::<Xlsx>(&self.doc)
+        }
     }
 
     pub fn mark_saved(&mut self) {
@@ -287,10 +292,29 @@ impl SheetsView {
             return;
         }
         self.now = Some(serial);
+        if !self.has_formulas {
+            return;
+        }
         // A circular reference's cached result is whatever the app that saved it got to round
         // the loop, so it is 0 instead, before the formulas that read it are worked out.
         // Without the clock, NOW() would make some look circular.
-        self.circular = crate::circular_references(&self.doc, self.now);
+        if self.calc.is_none() {
+            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            if engine.formula_count() == 0 {
+                self.has_formulas = false;
+                self.circular.clear();
+                return;
+            }
+            self.calc = Some(engine);
+        }
+        let calc = self.calc.as_ref().unwrap();
+        self.circular = if calc.may_have_cycles() {
+            let mut all_keys: Vec<crate::CellKey> = calc.parsed.keys().copied().collect();
+            all_keys.sort_unstable();
+            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables)).1
+        } else {
+            Vec::new()
+        };
         let mut zeroed = false;
         if let Body::Workbook { sheets } = &mut self.doc.body {
             for &(s, c) in &self.circular {
@@ -301,7 +325,24 @@ impl SheetsView {
                 }
             }
         }
-        let worked_out = crate::calculate_uncached(&mut self.doc, self.now) > 0;
+        // Evaluate only uncached formulas using the already-parsed ASTs.
+        let mut uncached: Vec<crate::CellKey> = Vec::new();
+        if let Body::Workbook { sheets } = &self.doc.body {
+            for &(s, r, c) in calc.parsed.keys() {
+                if sheets.get(s).is_some_and(|sh| sh.value(CellRef::new(r, c)).is_empty()) {
+                    uncached.push((s, r, c));
+                }
+            }
+        }
+        uncached.sort_unstable();
+        let worked_out = if uncached.is_empty() {
+            false
+        } else {
+            let mut calc = self.calc.take().unwrap();
+            let count = calc.evaluate_only(&mut self.doc, self.now, &uncached);
+            self.calc = Some(calc);
+            count > 0
+        };
         if worked_out || zeroed {
             self.changed(None);
         }
@@ -312,9 +353,78 @@ impl SheetsView {
         &self.circular
     }
 
-    /// Works the formulas out again after a change.
+    /// Marks `has_formulas` if a step could have introduced or modified a formula.
+    pub(crate) fn note_step_formulas(&mut self, step: &CStep) {
+        if self.has_formulas {
+            return;
+        }
+        match step {
+            CStep::Cells { cells, .. } => {
+                if cells.iter().any(|(_, old, new)| {
+                    old.as_ref().is_some_and(crate::cell_has_formula) || new.as_ref().is_some_and(crate::cell_has_formula)
+                }) {
+                    self.has_formulas = true;
+                }
+            }
+            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+                self.has_formulas = true;
+            }
+            CStep::Charts { .. } => {}
+        }
+    }
+
+    /// Works all formulas out again after a structural change (rebuilding the calc cache if needed).
     pub(crate) fn recalculate(&mut self) {
-        self.circular = crate::recalculate_with_report(&mut self.doc, self.now).circular;
+        if !self.has_formulas {
+            return;
+        }
+        if self.calc.is_none() {
+            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            if engine.formula_count() == 0 {
+                self.has_formulas = false;
+                self.circular.clear();
+                return;
+            }
+            self.calc = Some(engine);
+        }
+        let mut calc = self.calc.take().unwrap();
+        let circular = calc.evaluate_all(&mut self.doc, self.now);
+        self.has_formulas = calc.formula_count() > 0;
+        self.circular = circular;
+        self.calc = if self.has_formulas { Some(calc) } else { None };
+    }
+
+    /// Incrementally recalculates only formulas affected by `changed_cells` (plus volatiles/dynamic
+    /// formulas). Falls back to building `CalcEngine` and running a full pass if uncached.
+    pub(crate) fn recalculate_changed(&mut self, changed_cells: &[crate::CellKey]) {
+        if !self.has_formulas {
+            return;
+        }
+        let Some(mut calc) = self.calc.take() else {
+            self.recalculate();
+            return;
+        };
+        if calc.formula_count() == 0 {
+            self.has_formulas = false;
+            self.circular.clear();
+            return;
+        }
+        let circular = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
+        self.has_formulas = calc.formula_count() > 0;
+        self.circular = circular;
+        self.calc = if self.has_formulas { Some(calc) } else { None };
+    }
+
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Mutable access to the underlying workbook; marks formulas as potentially present and drops
+    /// the cached dependency graph so subsequent edits and [`Self::set_now`] stay exact.
+    pub fn doc_mut(&mut self) -> &mut Document {
+        self.has_formulas = true;
+        self.calc = None;
+        &mut self.doc
     }
 
     pub fn sheets(&self) -> &[Sheet] {
@@ -381,13 +491,13 @@ impl SheetsView {
             .map(|a| a.to.unwrap_or(a.from))
             .fold((0, 0), |a, p| (a.0.max(p.row), a.1.max(p.col)));
         let content = (
-            used.map(|u| u.end.row + 1).unwrap_or(0).max(merges_end.0 + 1).max(charts_end.0 + 1),
-            used.map(|u| u.end.col + 1).unwrap_or(0).max(merges_end.1 + 1).max(charts_end.1 + 1),
+            used.map(|u| u.end.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
+            used.map(|u| u.end.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
         );
         // A size someone set, but never cutting off what's there; otherwise room to carry on.
         let (rows, cols) = match s.size {
             Some((r, c)) => (r.max(content.0), c.max(content.1)),
-            None => (content.0 + 200, content.1.max(26) + 26),
+            None => (content.0.saturating_add(200), content.1.max(26).saturating_add(26)),
         };
         // No further than Excel's last row and column: a row numbered in the billions (a damaged
         // file) would otherwise ask for gigabytes of row positions.
@@ -399,19 +509,25 @@ impl SheetsView {
         let default_width = fmt
             .and_then(|f| f.attr("defaultColWidth"))
             .and_then(|v| v.parse::<f64>().ok())
-            .map(|w| (w * 7.0).round())
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .map(|w| (w * 7.0).round().max(1.0))
             .unwrap_or_else(|| chars(8.43));
         let default_height = fmt
             .and_then(|f| f.attr("defaultRowHeight"))
             .and_then(|v| v.parse::<f64>().ok())
-            .map(|pt| (pt * 96.0 / 72.0).round())
+            .filter(|pt| pt.is_finite() && *pt > 0.0)
+            .map(|pt| (pt * 96.0 / 72.0).round().max(1.0))
             .unwrap_or(20.0);
         let mut widths = Vec::new();
         if let Some(cols_el) = origin.and_then(|o| o.child(ns::X, "cols")) {
             for c in cols_el.children_named(ns::X, "col") {
                 let n = |k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
                 let hidden = c.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false);
-                let w = if hidden { Some(0.0) } else { c.attr("width").and_then(|v| v.parse::<f64>().ok()).map(chars) };
+                let w = if hidden {
+                    Some(0.0)
+                } else {
+                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0).map(chars)
+                };
                 if let Some(w) = w {
                     if hidden || (w - default_width).abs() > 0.01 {
                         for col in n("min").max(1)..=n("max").min(cols) {
@@ -426,7 +542,7 @@ impl SheetsView {
             let Some(o) = row.origin.get() else { continue };
             if o.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false) {
                 heights.push((row.index, 0.0));
-            } else if let Some(h) = o.attr("ht").and_then(|v| v.parse::<f64>().ok()) {
+            } else if let Some(h) = o.attr("ht").and_then(|v| v.parse::<f64>().ok()).filter(|h| h.is_finite() && *h >= 0.0) {
                 if o.attr("customHeight").is_some() || (h - default_height * 0.75).abs() > 0.1 {
                     heights.push((row.index, (h * 96.0 / 72.0).round()));
                 }
@@ -509,18 +625,27 @@ impl SheetsView {
             .map(|m| m.start)
             .collect();
         extra.sort();
-        let mut cells: Vec<CellRef> = extra;
+        // Carry borrowed row/cell references directly from the viewport scan so the paint loop
+        // avoids doing two binary searches per visible cell.
+        let mut cells: Vec<(CellRef, Option<&office_core::model::SheetRow>, Option<&office_core::model::SheetCell>)> = extra
+            .into_iter()
+            .map(|at| {
+                let row_ref = s.rows.binary_search_by_key(&at.row, |row| row.index).ok().map(|i| &s.rows[i]);
+                let cell_ref = row_ref.and_then(|row| row.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &row.cells[i]));
+                (at, row_ref, cell_ref)
+            })
+            .collect();
         for row in s.rows[start..].iter().take_while(|row| row.index < r1) {
             // Text running into the block from the cell to its left: start a column early.
             let lo = row.cells.partition_point(|c| c.col < c0);
             let from = lo.saturating_sub(1);
             for c in row.cells[from..].iter().take_while(|c| c.col < c1) {
-                cells.push(CellRef::new(row.index, c.col));
+                cells.push((CellRef::new(row.index, c.col), Some(row), Some(c)));
             }
         }
         // Rules can format cells that hold nothing, which the rows don't list.
         if !rules.is_empty() {
-            let have: std::collections::HashSet<CellRef> = cells.iter().copied().collect();
+            let have: std::collections::HashSet<CellRef> = cells.iter().map(|(at, _, _)| *at).collect();
             let mut blank = Vec::new();
             for range in rules.blank_ranges() {
                 for row in range.start.row.max(r0)..=range.end.row.min(r1.saturating_sub(1)) {
@@ -534,11 +659,20 @@ impl SheetsView {
             }
             blank.sort();
             blank.dedup();
-            cells.extend(blank);
+            cells.extend(blank.into_iter().map(|at| (at, None, None)));
         }
-        let mut style_cache: HashMap<u32, para::StyleId> = HashMap::new();
-        let date_system = crate::excel(doc).map(|x| x.date_system).unwrap_or_default();
-        for at in cells {
+        struct CachedStyle {
+            fmt: CellFormat,
+            fill: Option<String>,
+            style_id: para::StyleId,
+        }
+        let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
+        let excel_opt = crate::excel(doc);
+        let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
+        // Reuse a single Stored evaluation context across all visible cells so conditional
+        // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
+        let mut cf_book = (!rules.is_empty()).then(|| rules.book(doc));
+        for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
                 continue;
@@ -551,18 +685,31 @@ impl SheetsView {
             if cw <= 0.0 || ch <= 0.0 {
                 continue;
             }
-            let row_ref = s.rows.binary_search_by_key(&at.row, |row| row.index).ok().map(|i| &s.rows[i]);
-            let cell_ref = row_ref.and_then(|row| row.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &row.cells[i]));
             let raw_style_idx = cell_ref.and_then(|c| c.style).unwrap_or(0);
-            let mut f = crate::excel(doc).map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
-            let look = if rules.is_empty() { None } else { rules.look(doc, at) };
-            if let Some(look) = &look {
-                look.dxf.apply(&mut f);
-            }
-            if let Some(fill) = fill_css(doc, &f) {
+            let cached = style_cache.entry(raw_style_idx).or_insert_with(|| {
+                let fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
+                let fill = fill_css(doc, &fmt);
+                let style_id = style_of(doc, styles, measure, &fmt);
+                CachedStyle { fmt, fill, style_id }
+            });
+            let look = match &mut cf_book {
+                Some(book) => rules.look_with_book(doc, book, at),
+                None => None,
+            };
+            let has_dxf = look.is_some();
+            let mut dxf_fmt: Option<CellFormat> = None;
+            let f: &CellFormat = if let Some(look) = &look {
+                let mut cloned = cached.fmt.clone();
+                look.dxf.apply(&mut cloned);
+                dxf_fmt.insert(cloned)
+            } else {
+                &cached.fmt
+            };
+            let fill = if has_dxf { fill_css(doc, f) } else { cached.fill.clone() };
+            if let Some(fill) = fill {
                 items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
             }
-            borders_of(doc, &f, cx, cy, cw, ch, &mut borders);
+            borders_of(doc, f, cx, cy, cw, ch, &mut borders);
             static EMPTY_VAL: Value = Value::Empty;
             let value = cell_ref.map(|c| &c.value).unwrap_or(&EMPTY_VAL);
             if value.is_empty() {
@@ -600,24 +747,14 @@ impl SheetsView {
                 }
             }
             let formatted = crate::numfmt::format(value, &f.number_format, date_system);
-            let mut shown = formatted.text.clone();
+            let mut shown = formatted.text;
             let is_number = matches!(value, Value::Number(_));
-            let align = f.alignment.horizontal.clone().unwrap_or_else(|| match value {
-                Value::Number(_) => "right".into(),
-                Value::Bool(_) | Value::Error(_) => "center".into(),
-                _ => "left".into(),
+            let align = f.alignment.horizontal.as_deref().unwrap_or(match value {
+                Value::Number(_) => "right",
+                Value::Bool(_) | Value::Error(_) => "center",
+                _ => "left",
             });
-            let mut style = if look.is_none() {
-                if let Some(&cached) = style_cache.get(&raw_style_idx) {
-                    cached
-                } else {
-                    let id = style_of(doc, styles, measure, &f);
-                    style_cache.insert(raw_style_idx, id);
-                    id
-                }
-            } else {
-                style_of(doc, styles, measure, &f)
-            };
+            let mut style = if has_dxf { style_of(doc, styles, measure, f) } else { cached.style_id };
             if let Some(color) = formatted.color.as_deref().and_then(numfmt_color) {
                 let mut ts = styles.get(style).clone();
                 ts.color = color;
@@ -643,6 +780,7 @@ impl SheetsView {
             let mut ctx = Ctx { host, measure, styles };
             // A number too wide for its cell shows as ###, as in Excel. In General it first
             // loses decimal places until it fits.
+            let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap {
                 let mut w = ctx.text_width(style, &shown);
                 if let (Value::Number(n), true) =
@@ -662,21 +800,87 @@ impl SheetsView {
                 if w > cw - 4.0 {
                     let hash = ctx.text_width(style, "#").max(1.0);
                     shown = "#".repeat(((cw - 4.0) / hash).floor().max(1.0) as usize);
+                    w = ctx.text_width(style, &shown);
                 }
+                measured_w = Some(w);
+            }
+            let indent_start = 3.0 + f.alignment.indent as f64 * 9.0 + icon_room;
+            let indent_end = 3.0;
+            // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
+            // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
+            let plain_single_line = !f.alignment.wrap
+                && !shown.is_empty()
+                && shown.is_ascii()
+                && !shown.bytes().any(|b| matches!(b, b'\n' | b'\t' | b'\r' | 0x0c))
+                && !matches!(align, "justify" | "distributed")
+                && !ctx.styles.get(style).caps
+                && !ctx.styles.get(style).small_caps;
+            if plain_single_line {
+                let text_w = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown));
+                let natural = text_w + indent_start + indent_end + 1.0;
+                let (m, _) = ctx.metrics(style);
+                let line_h = m.ascent + m.descent;
+                let dy = match f.alignment.vertical.as_deref() {
+                    Some("top") => 1.0,
+                    Some("center") => (ch - line_h) / 2.0,
+                    _ => ch - line_h - 2.0,
+                };
+                let (dx, fx, is_left) = match align {
+                    "center" | "centerContinuous" => {
+                        let w = natural.max(cw);
+                        let avail = (w - indent_start - indent_end).max(0.0);
+                        ((cw - w) / 2.0, indent_start + (avail - text_w).max(0.0) / 2.0, false)
+                    }
+                    "right" => {
+                        let w = natural.max(cw);
+                        let avail = (w - indent_start - indent_end).max(0.0);
+                        (cw - w, indent_start + (avail - text_w).max(0.0), false)
+                    }
+                    _ => (0.0, indent_start, true),
+                };
+                let (clip_x, clip_w) = if is_number {
+                    (0.0, cw)
+                } else if is_left {
+                    (0.0, room)
+                } else {
+                    (dx.min(0.0), cw - 2.0 * dx.min(0.0))
+                };
+                texts.push(Item::Group {
+                    x: r(cx + clip_x),
+                    y: r(cy),
+                    w: r(clip_w),
+                    h: r(ch),
+                    rot: 0.0,
+                    fh: false,
+                    fv: false,
+                    clip: true,
+                    id: None,
+                    items: vec![Item::Text {
+                        x: r(dx + fx - clip_x),
+                        y: r(dy + m.ascent),
+                        w: r(text_w),
+                        s: style.0,
+                        text: shown,
+                        ws: 0.0,
+                        link: None,
+                        rtl: false,
+                    }],
+                });
+                continue;
             }
             let mut spec = ParaSpec::plain(&shown, style);
-            spec.align = match align.as_str() {
+            spec.align = match align {
                 "center" | "centerContinuous" => para::Align::Center,
                 "right" => para::Align::Right,
                 "justify" | "distributed" => para::Align::Justify,
                 _ => para::Align::Left,
             };
-            spec.indent_start = 3.0 + f.alignment.indent as f64 * 9.0 + icon_room;
-            spec.indent_end = 3.0;
+            spec.indent_start = indent_start;
+            spec.indent_end = indent_end;
             spec.line_gap = false;
             // Unwrapped text is one line at its own width: centered or right-aligned text wider
             // than its cell runs out on both sides or to the left, as in Excel.
-            let natural = ctx.text_width(style, &shown) + spec.indent_start + spec.indent_end + 1.0;
+            let natural = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown)) + spec.indent_start + spec.indent_end + 1.0;
             let (layout_w, dx) = if f.alignment.wrap {
                 (cw, 0.0)
             } else if spec.align == para::Align::Left {

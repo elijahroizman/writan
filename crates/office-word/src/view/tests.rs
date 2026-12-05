@@ -124,6 +124,17 @@ fn texts(v: &WordView) -> Vec<String> {
         .collect()
 }
 
+/// The body's paragraphs as they read with tracked deletions left out.
+fn shown(v: &WordView) -> Vec<String> {
+    v.blocks(StoryId::Body)
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => p.runs().filter(|r| r.tracked.deleted.is_none()).map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
 #[test]
 fn opens_lays_out_and_paints() {
     let mut host = FixedMeasurer::default();
@@ -877,7 +888,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
     assert_eq!(v.revisions().len(), 3);
     assert_eq!(v.resolve_revision(0, true), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(shown(&v)[0], "Keep newbold");
     assert_eq!(
         v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(),
         vec![crate::RevisionKind::Deletion, crate::RevisionKind::Formatting]
@@ -891,7 +902,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
 
     assert_eq!(v.resolve_revision(1, false), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newbold");
+    assert_eq!(shown(&v)[0], "Keep newbold");
     assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Deletion]);
     let xml = saved_body(&mut v);
     assert!(!xml.contains("rPrChange") && !xml.contains("<w:b/>"), "{xml}");
@@ -899,7 +910,7 @@ fn accepting_or_rejecting_one_tracked_change_leaves_the_rest() {
     assert_eq!(v.revisions().len(), 2);
     assert_eq!(v.resolve_revision(0, false), 1);
     v.layout(&mut host);
-    assert_eq!(texts(&v)[0], "Keep newoldbold");
+    assert_eq!(shown(&v)[0], "Keep newoldbold");
     assert_eq!(v.revisions().iter().map(|r| r.kind).collect::<Vec<_>>(), vec![crate::RevisionKind::Formatting]);
 }
 
@@ -1627,4 +1638,24 @@ fn a_list_item_added_in_the_middle_renumbers_the_ones_after_it() {
     all(&v.paint(&mut host, 0).items, &mut drawn);
     let labels: Vec<&str> = drawn.iter().map(String::as_str).filter(|t| t.ends_with('.') && t.len() <= 3).collect();
     assert_eq!(labels, ["1.", "2.", "3.", "4."], "{drawn:?}");
+}
+
+#[test]
+fn deleting_row_below_merged_cell_moves_caret_to_merge_owner() {
+    use office_core::model::{Cell, Table};
+    use office_core::units::Emu;
+    let mut doc = Document::new(Kind::Word);
+    let mut t = Table::from_text(&[vec!["a".into(), String::new()], vec!["b".into(), "c".into()]], Emu::from_inches(4.0));
+    t.rows[0].cells[0].col_span = 2;
+    t.rows[0].cells[1] = Cell { covered: true, ..Default::default() };
+    doc.body = Body::Flow { blocks: vec![Block::Table(t)] };
+    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
+    let mut v = WordView::open(&bytes).unwrap();
+    // Place caret in row 1, col 1 (directly below the covered cell at row 0, col 1).
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 1, 0]), 0)));
+    v.table_op(TableOp::DeleteRow);
+    // Caret must land in the merge owner (0, 0), not stay at the deleted row (1, 1).
+    assert_eq!(v.selection().focus.path, Path(vec![0, 0, 0, 0]));
+    v.table_op(TableOp::InsertRow { below: false });
+    assert_eq!(v.selection().focus.path, Path(vec![0, 0, 0, 0]));
 }

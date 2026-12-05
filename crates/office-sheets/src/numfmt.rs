@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use office_core::model::Value;
 
@@ -57,22 +58,30 @@ pub struct Formatted {
     pub color: Option<String>,
 }
 
-thread_local! {
-    static SECTION_CACHE: RefCell<HashMap<String, Vec<Vec<Token>>>> = RefCell::new(HashMap::new());
+struct CachedSections {
+    sections: Vec<Vec<Token>>,
+    single_has_at: bool,
 }
 
-fn cached_sections(code: &str) -> Vec<Vec<Token>> {
+thread_local! {
+    static SECTION_CACHE: RefCell<HashMap<String, Rc<CachedSections>>> = RefCell::new(HashMap::new());
+}
+
+fn cached_sections(code: &str) -> Rc<CachedSections> {
     SECTION_CACHE.with(|cache| {
         if let Some(hit) = cache.borrow().get(code) {
             return hit.clone();
         }
-        let parsed: Vec<Vec<Token>> = split_sections(code).into_iter().map(|s| tokenize(&s)).collect();
+        let raw = split_sections(code);
+        let single_has_at = raw.len() == 1 && raw[0].contains('@');
+        let sections: Vec<Vec<Token>> = raw.into_iter().map(|s| tokenize(&s)).collect();
+        let entry = Rc::new(CachedSections { sections, single_has_at });
         let mut map = cache.borrow_mut();
         if map.len() >= 512 {
             map.clear();
         }
-        map.insert(code.to_string(), parsed.clone());
-        parsed
+        map.insert(code.to_string(), entry.clone());
+        entry
     })
 }
 
@@ -82,15 +91,15 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
     match value {
         Value::Empty => plain(String::new()),
         Value::Bool(b) => plain(if *b { "TRUE" } else { "FALSE" }.into()),
-        Value::Error(e) => plain(e.clone()),
+        Value::Error(e) => plain(e.to_string()),
         Value::Text(_) | Value::Rich(_) => {
             let text = value.display();
             let parsed = cached_sections(code);
             // The fourth section is for text, or a single section that has a place for it.
-            let section = match parsed.len() {
-                4.. => Some(&parsed[3]),
+            let section = match parsed.sections.len() {
+                4.. => Some(&parsed.sections[3]),
                 // An `@` anywhere in the section, as before the cache (quoted ones included).
-                1 if split_sections(code)[0].contains('@') => Some(&parsed[0]),
+                1 if parsed.single_has_at => Some(&parsed.sections[0]),
                 _ => None,
             };
             match section {
@@ -104,15 +113,15 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
 
 /// Whether a format shows numbers as dates or times.
 pub fn is_date_format(code: &str) -> bool {
-    cached_sections(code).first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))
+    cached_sections(code).sections.first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))
 }
 
 pub(crate) fn has_calendar_date(code: &str, n: f64) -> bool {
-    let sections = cached_sections(code);
-    if sections.is_empty() {
+    let cached = cached_sections(code);
+    if cached.sections.is_empty() {
         return false;
     }
-    let (tokens, _) = number_section(&sections, n);
+    let (tokens, _) = number_section(&cached.sections, n);
     !tokens.iter().any(|t| matches!(t, Token::General))
         && tokens.iter().enumerate().any(|(i, t)| match date_field(t) {
             Some('d' | 'y') => true,
@@ -129,10 +138,10 @@ fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
         return Formatted { text: general(n), color: None };
     }
     let parsed = cached_sections(code);
-    if parsed.is_empty() {
+    if parsed.sections.is_empty() {
         return Formatted { text: general(n), color: None };
     }
-    let (tokens, value) = number_section(&parsed, n);
+    let (tokens, value) = number_section(&parsed.sections, n);
     let mut out = if tokens.iter().any(|t| matches!(t, Token::General)) {
         Formatted { text: general(value), color: None }
     } else if tokens.iter().any(|t| matches!(t, Token::Text)) && !tokens.iter().any(|t| matches!(t, Token::Digit(_))) {
@@ -432,8 +441,8 @@ fn tokenize(section: &str) -> Vec<Token> {
 fn parse_condition(s: &str) -> Option<Condition> {
     let s = s.trim();
     let op = [">=", "<=", "<>", ">", "<", "="].into_iter().find(|op| s.starts_with(op))?;
-    let value = s[op.len()..].trim().parse().ok()?;
-    Some(Condition { op, value })
+    let value: f64 = s[op.len()..].trim().parse().ok()?;
+    value.is_finite().then_some(Condition { op, value })
 }
 
 // ---- rendering ----
@@ -458,6 +467,9 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         if matches!(t, Token::Percent) {
             value *= 100.0;
         }
+    }
+    if !value.is_finite() {
+        return Formatted { text: "#NUM!".into(), color: None };
     }
     let split = tokens.iter().position(|t| matches!(t, Token::Point | Token::Exponent(_) | Token::Slash)).unwrap_or(tokens.len());
     if tokens.iter().any(|t| matches!(t, Token::Slash)) {
@@ -495,11 +507,22 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
     if exponent.is_some() && value != 0.0 {
         let step = int_places.max(1) as i32;
         exp = (value.log10().floor() as i32).div_euclid(step) * step;
-        value /= 10f64.powi(exp);
+        // Scale subnormal/extreme exponents in two steps so `10f64.powi(exp)` never underflows to 0.
+        if exp < -300 {
+            value = (value * 1e150) / 10f64.powi(exp + 150);
+        } else if exp > 300 {
+            value = (value / 1e150) / 10f64.powi(exp - 150);
+        } else {
+            value /= 10f64.powi(exp);
+        }
+        if !value.is_finite() {
+            return Formatted { text: "#NUM!".into(), color: None };
+        }
         // Rounding can carry the mantissa up a place: 9.996 as 0.00E+00 is 1.00E+01.
-        if format!("{:.*}", decimals, round_decimal(value, decimals)).parse::<f64>().unwrap_or(value) >= 10f64.powi(step) {
-            exp += step;
-            value /= 10f64.powi(step);
+        let threshold = 10f64.powi(step.min(308));
+        if format!("{:.*}", decimals, round_decimal(value, decimals)).parse::<f64>().unwrap_or(value) >= threshold {
+            exp = exp.saturating_add(step);
+            value /= threshold;
         }
     }
     let rounded = format!("{:.*}", decimals, round_decimal(value, decimals));
@@ -553,7 +576,7 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         let dec: Vec<char> = dec_part.chars().collect();
         // Trailing zeros under # are dropped and under ? become spaces, back to a 0 or a digit.
         let places: Vec<char> = decimal_tokens.iter().filter_map(|t| if let Token::Digit(p) = t { Some(*p) } else { None }).collect();
-        let mut keep = places.len();
+        let mut keep = places.len().min(dec.len());
         while keep > 0 && places[keep - 1] != '0' && dec[keep - 1] == '0' {
             keep -= 1;
         }
@@ -742,19 +765,32 @@ fn is_minute(tokens: &[Token], i: usize) -> bool {
 }
 
 fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
-    let Some(dt) = from_serial(n, system) else {
+    if !n.is_finite() || n < 0.0 || from_serial(n, system).is_none() {
         // Excel fills the cell with #### for a date it can't show.
         return Formatted { text: "#".repeat(8), color: None };
-    };
-    let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
-    let sub_digits = tokens.iter().find_map(|t| if let Token::SubSecond(n) = t { Some(*n) } else { None });
-    // With fractions of a second shown, seconds aren't rounded up into the next one.
-    let mut dt = dt;
-    if sub_digits.is_none() && dt.milli >= 500 {
-        if let Some(next) = from_serial(n + 0.5 / 86_400.0, system) {
-            dt = next;
-        }
     }
+    let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
+    let has_sub = tokens.iter().any(|t| matches!(t, Token::SubSecond(_)));
+    let frac_digits = tokens.iter().filter_map(|t| if let Token::SubSecond(d) = t { Some((*d).min(3)) } else { None }).max().unwrap_or(0);
+    // Round the serial ONCE to the format's fractional-second precision before splitting into
+    // date and time fields so e.g. 1.9946s under `mm:ss.00` rounds once to `00:01.99` (not twice
+    // via ms -> 1.995 -> 00:02.00) while 1.9951s carries cleanly to `00:02.00`.
+    let ticks_per_sec = 10u64.pow(frac_digits as u32);
+    let ticks_per_day = 86_400 * ticks_per_sec;
+    let whole_days = n.floor();
+    let frac_day = (n - whole_days).clamp(0.0, 1.0);
+    let total_ticks = (frac_day * ticks_per_day as f64).round() as u64;
+    let day_carry = total_ticks / ticks_per_day;
+    let day_ticks = total_ticks % ticks_per_day;
+    let sub_ticks = day_ticks % ticks_per_sec;
+    let day_secs = (day_ticks / ticks_per_sec) as u32;
+    let Some(mut dt) = from_serial(whole_days + day_carry as f64, system) else {
+        return Formatted { text: "#".repeat(8), color: None };
+    };
+    dt.hour = day_secs / 3600;
+    dt.minute = (day_secs / 60) % 60;
+    dt.second = day_secs % 60;
+    dt.milli = (sub_ticks * (1000 / ticks_per_sec)) as u32;
     let mut out = String::new();
     for (i, t) in tokens.iter().enumerate() {
         match t {
@@ -790,7 +826,11 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 other => out.push_str(other),
             },
             Token::Elapsed(unit, width) => {
-                let total_seconds = (n * 86_400.0).round() as i64;
+                let total_seconds = if has_sub {
+                    ((n * ticks_per_day as f64).round() as i64).div_euclid(ticks_per_sec as i64)
+                } else {
+                    (n * 86_400.0).round() as i64
+                };
                 let v = match unit {
                     'h' => total_seconds.div_euclid(3600),
                     'm' => total_seconds.div_euclid(60),
@@ -799,9 +839,15 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 out.push_str(&format!("{:0w$}", v, w = *width));
             }
             Token::SubSecond(digits) => {
-                let frac = dt.milli as f64 / 1000.0;
-                let s = format!("{:.*}", digits, frac);
-                out.push_str(&s[1..]);
+                let d = (*digits).min(3);
+                out.push('.');
+                if d > 0 {
+                    let val = dt.milli / 10u32.pow(3 - d as u32);
+                    out.push_str(&format!("{:0w$}", val, w = d));
+                }
+                for _ in d..*digits {
+                    out.push('0');
+                }
             }
             Token::Digit(c) => out.push(*c),
             Token::Point => out.push('.'),

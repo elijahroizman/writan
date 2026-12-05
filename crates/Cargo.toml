@@ -3,7 +3,21 @@
 # See docs/internals/office-compiler.md.
 [workspace]
 resolver = "2"
-members = ["office-core", "office-engine", "office-pdf", "office-pdf-wasm", "office-ppt-wasm", "office-sheets", "office-slides", "office-wasm", "office-word"]
+members = [
+  "office-convert-wasm",
+  "office-core",
+  "office-engine",
+  "office-pdf",
+  "office-pdf-wasm",
+  "office-ppt-wasm",
+  "office-sheets",
+  "office-sheets-wasm",
+  "office-slides",
+  "office-slides-wasm",
+  "office-wasm",
+  "office-word",
+  "office-word-wasm",
+]
 
 [workspace.package]
 edition = "2021"
@@ -12,9 +26,10 @@ publish = false
 
 [workspace.dependencies]
 quick-xml = "0.42"
+fast-float2 = "0.2"
 # Same major version and backend as src-tauri, so the app builds one copy.
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 office-core = { path = "office-core" }
 office-engine = { path = "office-engine" }
@@ -30,18 +45,60 @@ subsetter = { version = "0.2", default-features = false }
 rustybuzz = "0.20"
 ttf-parser = "0.25"
 lopdf = { version = "0.43", default-features = false }
-flate2 = "1"
+# The zlib-rs backend compresses PDF streams faster than miniz_oxide, also in WebAssembly.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
 svgtypes = "0.16"
 unicode-segmentation = "1"
 unicode-script = "0.5"
 jpeg-decoder = { version = "0.3", default-features = false }
 csscolorparser = { version = "0.8", default-features = false, features = ["named-colors"] }
+proptest = "1"
+office-wasm = { path = "office-wasm" }
+office-ppt-wasm = { path = "office-ppt-wasm" }
+# Exact versions: scripts/engine.mjs runs the wasm-bindgen CLI, which must be the same version
+# (`cargo install wasm-bindgen-cli --version 0.2.129`). Every WebAssembly crate uses these.
+wasm-bindgen = "=0.2.129"
+js-sys = { version = "=0.3.106", default-features = false }
 
-# The app's engine is built from here for WebAssembly (office-wasm): fast code matters more
-# than a few hundred kilobytes.
+# Optimize for compact WebAssembly size by default so V8/WebKit compile and instantiate the
+# engines faster, while keeping the hot parsing, compression and text-layout crates at -O3.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[profile.release.package.office-core]
+opt-level = 3
+
+[profile.release.package.office-engine]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.quick-xml]
+opt-level = 3
+
+[profile.release.package.fast-float2]
+opt-level = 3
+
+# The PDF exporter's hot paths: shaping text, parsing and subsetting fonts, and PNG decoding.
+[profile.release.package.office-pdf]
+opt-level = 3
+
+[profile.release.package.rustybuzz]
+opt-level = 3
+
+[profile.release.package.ttf-parser]
+opt-level = 3
+
+[profile.release.package.subsetter]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3

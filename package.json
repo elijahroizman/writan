@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "engine": "node scripts/engine.mjs --force",
     "typecheck": "tsc-rs --noEmit -p . && tsc-rs --noEmit -p plugins",
+    "test:repo": "node scripts/test-repo.mjs",
     "test:browser": "node scripts/test-browser.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",
@@ -59,7 +60,6 @@
   "devDependencies": {
     "@codemirror/legacy-modes": "^6.5.5",
     "@tauri-apps/cli": "^2.12.3",
-    "@types/dompurify": "^3.0.5",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",

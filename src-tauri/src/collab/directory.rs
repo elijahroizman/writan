@@ -55,20 +55,23 @@ struct ErrorBody {
 }
 
 /// Native TLS, as everywhere in the app (see `files::http_agent`): ureq's default, Rustls, isn't
-/// built in and panics.
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(false)
-        .user_agent(USER_AGENT)
-        .build()
-        .new_agent()
+/// built in and panics. Cached in a `LazyLock` so TLS roots are loaded once.
+fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .user_agent(USER_AGENT)
+            .build()
+            .new_agent()
+    });
+    &AGENT
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(

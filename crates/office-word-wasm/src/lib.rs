@@ -1,4 +1,5 @@
-//! Word documents.
+//! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
+//! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{BorderScope, Move, TableOp, Toggle, WordView};
@@ -6,7 +7,7 @@ use office_word::{ListKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use crate::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, byte_offset, err, json, shared_bytes, utf16_offset, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct WordDoc {
@@ -45,7 +46,7 @@ enum Cmd {
         y: f64,
     },
     Move {
-        to: String,
+        to: Move,
         extend: bool,
     },
     SelectAll,
@@ -65,7 +66,7 @@ enum Cmd {
         shift: bool,
     },
     Toggle {
-        what: String,
+        what: Toggle,
     },
     Font {
         family: String,
@@ -211,6 +212,22 @@ enum Cmd {
     RecordExternal {
         payload: String,
     },
+    /// Turns recording tracked changes on or off (the document's setting).
+    SetTracking {
+        on: bool,
+    },
+    /// Shows tracked changes with their marks, or the text as it would be with them accepted.
+    ShowMarkup {
+        show: bool,
+    },
+    /// Whose edits these are, for the tracked changes they make.
+    SetAuthor {
+        name: String,
+    },
+    /// Selects the tracked change at `index`; answers whether it's somewhere to go.
+    SelectRevision {
+        index: usize,
+    },
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -220,23 +237,6 @@ fn fnv(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100_0000_01b3);
     }
     h
-}
-
-/// A UTF-16 offset into a paragraph's text as a byte offset into its flat text.
-pub(crate) fn byte_offset(text: &str, units: u32) -> u32 {
-    let mut n = 0;
-    for (i, c) in text.char_indices() {
-        if n >= units {
-            return i as u32;
-        }
-        n += c.len_utf16() as u32;
-    }
-    text.len() as u32
-}
-
-/// A byte offset into flat text as UTF-16 units.
-fn utf16_offset(text: &str, bytes: u32) -> u32 {
-    text[..(bytes as usize).min(text.len())].encode_utf16().count() as u32
 }
 
 #[wasm_bindgen]
@@ -304,7 +304,9 @@ impl WordDoc {
             self.drawn.insert(page, hash);
         }
         let styles = json(&self.view.new_styles());
-        format!("{{\"width\":{},\"height\":{},\"items\":{items},\"styles\":{styles}}}", p.width, p.height)
+        let w = if p.width.is_finite() { p.width } else { 0.0 };
+        let h = if p.height.is_finite() { p.height } else { 0.0 };
+        format!("{{\"width\":{w},\"height\":{h},\"items\":{items},\"styles\":{styles}}}")
     }
 
     /// Draws a page: `{ width, height, items, styles }`, where `styles` are paint styles the
@@ -329,9 +331,13 @@ impl WordDoc {
 
     /// The toolbar and inspector state.
     pub fn state(&mut self) -> String {
-        let mut s = serde_json::to_value(self.view.state()).unwrap_or_default();
-        s["pages"] = serde_json::json!(self.view.page_count());
-        json(&s)
+        let mut s = json(&self.view.state());
+        if s.ends_with('}') {
+            use std::fmt::Write as _;
+            s.pop();
+            let _ = write!(s, ",\"pages\":{}}}", self.view.page_count());
+        }
+        s
     }
 
     #[wasm_bindgen(js_name = wordCount)]
@@ -485,64 +491,38 @@ impl WordDoc {
         self.view.update_selected_math(tag, omml_xml)
     }
 
-    /// Starts sharing the document as copy `client` (see `office_engine::collab`).
-    #[wasm_bindgen(js_name = collabStart)]
-    pub fn collab_start(&mut self, client: &str) {
-        self.view.collab_start(client);
-    }
-
-    #[wasm_bindgen(js_name = collabStop)]
-    pub fn collab_stop(&mut self) {
-        self.view.collab_stop();
-    }
-
-    /// The changes made here since the last call, as JSON for the relay, if there are any.
-    #[wasm_bindgen(js_name = collabTake)]
-    pub fn collab_take(&mut self) -> Option<String> {
-        self.view.collab_take().map(|v| v.to_string())
-    }
-
-    /// Stages what changed here without sending it, while a reconnecting copy is offline.
-    #[wasm_bindgen(js_name = collabStage)]
-    pub fn collab_stage(&mut self) {
-        self.view.collab_stage();
-    }
-
-    /// Applies a change from the relay (JSON); returns whether the document changed.
-    #[wasm_bindgen(js_name = collabReceive)]
-    pub fn collab_receive(&mut self, op: &str) -> bool {
-        serde_json::from_str(op).is_ok_and(|op| self.view.collab_receive(&op))
-    }
-
-    /// Whether changes made here haven't come back from the relay yet.
-    #[wasm_bindgen(js_name = collabPending)]
-    pub fn collab_pending(&self) -> bool {
-        self.view.collab_pending()
-    }
-
-    /// Where this copy's caret is, for the others (see the view's `collab_presence`).
-    #[wasm_bindgen(js_name = collabPresence)]
-    pub fn collab_presence(&self) -> String {
-        self.view.collab_presence().to_string()
-    }
-
-    /// Where another copy's caret and selection show here, from what its `collabPresence` gave.
-    #[wasm_bindgen(js_name = remoteOverlay)]
-    pub fn remote_overlay(&mut self, presence: &str) -> String {
-        let Ok(presence) = serde_json::from_str(presence) else { return "null".into() };
-        let mut m = JsMeasurer(&self.host);
-        json(&self.view.remote_overlay(&mut m, &presence))
-    }
-
     /// Whether the document has comments.
     #[wasm_bindgen(js_name = hasComments)]
     pub fn has_comments(&self) -> bool {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
-    /// The body's tracked changes: `[{ kind, author, date?, text }]`.
-    pub fn revisions(&self) -> String {
-        json(&self.view.revisions())
+    /// The body's tracked changes: `[{ kind, author, date?, text, color }]`, `color` being the
+    /// author's on the page.
+    pub fn revisions(&mut self) -> String {
+        let list: Vec<serde_json::Value> = self
+            .view
+            .revisions()
+            .into_iter()
+            .map(|r| {
+                let color = format!("#{}", self.view.author_color(&r.author));
+                let mut v = serde_json::to_value(r).unwrap_or_default();
+                v["color"] = color.into();
+                v
+            })
+            .collect();
+        json(&list)
+    }
+
+    /// Whether edits are recorded as tracked changes.
+    pub fn tracking(&self) -> bool {
+        self.view.tracking()
+    }
+
+    /// Whether tracked changes show with their marks.
+    #[wasm_bindgen(js_name = markupShown)]
+    pub fn markup_shown(&self) -> bool {
+        self.view.markup_shown()
     }
 
     /// Host-owned payloads returned by the last undo/redo, clearing them.
@@ -565,158 +545,60 @@ impl WordDoc {
         }
         let mut m = JsMeasurer(&self.host);
         let v = &mut self.view;
-        let out = match cmd {
-            Cmd::Click { page, x, y, extend, count } => serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
-            Cmd::Drag { page, x, y } => {
-                v.drag(&mut m, page, x, y);
-                serde_json::Value::Null
-            }
-            Cmd::Move { to, extend } => {
-                let to = match to.as_str() {
-                    "left" => Move::Left,
-                    "right" => Move::Right,
-                    "up" => Move::Up,
-                    "down" => Move::Down,
-                    "wordLeft" => Move::WordLeft,
-                    "wordRight" => Move::WordRight,
-                    "lineStart" => Move::LineStart,
-                    "lineEnd" => Move::LineEnd,
-                    "docStart" => Move::DocStart,
-                    "docEnd" => Move::DocEnd,
-                    "pageUp" => Move::PageUp,
-                    "pageDown" => Move::PageDown,
-                    other => return Err(err(format!("no such move: {other}"))),
-                };
-                v.move_caret(&mut m, to, extend);
-                serde_json::Value::Null
-            }
-            Cmd::SelectAll => {
-                v.select_all();
-                serde_json::Value::Null
-            }
-            Cmd::InsertText { text } => {
-                v.insert_text(&text);
-                serde_json::Value::Null
-            }
-            Cmd::Backspace { word } => {
-                v.backspace(word);
-                serde_json::Value::Null
-            }
-            Cmd::Delete { word } => {
-                v.delete_forward(word);
-                serde_json::Value::Null
-            }
-            Cmd::Enter => {
-                v.enter();
-                serde_json::Value::Null
-            }
-            Cmd::LineBreak => {
-                v.line_break();
-                serde_json::Value::Null
-            }
-            Cmd::PageBreak => {
-                v.page_break();
-                serde_json::Value::Null
-            }
-            Cmd::Tab { shift } => {
-                v.tab(shift);
-                serde_json::Value::Null
-            }
-            Cmd::Toggle { what } => {
-                let t = match what.as_str() {
-                    "bold" => Toggle::Bold,
-                    "italic" => Toggle::Italic,
-                    "underline" => Toggle::Underline,
-                    "strike" => Toggle::Strike,
-                    "superscript" => Toggle::Superscript,
-                    "subscript" => Toggle::Subscript,
-                    other => return Err(err(format!("no such toggle: {other}"))),
-                };
-                v.toggle(t);
-                serde_json::Value::Null
-            }
-            Cmd::Font { family } => {
-                v.set_font(&family);
-                serde_json::Value::Null
-            }
-            Cmd::Size { half_points } => {
-                v.set_size(half_points);
-                serde_json::Value::Null
-            }
-            Cmd::Color { hex } => {
-                v.set_color(&hex);
-                serde_json::Value::Null
-            }
-            Cmd::Highlight { name } => {
-                v.set_highlight(&name);
-                serde_json::Value::Null
-            }
-            Cmd::ClearFormatting => {
-                v.clear_formatting();
-                serde_json::Value::Null
-            }
-            Cmd::Align { to } => {
-                v.align(&to);
-                serde_json::Value::Null
-            }
-            Cmd::Direction { rtl } => {
-                v.set_direction(rtl);
-                serde_json::Value::Null
-            }
-            Cmd::Style { id } => {
-                v.set_style(&id);
-                serde_json::Value::Null
-            }
-            Cmd::LineSpacing { value } => {
-                v.line_spacing(value);
-                serde_json::Value::Null
-            }
-            Cmd::List { kind } => {
-                v.list(match kind.as_str() {
-                    "bullet" => Some(ListKind::Bullets),
-                    "numbered" => Some(ListKind::Numbers),
-                    _ => None,
-                });
-                serde_json::Value::Null
-            }
-            Cmd::Indent { delta } => {
-                v.indent(delta);
-                serde_json::Value::Null
-            }
-            Cmd::Undo => serde_json::json!(v.undo()),
-            Cmd::Redo => serde_json::json!(v.redo()),
-            Cmd::BeginGroup => {
-                v.begin_group();
-                serde_json::Value::Null
-            }
-            Cmd::EndGroup => {
-                v.end_group();
-                serde_json::Value::Null
-            }
-            Cmd::Paste { text, json: j } => {
-                v.paste(&text, j.as_deref());
-                serde_json::Value::Null
-            }
+        // Tracked changes an edit makes carry the time it was made.
+        #[cfg(target_arch = "wasm32")]
+        if v.tracking() {
+            let now: String = js_sys::Date::new_0().to_iso_string().into();
+            // Word writes whole seconds.
+            v.set_now(&format!("{}Z", now.split('.').next().unwrap_or(&now).trim_end_matches('Z')));
+        }
+        let mut out = serde_json::Value::Null;
+        match cmd {
+            Cmd::Click { page, x, y, extend, count } => out = serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
+            Cmd::Drag { page, x, y } => v.drag(&mut m, page, x, y),
+            Cmd::Move { to, extend } => v.move_caret(&mut m, to, extend),
+            Cmd::SelectAll => v.select_all(),
+            Cmd::InsertText { text } => v.insert_text(&text),
+            Cmd::Backspace { word } => v.backspace(word),
+            Cmd::Delete { word } => v.delete_forward(word),
+            Cmd::Enter => v.enter(),
+            Cmd::LineBreak => v.line_break(),
+            Cmd::PageBreak => v.page_break(),
+            Cmd::Tab { shift } => v.tab(shift),
+            Cmd::Toggle { what } => v.toggle(what),
+            Cmd::Font { family } => v.set_font(&family),
+            Cmd::Size { half_points } => v.set_size(half_points),
+            Cmd::Color { hex } => v.set_color(&hex),
+            Cmd::Highlight { name } => v.set_highlight(&name),
+            Cmd::ClearFormatting => v.clear_formatting(),
+            Cmd::Align { to } => v.align(&to),
+            Cmd::Direction { rtl } => v.set_direction(rtl),
+            Cmd::Style { id } => v.set_style(&id),
+            Cmd::LineSpacing { value } => v.line_spacing(value),
+            Cmd::List { kind } => v.list(match kind.as_str() {
+                "bullet" => Some(ListKind::Bullets),
+                "numbered" => Some(ListKind::Numbers),
+                _ => None,
+            }),
+            Cmd::Indent { delta } => v.indent(delta),
+            Cmd::Undo => out = serde_json::json!(v.undo()),
+            Cmd::Redo => out = serde_json::json!(v.redo()),
+            Cmd::BeginGroup => v.begin_group(),
+            Cmd::EndGroup => v.end_group(),
+            Cmd::Paste { text, json: j } => v.paste(&text, j.as_deref()),
             Cmd::Cut => {
                 let (text, j) = v.cut();
-                serde_json::json!({ "text": text, "json": j })
+                out = serde_json::json!({ "text": text, "json": j });
             }
             Cmd::Copy => {
                 let (text, j) = v.copy();
-                serde_json::json!({ "text": text, "json": j })
+                out = serde_json::json!({ "text": text, "json": j });
             }
-            Cmd::SetLink { url } => {
-                v.set_link(&url);
-                serde_json::Value::Null
-            }
-            Cmd::RemoveLink => {
-                v.remove_link();
-                serde_json::Value::Null
-            }
+            Cmd::SetLink { url } => v.set_link(&url),
+            Cmd::RemoveLink => v.remove_link(),
             Cmd::ClearFind => {
                 self.matches.clear();
                 v.set_marks("search", Vec::new());
-                serde_json::Value::Null
             }
             Cmd::SetMarks { set, marks } => {
                 let blocks = v.body();
@@ -730,7 +612,6 @@ impl WordDoc {
                     })
                     .collect();
                 v.set_marks(&set, marks);
-                serde_json::Value::Null
             }
             Cmd::Find { query, match_case, whole_word } => {
                 self.matches = v.find(&query, match_case, whole_word);
@@ -738,36 +619,27 @@ impl WordDoc {
                     "search",
                     self.matches.iter().map(|(p, a, b)| (String::new(), Pos::new(p.clone(), *a), Pos::new(p.clone(), *b))).collect(),
                 );
-                // The first match at or after the caret.
                 let caret = v.selection().start().clone();
                 let first = self.matches.iter().position(|(p, s, _)| Pos::new(p.clone(), *s) >= caret).unwrap_or(0);
-                serde_json::json!({ "count": self.matches.len(), "first": first })
+                out = serde_json::json!({ "count": self.matches.len(), "first": first });
             }
             Cmd::SelectMatch { index } => {
                 if let Some((p, a, b)) = self.matches.get(index).cloned() {
                     v.set_selection(Selection { anchor: Pos::new(p.clone(), a), focus: Pos::new(p, b) });
                 }
-                serde_json::Value::Null
             }
             Cmd::ReplaceMatch { index, text } => {
                 if let Some(mt) = self.matches.get(index).cloned() {
                     v.replace(&[mt], &text);
                 }
-                serde_json::Value::Null
             }
             Cmd::ReplaceAll { text } => {
                 let all = std::mem::take(&mut self.matches);
                 v.replace(&all, &text);
-                serde_json::json!(all.len())
+                out = serde_json::json!(all.len());
             }
-            Cmd::GoTo { path } => {
-                v.set_selection(Selection::caret(Pos::new(Path(path), 0)));
-                serde_json::Value::Null
-            }
-            Cmd::InsertTable { rows, cols } => {
-                v.insert_table(rows, cols);
-                serde_json::Value::Null
-            }
+            Cmd::GoTo { path } => v.set_selection(Selection::caret(Pos::new(Path(path), 0))),
+            Cmd::InsertTable { rows, cols } => v.insert_table(rows, cols),
             Cmd::Table { op, color } => {
                 let op = match op.as_str() {
                     "insertRowAbove" => TableOp::InsertRow { below: false },
@@ -784,20 +656,12 @@ impl WordDoc {
                     other => return Err(err(format!("no such table change: {other}"))),
                 };
                 v.table_op(op);
-                serde_json::Value::Null
             }
-            Cmd::ImageSize { width_emu, height_emu } => {
-                v.set_image_size(width_emu, height_emu);
-                serde_json::Value::Null
-            }
+            Cmd::ImageSize { width_emu, height_emu } => v.set_image_size(width_emu, height_emu),
             Cmd::CropImage { left, top, right, bottom, width_emu, height_emu } => {
-                v.crop_image([left, top, right, bottom], width_emu, height_emu);
-                serde_json::Value::Null
+                v.crop_image([left, top, right, bottom], width_emu, height_emu)
             }
-            Cmd::ResetImageSize => {
-                v.reset_image_size();
-                serde_json::Value::Null
-            }
+            Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
                 use office_core::units::Emu;
                 v.set_page_setup(&move |s| {
@@ -823,57 +687,44 @@ impl WordDoc {
                         s.margin_right = Emu::from_twips(r);
                     }
                 });
-                serde_json::Value::Null
             }
-            Cmd::EditNote { page, x, y } => serde_json::json!(v.edit_note(&mut m, page, x, y)),
+            Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {
                 let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };
-                serde_json::json!(v.edit_header_footer(page, kind))
+                out = serde_json::json!(v.edit_header_footer(page, kind));
             }
-            Cmd::ExitHeaderFooter => {
-                v.exit_header_footer();
-                serde_json::Value::Null
-            }
-            Cmd::RemoveHeaderFooter => {
-                v.remove_header_footer();
-                serde_json::Value::Null
-            }
-            Cmd::PageField { field } => {
-                v.insert_page_field(&field);
-                serde_json::Value::Null
-            }
-            Cmd::MarkSaved => {
-                v.mark_saved();
-                serde_json::Value::Null
-            }
+            Cmd::ExitHeaderFooter => v.exit_header_footer(),
+            Cmd::RemoveHeaderFooter => v.remove_header_footer(),
+            Cmd::PageField { field } => v.insert_page_field(&field),
+            Cmd::MarkSaved => v.mark_saved(),
             Cmd::InsertParagraphs { container, index, like, paras } => {
                 let paras: Vec<_> = paras.into_iter().map(|p| (p.text, p.style)).collect();
-                serde_json::json!(v.insert_paragraphs(&container, index, &like, &paras).err().unwrap_or("ok"))
+                out = serde_json::json!(v.insert_paragraphs(&container, index, &like, &paras).err().unwrap_or("ok"));
             }
-            Cmd::DeleteBlocks { container, from, to } => serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok")),
-            Cmd::ResolveRevisions { accept } => serde_json::json!(v.resolve_revisions(accept)),
-            Cmd::ResolveRevision { index, accept } => serde_json::json!(v.resolve_revision(index, accept)),
-            Cmd::RecordExternal { payload } => {
-                v.record_external(payload);
-                serde_json::Value::Null
+            Cmd::DeleteBlocks { container, from, to } => {
+                out = serde_json::json!(v.delete_blocks(&container, from, to).err().unwrap_or("ok"))
             }
+            Cmd::ResolveRevisions { accept } => out = serde_json::json!(v.resolve_revisions(accept)),
+            Cmd::ResolveRevision { index, accept } => out = serde_json::json!(v.resolve_revision(index, accept)),
+            Cmd::RecordExternal { payload } => v.record_external(payload),
+            Cmd::SetTracking { on } => v.set_tracking(on),
+            Cmd::ShowMarkup { show } => v.show_markup(show),
+            Cmd::SetAuthor { name } => v.set_author(&name),
+            Cmd::SelectRevision { index } => out = serde_json::json!(v.select_revision(index)),
             Cmd::Select { anchor, focus } => {
-                let blocks = v.current_blocks().to_vec();
-                let conv = |(path, units): (Vec<u32>, u32)| {
-                    let path = Path(path);
-                    let text = office_engine::pos::para(&blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
-                    Pos::new(path, byte_offset(&text, units))
+                let (anchor, focus) = {
+                    let blocks = v.current_blocks();
+                    let conv = |(path, units): (Vec<u32>, u32)| {
+                        let path = Path(path);
+                        let text = office_engine::pos::para(blocks, &path).map(|q| office_engine::text::flat(q).text).unwrap_or_default();
+                        Pos::new(path, byte_offset(&text, units))
+                    };
+                    (conv(anchor), conv(focus))
                 };
-                v.set_selection(Selection { anchor: conv(anchor), focus: conv(focus) });
-                serde_json::Value::Null
+                v.set_selection(Selection { anchor, focus });
             }
-        };
+        }
         Ok(json(&out))
-    }
-
-    /// The document as a Word file.
-    pub fn save(&mut self) -> Result<Vec<u8>, JsError> {
-        self.view.save().map_err(err)
     }
 
     /// A picture's bytes, by media id.
@@ -892,3 +743,5 @@ impl WordDoc {
         self.view.doc.package.as_ref().and_then(|p| p.content_type(id)).map(str::to_string)
     }
 }
+
+office_wasm::impl_wasm_doc_common!(WordDoc, presence);

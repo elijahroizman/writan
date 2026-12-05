@@ -11,6 +11,7 @@ cli = ["dep:serde_json"]
 
 [dependencies]
 quick-xml.workspace = true
+fast-float2.workspace = true
 zip.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
@@ -20,5 +21,6 @@ name = "officec"
 required-features = ["cli"]
 
 [dev-dependencies]
+proptest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

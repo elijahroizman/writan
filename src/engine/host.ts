@@ -2,15 +2,38 @@
 // lines it breaks are the lines that show. Fonts load on first use; when one arrives the engine
 // is told to measure again (onFontsChanged).
 
+import './fonts/fonts.css'
+
 const canvas: OffscreenCanvas | HTMLCanvasElement = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
 const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
 let current = ''
 const metricsCache = new Map<string, [number, number, number]>()
 // Widths are deterministic for a loaded font, while documents repeat most of their words. Keep
 // them across documents too: the Rust engine's cache is per document, so opening a second file
-// otherwise pays the same canvas measurements again.
-const widthCache = new Map<string, number>()
+// otherwise pays the same canvas measurements again. Keyed by face -> word (no string concat).
+const widthsByFace = new Map<string, Map<string, number>>()
+const fontInfoCache = new Map<string, { face: Map<string, number>; size: number; scale: number; measureFont: string }>()
+let totalCachedWidths = 0
 const MAX_WIDTH_CACHE = 100_000
+const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
+
+function fontInfo(font: string) {
+  let info = fontInfoCache.get(font)
+  if (info) return info
+  const scaled = FONT_RE.exec(font)
+  const faceKey = scaled ? `${scaled[1] ?? ''} ${scaled[2] ?? ''} ${scaled[4]}` : font
+  let face = widthsByFace.get(faceKey)
+  if (!face) {
+    face = new Map()
+    widthsByFace.set(faceKey, face)
+  }
+  const size = scaled ? Number(scaled[3]) : 0
+  const scale = scaled ? size / 100 : 1
+  const measureFont = scaled && size !== 100 ? `${scaled[1] ? 'italic ' : ''}${scaled[2] ? 'bold ' : ''}100px ${scaled[4]}` : font
+  info = { face, size, scale, measureFont }
+  fontInfoCache.set(font, info)
+  return info
+}
 let probe: HTMLSpanElement | null = null
 
 /** A font's normal line height, from a line box: the ascent and descent plus the line gap. */
@@ -70,29 +93,32 @@ export const host = {
   width(font: string, text: string): number {
     // Text advances scale linearly with size, so cache a word once per face rather than once
     // per face and size. Body, headings, footnotes and captions then share the same entries.
-    const scaled = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/.exec(font)
-    const key = scaled ? `${scaled[1] ?? ''} ${scaled[2] ?? ''} ${scaled[4]}\0${text}` : `${font}\0${text}`
-    const size = scaled ? Number(scaled[3]) : 0
-    const hit = widthCache.get(key)
-    if (hit !== undefined) return scaled ? hit * (size / 100) : hit
-    const measureFont = scaled && size !== 100 ? font.replace(`${size}px `, '100px ') : font
-    setFont(measureFont)
+    const info = fontInfo(font)
+    const hit = info.face.get(text)
+    if (hit !== undefined) return info.scale === 1 ? hit : hit * info.scale
+    setFont(info.measureFont)
     // Entries are always the width at 100px, whatever size first needed them; each caller scales
     // for its own font size.
     const width = ctx.measureText(text).width
-    if (widthCache.size >= MAX_WIDTH_CACHE) widthCache.clear()
-    widthCache.set(key, width)
-    return scaled ? width * (size / 100) : width
+    if (totalCachedWidths >= MAX_WIDTH_CACHE) {
+      for (const m of widthsByFace.values()) m.clear()
+      totalCachedWidths = 0
+    }
+    info.face.set(text, width)
+    totalCachedWidths++
+    return info.scale === 1 ? width : width * info.scale
   },
   metrics(font: string): number[] {
     const hit = metricsCache.get(font)
     if (hit) return hit
+    const info = fontInfo(font)
     setFont(font)
     const m = ctx.measureText('Hg')
-    const px = parseFloat(font.replace(/^(italic |bold )*/, '')) || 16
+    const px = info.size || parseFloat(font.replace(/^(italic |bold )*/, '')) || 16
     const ascent = m.fontBoundingBoxAscent || px * 0.8
     const descent = m.fontBoundingBoxDescent || px * 0.2
-    const gap = Math.max(0, normalLineHeight(ctx.font) - ascent - descent)
+    const normalHeight = normalLineHeight(ctx.font)
+    const gap = Math.max(0, normalHeight - ascent - descent)
     const v: [number, number, number] = [ascent, descent, gap < 0.05 ? 0 : gap]
     metricsCache.set(font, v)
     return v
@@ -102,7 +128,8 @@ export const host = {
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
   metricsCache.clear()
-  widthCache.clear()
+  for (const m of widthsByFace.values()) m.clear()
+  totalCachedWidths = 0
   window.clearTimeout(notifyTimer)
   notifyTimer = window.setTimeout(() => listeners.forEach((f) => f()), 30)
 }

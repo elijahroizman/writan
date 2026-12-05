@@ -1,8 +1,9 @@
 use super::props::read_string;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
-use crate::model::{Body, CellRef, Document, Fingerprint, Kind, Origin, Range, Sheet, SheetCell, SheetRow, Value};
+use crate::model::{Body, CellRef, Document, Fingerprint, InlineFlag, Kind, Origin, Range, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::{rels::kind, Package, Properties};
 use crate::xml::{ns, stream, Attr, Element};
 use crate::{Error, Result};
@@ -19,7 +20,7 @@ pub fn read(pkg: Package) -> Result<Document> {
     doc.theme = read_theme(&pkg, &main)?;
 
     let strings: Vec<Value> = match pkg.related(&main, kind::SHARED_STRINGS)?.into_iter().next() {
-        Some((_, part)) if pkg.has(&part) => shared_strings(&pkg, &part)?.iter().map(read_string).collect(),
+        Some((_, part)) if pkg.has(&part) => shared_strings_values(&pkg, &part)?,
         _ => Vec::new(),
     };
 
@@ -29,7 +30,7 @@ pub fn read(pkg: Package) -> Result<Document> {
     let duplicate: Vec<bool> = strings
         .iter()
         .map(|v| match v {
-            Value::Text(text) => !plain.insert(text.as_str()),
+            Value::Text(text) => !plain.insert(&**text),
             value => !rich.insert(super::write::string_key(value)),
         })
         .collect();
@@ -80,7 +81,8 @@ impl TextBudget {
 /// A shared string table's `si` elements, read one at a time: the table can be huge.
 pub(super) fn shared_strings(pkg: &Package, part: &str) -> Result<Vec<Element>> {
     let bad = |message: String| Error::Xml { part: part.to_string(), message };
-    let hollow = stream::parse_hollow(pkg.xml_bytes(part)?, None).map_err(bad)?;
+    let bytes = pkg.xml_bytes_uncached(part)?;
+    let hollow = stream::parse_hollow(&bytes, None).map_err(bad)?;
     let mut items = Vec::new();
     stream::for_each_batch(hollow.inner.as_deref().unwrap_or(""), 256 * 1024, |source| {
         items.extend(stream::parse_all_in(source, &hollow.scope)?.into_iter().filter(|el| el.is(ns::X, "si")));
@@ -90,32 +92,162 @@ pub(super) fn shared_strings(pkg: &Package, part: &str) -> Result<Vec<Element>> 
     Ok(items)
 }
 
+/// Reads `xl/sharedStrings.xml` directly into `Vec<Value>`, streaming plain `<si><t>…</t></si>`
+/// items without allocating an `Element` tree for each string. Rich or unusual items take the
+/// element path so the result is identical.
+fn shared_strings_values(pkg: &Package, part: &str) -> Result<Vec<Value>> {
+    let bad = |message: String| Error::Xml { part: part.to_string(), message };
+    let bytes = pkg.xml_bytes_uncached(part)?;
+    let read = |hollow: &stream::Hollow| read_sst_items(hollow.inner.as_deref().unwrap_or(""), &hollow.scope);
+    match stream::parse_hollow_guessed(&bytes, None).and_then(|h| read(&h)) {
+        Ok(items) => Ok(items),
+        Err(_) => {
+            let hollow = stream::parse_hollow(&bytes, None).map_err(bad)?;
+            read(&hollow).map_err(bad)
+        }
+    }
+}
+
+fn read_sst_items(content: &str, scope: &[Attr]) -> Result<Vec<Value>, String> {
+    let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| ns::same(&a.value, ns::X));
+    let mut cur = Cursor::new(content);
+    let mut items = Vec::new();
+    loop {
+        let start = cur.pos();
+        let (s, empty) = match cur.next()? {
+            Event::Start(s) => (s, false),
+            Event::Empty(s) => (s, true),
+            Event::End(_) => return Err("a closing tag without an opening one".into()),
+            Event::Eof => break,
+            Event::GeneralRef(r) => {
+                r.resolve_char_ref().map_err(|e| format!("invalid character reference: {e}"))?;
+                continue;
+            }
+            Event::Decl(_) | Event::DocType(_) => {
+                stream::parse_all_in(&content[start..cur.pos()], scope)?;
+                continue;
+            }
+            _ => continue,
+        };
+        let fast = if default_x && s.name().as_ref() == "si" && s.attributes().next().is_none() { fast_si(&mut cur, empty)? } else { None };
+        match fast {
+            Some(v) => items.push(v),
+            None => {
+                let end = element_end(content, start)?;
+                for el in stream::parse_all_in(&content[start..end], scope)? {
+                    if el.is(ns::X, "si") {
+                        items.push(read_string(&el));
+                    }
+                }
+                cur.jump(end);
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// Reads a plain `<si><t>…</t></si>` (or `<si/>`) without constructing elements.
+fn fast_si(cur: &mut Cursor, empty: bool) -> Result<Option<Value>, String> {
+    if empty {
+        return Ok(Some(Value::Text(Arc::from(""))));
+    }
+    let mut text: Option<Cow<str>> = None;
+    loop {
+        match cur.next()? {
+            Event::Start(e) if e.name().as_ref() == "t" && text.is_none() => {
+                for a in e.attributes().with_checks(false) {
+                    let a = a.map_err(|e| e.to_string())?;
+                    if a.key.as_ref() != "xml:space" {
+                        return Ok(None);
+                    }
+                }
+                match text_until_end(cur, "t")? {
+                    Some(t) => text = Some(t),
+                    None => return Ok(None),
+                }
+            }
+            Event::Empty(e) if e.name().as_ref() == "t" && text.is_none() => {
+                for a in e.attributes().with_checks(false) {
+                    let a = a.map_err(|e| e.to_string())?;
+                    if a.key.as_ref() != "xml:space" {
+                        return Ok(None);
+                    }
+                }
+                text = Some(Cow::Borrowed(""));
+            }
+            Event::End(e) if e.name().as_ref() == "si" => {
+                let raw = text.unwrap_or(Cow::Borrowed(""));
+                return Ok(Some(Value::Text(if raw.contains("_x") {
+                    Arc::from(super::props::unescape(&raw))
+                } else {
+                    Arc::from(raw.as_ref())
+                })));
+            }
+            Event::End(e) => return Err(format!("`</{}>` closes an `si`", e.name().as_ref())),
+            Event::Text(_) => {}
+            Event::Eof => return Err("the part ends inside a shared string".into()),
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// Reads a worksheet a row at a time, so a sheet with millions of cells never becomes one big
 /// tree. Rows and cells keep an origin only when they have markup the writer couldn't make
-/// again from the model (Excel's row attributes, a shared formula, an inline string).
+/// again from the model (Excel's row attributes, a shared formula, rich inline strings).
 fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], budget: &mut TextBudget) -> Result<Sheet> {
     let bad = |message: String| Error::Xml { part: part.to_string(), message };
-    let bytes = pkg.xml_bytes(part)?;
+    let bytes = pkg.xml_bytes_uncached(part)?;
     // Guessing where the cells end saves reading them twice; reading them checks the guess.
     let read = |hollow: &stream::Hollow, budget: &mut TextBudget| {
         read_rows(hollow.inner.as_deref().unwrap_or(""), &hollow.scope, strings, duplicate, budget)
     };
     let spent = budget.0;
     let (hollow, mut rows) =
-        match stream::parse_hollow_guessed(bytes, Some("sheetData")).and_then(|h| read(&h, budget).map(|rows| (h, rows))) {
+        match stream::parse_hollow_guessed(&bytes, Some("sheetData")).and_then(|h| read(&h, budget).map(|rows| (h, rows))) {
             Ok(read) => read,
             Err(_) => {
                 budget.0 = spent;
-                let hollow = stream::parse_hollow(bytes, Some("sheetData")).map_err(bad)?;
+                let hollow = stream::parse_hollow(&bytes, Some("sheetData")).map_err(bad)?;
                 let rows = read(&hollow, budget).map_err(bad)?;
                 (hollow, rows)
             }
         };
     let root = &hollow.doc.root;
-    // Files are meant to list rows and cells in order; not every writer does.
-    rows.sort_by_key(|r| r.index);
+    // Files are meant to list rows and cells in order without duplicates; not every writer does.
+    if !rows.is_sorted_by_key(|r| r.index) {
+        rows.sort_by_key(|r| r.index);
+    }
+    // Merge any duplicate row indices so `Sheet::cell`'s binary search always sees every cell.
+    if rows.windows(2).any(|w| w[0].index == w[1].index) {
+        let mut merged: Vec<SheetRow> = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(prev) = merged.last_mut().filter(|p| p.index == row.index) {
+                prev.cells.extend(row.cells);
+                if row.origin.get().is_some() {
+                    prev.origin = row.origin;
+                }
+            } else {
+                merged.push(row);
+            }
+        }
+        rows = merged;
+    }
     for r in &mut rows {
-        r.cells.sort_by_key(|c| c.col);
+        if !r.cells.is_sorted_by_key(|c| c.col) {
+            r.cells.sort_by_key(|c| c.col);
+        }
+        if r.cells.windows(2).any(|w| w[0].col == w[1].col) {
+            // Keep the last cell for any duplicate column (stable sort preserves file order).
+            let mut deduped: Vec<SheetCell> = Vec::with_capacity(r.cells.len());
+            for cell in r.cells.drain(..) {
+                if let Some(prev) = deduped.last_mut().filter(|p| p.col == cell.col) {
+                    *prev = cell;
+                } else {
+                    deduped.push(cell);
+                }
+            }
+            r.cells = deduped;
+        }
     }
     let merges = root
         .child(ns::X, "mergeCells")
@@ -149,8 +281,39 @@ fn row_needs_origin(row: &Element) -> bool {
     row.attrs.iter().any(|a| !(a.ns.is_none() && matches!(a.local.as_str(), "r" | "spans"))) || row.elements().any(|e| !e.is(ns::X, "c"))
 }
 
+/// Whether a plain `<is><t>…</t></is>` text needs no `xml:space="preserve"` and no `_xHHHH_`
+/// round-trip origin: the writer rebuilds the exact `<is><t>…</t></is>` from `Value::Text` +
+/// `InlineFlag(true)`.
+fn is_plain_inline_text(text: &str) -> bool {
+    !text.starts_with(char::is_whitespace) && !text.ends_with(char::is_whitespace) && !text.contains("_x")
+}
+
+/// Whether an element-path `inlineStr` cell is plain `<c ... t="inlineStr"><is><t>text</t></is></c>`.
+fn is_plain_inline_cell(c: &Element) -> bool {
+    if c.attr("t") != Some("inlineStr") || !c.attrs.iter().all(|a| a.ns.is_none() && matches!(a.local.as_str(), "r" | "s" | "t")) {
+        return false;
+    }
+    let mut elems = c.elements();
+    let Some(is_el) = elems.next().filter(|e| e.is(ns::X, "is") && e.attrs.is_empty()) else {
+        return false;
+    };
+    if elems.next().is_some() || is_el.children.len() != 1 {
+        return false;
+    }
+    let Some(crate::xml::Node::Element(t)) = is_el.children.first() else {
+        return false;
+    };
+    if !t.is(ns::X, "t") || !t.attrs.is_empty() || !t.children.iter().all(|n| matches!(n, crate::xml::Node::Text(_))) {
+        return false;
+    }
+    is_plain_inline_text(&t.text())
+}
+
 /// Whether a cell has markup the writer can't make again from its value, formula and style.
 fn cell_needs_origin(c: &Element) -> bool {
+    if is_plain_inline_cell(c) {
+        return false;
+    }
     let plain_attrs = c.attrs.iter().all(|a| a.ns.is_none() && matches!(a.local.as_str(), "r" | "s" | "t"));
     let plain_type = matches!(c.attr("t"), None | Some("n" | "s" | "b" | "e" | "str"));
     let plain_children = c.elements().all(|e| match e.local.as_str() {
@@ -170,7 +333,8 @@ fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budge
         t => cell_value(t, v.map(Cow::Owned), strings, budget)?,
     };
     // A shared formula's other cells have an `f` with no text; the Excel layer works out theirs.
-    let formula = c.child(ns::X, "f").map(Element::text).filter(|f| !f.is_empty());
+    let formula = c.child(ns::X, "f").map(Element::text).filter(|f| !f.is_empty()).map(Box::new);
+    let plain_inline = is_plain_inline_cell(c);
     Ok(SheetCell {
         col,
         value,
@@ -185,6 +349,7 @@ fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budge
         } else {
             Origin::default()
         },
+        inline_str: InlineFlag(plain_inline),
     })
 }
 
@@ -199,13 +364,13 @@ fn cell_value(t: &str, v: Option<Cow<str>>, strings: &[Value], budget: &mut Text
             value.clone()
         }
         ("b", Some(v)) => Value::Bool(v.trim() == "1"),
-        ("e", Some(v)) => Value::Error(v.into_owned()),
-        ("str", Some(v)) => Value::Text(super::props::unescape(&v)),
+        ("e", Some(v)) => Value::Error(Box::from(v.as_ref())),
+        ("str", Some(v)) => Value::Text(Arc::from(super::props::unescape(&v))),
         // Strict files can store dates as ISO text.
-        ("d", Some(v)) => Value::Text(v.into_owned()),
-        (_, Some(v)) => match v.trim().parse::<f64>() {
-            Ok(n) => Value::Number(n),
-            Err(_) => Value::Text(v.into_owned()),
+        ("d", Some(v)) => Value::Text(Arc::from(v.as_ref())),
+        (_, Some(v)) => match fast_float2::parse::<f64, _>(v.trim()) {
+            Ok(n) if n.is_finite() => Value::Number(n),
+            _ => Value::Text(Arc::from(v.as_ref())),
         },
     })
 }
@@ -225,12 +390,51 @@ fn read_rows(
     // Plain names only mean SpreadsheetML when it's the default namespace (the last declaration,
     // as the element parser takes it).
     let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| ns::same(&a.value, ns::X));
-    let mut cur = Cursor::new(content);
+    let table = Table { scope, strings, duplicate };
     let mut rows = Vec::new();
     let mut next_row = 0u32;
+    let mut prev_cols = 0usize;
+    let mut cur: Option<Cursor> = None;
+    let mut byte_pos = 0usize;
+    let bytes = content.as_bytes();
     loop {
-        let start = cur.pos();
-        let event = cur.next()?;
+        if default_x {
+            // Fast direct byte-slice scan over consecutive plain rows, bypassing quick-xml
+            // tokenization completely. Any non-plain syntax rewinds to `byte_pos` and falls back
+            // to the quick-xml cursor path.
+            while byte_pos < bytes.len() && matches!(bytes[byte_pos], b' ' | b'\t' | b'\r' | b'\n') {
+                byte_pos += 1;
+            }
+            if byte_pos == bytes.len() {
+                break;
+            }
+            let spent = budget.0;
+            if let Some((row, next_pos)) = try_scan_plain_row(content, byte_pos, next_row, prev_cols, &table, budget) {
+                next_row = row.index.saturating_add(1);
+                prev_cols = row.cells.len();
+                rows.push(row);
+                byte_pos = next_pos;
+                continue;
+            }
+            budget.0 = spent;
+        }
+        let c = match &mut cur {
+            Some(c) => {
+                if c.pos() != byte_pos {
+                    c.jump(byte_pos);
+                }
+                c
+            }
+            None => {
+                let mut c = Cursor::new(content);
+                if byte_pos != 0 {
+                    c.jump(byte_pos);
+                }
+                cur.insert(c)
+            }
+        };
+        let start = c.pos();
+        let event = c.next()?;
         let (s, empty) = match event {
             Event::Start(s) => (s, false),
             Event::Empty(s) => (s, true),
@@ -240,44 +444,377 @@ fn read_rows(
             // does there. (Named entities pass there too.)
             Event::GeneralRef(r) => {
                 r.resolve_char_ref().map_err(|e| format!("invalid character reference: {e}"))?;
+                byte_pos = c.pos();
                 continue;
             }
             // A declaration or doctype where it can't be: whatever the element path makes of it.
             Event::Decl(_) | Event::DocType(_) => {
-                stream::parse_all_in(&content[start..cur.pos()], scope)?;
+                stream::parse_all_in(&content[start..c.pos()], scope)?;
+                byte_pos = c.pos();
                 continue;
             }
-            _ => continue,
+            _ => {
+                byte_pos = c.pos();
+                continue;
+            }
         };
         // A row the element path reads again spends its shared strings once, there.
         let spent = budget.0;
-        let fast = if default_x && s.name().as_ref() == "row" {
-            fast_row(&mut cur, &s, empty, next_row, &Table { scope, strings, duplicate }, budget)?
-        } else {
-            None
-        };
+        let fast =
+            if default_x && s.name().as_ref() == "row" { fast_row(c, &s, empty, next_row, prev_cols, &table, budget)? } else { None };
         if fast.is_none() {
             budget.0 = spent;
         }
         match fast {
             Some(row) => {
-                next_row = row.index + 1;
+                next_row = row.index.saturating_add(1);
+                prev_cols = row.cells.len();
                 rows.push(row);
+                byte_pos = c.pos();
             }
             None => {
                 let end = element_end(content, start)?;
                 for row in stream::parse_all_in(&content[start..end], scope)? {
                     if row.is(ns::X, "row") {
                         let row = slow_row(&row, next_row, strings, duplicate, budget)?;
-                        next_row = row.index + 1;
+                        next_row = row.index.saturating_add(1);
+                        prev_cols = row.cells.len();
                         rows.push(row);
                     }
                 }
-                cur.jump(end);
+                c.jump(end);
+                byte_pos = c.pos();
             }
         }
     }
     Ok(rows)
+}
+
+/// Scans one plain `<row r="…">…</row>` directly from UTF-8 bytes without quick-xml event
+/// allocation. Returns `None` on anything unusual so the quick-xml / element path handles it.
+fn try_scan_plain_row(
+    content: &str,
+    start: usize,
+    next_row: u32,
+    prev_cols: usize,
+    table: &Table,
+    budget: &mut TextBudget,
+) -> Option<(SheetRow, usize)> {
+    let b = content.as_bytes();
+    let len = b.len();
+    if !b[start..].starts_with(b"<row") || start + 4 >= len || !matches!(b[start + 4], b' ' | b'>' | b'/') {
+        return None;
+    }
+    let mut p = start + 4;
+    let mut row_index: Option<u32> = None;
+    let mut seen_r = false;
+    let mut seen_spans = false;
+    let mut empty_row = false;
+    loop {
+        let ws = p;
+        while p < len && b[p] == b' ' {
+            p += 1;
+        }
+        if p >= len {
+            return None;
+        }
+        match b[p] {
+            b'>' => {
+                p += 1;
+                break;
+            }
+            b'/' if p + 1 < len && b[p + 1] == b'>' => {
+                p += 2;
+                empty_row = true;
+                break;
+            }
+            b'r' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r => {
+                seen_r = true;
+                p += 3;
+                let vs = p;
+                while p < len && b[p].is_ascii_digit() {
+                    p += 1;
+                }
+                if p == vs || p >= len || b[p] != b'"' {
+                    return None;
+                }
+                row_index = Some(parse_u32_ascii(&b[vs..p])?.saturating_sub(1));
+                p += 1;
+            }
+            b's' if p > ws && !seen_spans && b[p..].starts_with(b"spans=\"") => {
+                seen_spans = true;
+                p += 7;
+                let vs = p;
+                while p < len && b[p].is_ascii_digit() {
+                    p += 1;
+                }
+                if p == vs || p >= len || b[p] != b':' {
+                    return None;
+                }
+                p += 1;
+                let ds = p;
+                while p < len && b[p].is_ascii_digit() {
+                    p += 1;
+                }
+                if p == ds || p >= len || b[p] != b'"' {
+                    return None;
+                }
+                p += 1;
+            }
+            _ => return None,
+        }
+    }
+    let index = row_index.unwrap_or(next_row);
+    if empty_row {
+        return Some((SheetRow { index, cells: Vec::new(), origin: Origin::default() }, p));
+    }
+    let mut cells = Vec::with_capacity(prev_cols);
+    let mut next_col = 0u32;
+    loop {
+        while p < len && matches!(b[p], b' ' | b'\t' | b'\r' | b'\n') {
+            p += 1;
+        }
+        if p >= len {
+            return None;
+        }
+        if b[p..].starts_with(b"</row>") {
+            return Some((SheetRow { index, cells, origin: Origin::default() }, p + 6));
+        }
+        if !b[p..].starts_with(b"<c") || p + 2 >= len || !matches!(b[p + 2], b' ' | b'>' | b'/') {
+            return None;
+        }
+        p += 2;
+        let mut col: Option<u32> = None;
+        let mut style: Option<u32> = None;
+        let mut kind: u8 = b'n';
+        let mut seen_r_attr = false;
+        let mut seen_s_attr = false;
+        let mut seen_t_attr = false;
+        let mut empty_cell = false;
+        loop {
+            let ws = p;
+            while p < len && b[p] == b' ' {
+                p += 1;
+            }
+            if p >= len {
+                return None;
+            }
+            match b[p] {
+                b'>' => {
+                    p += 1;
+                    break;
+                }
+                b'/' if p + 1 < len && b[p + 1] == b'>' => {
+                    p += 2;
+                    empty_cell = true;
+                    break;
+                }
+                b'r' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_r_attr => {
+                    seen_r_attr = true;
+                    p += 3;
+                    let mut c = 0u32;
+                    let mut letters = 0u8;
+                    while p < len && b[p].is_ascii_uppercase() {
+                        if letters == 3 {
+                            return None;
+                        }
+                        c = c * 26 + (b[p] - b'A' + 1) as u32;
+                        letters += 1;
+                        p += 1;
+                    }
+                    let mut rnum = 0u32;
+                    let mut digits = 0u8;
+                    while p < len && b[p].is_ascii_digit() {
+                        if digits >= 7 {
+                            return None;
+                        }
+                        rnum = rnum * 10 + (b[p] - b'0') as u32;
+                        digits += 1;
+                        p += 1;
+                    }
+                    if letters == 0 || digits == 0 || rnum == 0 || p >= len || b[p] != b'"' {
+                        return None;
+                    }
+                    col = Some(c - 1);
+                    p += 1;
+                }
+                b's' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_s_attr => {
+                    seen_s_attr = true;
+                    p += 3;
+                    let vs = p;
+                    while p < len && b[p].is_ascii_digit() {
+                        p += 1;
+                    }
+                    if p == vs || p >= len || b[p] != b'"' {
+                        return None;
+                    }
+                    style = Some(parse_u32_ascii(&b[vs..p])?);
+                    p += 1;
+                }
+                b't' if p > ws && p + 3 < len && b[p + 1] == b'=' && b[p + 2] == b'"' && !seen_t_attr => {
+                    seen_t_attr = true;
+                    p += 3;
+                    let vs = p;
+                    while p < len && b[p] != b'"' {
+                        p += 1;
+                    }
+                    if p >= len {
+                        return None;
+                    }
+                    kind = match &b[vs..p] {
+                        b"n" => b'n',
+                        b"s" => b's',
+                        b"b" => b'b',
+                        b"e" => b'e',
+                        b"str" => b'S',
+                        b"inlineStr" => b'I',
+                        _ => return None,
+                    };
+                    p += 1;
+                }
+                _ => return None,
+            }
+        }
+        let col = col.unwrap_or(next_col);
+        if empty_cell {
+            if kind == b'I' {
+                return None;
+            }
+            next_col = col.saturating_add(1);
+            cells.push(SheetCell {
+                col,
+                value: Value::Empty,
+                formula: None,
+                style,
+                origin: Origin::default(),
+                inline_str: InlineFlag(false),
+            });
+            continue;
+        }
+        if kind == b'I' {
+            if !b[p..].starts_with(b"<is><t>") {
+                return None;
+            }
+            p += 7;
+            let ts = p;
+            while p < len && !matches!(b[p], b'<' | b'&' | b'\r') {
+                p += 1;
+            }
+            if !b[p..].starts_with(b"</t></is></c>") {
+                return None;
+            }
+            let text = &content[ts..p];
+            if !is_plain_inline_text(text) {
+                return None;
+            }
+            p += 13;
+            next_col = col.saturating_add(1);
+            cells.push(SheetCell {
+                col,
+                value: Value::Text(Arc::from(text)),
+                formula: None,
+                style,
+                origin: Origin::default(),
+                inline_str: InlineFlag(true),
+            });
+            continue;
+        }
+        let mut formula: Option<Box<String>> = None;
+        if b[p..].starts_with(b"<f>") {
+            p += 3;
+            let fs = p;
+            while p < len && !matches!(b[p], b'<' | b'&' | b'\r') {
+                p += 1;
+            }
+            if !b[p..].starts_with(b"</f>") {
+                return None;
+            }
+            if p > fs {
+                formula = Some(Box::new(content[fs..p].to_owned()));
+            }
+            p += 4;
+        } else if b[p..].starts_with(b"<f/>") {
+            p += 4;
+        }
+        let v_slice = if b[p..].starts_with(b"<v>") {
+            p += 3;
+            let vs = p;
+            while p < len && !matches!(b[p], b'<' | b'&' | b'\r') {
+                p += 1;
+            }
+            if p == vs || !b[p..].starts_with(b"</v>") {
+                return None;
+            }
+            let s = &content[vs..p];
+            p += 4;
+            Some(s)
+        } else {
+            None
+        };
+        if !b[p..].starts_with(b"</c>") {
+            return None;
+        }
+        p += 4;
+        let value = match (kind, v_slice) {
+            (_, None) => Value::Empty,
+            (b'n', Some(v)) => {
+                if let Some(n) = parse_pos_int_f64(v.as_bytes()) {
+                    Value::Number(n)
+                } else {
+                    match fast_float2::parse::<f64, _>(v.trim()) {
+                        Ok(n) if n.is_finite() => Value::Number(n),
+                        _ => Value::Text(Arc::from(v)),
+                    }
+                }
+            }
+            (b's', Some(v)) => {
+                let idx = parse_u32_ascii(v.trim().as_bytes())? as usize;
+                if table.duplicate.get(idx) == Some(&true) {
+                    return None;
+                }
+                let val = table.strings.get(idx)?;
+                budget.spend(val).ok()?;
+                val.clone()
+            }
+            (b'b', Some(v)) => Value::Bool(v.trim() == "1"),
+            (b'e', Some(v)) => Value::Error(Box::from(v)),
+            (b'S', Some(v)) => Value::Text(if v.contains("_x") { Arc::from(super::props::unescape(v)) } else { Arc::from(v) }),
+            _ => return None,
+        };
+        next_col = col.saturating_add(1);
+        cells.push(SheetCell { col, value, formula, style, origin: Origin::default(), inline_str: InlineFlag(false) });
+    }
+}
+
+#[inline]
+fn parse_u32_ascii(b: &[u8]) -> Option<u32> {
+    if b.is_empty() || b.len() > 10 {
+        return None;
+    }
+    let mut n = 0u32;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+    }
+    Some(n)
+}
+
+/// Fast path for 1..=15 digit non-negative ASCII integers (exact in IEEE-754 `f64`).
+#[inline]
+fn parse_pos_int_f64(b: &[u8]) -> Option<f64> {
+    if b.is_empty() || b.len() > 15 {
+        return None;
+    }
+    let mut n = 0u64;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + (c - b'0') as u64;
+    }
+    Some(n as f64)
 }
 
 fn slow_row(row: &Element, next_row: u32, strings: &[Value], duplicate: &[bool], budget: &mut TextBudget) -> Result<SheetRow, String> {
@@ -287,7 +824,7 @@ fn slow_row(row: &Element, next_row: u32, strings: &[Value], duplicate: &[bool],
     let mut next_col = 0u32;
     for c in row.children_named(ns::X, "c") {
         let col = c.attr("r").and_then(CellRef::parse).map(|r| r.col).unwrap_or(next_col);
-        next_col = col + 1;
+        next_col = col.saturating_add(1);
         cells.push(read_cell(c, col, strings, duplicate, budget)?);
     }
     let origin = if row_needs_origin(row) { shell(row, |e| e.is(ns::X, "c")) } else { Origin::default() };
@@ -307,6 +844,7 @@ fn fast_row(
     s: &BytesStart,
     empty: bool,
     next_row: u32,
+    prev_cols: usize,
     table: &Table,
     budget: &mut TextBudget,
 ) -> Result<Option<SheetRow>, String> {
@@ -328,7 +866,7 @@ fn fast_row(
         }
     }
     let index = index.unwrap_or(next_row);
-    let mut cells = Vec::new();
+    let mut cells = if empty { Vec::new() } else { Vec::with_capacity(prev_cols) };
     if !empty {
         let mut next_col = 0u32;
         loop {
@@ -355,7 +893,7 @@ fn fast_row(
                             read_cell(&el, col, table.strings, table.duplicate, budget)?
                         }
                     };
-                    next_col = cell.col + 1;
+                    next_col = cell.col.saturating_add(1);
                     cells.push(cell);
                 }
                 Event::End(e) if e.name().as_ref() == "row" => break,
@@ -405,6 +943,7 @@ fn fast_cell(
                     "b" => "b",
                     "e" => "e",
                     "str" => "str",
+                    "inlineStr" => "inlineStr",
                     _ => return Ok(None),
                 })
             }
@@ -412,6 +951,51 @@ fn fast_cell(
         }
     }
     let t = t.unwrap_or("n");
+    if t == "inlineStr" {
+        if empty {
+            return Ok(None);
+        }
+        let mut inline_text: Option<Cow<str>> = None;
+        loop {
+            match cur.next()? {
+                Event::Start(e) if e.name().as_ref() == "is" && inline_text.is_none() && e.attributes().next().is_none() => {
+                    // Plain inline string: `<is><t>text</t></is>` with no extra attrs/children.
+                    let t_text = match cur.next()? {
+                        Event::Start(te) if te.name().as_ref() == "t" && te.attributes().next().is_none() => {
+                            match text_until_end(cur, "t")? {
+                                Some(text) => text,
+                                None => return Ok(None),
+                            }
+                        }
+                        Event::Empty(te) if te.name().as_ref() == "t" && te.attributes().next().is_none() => Cow::Borrowed(""),
+                        _ => return Ok(None),
+                    };
+                    match cur.next()? {
+                        Event::End(end) if end.name().as_ref() == "is" => {}
+                        _ => return Ok(None),
+                    }
+                    if !is_plain_inline_text(&t_text) {
+                        return Ok(None);
+                    }
+                    inline_text = Some(t_text);
+                }
+                Event::End(e) if e.name().as_ref() == "c" => break,
+                Event::End(e) => return Err(format!("`</{}>` closes a cell", e.name().as_ref())),
+                Event::Text(_) => {}
+                Event::Eof => return Err("the part ends inside a cell".into()),
+                _ => return Ok(None),
+            }
+        }
+        let Some(text) = inline_text else { return Ok(None) };
+        return Ok(Some(SheetCell {
+            col: col.flatten().unwrap_or(next_col),
+            value: Value::Text(Arc::from(text.as_ref())),
+            formula: None,
+            style: style.flatten(),
+            origin: Origin::default(),
+            inline_str: InlineFlag(true),
+        }));
+    }
     let (mut v, mut f): (Option<Cow<str>>, Option<Cow<str>>) = (None, None);
     if !empty {
         loop {
@@ -453,9 +1037,10 @@ fn fast_cell(
     Ok(Some(SheetCell {
         col: col.flatten().unwrap_or(next_col),
         value: cell_value(t, v, strings, budget)?,
-        formula: f.filter(|f| !f.is_empty()).map(Cow::into_owned),
+        formula: f.filter(|f| !f.is_empty()).map(|s| Box::new(s.into_owned())),
         style: style.flatten(),
         origin: Origin::default(),
+        inline_str: InlineFlag(false),
     }))
 }
 
@@ -636,6 +1221,9 @@ mod tests {
         r#"<c r="J{r}"><f>NOW()</f><v></v></c>"#,
         r#"<c r="J{r}"><f>NOW()</f><v/></c>"#,
         r#"<c r="K{r}" t="inlineStr"><is><t>hi</t></is></c>"#,
+        r#"<c r="K{r}" t="inlineStr"><is><t xml:space="preserve"> hi </t></is></c>"#,
+        r#"<c r="K{r}" t="inlineStr"><is><t>a_x000D_b</t></is></c>"#,
+        r#"<c r="K{r}" t="inlineStr"><is><r><t>rich</t></r></is></c>"#,
         r#"<c r="L{r}" s="1"/>"#,
         r#"<c r="M{r}" t="d"><v>2024-01-01</v></c>"#,
         r#"<c r="N{r}" cm="1"><v>5</v></c>"#,
@@ -721,6 +1309,8 @@ mod tests {
                 (Ok(e), Ok(a)) => {
                     assert_eq!(e, a, "case {case}: {content}");
                     assert_eq!(origins(e), origins(a), "case {case} origins: {content}");
+                    let flags = |rows: &[SheetRow]| rows.iter().flat_map(|r| r.cells.iter().map(|c| c.inline_str.0)).collect::<Vec<_>>();
+                    assert_eq!(flags(e), flags(a), "case {case} inline_str: {content}");
                 }
                 (Err(_), Err(_)) => {}
                 _ => panic!("case {case}: element path {expected:?}, fast path {actual:?}: {content}"),
@@ -730,7 +1320,7 @@ mod tests {
 
     #[test]
     fn a_row_read_again_spends_its_shared_strings_once() {
-        let strings = vec![Value::Text("x".repeat(1000))];
+        let strings = vec![Value::Text(Arc::from("x".repeat(1000)))];
         let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
         // Two cells' worth of budget: the extLst sends the row to the element path after the fast
         // path has read both cells.
@@ -750,5 +1340,21 @@ mod tests {
         let h = stream::parse_hollow(sheet.as_bytes(), Some("sheetData")).unwrap();
         let rows = read_rows(h.inner.as_deref().unwrap(), &h.scope, &[], &[], &mut budget).unwrap();
         assert_eq!(rows[0].cells[0].value, Value::Number(1.0));
+    }
+
+    #[test]
+    fn streamed_shared_strings_match_element_path() {
+        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
+        let sst = concat!(
+            r#"<si><t>hello</t></si>"#,
+            r#"<si><t xml:space="preserve"> spaced </t></si>"#,
+            r#"<si><t>a&amp;b_x000D_c</t></si>"#,
+            r#"<si><t/></si>"#,
+            r#"<si/>"#,
+            r#"<si><r><rPr><b/></rPr><t>bold</t></r><r><t> plain</t></r></si>"#,
+        );
+        let expected: Vec<Value> = stream::parse_all_in(sst, &scope).unwrap().iter().map(read_string).collect();
+        let actual = read_sst_items(sst, &scope).unwrap();
+        assert_eq!(actual, expected);
     }
 }

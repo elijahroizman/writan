@@ -40,7 +40,7 @@ fn poi_monthly_budget_recalculates_totals_and_chart() {
         for (cell, expected) in [("E4", 2336.0), ("H4", 2336.0 / 3850.0), ("E9", 3850.0), ("F9", 2336.0), ("G9", 1514.0)] {
             assert_eq!(sheet.value(at(cell)), &Value::Number(expected), "{cell}");
         }
-        assert_eq!(sheet.cell(at("E9")).unwrap().formula.as_deref(), Some("TotalMonthlyIncome"));
+        assert_eq!(sheet.cell(at("E9")).unwrap().formula.as_deref().map(String::as_str), Some("TotalMonthlyIncome"));
         let chart = v.charts(0);
         assert_eq!(chart[0].series[0].values, [Some(3850.0), Some(2336.0)]);
     };
@@ -67,7 +67,7 @@ fn poi_monthly_budget_tables_follow_inserted_and_deleted_rows() {
     let check = |v: &SheetsView, summary: &str, amount| {
         assert_eq!(v.sheets()[0].value(at(summary)), &Value::Number(amount));
         assert_eq!(v.sheets()[1].value(at("A1")), &Value::Number(amount));
-        assert_eq!(v.sheets()[1].cell(at("A1")).unwrap().formula.as_deref(), Some("SUM(tblIncome[Amount])"));
+        assert_eq!(v.sheets()[1].cell(at("A1")).unwrap().formula.as_deref().map(String::as_str), Some("SUM(tblIncome[Amount])"));
     };
     check(&v, "E10", 3950.0);
     let inserted = v.save().unwrap();
@@ -122,7 +122,10 @@ fn poi_monthly_budget_structured_reference_selectors() {
     check(&mut v, "B5", "=[@Amount]", Value::Number(2500.0));
     check(&mut v, "B6", "=tblIncome[[#This Row],[Amount]]", Value::Number(1000.0));
     v.shift_rows(0, at("C5").row, 1);
-    assert_eq!(v.sheets()[0].cell(at("K7")).unwrap().formula.as_deref(), Some("SUM(tblIncome[[#Data],[A5']'#]:[Amount]])"));
+    assert_eq!(
+        v.sheets()[0].cell(at("K7")).unwrap().formula.as_deref().map(String::as_str),
+        Some("SUM(tblIncome[[#Data],[A5']'#]:[Amount]])")
+    );
     assert_eq!(v.sheets()[0].value(at("B6")), &Value::Number(2500.0));
 }
 

@@ -451,6 +451,13 @@ export class ReportDirectory {
         CREATE INDEX IF NOT EXISTS attempts_by_time ON attempts (ts);
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       `)
+      // Numbering started again at 0001 when the titles dropped the app and OS (2026-12-01).
+      // Runs once: the row in migrations marks it done.
+      this.sql.exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)')
+      if (!this.sql.exec("SELECT 1 FROM migrations WHERE name = 'counter-restart-1'").toArray().length) {
+        this.sql.exec('DELETE FROM counter')
+        this.sql.exec("INSERT INTO migrations (name) VALUES ('counter-restart-1')")
+      }
     })
   }
 
@@ -598,7 +605,8 @@ export class ReportDirectory {
       number,
       now,
     )
-    const title = `Rendering report ${String(number).padStart(4, '0')} · ${String(input.app)} · ${String(input.os)}`
+    // The app and OS are in the description, so the title is only the number.
+    const title = `Rendering report ${String(number).padStart(4, '0')}`
     sending()
     const data = await linear(
       this.env,

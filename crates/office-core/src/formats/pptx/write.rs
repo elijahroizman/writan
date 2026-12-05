@@ -1,7 +1,9 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::drawing::Theme;
 use crate::formats::common::{origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
-use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, Placeholder, Slide, SlideSize, Table};
+use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, XmlDoc};
@@ -29,10 +31,11 @@ pub fn write(doc: &Document) -> Result<Package> {
     let mut pres_ctx = PartCtx::load(&out.pkg, &main)?;
 
     // Slides that are gone, and their notes.
-    let kept: Vec<&str> = slides.iter().filter_map(|s| s.part.as_deref()).collect();
+    let kept: HashSet<&str> = slides.iter().filter_map(|s| s.part.as_deref()).collect();
+    let kept_lower: HashSet<String> = kept.iter().map(|p| p.to_ascii_lowercase()).collect();
     for rel in pres_ctx.rels.of_kind(kind::SLIDE).cloned().collect::<Vec<_>>() {
         let Some(part) = out.pkg.target(&main, &rel) else { continue };
-        if same && kept.contains(&part.as_str()) {
+        if same && kept.contains(part.as_str()) {
             continue;
         }
         for (_, notes) in out.pkg.related(&part, kind::NOTES_SLIDE)? {
@@ -42,27 +45,43 @@ pub fn write(doc: &Document) -> Result<Package> {
         pres_ctx.rels.remove(&rel.id);
     }
 
-    let old_ids = pres.root.child(ns::P, "sldIdLst").cloned();
-    let mut used_ids: std::collections::HashSet<u32> =
-        old_ids.iter().flat_map(|l| l.children_named(ns::P, "sldId")).filter_map(|s| s.attr("id")?.parse().ok()).collect();
+    let mut old_ids_by_rid: HashMap<String, Element> = HashMap::new();
+    let mut used_ids: HashSet<u32> = HashSet::new();
+    if let Some(old_list) = pres.root.child(ns::P, "sldIdLst") {
+        for s in old_list.children_named(ns::P, "sldId") {
+            if let Some(id) = s.attr("id").and_then(|v| v.parse().ok()) {
+                used_ids.insert(id);
+            }
+            if let Some(rid) = rel_attr(s, "id") {
+                old_ids_by_rid.entry(rid.to_string()).or_insert_with(|| s.clone());
+            }
+        }
+    }
     let mut next_id = 256u32;
     let mut list = Element::new(ns::P, "sldIdLst");
     let mut layout = first_layout(&out.pkg, &main)?;
-    let mut written: Vec<String> = Vec::new();
+    let mut written: HashSet<String> = HashSet::new();
     // Names new slides ask for, which a new slide before them mustn't take.
-    let requested: Vec<&str> = slides.iter().filter_map(|s| s.part.as_deref()).filter(|p| !out.pkg.has(p)).collect();
+    let requested: HashSet<&str> = slides.iter().filter_map(|s| s.part.as_deref()).filter(|p| !out.pkg.has(p)).collect();
+    // If any in-package media was replaced in memory under the same id, slides must rewrite to emit it.
+    let any_replaced_media = same && doc.media.iter().any(|m| matches!(m.data, MediaData::Bytes(_)) && out.pkg.has(&m.id));
     for slide in slides {
         // The slide's own layout, if it names one this package has.
         let wanted = slide.layout.clone().filter(|l| same && out.pkg.has(l));
         // A slide copied in the model has its original's part too; the first one keeps it.
-        let copy_of = slide.part.as_deref().filter(|p| same && written.iter().any(|w| w == p));
-        let mut removed_jumps = std::collections::HashSet::new();
+        let copy_of = slide.part.as_deref().filter(|p| same && written.contains(*p));
+        let mut removed_jumps = HashSet::new();
+        let mut layout_unchanged = false;
+        let mut reused_existing = false;
         let part = match slide.part.as_deref().filter(|p| same && out.pkg.has(p) && copy_of.is_none()) {
             Some(p) => {
+                reused_existing = true;
+                layout_unchanged = true;
                 let current = out.pkg.related(p, kind::SLIDE_LAYOUT)?.into_iter().next();
                 if let (Some(w), Some((rel, now))) = (&wanted, &current) {
                     // Moved to another layout: point the slide's relationship at it.
                     if w != now {
+                        layout_unchanged = false;
                         let mut rels = out.pkg.rels(p)?;
                         if let Some(r) = rels.0.iter_mut().find(|r| r.id == rel.id) {
                             r.target = crate::opc::names::relative(p, w);
@@ -79,7 +98,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                 // to keep speaker notes with it), if the name is free.
                 let named = slide.part.clone().filter(|p| !out.pkg.has(p) && p.starts_with("ppt/slides/") && p.ends_with(".xml"));
                 let p = named.unwrap_or_else(|| {
-                    (1..).map(|n| format!("ppt/slides/slide{n}.xml")).find(|p| !out.pkg.has(p) && !requested.contains(&p.as_str())).unwrap()
+                    (1..).map(|n| format!("ppt/slides/slide{n}.xml")).find(|p| !out.pkg.has(p) && !requested.contains(p.as_str())).unwrap()
                 });
                 out.pkg.put_xml(&p, &XmlDoc::new(Element::new(ns::P, "sld")), types::PPTX_SLIDE);
                 match slide
@@ -96,7 +115,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                             if r.is(kind::SLIDE)
                                 && !input
                                     .target(original, r)
-                                    .is_some_and(|target| input.has(&target) && kept.iter().any(|p| p.eq_ignore_ascii_case(&target)))
+                                    .is_some_and(|target| input.has(&target) && kept_lower.contains(&target.to_ascii_lowercase()))
                             {
                                 removed_jumps.insert(r.id.clone());
                                 return false;
@@ -124,11 +143,19 @@ pub fn write(doc: &Document) -> Result<Package> {
                 p
             }
         };
-        write_slide(slide, &part, &mut out, &removed_jumps)?;
+        let untouched = reused_existing
+            && slide.part.as_deref() == Some(part.as_str())
+            && copy_of.is_none()
+            && layout_unchanged
+            && removed_jumps.is_empty()
+            && !any_replaced_media
+            && slide.untouched();
+        if !untouched {
+            write_slide(slide, &part, &mut out, &removed_jumps)?;
+        }
         let rid = pres_ctx.relate(kind::SLIDE, &part);
-        written.push(part);
-        let existing =
-            old_ids.iter().flat_map(|l| l.children_named(ns::P, "sldId")).find(|s| rel_attr(s, "id") == Some(rid.as_str())).cloned();
+        written.insert(part);
+        let existing = old_ids_by_rid.get(rid.as_str()).cloned();
         list.push(if let Some(existing) = existing {
             existing
         } else {

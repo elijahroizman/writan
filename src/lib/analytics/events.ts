@@ -1,7 +1,7 @@
 // Every usage event Writan can send, and every value its properties can take. A property is a
 // number, a boolean or one of the strings listed here, so a call site can't pass a file name,
 // a path, document text or an error message: the type checker refuses it. To add an event, add
-// it to `Events` and to the table in docs/internals/analytics.md.
+// it to `Events` and update PRIVACY.md.
 
 /** A document type, as plugins/catalog.ts names them. Anything else is `other`. */
 export const KINDS = ['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'image', 'latex'] as const
@@ -174,6 +174,13 @@ export interface Events {
 }
 
 export type EventName = keyof Events
+
+// Compile-time guard: refuses any bare `string` property in `Events` (only closed string unions,
+// branded `Version`, booleans, or numbers are allowed, so free text or paths cannot leak).
+type NoWideString<T> = string extends T ? ['analytics property cannot be bare string'] : T
+type CheckedEvents<E> = { [K in keyof E]: { [P in keyof E[K]]: NoWideString<NonNullable<E[K][P]>> } }
+const _NO_WIDE_STRING: CheckedEvents<Events> extends Events ? true : never = true
+void _NO_WIDE_STRING
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set(KINDS)
 const KNOWN_EXTENSIONS: ReadonlySet<string> = new Set(EXTENSIONS)

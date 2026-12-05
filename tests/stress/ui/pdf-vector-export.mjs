@@ -319,6 +319,35 @@ function inspectBinary(bytes, sizes, imageCount, smaskCount = 0, imageBound = 18
   return { entries, images, content }
 }
 
+/**
+ * A PNG XObject's pixels. An opaque PNG keeps its own compressed rows, each starting with a PNG
+ * filter type (/DecodeParms with /Predictor 10 to 15), which are undone here as a PDF reader does.
+ */
+function pngPixels({ dict, stream }) {
+  const raw = inflateSync(stream)
+  const parms = dict.match(/\/DecodeParms\s*<<([\s\S]*?)>>/)?.[1]
+  if (!parms || !/\/Predictor\s+1[0-5]\b/.test(parms)) return raw
+  const bpp = Number(parms.match(/\/Colors\s+(\d+)/)?.[1] ?? 1)
+  const row = Number(parms.match(/\/Columns\s+(\d+)/)?.[1] ?? 1) * bpp
+  const rows = raw.length / (row + 1)
+  assert.ok(Number.isInteger(rows), 'PNG rows should fill the stream')
+  const out = Buffer.alloc(rows * row)
+  for (let y = 0; y < rows; y++) {
+    const filter = raw[y * (row + 1)]
+    for (let i = 0; i < row; i++) {
+      const at = y * row + i
+      const left = i >= bpp ? out[at - bpp] : 0
+      const up = y ? out[at - row] : 0
+      const corner = i >= bpp && y ? out[at - row - bpp] : 0
+      const p = left + up - corner
+      const [pa, pb, pc] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - corner)]
+      const paeth = pa <= pb && pa <= pc ? left : pb <= pc ? up : corner
+      out[at] = raw[y * (row + 1) + 1 + i] + [0, left, up, (left + up) >> 1, paeth][filter]
+    }
+  }
+  return out
+}
+
 function checkPngImage(images) {
   const png = images.find(({ dict }) => /\/FlateDecode\b/.test(dict))
   assert.ok(png, 'Missing losslessly compressed PNG XObject')
@@ -327,7 +356,7 @@ function checkPngImage(images) {
   const left = Buffer.from([232, 76, 32])
   const right = Buffer.from([60, 120, 216])
   const row = Buffer.concat([...Array(16).fill(left), ...Array(16).fill(right)])
-  assert.deepEqual(inflateSync(png.stream), Buffer.concat(Array(24).fill(row)), 'PNG pixels should survive export')
+  assert.deepEqual(pngPixels(png), Buffer.concat(Array(24).fill(row)), 'PNG pixels should survive export')
 }
 
 async function palette(page, label) {

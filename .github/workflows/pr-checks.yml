@@ -30,4 +30,3 @@ jobs:
           fi
           echo "::error::The PR title must be 'type(scope): summary' or 'type: summary', with type one of ${types//|/, }, an optional scope of lowercase letters, digits and hyphens, and a summary after one space, for example 'fix(excel): keep merged cells on paste'. It is: $TITLE"
           exit 1
-

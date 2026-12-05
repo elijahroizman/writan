@@ -205,7 +205,7 @@ pub async fn tex_status() -> TexStatus {
 }
 
 /// A tab id or file stem, reduced to characters that are safe in a folder name and to TeX.
-fn safe_name(name: &str, fallback: &str) -> String {
+pub(crate) fn safe_name(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -452,15 +452,7 @@ const MACTEX_SIGNER: &str = "Developer ID Installer: Richard Koch (RBGCY5RJWM)";
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn sha256_hex(path: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    crate::history::sha256_file(path).map_err(|e| e.to_string())
 }
 
 // Package managers come first (Homebrew, winget, apt): they verify what they download, and the

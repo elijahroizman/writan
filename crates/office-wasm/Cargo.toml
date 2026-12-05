@@ -1,23 +1,21 @@
 [package]
 name = "office-wasm"
-description = "The document engine for the app, as WebAssembly: Word, PowerPoint, Excel and CSV documents opened, drawn, edited and saved"
+description = "What the document engine's WebAssembly modules share: the app's text measurer, bytes and offsets across to JavaScript, the bindings every document class has"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+# A library only: each format's module (office-word-wasm, office-slides-wasm, office-sheets-wasm)
+# and office-convert-wasm export the bindings, so each links only its own format.
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
-office-core.workspace = true
 office-engine.workspace = true
-office-word.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-wasm-bindgen = "=0.2.129"
-js-sys = { version = "=0.3.106", default-features = false }
-office-slides.workspace = true
-office-sheets.workspace = true
+wasm-bindgen.workspace = true
+js-sys.workspace = true
 
 [dev-dependencies]
-office-ppt-wasm = { path = "../office-ppt-wasm" }
+proptest.workspace = true

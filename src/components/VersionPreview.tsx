@@ -2,22 +2,19 @@
 // sheets, a PDF, Markdown as it reads, text as it is, a picture. Each is drawn by the same engine
 // as its editor, from the version's bytes, and nothing it shows is saved anywhere.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { renderMarkdown } from '../editors/markdown/render'
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { openExternal } from '../lib/platform'
-import { decodeText } from '../lib/textcodec'
-import '../editors/markdown/markdown.css'
+import { decodeText } from '../lib/textdecode'
 import type { PdfView } from '../plugins/api'
-import { itemsHtml } from '../engine/paint'
-import { Grid } from '../engine/sheets/Grid'
-import { SheetsEngine } from '../engine/sheets/engine'
-import { SlideImage } from '../engine/slides/SlideImage'
-import { SlidesEngine } from '../engine/slides/engine'
-import { WordEngine } from '../engine/word/engine'
-import '../engine/word/pages.css'
+import type { SheetsEngine } from '../engine/sheets/engine'
+import type { SlidesEngine } from '../engine/slides/engine'
+import type { WordEngine } from '../engine/word/engine'
 import { KindIcon } from './ui'
 import { KINDS } from '../lib/kinds'
 import { needsWebPicture, PICTURE_MIME, pictureFormat, type PictureFormat } from '../lib/images/formats'
+
+const LazyGrid = lazy(() => import('../engine/sheets/Grid').then((m) => ({ default: m.Grid })))
+const LazySlideImage = lazy(() => import('../engine/slides/SlideImage').then((m) => ({ default: m.SlideImage })))
 
 interface Props {
   kind: string
@@ -31,10 +28,23 @@ interface Props {
 const TEXT = new Set(['txt', 'latex'])
 
 export default function VersionPreview({ kind, bytes, name, onShown }: Props) {
-  if (kind === 'docx') return <Opened bytes={bytes} open={() => WordEngine.open(bytes)} onShown={onShown} kind={kind} view={(e) => <WordPages engine={e} />} />
-  if (kind === 'pptx') return <Opened bytes={bytes} open={() => SlidesEngine.open(bytes)} onShown={onShown} kind={kind} view={(e) => <Slides engine={e} />} />
+  if (kind === 'docx') {
+    const open = async () => {
+      const [{ WordEngine }] = await Promise.all([import('../engine/word/engine'), import('../engine/word/pages.css')])
+      return WordEngine.open(bytes)
+    }
+    return <Opened bytes={bytes} open={open} onShown={onShown} kind={kind} view={(e) => <WordPages engine={e} />} />
+  }
+  if (kind === 'pptx') {
+    const open = async () => {
+      const { SlidesEngine } = await import('../engine/slides/engine')
+      return SlidesEngine.open(bytes)
+    }
+    return <Opened bytes={bytes} open={open} onShown={onShown} kind={kind} view={(e) => <Slides engine={e} />} />
+  }
   if (kind === 'xlsx' || kind === 'csv') {
     const open = async () => {
+      const { SheetsEngine } = await import('../engine/sheets/engine')
       const e = await SheetsEngine.open(bytes, name)
       e.readOnly = true
       return e
@@ -179,8 +189,15 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
   }, [])
   useLayoutEffect(() => {
     if (!near || !content.current) return
-    const p = engine.paint(index, true)
-    if (p) content.current.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
+    let live = true
+    void import('../engine/paint').then(({ itemsHtml }) => {
+      if (!live || !content.current) return
+      const p = engine.paint(index, true)
+      if (p) content.current.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
+    })
+    return () => {
+      live = false
+    }
     // mediaVersion: equations and converted pictures draw once they arrive, after the first paint.
   }, [near, engine, index, engine.mediaVersion])
   return (
@@ -196,13 +213,16 @@ function Slides({ engine }: { engine: SlidesEngine }) {
   const slideWidth = Math.max(160, Math.min(960, width - SIDE * 2))
   return (
     <div ref={ref} className="vp-stack slides" role="document" aria-label="This version">
-      {width > 0 &&
-        engine.slides.map((s, i) => (
-          <div key={i} className="vp-slide" data-hidden={s.hidden || undefined}>
-            <span className="vp-slide-number">{i + 1}</span>
-            <SlideImage engine={engine} index={i} revision={s.revision} width={slideWidth} />
-          </div>
-        ))}
+      {width > 0 && (
+        <Suspense fallback={null}>
+          {engine.slides.map((s, i) => (
+            <div key={i} className="vp-slide" data-hidden={s.hidden || undefined}>
+              <span className="vp-slide-number">{i + 1}</span>
+              <LazySlideImage engine={engine} index={i} revision={s.revision} width={slideWidth} />
+            </div>
+          ))}
+        </Suspense>
+      )}
     </div>
   )
 }
@@ -217,7 +237,9 @@ function Sheets({ engine }: { engine: SheetsEngine }) {
   return (
     <div className="vp-sheets">
       <div className="vp-grid">
-        <Grid engine={engine} zoom={1} active={false} editing={null} onEdit={noop} onCommit={noop} charts={engine.chartsOf(sheet)} />
+        <Suspense fallback={null}>
+          <LazyGrid engine={engine} zoom={1} active={false} editing={null} onEdit={noop} onCommit={noop} charts={engine.chartsOf(sheet)} />
+        </Suspense>
       </div>
       {sheets.length > 1 && (
         <div className="vp-tabs" role="tablist" aria-label="Sheets">
@@ -305,8 +327,21 @@ function onLinkClick(e: React.MouseEvent<HTMLElement>) {
 }
 
 function Markdown({ bytes, onShown }: { bytes: Uint8Array; onShown: (bytes: Uint8Array) => void }) {
-  useEffect(() => onShown(bytes), [bytes, onShown])
-  const html = renderMarkdown(decode(bytes)).html
+  const [html, setHtml] = useState<string | null>(null)
+  const shown = useRef(onShown)
+  shown.current = onShown
+  useEffect(() => {
+    let live = true
+    void Promise.all([import('../editors/markdown/render'), import('../editors/markdown/markdown.css')]).then(([{ renderMarkdown }]) => {
+      if (!live) return
+      setHtml(renderMarkdown(decode(bytes)).html)
+      shown.current(bytes)
+    })
+    return () => {
+      live = false
+    }
+  }, [bytes])
+  if (html === null) return null
   return (
     <div className="vh-page" role="document" aria-label="This version" onClick={onLinkClick}>
       <article className="md-body" dangerouslySetInnerHTML={{ __html: html }} />

@@ -2,7 +2,7 @@
 // bars, lines, areas, pies, doughnuts and scatter plots, with axes, a legend and a tooltip.
 // Charts sit on the sheet's white paper, in the workbook theme's colors, as in Excel.
 
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { ChartView } from './engine'
 
 const INK = '#404040'
@@ -63,7 +63,7 @@ function seriesColor(c: ChartView, i: number) {
   return c.series[i]?.color ?? c.palette[i % c.palette.length] ?? '#4472C4'
 }
 
-export function ChartSvg({ chart, width, height }: { chart: ChartView; width: number; height: number }) {
+export const ChartSvg = memo(function ChartSvg({ chart, width, height }: { chart: ChartView; width: number; height: number }) {
   const [tip, setTip] = useState<Tip | null>(null)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
   // What the legend lists: series, or a pie's categories.
@@ -162,7 +162,7 @@ export function ChartSvg({ chart, width, height }: { chart: ChartView; width: nu
       )}
     </div>
   )
-}
+})
 
 interface PlotProps {
   chart: ChartView

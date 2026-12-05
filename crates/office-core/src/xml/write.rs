@@ -242,32 +242,52 @@ fn join(prefix: &str, local: &str) -> String {
 /// Characters XML 1.0 can't hold at all, not even escaped: control characters other than tab
 /// and line breaks, and U+FFFE and U+FFFF. Writing one would make the part unreadable, so
 /// they're left out. (Excel has its own escape for them; see `formats::xlsx::escape`.)
-fn allowed(c: char) -> bool {
-    !matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
-}
-
-fn escape_text(t: &str, out: &mut String) {
-    for c in t.chars().filter(|&c| allowed(c)) {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#13;"),
-            c => out.push(c),
+pub(crate) fn escape_text(t: &str, out: &mut String) {
+    let bytes = t.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let rep = match b {
+            b'&' => Some("&amp;"),
+            b'<' => Some("&lt;"),
+            b'>' => Some("&gt;"),
+            b'\r' => Some("&#13;"),
+            0..=8 | 11 | 12 | 14..=31 => Some(""),
+            0xef if bytes.get(i + 1..i + 3).is_some_and(|s| s == [0xbf, 0xbe] || s == [0xbf, 0xbf]) => Some(""),
+            _ => None,
+        };
+        if let Some(rep) = rep {
+            out.push_str(&t[start..i]);
+            out.push_str(rep);
+            start = if b == 0xef { i + 3 } else { i + 1 };
         }
+    }
+    if start < t.len() {
+        out.push_str(&t[start..]);
     }
 }
 
-fn escape_attr(t: &str, out: &mut String) {
-    for c in t.chars().filter(|&c| allowed(c)) {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '"' => out.push_str("&quot;"),
-            '\t' => out.push_str("&#9;"),
-            '\n' => out.push_str("&#10;"),
-            '\r' => out.push_str("&#13;"),
-            c => out.push(c),
+pub(crate) fn escape_attr(t: &str, out: &mut String) {
+    let bytes = t.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let rep = match b {
+            b'&' => Some("&amp;"),
+            b'<' => Some("&lt;"),
+            b'"' => Some("&quot;"),
+            b'\t' => Some("&#9;"),
+            b'\n' => Some("&#10;"),
+            b'\r' => Some("&#13;"),
+            0..=8 | 11 | 12 | 14..=31 => Some(""),
+            0xef if bytes.get(i + 1..i + 3).is_some_and(|s| s == [0xbf, 0xbe] || s == [0xbf, 0xbf]) => Some(""),
+            _ => None,
+        };
+        if let Some(rep) = rep {
+            out.push_str(&t[start..i]);
+            out.push_str(rep);
+            start = if b == 0xef { i + 3 } else { i + 1 };
         }
+    }
+    if start < t.len() {
+        out.push_str(&t[start..]);
     }
 }

@@ -59,10 +59,7 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
             let Some(pic) = anchor.child(ns::XDR, "pic") else { continue };
             let Some(blip) = pic.descendant(ns::A, "blip") else { continue };
             let Some(media) = rel_attr(blip, "embed").and_then(|id| rels.part(id)).filter(|p| pkg.has(p)) else { continue };
-            let crop = pic.descendant(ns::A, "srcRect").map(|r| {
-                let f = |k: &str| r.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100_000.0;
-                [f("l"), f("t"), f("r"), f("b")]
-            });
+            let crop = crate::formats::dml::read_src_rect(pic);
             let props = pic.child(ns::XDR, "nvPicPr").and_then(|n| n.child(ns::XDR, "cNvPr"));
             let text = |k: &str| props.and_then(|p| p.attr(k)).filter(|v| !v.is_empty()).map(str::to_string);
             out.push(SheetPicture {
@@ -232,7 +229,7 @@ fn points(cache: &Element, count: Option<usize>) -> Vec<String> {
     let n = count
         .or_else(|| val(cache, "ptCount").and_then(|v| v.parse().ok()))
         .unwrap_or(0)
-        .max(pts.iter().map(|(i, _)| i + 1).max().unwrap_or(0))
+        .max(pts.iter().map(|(i, _)| i.saturating_add(1)).max().unwrap_or(0))
         .min(100_000);
     let mut out = vec![String::new(); n];
     for (i, v) in pts {
@@ -277,7 +274,7 @@ fn read_series(s: &Element) -> ChartSeries {
     if let Some(v) = s.child(ns::C, "val").or_else(|| s.child(ns::C, "yVal")) {
         let (f, cache) = read_data(v);
         out.values = f.unwrap_or_default();
-        out.cache.values = cache.iter().map(|v| v.trim().parse::<f64>().ok()).collect();
+        out.cache.values = cache.iter().map(|v| v.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect();
     }
     out.color = s.child(ns::C, "spPr").and_then(|sp| {
         let fill = sp.child(ns::A, "solidFill").or_else(|| sp.child(ns::A, "ln").and_then(|l| l.child(ns::A, "solidFill")))?;
@@ -406,7 +403,7 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
                 let part = new_chart_part(pkg);
                 put_chart(pkg, &part, chart, sheets)?;
                 let rid = pkg.relate(&drawing, CHART_REL, &part)?;
-                ids += 1;
+                ids = ids.saturating_add(1);
                 doc.root.push(new_anchor(chart, &rid, ids));
             }
         }
@@ -483,7 +480,12 @@ fn moved_anchor(mut anchor: Element, at: &ChartAnchor) -> Element {
 
 fn new_anchor(chart: &Chart, rid: &str, id: u32) -> Element {
     let from = chart.anchor.from;
-    let to = chart.anchor.to.unwrap_or(AnchorPoint { col: from.col + 8, col_off: 0, row: from.row + 15, row_off: 0 });
+    let to = chart.anchor.to.unwrap_or(AnchorPoint {
+        col: from.col.saturating_add(8),
+        col_off: 0,
+        row: from.row.saturating_add(15),
+        row_off: 0,
+    });
     let c = Element::new(ns::C, "chart").with_attr(ns::R, "id", rid);
     let mut c = c;
     c.declare(Some("c"), ns::C);
@@ -595,7 +597,7 @@ fn series_data(s: &ChartSeries, sheets: &[Sheet], scatter: bool) -> SeriesData {
     let numeric = s.categories.as_deref().and_then(|f| ref_numbers(sheets, f));
     let cat_numbers = match numeric {
         Some(n) if scatter || (!n.is_empty() && n.iter().all(Option::is_some)) => Some(n),
-        _ if scatter => Some(cat_text.iter().map(|t| t.trim().parse().ok()).collect()),
+        _ if scatter => Some(cat_text.iter().map(|t| t.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect()),
         _ => None,
     };
     let values = ref_numbers(sheets, &s.values).unwrap_or_else(|| s.cache.values.clone());

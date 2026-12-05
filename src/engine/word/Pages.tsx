@@ -10,10 +10,11 @@ import { isMac, openExternal, shortcut } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
-import { usePlaces } from '../../collab/session'
+import { usePlaces } from '../../collab/state'
 import { itemsHtml } from '../paint'
 import type { WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
+import { pageWindow } from './pageWindow'
 
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
@@ -153,9 +154,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     // The window of mounted frames and overlays moves only when the kept pages leave it, so
     // scrolling within it doesn't re-render. Clamped, or near either end it would always "move".
-    const [ws, we] = overlayWinRef.current
-    if (Math.max(0, first - KEEP) < ws || Math.min(sizes.length - 1, last + KEEP) > we) {
-      const next: [number, number] = [Math.max(0, first - KEEP * 2), Math.min(sizes.length - 1, last + KEEP * 2)]
+    const next = pageWindow(overlayWinRef.current, first, last, sizes.length, KEEP)
+    if (next) {
       overlayWinRef.current = next
       setOverlayWin(next)
     }
@@ -577,8 +577,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
     : []
   const focusByPage = focusDim && focusBoxes.length ? new Map(focusBoxes.map((b) => [b[0], b])) : null
   // Everyone else's carets and selections; people whose carets are at one place share a marker.
-  const remote = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
-  const peerCarets = together(remote.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+  const { remote, peerCarets } = useMemo(() => {
+    if (!places.length) return { remote: [] as { place: (typeof places)[number]; o: ReturnType<WordEngine['remoteOverlay']> }[], peerCarets: [] as ReturnType<typeof together<readonly [number, number, number, number]>> }
+    const rem = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
+    const carets = together(rem.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+    return { remote: rem, peerCarets: carets }
+  }, [places, engine, engine.revision, sizes])
 
   return (
     <div className="docx-content-mount" ref={mountRef} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>

@@ -3,6 +3,7 @@
 //! borders and text, laid under the cells' own formatting.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use office_core::drawing::{Color, Fill};
 use office_core::model::{Document, Table};
@@ -15,7 +16,7 @@ use super::text::{emu_px, Paint};
 /// Table styles by id.
 #[derive(Default)]
 pub struct TableStyles {
-    styles: HashMap<String, Element>,
+    styles: HashMap<String, TableStyle>,
     default: Option<String>,
 }
 
@@ -28,7 +29,7 @@ impl TableStyles {
         out.default = xml.root.attr("def").map(str::to_string);
         for s in xml.root.children_named(ns::A, "tblStyle") {
             if let Some(id) = s.attr("styleId") {
-                out.styles.insert(id.to_string(), s.clone());
+                out.styles.insert(id.to_string(), TableStyle::from_element(s));
             }
         }
         out
@@ -39,6 +40,16 @@ impl TableStyles {
 #[derive(Clone, Debug, Default)]
 pub struct TableStyle {
     parts: HashMap<String, Element>,
+}
+
+impl TableStyle {
+    fn from_element(el: &Element) -> TableStyle {
+        let mut out = TableStyle::default();
+        for part in el.elements() {
+            out.parts.insert(part.local.clone(), part.clone());
+        }
+        out
+    }
 }
 
 /// PowerPoint's default table style (Medium Style 2 – Accent 1), for decks that use it without
@@ -60,20 +71,61 @@ const MEDIUM_2_ACCENT_1: &str = r#"<a:tblStyle xmlns:a="http://schemas.openxmlfo
 <a:firstRow><a:tcTxStyle b="on"><a:schemeClr val="lt1"/></a:tcTxStyle><a:tcStyle><a:tcBdr><a:bottom><a:ln w="38100"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:ln></a:bottom></a:tcBdr><a:fill><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:fill></a:tcStyle></a:firstRow>
 </a:tblStyle>"#;
 
+struct BuiltinStyles {
+    accents: [TableStyle; 6],
+    empty: TableStyle,
+    grid: TableStyle,
+    light: TableStyle,
+    dark: TableStyle,
+}
+
+fn builtins() -> &'static BuiltinStyles {
+    static CACHE: OnceLock<BuiltinStyles> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let accents = std::array::from_fn(|i| {
+            let accent = match i {
+                0 => "accent1",
+                1 => "accent2",
+                2 => "accent3",
+                3 => "accent4",
+                4 => "accent5",
+                _ => "accent6",
+            };
+            parse_element(&MEDIUM_2_ACCENT_1.replace("accent1", accent))
+                .map(|el| TableStyle::from_element(&el))
+                .unwrap_or_default()
+        });
+        let mut grid = TableStyle::default();
+        if let Ok(el) = parse_element(
+            r#"<a:wholeTbl xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:tcStyle><a:tcBdr><a:left><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:left><a:right><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:right><a:top><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:top><a:bottom><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:bottom><a:insideH><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:insideH><a:insideV><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:insideV></a:tcBdr></a:tcStyle></a:wholeTbl>"#,
+        ) {
+            grid.parts.insert("wholeTbl".into(), el);
+        }
+        BuiltinStyles {
+            accents,
+            empty: TableStyle::default(),
+            grid,
+            light: TableStyle::from_element(&light_style()),
+            dark: TableStyle::from_element(&dark_style()),
+        }
+    })
+}
+
 /// Built-in accent variants share the same geometry and differ in their theme color slot.
-fn builtin(id: Option<&str>) -> Option<Element> {
-    let accent = match id.unwrap_or_default() {
-        "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}" | "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}" => "accent2",
-        "{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}" => "accent3",
-        "{00A15C55-8517-42AA-B614-E9B94910E393}" => "accent4",
-        "{7DF18680-E054-41AD-8BC1-D1AEF772440D}" => "accent5",
-        "{93296810-A885-4BE3-A3E7-6D5BEEA58F35}" => "accent6",
-        "{2D5ABB26-0587-4C30-8999-92F81FD0307C}" | "{5940675A-B579-460E-94D1-54222C63F5DA}" => return None,
-        "{9D7B26C5-4107-4FEC-AEDC-1716B250A1EF}" => return Some(light_style()),
-        "{E8034E78-7F5D-4C2E-B375-FC64B27BC917}" => return Some(dark_style()),
-        _ => "accent1",
-    };
-    parse_element(&MEDIUM_2_ACCENT_1.replace("accent1", accent)).ok()
+fn builtin(id: Option<&str>) -> &'static TableStyle {
+    let b = builtins();
+    match id.unwrap_or_default() {
+        "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}" | "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}" => &b.accents[1],
+        "{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}" => &b.accents[2],
+        "{00A15C55-8517-42AA-B614-E9B94910E393}" => &b.accents[3],
+        "{7DF18680-E054-41AD-8BC1-D1AEF772440D}" => &b.accents[4],
+        "{93296810-A885-4BE3-A3E7-6D5BEEA58F35}" => &b.accents[5],
+        "{2D5ABB26-0587-4C30-8999-92F81FD0307C}" => &b.empty,
+        "{5940675A-B579-460E-94D1-54222C63F5DA}" => &b.grid,
+        "{9D7B26C5-4107-4FEC-AEDC-1716B250A1EF}" => &b.light,
+        "{E8034E78-7F5D-4C2E-B375-FC64B27BC917}" => &b.dark,
+        _ => &b.accents[0],
+    }
 }
 
 fn fill_xml(fill: Option<Color>) -> Element {
@@ -148,24 +200,12 @@ fn dark_style() -> Element {
 }
 
 /// The style a table uses: its own, the deck's default, or PowerPoint's default.
-pub fn style_for(styles: &TableStyles, t: &Table) -> TableStyle {
+pub fn style_for<'a>(styles: &'a TableStyles, t: &Table) -> &'a TableStyle {
     let id = t.style.as_deref().or(styles.default.as_deref());
-    let el = id.and_then(|id| styles.styles.get(id).cloned()).or_else(|| builtin(id));
-    let mut out = TableStyle::default();
-    if let Some(el) = el {
-        for part in el.elements() {
-            out.parts.insert(part.local.clone(), part.clone());
-        }
+    if let Some(found) = id.and_then(|id| styles.styles.get(id)) {
+        return found;
     }
-    // "Table Grid": thin black lines everywhere.
-    if id == Some("{5940675A-B579-460E-94D1-54222C63F5DA}") {
-        if let Ok(grid) = parse_element(
-            r#"<a:wholeTbl xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:tcStyle><a:tcBdr><a:left><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:left><a:right><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:right><a:top><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:top><a:bottom><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:bottom><a:insideH><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:insideH><a:insideV><a:ln w="12700"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill></a:ln></a:insideV></a:tcBdr></a:tcStyle></a:wholeTbl>"#,
-        ) {
-            out.parts.insert("wholeTbl".into(), grid);
-        }
-    }
-    out
+    builtin(id)
 }
 
 /// Which parts apply to a cell, least to most important, as the table's flags turn them on.
@@ -334,7 +374,7 @@ mod tests {
             let mut t = table.clone();
             t.style = Some(id.into());
             let resolved = style_for(&styles, &t);
-            assert_eq!(look(&paint, &t, &resolved, 600.0).cells[0][0].fill, Some(paint.color(&Color::scheme(accent)).css()), "{id}");
+            assert_eq!(look(&paint, &t, resolved, 600.0).cells[0][0].fill, Some(paint.color(&Color::scheme(accent)).css()), "{id}");
         }
         for id in [
             "{2D5ABB26-0587-4C30-8999-92F81FD0307C}",
@@ -345,7 +385,7 @@ mod tests {
             let mut t = table.clone();
             t.style = Some(id.into());
             let resolved = style_for(&styles, &t);
-            let cell = &look(&paint, &t, &resolved, 600.0).cells[0][0];
+            let cell = &look(&paint, &t, resolved, 600.0).cells[0][0];
             if id.starts_with("{2D5") {
                 assert!(cell.borders.iter().all(Option::is_none));
             }
