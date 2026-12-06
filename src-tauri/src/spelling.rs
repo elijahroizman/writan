@@ -17,7 +17,7 @@ pub async fn spell_check<R: Runtime>(
     }
     #[cfg(target_os = "macos")]
     {
-        return mac::check_all(app, words).await;
+        mac::check_all(app, words).await
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -43,7 +43,7 @@ pub async fn spell_learn<R: Runtime>(app: AppHandle<R>, word: String) -> Result<
 /// Whether a checker for `language` (`en-US`, `he_IL`) can judge `word`. Windows' and Hunspell's
 /// checkers know one language, and would call every word in another alphabet wrong: words in the
 /// Hebrew or Arabic alphabet go only to a checker for a language written in it.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux"))]
 fn can_judge(language: &str, word: &str) -> bool {
     let lang = language.split(['-', '_']).next().unwrap_or("");
     let has = |ranges: &[std::ops::RangeInclusive<u32>]| {
@@ -226,7 +226,8 @@ mod mac {
         words
             .iter()
             .enumerate()
-            .filter_map(|(i, w)| flagged[i].then(|| w.clone()))
+            .filter(|&(i, _)| flagged[i])
+            .map(|(_, w)| w.clone())
             .collect()
     }
 
@@ -662,7 +663,8 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
         None
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let mutex = linux::SPELLER.get_or_init(|| std::sync::Mutex::new(linux::Hunspell::load(words)));
+        let mutex =
+            linux::SPELLER.get_or_init(|| std::sync::Mutex::new(linux::Hunspell::load(words)));
         let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut *guard)
     })
@@ -904,7 +906,7 @@ mod batch_tests {
         );
         assert_eq!(batch.total_utf16, 21);
         assert_eq!(batch.fallback, vec![4]);
-        assert!(MAC_BATCH_WORDS >= 64);
+        const { assert!(MAC_BATCH_WORDS >= 64) };
 
         // Exact boundaries and interior offsets map back to the right word; newlines map to None.
         assert_eq!(find_span_at(&batch.spans, 0), Some(0));

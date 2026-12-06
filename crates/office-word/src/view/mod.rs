@@ -154,7 +154,7 @@ pub struct WordView {
     /// Bumps whenever pagination (`self.pages`) is recomputed.
     pub(crate) pagination_version: u64,
     /// Cached overlay rects for body marks, keyed by `(revision, marks_version)`.
-    pub(crate) cached_mark_rects: Option<(u64, u64, Vec<(usize, f64, f64, f64, f64, String, String)>)>,
+    pub(crate) cached_mark_rects: Option<CachedMarkOverlay>,
     /// What changed in the body since the last layout (see [`Dirty`]).
     pub(crate) dirty: Dirty,
     /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
@@ -286,19 +286,22 @@ impl SpellDirty {
 /// Snapshot of body paragraphs that changed since the spellchecker last acknowledged a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpellDelta {
-    Clean {
-        block_count: u32,
-    },
-    Blocks {
-        first: u32,
-        end: u32,
-        old_end: u32,
-        delta: i64,
-        block_count: u32,
-    },
-    Full {
-        block_count: u32,
-    },
+    Clean { block_count: u32 },
+    Blocks { first: u32, end: u32, old_end: u32, delta: i64, block_count: u32 },
+    Full { block_count: u32 },
+}
+
+type OverlayMarkRect = (usize, f64, f64, f64, f64, String, String);
+type CachedMarkOverlay = (u64, u64, Vec<OverlayMarkRect>);
+
+/// Cached single-paragraph mark rects, valid while pagination, paragraph layout, and position match.
+#[derive(Clone, Debug)]
+pub(crate) struct MarkRectCache {
+    pagination: u64,
+    layout: std::sync::Weak<office_engine::para::ParaLayout>,
+    dx_bits: u64,
+    y_bits: u64,
+    rects: Vec<(usize, f64, f64, f64, f64)>,
 }
 
 /// A highlighted range of body text, in a named set.
@@ -309,8 +312,7 @@ pub struct Mark {
     pub id: String,
     pub from: Pos,
     pub to: Pos,
-    /// Cached single-paragraph rects keyed by `(pagination_version, layout, dx_bits, y_bits)`.
-    pub(crate) cached: Option<(u64, std::sync::Weak<office_engine::para::ParaLayout>, u64, u64, Vec<(usize, f64, f64, f64, f64)>)>,
+    pub(crate) cached: Option<MarkRectCache>,
 }
 
 /// Zero-allocation check that `offset` is a UTF-8 character boundary within `p`'s flat text.
@@ -736,15 +738,7 @@ impl WordView {
     /// Incrementally updates marks in set `set`: drops marks whose top-level block falls in
     /// `from..old_end` (or whose id is in `remove_ids`), shifts surviving marks at top-level block
     /// `>= old_end` by `+delta`, and appends `marks`.
-    pub fn patch_marks(
-        &mut self,
-        set: &str,
-        from: u32,
-        old_end: u32,
-        delta: i64,
-        remove_ids: &[String],
-        marks: Vec<(String, Pos, Pos)>,
-    ) {
+    pub fn patch_marks(&mut self, set: &str, from: u32, old_end: u32, delta: i64, remove_ids: &[String], marks: Vec<(String, Pos, Pos)>) {
         let remove_set: Option<std::collections::HashSet<&str>> =
             (!remove_ids.is_empty()).then(|| remove_ids.iter().map(String::as_str).collect());
         let has_range = from < old_end || delta != 0;
@@ -1159,13 +1153,13 @@ impl WordView {
                     let Some((pb, dx, dy)) = sections[si].flow.find(&mark.from.path) else { continue };
                     let dx_bits = dx.to_bits();
                     let y_bits = (pb.y + dy).to_bits();
-                    if let Some((pv, ref layout_weak, dxb, yb, ref cached_r)) = mark.cached {
-                        if pv == pagination_version
-                            && dxb == dx_bits
-                            && yb == y_bits
-                            && std::sync::Weak::as_ptr(layout_weak) == std::sync::Arc::as_ptr(&pb.layout)
+                    if let Some(ref c) = mark.cached {
+                        if c.pagination == pagination_version
+                            && c.dx_bits == dx_bits
+                            && c.y_bits == y_bits
+                            && std::sync::Weak::as_ptr(&c.layout) == std::sync::Arc::as_ptr(&pb.layout)
                         {
-                            computed.extend(cached_r.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+                            computed.extend(c.rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
                             continue;
                         }
                     }
@@ -1175,7 +1169,13 @@ impl WordView {
                         m_rects.push((page, px, py, w, h));
                     }
                     computed.extend(m_rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
-                    mark.cached = Some((pagination_version, std::sync::Arc::downgrade(&pb.layout), dx_bits, y_bits, m_rects));
+                    mark.cached = Some(MarkRectCache {
+                        pagination: pagination_version,
+                        layout: std::sync::Arc::downgrade(&pb.layout),
+                        dx_bits,
+                        y_bits,
+                        rects: m_rects,
+                    });
                 } else {
                     rects.clear();
                     rects_for(&mut ctx, &mark.from, &mark.to, true, &mut rects);

@@ -1740,26 +1740,25 @@ fn incremental_patch_marks_matches_full_scan_across_edits_splits_merges_and_undo
         out
     };
 
-    let mut sync_incremental = |v: &mut WordView| {
-        match v.spell_delta() {
-            SpellDelta::Clean { .. } => {}
-            SpellDelta::Full { block_count } => {
-                let paras = v.paragraphs_in_blocks(0, block_count);
-                v.set_marks("spelling", find_bad(&paras));
-                v.ack_spell_dirty();
-            }
-            SpellDelta::Blocks { first, end, old_end, delta, .. } => {
-                let paras = v.paragraphs_in_blocks(first, end);
-                v.patch_marks("spelling", first, old_end, delta, &[], find_bad(&paras));
-                v.ack_spell_dirty();
-            }
+    let mut sync_incremental = |v: &mut WordView| match v.spell_delta() {
+        SpellDelta::Clean { .. } => {}
+        SpellDelta::Full { block_count } => {
+            let paras = v.paragraphs_in_blocks(0, block_count);
+            v.set_marks("spelling", find_bad(&paras));
+            v.ack_spell_dirty();
+        }
+        SpellDelta::Blocks { first, end, old_end, delta, .. } => {
+            let paras = v.paragraphs_in_blocks(first, end);
+            v.patch_marks("spelling", first, old_end, delta, &[], find_bad(&paras));
+            v.ack_spell_dirty();
         }
     };
 
     let assert_matches_full = |v: &mut WordView, host: &mut FixedMeasurer, step: &str| {
         let inc_overlay = v.overlay(host).marks;
         let inc_spans: Vec<(Path, u32, u32)> = {
-            let mut s: Vec<_> = v.marks.iter().filter(|m| m.set == "spelling").map(|m| (m.from.path.clone(), m.from.offset, m.to.offset)).collect();
+            let mut s: Vec<_> =
+                v.marks.iter().filter(|m| m.set == "spelling").map(|m| (m.from.path.clone(), m.from.offset, m.to.offset)).collect();
             s.sort();
             s
         };
@@ -1836,7 +1835,7 @@ fn incremental_patch_marks_matches_full_scan_across_edits_splits_merges_and_undo
     // Remove specific mark ids (simulating Learn Spelling / Ignore Spelling).
     let target_id = v.marks[0].id.clone();
     let before_count = v.marks.len();
-    v.patch_marks("spelling", 0, 0, 0, &[target_id.clone()], Vec::new());
+    v.patch_marks("spelling", 0, 0, 0, std::slice::from_ref(&target_id), Vec::new());
     assert_eq!(v.marks.len(), before_count - 1);
     assert!(v.marks.iter().all(|m| m.id != target_id));
     assert_eq!(v.overlay(&mut host).marks.len(), before_count - 1);
