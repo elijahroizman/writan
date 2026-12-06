@@ -4,7 +4,7 @@
 // each a chunk that loads the first time it's needed: libheif for HEIC, UTIF.js for TIFF and
 // emf-converter for Windows metafiles (EMF and WMF), which no web view draws.
 
-import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, type PictureFormat } from './formats'
+import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from './formats'
 
 /** The picture as the web view shows it, drawn once it has decoded. */
 async function withImage<T>(bytes: Uint8Array, type: string, use: (img: HTMLImageElement) => T): Promise<T> {
@@ -26,7 +26,32 @@ function canvasOf(width: number, height: number) {
   return c
 }
 
-function fromImageData(data: ImageData): HTMLCanvasElement {
+async function fromImageData(data: ImageData, maxSize?: number): Promise<HTMLCanvasElement> {
+  if (maxSize && Math.max(data.width, data.height) > maxSize) {
+    const scale = maxSize / Math.max(data.width, data.height)
+    const width = Math.max(1, Math.round(data.width * scale))
+    const height = Math.max(1, Math.round(data.height * scale))
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(data, { resizeWidth: width, resizeHeight: height, resizeQuality: 'high' })
+        try {
+          const c = canvasOf(bitmap.width, bitmap.height)
+          c.getContext('2d')!.drawImage(bitmap, 0, 0)
+          return c
+        } finally {
+          bitmap.close()
+        }
+      } catch {
+        // Fall through to canvas draw below.
+      }
+    }
+    const full = canvasOf(data.width, data.height)
+    full.getContext('2d')!.putImageData(data, 0, 0)
+    const small = canvasOf(width, height)
+    small.getContext('2d')!.drawImage(full, 0, 0, width, height)
+    full.width = full.height = 0
+    return small
+  }
   const c = canvasOf(data.width, data.height)
   c.getContext('2d')!.putImageData(data, 0, 0)
   return c
@@ -45,6 +70,24 @@ export interface DecodeOptions {
    * bigger, up to 8 times, so a small icon is sharp when it's looked at closely.
    */
   vectorSize?: number
+  /**
+   * Optional maximum pixel extent along the longer side for raster previews/thumbnails. Uses
+   * downsampled `createImageBitmap` when supported so full natural-resolution canvases are never
+   * materialized for thumbnails.
+   */
+  maxSize?: number
+}
+
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04
+const ALPHA_MASK = IS_LITTLE_ENDIAN ? 0xff000000 : 0x000000ff
+
+/** Fast 32-bit opacity check over packed RGBA pixel bytes. */
+export function isOpaqueRgba(data: Uint8ClampedArray): boolean {
+  const u32 = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >>> 2)
+  for (let i = 0; i < u32.length; i++) {
+    if (((u32[i] & ALPHA_MASK) >>> 0) !== ALPHA_MASK) return false
+  }
+  return true
 }
 
 /**
@@ -67,18 +110,69 @@ export async function drawPicture(bytes: Uint8Array, hint = '', options: DecodeO
     source = drawn.svg
     type = PICTURE_MIME.svg
   }
+  if (!isVector(format) && options.maxSize && typeof createImageBitmap === 'function') {
+    try {
+      const blob = new Blob([source as Uint8Array<ArrayBuffer>], type ? { type } : {})
+      const headerDims = rasterDimensions(source, format)
+      if (headerDims) {
+        const longer = Math.max(headerDims.width, headerDims.height)
+        const scale = longer > options.maxSize ? options.maxSize / longer : 1
+        const bitmap =
+          scale < 1
+            ? await createImageBitmap(blob, {
+                resizeWidth: Math.max(1, Math.round(headerDims.width * scale)),
+                resizeHeight: Math.max(1, Math.round(headerDims.height * scale)),
+                resizeQuality: 'high',
+              })
+            : await createImageBitmap(blob)
+        try {
+          const canvas = canvasOf(bitmap.width, bitmap.height)
+          canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
+          return { canvas, scale }
+        } finally {
+          bitmap.close()
+        }
+      }
+      const probe = await createImageBitmap(blob)
+      const longer = Math.max(probe.width, probe.height)
+      if (longer > options.maxSize) {
+        const scale = options.maxSize / longer
+        const resizeWidth = Math.max(1, Math.round(probe.width * scale))
+        const resizeHeight = Math.max(1, Math.round(probe.height * scale))
+        probe.close()
+        const resized = await createImageBitmap(blob, { resizeWidth, resizeHeight, resizeQuality: 'high' })
+        try {
+          const canvas = canvasOf(resized.width, resized.height)
+          canvas.getContext('2d')!.drawImage(resized, 0, 0)
+          return { canvas, scale }
+        } finally {
+          resized.close()
+        }
+      }
+      try {
+        const canvas = canvasOf(probe.width, probe.height)
+        canvas.getContext('2d')!.drawImage(probe, 0, 0)
+        return { canvas, scale: 1 }
+      } finally {
+        probe.close()
+      }
+    } catch {
+      // Fall through to <img> / custom decoders below.
+    }
+  }
   try {
     return await withImage(source, type, (img) => {
       const size = isVector(format) ? svgSize(img, source) : { width: img.naturalWidth, height: img.naturalHeight }
       const longer = Math.max(size.width, size.height)
-      const scale = isVector(format) && options.vectorSize ? Math.min(8, Math.max(1, options.vectorSize / longer)) : 1
+      let scale = isVector(format) && options.vectorSize ? Math.min(8, Math.max(1, options.vectorSize / longer)) : 1
+      if (options.maxSize && longer * scale > options.maxSize) scale = options.maxSize / longer
       const canvas = canvasOf(size.width * scale, size.height * scale)
       canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
       return { canvas, scale }
     })
   } catch (err) {
-    if (format === 'tiff') return { canvas: fromImageData((await import('./tiff')).decodeTiff(bytes)), scale: 1 }
-    if (format === 'heic') return { canvas: fromImageData(await (await import('./heic')).decodeHeic(bytes)), scale: 1 }
+    if (format === 'tiff') return { canvas: await fromImageData(await (await import('./tiff')).decodeTiff(bytes), options.maxSize), scale: 1 }
+    if (format === 'heic') return { canvas: await fromImageData(await (await import('./heic')).decodeHeic(bytes), options.maxSize), scale: 1 }
     throw new Error(format ? 'This picture is damaged, or in a form Writan can’t read.' : 'Writan couldn’t read this picture.', { cause: err })
   }
 }
@@ -86,8 +180,7 @@ export async function drawPicture(bytes: Uint8Array, hint = '', options: DecodeO
 /** Whether every pixel is opaque, so the picture can be a JPEG without losing anything but detail. */
 export function isOpaque(c: HTMLCanvasElement): boolean {
   const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data
-  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return false
-  return true
+  return isOpaqueRgba(data)
 }
 
 /** The canvas as PNG or JPEG bytes. A JPEG has no transparency, so it's laid on white. */

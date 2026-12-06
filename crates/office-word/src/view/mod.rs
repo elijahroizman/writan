@@ -67,6 +67,18 @@ impl Step for WStep {
             _ => false,
         }
     }
+
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                WStep::Text(_, splice) => splice.approx_bytes(),
+                WStep::Origin { before, after, .. } => {
+                    let est = |o: &office_core::model::Origin| o.0.as_ref().map_or(0, |el| 128 + el.children.len() * 64);
+                    est(before) + est(after)
+                }
+                WStep::External(payload) => payload.capacity(),
+            }
+    }
 }
 
 /// A section's share of the body, laid out.
