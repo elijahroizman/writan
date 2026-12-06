@@ -4,11 +4,12 @@
 // light and dark palettes), which themes override.
 
 import { ChevronDown, FileText } from 'lucide-react'
-import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
+import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
 import { shortcut } from '../lib/platform'
 
 /* ───────────────────────── Brand ───────────────────────── */
@@ -18,15 +19,22 @@ import { shortcut } from '../lib/platform'
  * themes; a faint white ring keeps it from sinking into dark backgrounds. Readable down to 16 px.
  */
 /** The app icon's three looks, from the brand board: dark tile (the default), accent blue, light tile. */
-export type LogoVariant = 'dark' | 'blue' | 'light'
+export type LogoVariant = 'dark' | 'blue' | 'light' | 'mark'
 
+// The sheets take the theme's accent: lib/themeRuntime.ts sets --logo-* from it, and the brand's
+// blue shows when it doesn't.
+const shade = (key: keyof typeof LOGO_SHADES) => `var(${LOGO_SHADES[key][0]}, ${LOGO_SHADES[key][1]})`
+const SHEETS = { left: shade('left'), right: shade('right'), front: shade('front'), back: shade('back') }
 const LOGO_COLORS: Record<LogoVariant, { tile: string; left: string; right: string; front: string; back: string; edge?: string }> = {
-  dark: { tile: '#1C1C1C', left: '#7FAAFF', right: '#2F66D8', front: '#4F8CFF', back: '#3B74EA' },
-  blue: { tile: '#4F8CFF', left: '#FFFFFF', right: '#D5E3FF', front: '#F3F7FF', back: '#BFD3FF' },
-  light: { tile: '#F5F5F7', left: '#7FAAFF', right: '#2F66D8', front: '#4F8CFF', back: '#3B74EA', edge: '#CFCFD4' },
+  dark: { tile: '#1C1C1C', ...SHEETS },
+  blue: { tile: shade('front'), left: '#FFFFFF', right: shade('paleRight'), front: shade('paleFront'), back: shade('paleBack') },
+  light: { tile: '#F5F5F7', ...SHEETS, edge: '#CFCFD4' },
+  mark: { tile: 'none', ...SHEETS },
 }
+// Styles rather than attributes, so the colors can be custom properties.
+const paint = (color: string): CSSProperties => ({ fill: color, stroke: color })
 
-/** The app icon: a W made of three sheets of paper. */
+/** The app icon: a W made of three sheets of paper. `mark` is the W alone, without its tile (the Home tab). */
 export function Logo({ size = 24, label, className = '', variant = 'dark' }: { size?: number; label?: string; className?: string; variant?: LogoVariant }) {
   const c = LOGO_COLORS[variant]
   return (
@@ -39,13 +47,13 @@ export function Logo({ size = 24, label, className = '', variant = 'dark' }: { s
       aria-label={label}
       aria-hidden={label ? undefined : true}
     >
-      {c.edge ? <rect x="1" y="1" width="198" height="198" rx="43" fill={c.tile} stroke={c.edge} strokeWidth="2" /> : <rect width="200" height="200" rx="44" fill={c.tile} />}
-      <g transform="translate(100 102) scale(1.12) translate(-100 -102)" strokeLinejoin="round">
-        <path d="M45 56 H67 L93 148 H71 Z" fill={c.left} stroke={c.left} strokeWidth="4" />
-        <path d="M133 56 H155 L129 148 H107 Z" fill={c.right} stroke={c.right} strokeWidth="4" />
-        <path d="M71 148 L89 88 H111 L129 148 H107 L100 124.7 L93 148 Z" fill={c.tile} stroke={c.tile} strokeWidth="9" />
-        <path d="M71 148 L89 88 H100 V124.7 L93 148 Z" fill={c.front} stroke={c.front} strokeWidth="3" />
-        <path d="M100 88 H111 L129 148 H107 L100 124.7 Z" fill={c.back} stroke={c.back} strokeWidth="3" />
+      {variant === 'mark' ? null : c.edge ? <rect x="1" y="1" width="198" height="198" rx="43" style={{ fill: c.tile, stroke: c.edge }} strokeWidth="2" /> : <rect width="200" height="200" rx="44" style={{ fill: c.tile }} />}
+      <g transform={`translate(100 102) scale(${variant === 'mark' ? 1.5 : 1.12}) translate(-100 -102)`} strokeLinejoin="round">
+        <path d={LOGO_PATHS.left} style={paint(c.left)} strokeWidth="4" />
+        <path d={LOGO_PATHS.right} style={paint(c.right)} strokeWidth="4" />
+        {variant !== 'mark' && <path d={LOGO_PATHS.gap} style={paint(c.tile)} strokeWidth="9" />}
+        <path d={LOGO_PATHS.front} style={paint(c.front)} strokeWidth="3" />
+        <path d={LOGO_PATHS.back} style={paint(c.back)} strokeWidth="3" />
       </g>
       {variant === 'dark' && <rect x="0.5" y="0.5" width="199" height="199" rx="43.5" fill="none" stroke="#FFFFFF" strokeOpacity="0.12" />}
     </svg>
@@ -68,10 +76,10 @@ export function KindIcon({ kind, size = 14 }: { kind: DocKind; size?: number }) 
   return <Icon size={size} strokeWidth={1.75} />
 }
 
-/** A file type's icon on its colour, as on Home's cards and in pickers. */
+/** A file type's icon on a soft gray tile, as on Home's cards and in pickers. File types are gray: blue means selected. */
 export function DocBadge({ kind, size = 22 }: { kind: DocKind; size?: number }) {
   return (
-    <span className="doc-icon" style={{ background: KINDS[kind]?.color ?? 'var(--kind-txt)', width: size, height: size }}>
+    <span className="doc-icon" style={{ width: size, height: size }}>
       <KindIcon kind={kind} size={Math.round(size * 0.62)} />
     </span>
   )
@@ -162,6 +170,7 @@ export function Section({
   flush?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
+  // A soft block in a sidebar or inspector column, with a quiet gray head.
   return (
     <section className={`section ${open ? '' : 'collapsed'}`}>
       <header className="section-header">
@@ -169,7 +178,7 @@ export function Section({
           // The chevron follows the title, so collapsible titles line up with the others.
           <button type="button" className="section-title" onClick={() => setOpen(!open)} aria-expanded={open}>
             {title}
-            <ChevronDown size={14} className="section-chevron" aria-hidden />
+            <ChevronDown size={13} className="section-chevron" aria-hidden />
           </button>
         ) : (
           <span className="section-title">{title}</span>
@@ -680,79 +689,6 @@ export function Modal({
   )
 }
 
-/** A big clickable card with an icon, a title and a hint: Home's Open… and New … cards. */
-export function ActionCard({
-  icon,
-  title,
-  hint,
-  keys,
-  className = '',
-  onClick,
-}: {
-  icon: ReactNode
-  title: ReactNode
-  hint?: ReactNode
-  keys?: string | null
-  className?: string
-  onClick: () => void
-}) {
-  return (
-    <button type="button" className={`action-card ${className}`} onClick={onClick}>
-      {icon}
-      <span className="action-card-text">
-        <strong>{title}</strong>
-        {hint && <span className="muted">{hint}</span>}
-      </span>
-      <Kbd keys={keys} />
-    </button>
-  )
-}
-
-/** A compact action in a list of them: icon, title and hint on one line (Home's New panel). */
-export function ActionRow({
-  icon,
-  title,
-  hint,
-  label,
-  onClick,
-  onPointerEnter,
-  onPointerLeave,
-  onPointerDown,
-  onFocus,
-  onBlur,
-}: {
-  icon: ReactNode
-  title: ReactNode
-  hint?: ReactNode
-  label?: string
-  onClick: () => void
-  onPointerEnter?: () => void
-  onPointerLeave?: () => void
-  onPointerDown?: () => void
-  onFocus?: () => void
-  onBlur?: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className="action-row"
-      aria-label={label}
-      onClick={onClick}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
-      onPointerDown={onPointerDown}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    >
-      {icon}
-      <span className="action-row-text">
-        <strong>{title}</strong>
-        {hint && <span className="muted">{hint}</span>}
-      </span>
-    </button>
-  )
-}
-
 /* ───────────────────────── Settings & forms ───────────────────────── */
 
 /** One setting: its name and a hint on the left, the control on the right (or below with `column`). `bare` leaves children unwrapped, for several blocks under the label. */
@@ -779,6 +715,30 @@ export function SettingsRow({
       </div>
       {children && (bare ? children : <div className="settings-row-control">{children}</div>)}
     </div>
+  )
+}
+
+/**
+ * A titled group of settings: a quiet title (with `actions` at its end and an optional one-line
+ * `hint`), then a card holding the rows.
+ */
+export function SettingsSection({
+  title,
+  hint,
+  actions,
+  className = '',
+  children,
+  ...rest
+}: Omit<HTMLAttributes<HTMLElement>, 'title'> & { title: ReactNode; hint?: ReactNode; actions?: ReactNode; 'data-testid'?: string }) {
+  return (
+    <section className={`settings-section ${className}`} {...rest}>
+      <div className="settings-section-head">
+        <h3>{title}</h3>
+        {actions && <span className="settings-section-actions">{actions}</span>}
+      </div>
+      {hint && <p className="settings-section-hint">{hint}</p>}
+      <div className="settings-card">{children}</div>
+    </section>
   )
 }
 

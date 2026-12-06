@@ -894,14 +894,17 @@ export default function App() {
   return (
     <div className="app" data-focus={focus || undefined} data-focus-dim={dim || undefined} data-typewriter={typewriter || undefined}>
       <TitleBar />
-      <SharingEnded />
+      {/* One rounded panel under the tabs: the tab in front joins it. */}
       <div className="app-body">
-        {explorer && (
-          <Suspense fallback={null}>
-            <Explorer />
-          </Suspense>
-        )}
-        <EditorViews />
+        <SharingEnded />
+        <div className="app-main">
+          {explorer && (
+            <Suspense fallback={null}>
+              <Explorer />
+            </Suspense>
+          )}
+          <EditorViews />
+        </div>
       </div>
       {settingsOpen && (
         <Suspense fallback={null}>

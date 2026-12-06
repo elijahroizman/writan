@@ -184,7 +184,7 @@ try {
   await dialog.locator('.vh-tick').first().click()
   await page.waitForFunction(() => /May/.test(document.querySelector('.vh-page')?.textContent ?? ''))
   assert.equal(await slider.getAttribute('aria-valuenow'), '1')
-  assert.match(await dialog.locator('.vh-sub').innerText(), /Before Writan first saved it · Oldest kept/)
+  assert.match(await dialog.locator('.vh-sub').innerText(), /Before Writan first saved it, Oldest kept/)
 
   // Dragging along the track scrubs to the newest.
   const box = await slider.boundingBox()

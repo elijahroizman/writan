@@ -11,8 +11,8 @@ import { SlideImage } from '../../engine/slides/SlideImage'
 export type PickMode = 'only' | 'toggle' | 'range'
 
 // Keep in sync with `.slide-list` / `.slide-item` spacing in pptx.css.
-const LIST_PAD_TOP = 10
-const LIST_PAD_BOTTOM = 24
+const LIST_PAD_TOP = 4
+const LIST_PAD_BOTTOM = 4
 const ITEM_PAD_Y = 8
 const ITEM_GAP = 2
 const OVERSCAN = 4
@@ -71,7 +71,7 @@ export const SlideStrip = memo(function SlideStrip({
     const list = listRef.current!
     const syncWidth = () => {
       if (list.clientWidth === 0) return
-      setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 40)))
+      setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 26)))
       setMeasured(true)
     }
     syncWidth()

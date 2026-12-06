@@ -27,6 +27,12 @@ export interface PaletteItem {
   keys?: string
   keywords?: string
   disabled?: boolean
+  /** The heading it's listed under when nothing is typed (“View”, “Settings”); `group` otherwise. */
+  section?: string
+  /** A setting's current value, shown at the row's end (“System”, “100%”). */
+  value?: string
+  /** For a setting that's on or off: a switch at the row's end. */
+  on?: boolean
   run(): void | Promise<void>
 }
 

@@ -1,39 +1,60 @@
-/* Version history (components/VersionHistory.tsx): a slim header, the version as a page with its
-   changes marked, and a timeline along the bottom to scrub through the versions. */
+/* Version history (components/VersionHistory.tsx): the version takes the place of the document
+   in the panel under the tabs, and a docked block under it holds its name, Restore and the
+   timeline to scrub through the versions. */
+
+/* Over the app, but the tabs stay in sight: the sheet covers the panel the open tab joins. */
+.modal-backdrop.vh-layer {
+  display: block;
+  padding: 0;
+}
+
 .vh {
+  position: fixed;
+  top: var(--titlebar-h);
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
   outline: none;
   display: flex;
   flex-direction: column;
-  width: min(1040px, 100%);
-  height: 100%;
-  max-height: 900px;
-  border-radius: 14px;
+  border-radius: var(--radius-panel);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 
-.vh-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 14px 14px 24px;
-  border-bottom: 1px solid var(--line);
-}
-
-.vh-title {
+/* The docked block: the version's name, when, its menu and Restore; then the timeline. */
+.vh-dock {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  margin: 0 8px 8px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--block);
+}
+
+.vh-head {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 0 8px;
+}
+
+.vh-title {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
 }
 
 .vh h2 {
   margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -42,7 +63,7 @@
 .vh-name {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   padding: 0;
   border: 0;
@@ -64,18 +85,17 @@
 
 .vh-rename {
   width: min(380px, 100%);
-  border-color: var(--accent);
 }
 
 .vh-sub {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 18px;
+  min-width: 0;
   margin: 0;
-  color: var(--fg-muted);
-  font-size: 12px;
+  overflow: hidden;
+  color: var(--fg-faint);
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .vh-actions {
@@ -83,6 +103,13 @@
   flex: none;
   align-items: center;
   gap: 6px;
+}
+
+.vh-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--line);
 }
 
 .vh-canvas {
@@ -282,11 +309,11 @@
 
 /* The timeline. */
 .vh-foot {
+  min-height: 46px;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px 12px;
-  border-top: 1px solid var(--line);
+  padding: 0 2px;
 }
 
 .vh-time {
@@ -336,9 +363,7 @@
   left: 2px;
   right: 2px;
   top: 50%;
-  height: 2px;
-  margin-top: -1px;
-  border-radius: 1px;
+  height: 1px;
   background: var(--line);
 }
 
@@ -362,23 +387,23 @@
 }
 
 .vh-tick[data-named]::after {
-  width: 8px;
-  height: 8px;
-  background: var(--fg);
+  width: 10px;
+  height: 10px;
+  background: var(--fg-muted);
 }
 
 .vh-tick[data-on]::after {
   z-index: 1;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   background: var(--accent);
-  box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .vh-daylabel {
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -420,7 +445,7 @@
 .vh-count {
   min-width: 56px;
   color: var(--fg-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
@@ -428,5 +453,6 @@
 
 .vh-save {
   flex: none;
+  margin-left: 4px;
 }
 

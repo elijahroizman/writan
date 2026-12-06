@@ -1,13 +1,16 @@
 :root[data-theme='dark'] {
   --md-code: #e4e4e4;
   --md-code-bg: #1f1f1f;
-  --md-paper: #141414;
 }
 
 :root[data-theme='light'] {
   --md-code: #24292f;
   --md-code-bg: #f1f1f1;
-  --md-paper: #ffffff;
+}
+
+/* Source and preview sit in soft blocks, side by side when editing with the preview. */
+:root {
+  --md-paper: var(--block);
 }
 
 .md-split {
@@ -15,6 +18,13 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 8px 0;
+}
+
+.md-split.mode-read,
+.md-split.mode-write {
+  gap: 0;
 }
 
 .md-split.mode-read {
@@ -35,11 +45,9 @@
   min-width: 0;
   min-height: 0;
   display: flex;
+  border-radius: var(--radius);
+  overflow: hidden;
   background: var(--md-paper);
-}
-
-.md-split.mode-split .md-source {
-  border-right: 1px solid var(--line);
 }
 
 .md-source .cm-editor {
@@ -115,6 +123,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  border-radius: var(--radius);
   background: var(--md-paper);
   scroll-padding-top: 20px;
 }

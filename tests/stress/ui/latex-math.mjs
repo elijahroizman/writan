@@ -17,7 +17,7 @@ try {
   await page.getByRole('button', { name: 'New document', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__docxEditor, null, { timeout: 30000 })
 
-  await page.locator('.view[data-active=true] button.tool-btn:has-text("Math")').click()
+  await page.locator('.view[data-active=true] button.act:has-text("Equation")').click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}')
 
@@ -78,7 +78,7 @@ try {
   await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__slides, null, { timeout: 30000 })
 
-  await page.locator('.view[data-active=true] button.tool-btn:has-text("Math")').click()
+  await page.locator('.view[data-active=true] button.act:has-text("Equation")').click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}')
 
@@ -123,7 +123,7 @@ try {
   check('Slides saves valid .pptx without PNG equation media', slidesSavedCheck.ok, JSON.stringify(slidesSavedCheck))
 
   // 3. Syntax error validation disables submit and shows error message.
-  await page.locator('.view[data-active=true] button.tool-btn:has-text("Math")').click()
+  await page.locator('.view[data-active=true] button.act:has-text("Equation")').click()
   await page.waitForSelector('#writan-latex-input', { timeout: 10000 })
   await page.locator('#writan-latex-input').fill('\\frac{1}{')
   const submitDisabled = await page.getByRole('button', { name: /^(Insert|Update) equation$/ }).isDisabled()

@@ -36,6 +36,9 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
 
   return (
     <div className="notes-pane">
+      <div className="notes-head" aria-hidden>
+        Notes
+      </div>
       <textarea
         aria-label="Speaker notes"
         placeholder="Click to add speaker notes"

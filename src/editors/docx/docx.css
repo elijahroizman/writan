@@ -18,18 +18,6 @@
   padding-bottom: 64px;
 }
 
-.highlight-swatches {
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: nowrap;
-  gap: 5px;
-  padding: 0 2px;
-}
-
-.highlight-swatches .swatch {
-  width: 18px;
-  height: 18px;
-}
 
 @media print {
   .docx-print-page {
@@ -134,17 +122,18 @@
 .comment {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--raised);
+  gap: 4px;
+  padding: 6px 8px 8px;
+  border-radius: var(--radius-sm);
   cursor: default;
 }
 
+.comment:hover {
+  background: var(--hover);
+}
+
 .comment.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--selected);
 }
 
 .comment.resolved {
@@ -163,13 +152,13 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 9.5px;
-  font-weight: 600;
+  background: var(--selected);
+  color: var(--fg);
+  font-size: 9px;
+  font-weight: 500;
 }
 
 .comment-author {
@@ -177,14 +166,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
-  font-size: 12.5px;
+  font-weight: 500;
+  font-size: 13px;
 }
 
 .comment-when {
   flex: none;
   color: var(--fg-faint);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .comment-actions {
@@ -209,8 +198,9 @@
 }
 
 .comment-text {
+  color: var(--fg-muted);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 18px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -288,7 +278,7 @@
   flex-direction: column;
   gap: 4px;
   margin: 0;
-  padding: 0;
+  padding: 0 8px;
   list-style: none;
   max-height: 220px;
   overflow-y: auto;
@@ -299,14 +289,6 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
-}
-
-.revision-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   font-size: 12px;
 }
 
@@ -329,7 +311,7 @@
 
 .revision-go:hover,
 .revision-go:focus-visible {
-  background: var(--field);
+  background: var(--hover);
 }
 
 .revision-dot {
@@ -341,7 +323,7 @@
 
 .revision-kind {
   flex: none;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .revision-author {
