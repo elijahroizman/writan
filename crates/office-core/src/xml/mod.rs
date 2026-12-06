@@ -96,6 +96,24 @@ fn ns_matches(have: Option<&Arc<str>>, want: &str) -> bool {
 }
 
 impl Element {
+    /// Rough heap + inline footprint of this XML subtree in bytes.
+    pub fn approx_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            + self.local.len()
+            + self.prefix.as_ref().map_or(0, String::len)
+            + std::mem::size_of_val(self.attrs.as_slice())
+            + self.attrs.iter().map(|a| a.local.len() + a.value.len() + a.prefix.as_ref().map_or(0, String::len)).sum::<usize>()
+            + std::mem::size_of_val(self.children.as_slice());
+        for child in &self.children {
+            match child {
+                Node::Element(sub) => bytes += sub.approx_bytes(),
+                Node::Text(t) | Node::CData(t) | Node::Comment(t) | Node::DocType(t) => bytes += t.len(),
+                Node::Pi(target, rest) => bytes += target.len() + rest.len(),
+            }
+        }
+        bytes
+    }
+
     /// An element in `ns` (or no namespace, for ""), with Office's usual prefix for it.
     pub fn new(ns: &str, local: &str) -> Element {
         Element {

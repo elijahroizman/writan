@@ -3,16 +3,74 @@
 //! typing into one entry, and tells which version of the document is showing, so "unsaved
 //! changes" can follow undo back to the saved state.
 
+use std::collections::VecDeque;
+
+use office_core::model::{Block, Inline, Paragraph};
+
+/// Default maximum total estimated bytes retained in the undo stack (32 MiB).
+pub const DEFAULT_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Minimum recent undo entries kept even when large snapshots exceed the byte budget.
+pub const MIN_UNDO_ENTRIES: usize = 5;
+
 /// A step that can join the step before it (typing a character after a character).
 pub trait Step: Clone {
     fn absorb(&mut self, _next: &Self) -> bool {
         false
     }
+
+    /// Rough heap + inline memory footprint in bytes, used to enforce History's byte budget.
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+pub fn approx_para_bytes(p: &Paragraph) -> usize {
+    let mut bytes = std::mem::size_of::<Paragraph>();
+    for inline in &p.content {
+        bytes += std::mem::size_of::<Inline>();
+        match inline {
+            Inline::Text(run) => bytes += run.text.capacity(),
+            Inline::Image(img) => {
+                bytes += img.media.capacity() + img.name.capacity() + img.description.as_ref().map_or(0, String::capacity);
+            }
+            Inline::Break { .. } => {}
+            Inline::Raw { xml } => bytes += 128 + xml.children.len() * 64,
+        }
+    }
+    bytes
+}
+
+pub fn approx_blocks_bytes(blocks: &[Block]) -> usize {
+    let mut bytes = std::mem::size_of_val(blocks);
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => bytes += approx_para_bytes(p),
+            Block::Table(t) => {
+                bytes += t.rows.len() * 128;
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        bytes += approx_blocks_bytes(&cell.blocks);
+                    }
+                }
+            }
+            Block::Raw { xml, preview } => {
+                bytes += 128 + xml.children.len() * 64 + approx_blocks_bytes(preview);
+            }
+        }
+    }
+    bytes
 }
 
 impl Step for crate::edit::Splice {
     fn absorb(&mut self, next: &Self) -> bool {
         crate::edit::Splice::absorb(self, next)
+    }
+
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.container.capacity() * std::mem::size_of::<u32>()
+            + approx_blocks_bytes(&self.removed)
+            + approx_blocks_bytes(&self.inserted)
     }
 }
 
@@ -25,10 +83,17 @@ pub struct Entry<S, Sel> {
     pub after: Sel,
     kind: Option<&'static str>,
     version: u64,
+    bytes: usize,
+}
+
+impl<S: Step, Sel> Entry<S, Sel> {
+    fn measure(steps: &[S]) -> usize {
+        std::mem::size_of::<Self>() + steps.iter().map(Step::approx_bytes).sum::<usize>()
+    }
 }
 
 pub struct History<S, Sel> {
-    undo: Vec<Entry<S, Sel>>,
+    undo: VecDeque<Entry<S, Sel>>,
     redo: Vec<Entry<S, Sel>>,
     /// The last entry takes no more steps of its kind (the caret moved, or time passed).
     sealed: bool,
@@ -41,17 +106,55 @@ pub struct History<S, Sel> {
     floor: u64,
     next_version: u64,
     limit: usize,
+    max_bytes: usize,
+    undo_bytes: usize,
+    redo_bytes: usize,
 }
 
 impl<S: Step, Sel: Clone> Default for History<S, Sel> {
     fn default() -> Self {
-        History { undo: Vec::new(), redo: Vec::new(), sealed: true, group: None, group_depth: 0, floor: 0, next_version: 1, limit: 500 }
+        History {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            sealed: true,
+            group: None,
+            group_depth: 0,
+            floor: 0,
+            next_version: 1,
+            limit: 500,
+            max_bytes: DEFAULT_MAX_BYTES,
+            undo_bytes: 0,
+            redo_bytes: 0,
+        }
     }
 }
 
 impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_limits(limit: usize, max_bytes: usize) -> Self {
+        Self { limit: limit.max(1), max_bytes, ..Self::default() }
+    }
+
+    pub fn undo_bytes(&self) -> usize {
+        self.undo_bytes
+    }
+
+    pub fn redo_bytes(&self) -> usize {
+        self.redo_bytes
+    }
+
+    fn enforce_budget(&mut self) {
+        let min_keep = MIN_UNDO_ENTRIES.min(self.limit);
+        while self.undo.len() > self.limit || (self.undo.len() > min_keep && self.undo_bytes > self.max_bytes) {
+            let Some(dropped) = self.undo.pop_front() else {
+                break;
+            };
+            self.undo_bytes = self.undo_bytes.saturating_sub(dropped.bytes);
+            self.floor = dropped.version;
+        }
     }
 
     /// Records a change. A change of the same `kind` as the last (`"typing"`) joins it until
@@ -62,29 +165,33 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
         // A new change: what was undone can't be redone on top of it.
         self.redo.clear();
+        self.redo_bytes = 0;
         if let Some(group) = &mut self.group {
             push_steps(&mut group.steps, steps);
             group.after = after;
             return;
         }
         if !self.sealed && kind.is_some() {
-            if let Some(last) = self.undo.last_mut() {
+            if let Some(last) = self.undo.back_mut() {
                 if last.kind == kind {
+                    let old_bytes = last.bytes;
                     push_steps(&mut last.steps, steps);
                     last.after = after;
                     last.version = self.next_version;
+                    last.bytes = Entry::<S, Sel>::measure(&last.steps);
+                    self.undo_bytes = self.undo_bytes.saturating_sub(old_bytes).saturating_add(last.bytes);
                     self.next_version += 1;
+                    self.enforce_budget();
                     return;
                 }
             }
         }
         let version = self.next_version;
         self.next_version += 1;
-        self.undo.push(Entry { steps, before, after, kind, version });
-        if self.undo.len() > self.limit {
-            let dropped = self.undo.remove(0);
-            self.floor = dropped.version;
-        }
+        let bytes = Entry::<S, Sel>::measure(&steps);
+        self.undo_bytes = self.undo_bytes.saturating_add(bytes);
+        self.undo.push_back(Entry { steps, before, after, kind, version, bytes });
+        self.enforce_budget();
         self.sealed = kind.is_none();
     }
 
@@ -98,7 +205,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn begin_group(&mut self, before: Sel) {
         self.group_depth += 1;
         if self.group.is_none() {
-            self.group = Some(Entry { steps: Vec::new(), before: before.clone(), after: before, kind: None, version: 0 });
+            self.group = Some(Entry { steps: Vec::new(), before: before.clone(), after: before, kind: None, version: 0, bytes: 0 });
         }
     }
 
@@ -122,7 +229,9 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     /// order), and keeps it for redo.
     pub fn undo(&mut self) -> Option<Entry<S, Sel>> {
         self.close_group();
-        let e = self.undo.pop()?;
+        let e = self.undo.pop_back()?;
+        self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
+        self.redo_bytes = self.redo_bytes.saturating_add(e.bytes);
         self.redo.push(e.clone());
         self.sealed = true;
         Some(e)
@@ -131,7 +240,10 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn redo(&mut self) -> Option<Entry<S, Sel>> {
         self.close_group();
         let e = self.redo.pop()?;
-        self.undo.push(e.clone());
+        self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes);
+        self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
+        self.undo.push_back(e.clone());
+        self.enforce_budget();
         self.sealed = true;
         Some(e)
     }
@@ -146,7 +258,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
 
     /// Which version of the document is showing: compare with the version when it was saved.
     pub fn version(&self) -> u64 {
-        self.undo.last().map_or(self.floor, |e| e.version)
+        self.undo.back().map_or(self.floor, |e| e.version)
     }
 }
 
@@ -168,6 +280,14 @@ mod tests {
     #[derive(Clone, Debug, PartialEq)]
     struct Add(i32);
     impl Step for Add {}
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Heavy(usize);
+    impl Step for Heavy {
+        fn approx_bytes(&self) -> usize {
+            self.0
+        }
+    }
 
     #[test]
     fn typing_joins_until_sealed() {
@@ -232,5 +352,30 @@ mod tests {
         }
         while h.undo().is_some() {}
         assert_ne!(h.version(), 0, "the first edit can't be undone, so the document isn't the saved one");
+    }
+
+    #[test]
+    fn byte_budget_evicts_oldest_while_preserving_min_entries() {
+        // Budget of 10 KiB with 2 KiB steps should keep ~5 entries and stay bounded well below 500 entries.
+        let mut h: History<Heavy, ()> = History::with_limits(500, 10 * 1024);
+        for _ in 0..200 {
+            h.record(vec![Heavy(2 * 1024)], (), (), None);
+        }
+        assert!(h.undo.len() <= 6 && h.undo.len() >= MIN_UNDO_ENTRIES);
+        assert!(h.undo_bytes() <= 15 * 1024);
+
+        // Even when each single entry exceeds the budget, MIN_UNDO_ENTRIES recent steps are kept.
+        let mut huge: History<Heavy, ()> = History::with_limits(500, 10 * 1024);
+        for _ in 0..20 {
+            huge.record(vec![Heavy(50 * 1024)], (), (), None);
+        }
+        assert_eq!(huge.undo.len(), MIN_UNDO_ENTRIES);
+        let mut undone = 0;
+        while huge.undo().is_some() {
+            undone += 1;
+        }
+        assert_eq!(undone, MIN_UNDO_ENTRIES);
+        assert_eq!(huge.undo_bytes(), 0);
+        assert_ne!(huge.version(), 0);
     }
 }

@@ -20,6 +20,16 @@ pub struct Design {
     slides: Vec<Slide>,
 }
 
+impl Design {
+    pub(super) fn approx_bytes(&self) -> usize {
+        let slides: usize = self.slides.iter().map(super::approx_slide_bytes).sum();
+        let templates = self.templates.len() * 2048;
+        let origin = self.origin.0.as_deref().map_or(0, Element::approx_bytes);
+        let package = self.package.as_ref().map_or(0, Package::approx_bytes);
+        std::mem::size_of::<Self>() + slides + templates + origin + package
+    }
+}
+
 impl SlidesView {
     pub fn theme_names() -> Vec<&'static str> {
         std::iter::once("Default").chain(THEME_NAMES.iter().copied()).collect()

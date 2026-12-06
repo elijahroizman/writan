@@ -139,7 +139,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       // A page already on screen is only sent again when its drawing changed.
       const p = engine.paint(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.mediaVersion))
       if (p) {
-        el.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
+        el.innerHTML = engine.media.withPinned(() => itemsHtml(p.items, engine.styles, engine.media.url))
         paintedNow = true
       }
       painted.current.set(i, sig)

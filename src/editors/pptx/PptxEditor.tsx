@@ -1027,20 +1027,23 @@ async function printSlides(engine: SlidesEngine) {
   // Print renders straight to HTML, so MathJax must already be loaded before that first
   // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
   if (hasLatex) await loadLatexMath()
-  // Nor after a metafile or TIFF is converted.
-  for (const { items } of painted) {
-    // The tab closed meanwhile: its document is gone.
-    if (engine.media.disposed) return
-    await engine.media.loadAll(items)
-  }
-  if (engine.media.disposed) return
-  const liveIndexById = new Map<string, number>()
-  for (const [i, s] of engine.slides.entries()) liveIndexById.set(s.id, i)
-  const pages = painted.map((entry) => {
-    const liveIdx = liveIndexById.get(entry.id) ?? -1
-    const html = engine.cacheHtml(liveIdx, entry.items, { id: entry.id, revision: entry.revision })
-    return { id: entry.id, revision: entry.revision, html }
+  // Keep all printed slides' media URLs pinned across the whole print batch so earlier slides aren't evicted before print mounts them.
+  const pages = await engine.media.withPinnedAsync(async () => {
+    for (const { items } of painted) {
+      // The tab closed meanwhile: its document is gone.
+      if (engine.media.disposed) return null
+      await engine.media.loadAll(items)
+    }
+    if (engine.media.disposed) return null
+    const liveIndexById = new Map<string, number>()
+    for (const [i, s] of engine.slides.entries()) liveIndexById.set(s.id, i)
+    return painted.map((entry) => {
+      const liveIdx = liveIndexById.get(entry.id) ?? -1
+      const html = engine.cacheHtml(liveIdx, entry.items, { id: entry.id, revision: entry.revision })
+      return { id: entry.id, revision: entry.revision, html }
+    })
   })
+  if (!pages) return
   const root = document.getElementById('print-root')!
   root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
   const host = document.createElement('div')

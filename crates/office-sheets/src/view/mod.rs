@@ -63,7 +63,50 @@ pub enum CStep {
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
 }
 
-impl Step for CStep {}
+fn approx_cell_bytes(cell: &office_core::model::SheetCell) -> usize {
+    let value_bytes = match &cell.value {
+        office_core::model::Value::Text(s) => s.len(),
+        office_core::model::Value::Error(s) => s.len(),
+        office_core::model::Value::Rich(runs) => runs.iter().map(|r| std::mem::size_of_val(r) + r.text.capacity()).sum(),
+        _ => 0,
+    };
+    let formula_bytes = cell.formula.as_ref().map_or(0, |f| f.capacity());
+    std::mem::size_of::<office_core::model::SheetCell>() + value_bytes + formula_bytes
+}
+
+fn approx_sheet_bytes(sheet: &Sheet) -> usize {
+    let cell_bytes: usize = sheet.rows.iter().flat_map(|r| &r.cells).map(approx_cell_bytes).sum();
+    std::mem::size_of::<Sheet>()
+        + sheet.name.capacity()
+        + std::mem::size_of_val(sheet.rows.as_slice())
+        + cell_bytes
+        + std::mem::size_of_val(sheet.merges.as_slice())
+        + sheet.charts.len() * 1024
+        + sheet.pictures.len() * 256
+}
+
+impl Step for CStep {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                CStep::Cells { cells, .. } => cells
+                    .iter()
+                    .map(|(_, before, after)| {
+                        std::mem::size_of::<CellRef>()
+                            + before.as_ref().map_or(0, approx_cell_bytes)
+                            + after.as_ref().map_or(0, approx_cell_bytes)
+                    })
+                    .sum(),
+                CStep::Sheet { before, after, .. } => approx_sheet_bytes(before) + approx_sheet_bytes(after),
+                CStep::Book { before, after } => {
+                    before.iter().map(approx_sheet_bytes).sum::<usize>() + after.iter().map(approx_sheet_bytes).sum::<usize>()
+                }
+                CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
+                CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
+                CStep::Part { name, before, after } => name.capacity() + before.capacity() + after.capacity(),
+            }
+    }
+}
 
 /// A sheet's columns and rows: each one's size in pixels, for a grid big enough to scroll.
 #[derive(Clone, Debug, Default, Serialize)]

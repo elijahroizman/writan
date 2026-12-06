@@ -5,7 +5,7 @@
 import type { PdfEngine } from './client'
 import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
-import { withRecognized } from '../ocr'
+import { fold, withRecognized } from '../ocr'
 import type { Annot, Bitmap, PageInfo, TextRun } from './protocol'
 
 export const THUMB_WIDTH = 150
@@ -17,7 +17,7 @@ class Lru<V> {
   constructor(
     private maxEntries: number,
     private maxSize = Infinity,
-    private onEvict?: (value: V) => void,
+    private onEvict?: (value: V, key: string) => void,
   ) {}
   /** The value without making it the most recently used. */
   peek(key: string) {
@@ -44,11 +44,31 @@ class Lru<V> {
     if (!hit) return
     this.map.delete(key)
     this.total -= hit.size
-    this.onEvict?.(hit.value)
+    this.onEvict?.(hit.value, key)
   }
   clear() {
     for (const key of [...this.map.keys()]) this.delete(key)
   }
+  keys() {
+    return this.map.keys()
+  }
+  get size() {
+    return this.map.size
+  }
+}
+
+const OCR_MAX_PAGES = 1000
+const OCR_MAX_BYTES = 16 * 1024 * 1024
+
+function estimateOcrBytes(page: PageOcrText): number {
+  let bytes =
+    128 +
+    (page.text.length + page.foldedText.length) * 2 +
+    page.word.byteLength +
+    page.offset.byteLength +
+    page.line.byteLength
+  for (const r of page.runs) bytes += 96 + r.text.length * 2
+  return bytes
 }
 
 /**
@@ -84,8 +104,22 @@ export class DocStore {
   private annots = new Lru<Promise<Annot[]>>(48)
   /** Text and annotation requests still running, by cache and id. */
   private jobs = new Map<Lru<Promise<unknown>>, Map<string, SharedJob>>()
-  /** Text recognized on scanned pages, by `key:rotation`. Small, and slow to make again. */
-  private ocr = new Map<string, PageOcrText>()
+  /** Text recognized on scanned pages, by `key:rotation`, bounded by page count and byte budget. */
+  private ocr = new Lru<PageOcrText>(OCR_MAX_PAGES, OCR_MAX_BYTES, (value, id) => {
+    // Keep compact folded text (~1 KB/page) for Find on evicted pages while dropping heavy run/box arrays.
+    this.ocrFolded.set(id, value.foldedText, value.foldedText.length * 2 + 64)
+    this.text.delete(id)
+    const sep = id.indexOf(':')
+    const key = Number(sep === -1 ? id : id.slice(0, sep))
+    if (Number.isFinite(key)) {
+      this.ocrRevs.set(key, this.ocrRev(key) + 1)
+      this.emitKey(key)
+    }
+  })
+  /** Compact folded text index for evicted OCR pages so Find can re-hydrate only matching pages. */
+  private ocrFolded = new Lru<string>(4000, 4 * 1024 * 1024)
+  /** All `key:rotation` entries recognized since the last clear, even if evicted from `ocr`. */
+  private ocrRecognized = new Set<string>()
   /** Thumbnails as small JPEGs, newest version per page. Cheap enough to keep many. */
   private thumbs = new Lru<Thumb>(4000, 48 * 1024 * 1024, (t) => URL.revokeObjectURL(t.url))
   private thumbJobs = new Map<string, Promise<Thumb | null>>()
@@ -166,6 +200,8 @@ export class DocStore {
     if (!same) {
       this.text.clear()
       this.ocr.clear()
+      this.ocrFolded.clear()
+      this.ocrRecognized.clear()
       this.annots.clear()
       this.thumbs.clear()
       this.revs.clear()
@@ -180,6 +216,8 @@ export class DocStore {
   replaced(pages: PageInfo[]) {
     this.text.clear()
     this.ocr.clear()
+    this.ocrFolded.clear()
+    this.ocrRecognized.clear()
     this.annots.clear()
     this.thumbs.clear()
     this.ocrRevs.clear()
@@ -212,17 +250,35 @@ export class DocStore {
     return this.ocr.get(`${page.key}:${page.rotation}`)
   }
 
+  /** Whether this page has already been recognized with the current language set (even if evicted). */
+  hasOcrRecognized(page: PageInfo): boolean {
+    return this.ocrRecognized.has(`${page.key}:${page.rotation}`)
+  }
+
+  /** Whether an evicted OCR page may match `query` and should be re-recognized to recover hit boxes. */
+  ocrEvictedMatches(page: PageInfo, query: string): boolean {
+    const id = `${page.key}:${page.rotation}`
+    if (!this.ocrRecognized.has(id) || this.ocr.peek(id)) return false
+    const needle = fold(query).trim().replace(/\s+/g, ' ')
+    if (!needle) return false
+    const folded = this.ocrFolded.get(id)
+    // If even the compact folded index was evicted (>4000 pages), conservatively allow re-hydration.
+    return folded === undefined ? true : folded.includes(needle)
+  }
+
   /** Forget recognized text (the languages to read changed). */
   clearOcr() {
-    if (!this.ocr.size) return
+    if (!this.ocr.size && !this.ocrRecognized.size) return
     const affected = new Set<number>()
-    for (const id of this.ocr.keys()) {
+    for (const id of new Set([...this.ocr.keys(), ...this.ocrRecognized])) {
       this.text.delete(id)
       const sep = id.indexOf(':')
       const key = Number(sep === -1 ? id : id.slice(0, sep))
       if (Number.isFinite(key)) affected.add(key)
     }
+    this.ocrRecognized.clear()
     this.ocr.clear()
+    this.ocrFolded.clear()
     for (const key of affected) {
       this.ocrRevs.set(key, this.ocrRev(key) + 1)
       this.emitKey(key)
@@ -231,7 +287,9 @@ export class DocStore {
 
   setOcr(page: PageInfo, text: PageOcrText) {
     const id = `${page.key}:${page.rotation}`
-    this.ocr.set(id, text)
+    this.ocrRecognized.add(id)
+    this.ocrFolded.delete(id)
+    this.ocr.set(id, text, estimateOcrBytes(text))
     this.text.delete(id)
     this.ocrRevs.set(page.key, this.ocrRev(page.key) + 1)
     this.emitKey(page.key)
@@ -392,6 +450,8 @@ export class DocStore {
     this.thumbs.clear()
     this.text.clear()
     this.ocr.clear()
+    this.ocrFolded.clear()
+    this.ocrRecognized.clear()
     this.annots.clear()
     this.listeners.clear()
     this.revListeners.clear()
