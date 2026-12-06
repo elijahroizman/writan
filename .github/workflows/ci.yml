@@ -432,6 +432,7 @@ jobs:
           key: app-lint-debug0-mold
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --doc
 
   app-test:
     name: App tests
@@ -463,11 +464,6 @@ jobs:
           workspaces: src-tauri
           key: app-test-debug0-mold
       - run: cargo nextest run --no-fail-fast
-      - name: Run doc-tests if present
-        run: |
-          if grep -rnE '(///|//!)[[:space:]]*```' src/; then
-            cargo test --doc
-          fi
 
   app-macos:
     name: App check on macOS
@@ -571,7 +567,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+      - name: Node modules cache
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
       - name: Download built document engine
         id: engine-artifact
         if: needs.engine-wasm.result == 'success'
@@ -580,10 +581,10 @@ jobs:
         with:
           name: engine-wasm
           path: src
-      - name: Document engine cache
+      - name: Restore document engine cache
         id: engine
         if: steps.engine-artifact.outcome != 'success'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             src/engine/wasm
@@ -594,7 +595,8 @@ jobs:
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
         run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
         if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
         with:
           targets: wasm32-unknown-unknown
@@ -612,7 +614,8 @@ jobs:
         with:
           path: public/licenses.json
           key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
       - name: Build frontend
         env:
           VITE_TEST_HOOKS: "1"
@@ -624,6 +627,16 @@ jobs:
           else
             npm run build
           fi
+      - name: Save fallback document engine cache
+        if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Playwright version
         id: playwright
         run: |
@@ -706,7 +719,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+      - name: Node modules cache
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
       - name: Download built document engine
         id: engine-artifact
         if: needs.engine-wasm.result == 'success'
@@ -715,19 +733,19 @@ jobs:
         with:
           name: engine-wasm
           path: src
-      - name: Document engine cache
+      - name: Restore document engine cache
         id: engine
         if: steps.engine-artifact.outcome != 'success'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
-      - name: Collaboration client cache
+      - name: Restore collaboration client cache
         id: collab
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: src/collab/wasm
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
@@ -739,7 +757,8 @@ jobs:
         run: |
           if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
         if: (steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true') || steps.collab.outputs.cache-hit != 'true'
         with:
           targets: wasm32-unknown-unknown
@@ -759,7 +778,8 @@ jobs:
         with:
           path: public/licenses.json
           key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
       - name: Build web
         env:
           LICENSES_HIT: ${{ steps.licenses.outputs.cache-hit }}
@@ -770,6 +790,23 @@ jobs:
           else
             npm run build:web
           fi
+      - name: Save fallback document engine cache
+        if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - name: Save collaboration client cache
+        if: steps.collab.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: src/collab/wasm
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
   workers:
     name: Worker tests
@@ -819,8 +856,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Node modules cache
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
       - run: node --test tests/properties/frontend.test.mjs
 
   repo:
@@ -833,8 +876,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Node modules cache
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
       - run: npm run test:repo
 
   ci:
