@@ -34,7 +34,7 @@ use tungstenite::protocol::WebSocketConfig;
 use super::codes::{self, SharedCodes};
 use super::mcp::{self, Mcp, SharedMcp};
 use super::relay::{ConnId, Outgoing, Policy, Relay, MAX_FRAME};
-use super::socket::{pump, runtime, Cmd};
+use super::socket::{pump, runtime, Cmd, Incoming};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,6 +53,11 @@ impl State {
                 Outgoing::Send(conn, text) => {
                     if let Some(q) = self.queues.get(&conn) {
                         let _ = q.send(Cmd::Text(text));
+                    }
+                }
+                Outgoing::SendBinary(conn, data) => {
+                    if let Some(q) = self.queues.get(&conn) {
+                        let _ = q.send(Cmd::Binary(data));
                     }
                 }
                 Outgoing::Close(conn) => {
@@ -87,6 +92,12 @@ impl RelayBridge {
     pub fn handle(&self, conn: ConnId, text: &str) {
         let mut s = self.state.lock().unwrap();
         let out = s.relay.handle(conn, text);
+        s.dispatch(out);
+    }
+
+    pub fn handle_binary(&self, conn: ConnId, frame: &[u8]) {
+        let mut s = self.state.lock().unwrap();
+        let out = s.relay.handle_binary(conn, frame);
         s.dispatch(out);
     }
 
@@ -332,7 +343,12 @@ async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Inst
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let id = mcp::bridge_opened(&mcp, tx);
-    pump(&mut ws, &mut rx, None, |text| mcp::bridge_text(&mcp, text)).await;
+    pump(&mut ws, &mut rx, None, |frame| {
+        if let Incoming::Text(text) = frame {
+            mcp::bridge_text(&mcp, text.as_str());
+        }
+    })
+    .await;
     mcp::bridge_closed(&mcp, id);
 }
 
@@ -404,9 +420,12 @@ async fn serve(
         s.relay.connect(conn, &session);
         conn
     };
-    pump(&mut ws, &mut rx, Some(by), |text| {
+    pump(&mut ws, &mut rx, Some(by), |frame| {
         let mut s = state.lock().unwrap();
-        let out = s.relay.handle(conn, text);
+        let out = match frame {
+            Incoming::Text(text) => s.relay.handle(conn, text.as_str()),
+            Incoming::Binary(data) => s.relay.handle_binary(conn, &data),
+        };
         s.dispatch(out);
     })
     .await;
@@ -800,5 +819,65 @@ mod tests {
             serde_json::from_str(&grx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
         assert_eq!(end["t"], "end");
         assert!(closed_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn collab_binary_snapshot_transfers_over_async_websockets() {
+        let server = Server::start(Policy::Open, &[0]).unwrap();
+        let url = format!("ws://127.0.0.1:{}/v1/bin-doc", server.port());
+        let doc_bytes: Vec<u8> = (0..(512 << 10)).map(|i| (i * 13 + 5) as u8).collect();
+
+        let (htx, hrx) = std::sync::mpsc::channel::<Incoming>();
+        let host = super::super::client::connect(&url)
+            .unwrap()
+            .run_frames(
+                move |f| {
+                    let _ = htx.send(f);
+                },
+                |_| {},
+            )
+            .unwrap();
+        let host_hdr = json!({
+            "t": "hello", "v": 1, "binary": true, "token": "tok", "client": "h",
+            "hostKey": "hk", "snapshot": { "name": "Big.docx", "kind": "docx" }
+        })
+        .to_string();
+        assert!(
+            host.send_binary(super::super::relay::encode_binary_envelope(
+                &host_hdr, &doc_bytes
+            ))
+        );
+        let Incoming::Binary(hw) = hrx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected binary welcome for host");
+        };
+        let (_, hp) = super::super::relay::decode_binary_envelope(&hw).unwrap();
+        assert_eq!(hp, doc_bytes.as_slice());
+
+        let (gtx, grx) = std::sync::mpsc::channel::<Incoming>();
+        let guest = super::super::client::connect(&url)
+            .unwrap()
+            .run_frames(
+                move |f| {
+                    let _ = gtx.send(f);
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(
+            guest.send(r#"{"t":"hello","v":1,"binary":true,"token":"tok","client":"g"}"#.into())
+        );
+        let Incoming::Binary(gw) = grx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            panic!("expected binary welcome for guest");
+        };
+        let (gh, gp) = super::super::relay::decode_binary_envelope(&gw).unwrap();
+        let parsed: Value = serde_json::from_str(gh).unwrap();
+        assert_eq!(parsed["t"], "welcome");
+        assert_eq!(parsed["binarySnapshot"], true);
+        assert_eq!(gp, doc_bytes.as_slice());
+        // Binary wire frame must be strictly smaller than raw base64 alone (4/3 inflation).
+        assert!(gw.len() < (doc_bytes.len() * 4) / 3);
+
+        host.close();
+        guest.close();
     }
 }

@@ -13,7 +13,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 use tokio_tungstenite::WebSocketStream;
-use tungstenite::{Error, Message, Utf8Bytes};
+use tungstenite::{Bytes, Error, Message, Utf8Bytes};
 
 /// A write that makes no progress for this long means the other end is gone.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,8 +27,15 @@ const MAX_BATCH: usize = 64;
 /// What other tasks ask of a connection.
 pub enum Cmd {
     Text(Utf8Bytes),
+    Binary(Bytes),
     /// Send what's queued so far, then close.
     Close,
+}
+
+/// One incoming WebSocket frame delivered by [`pump`].
+pub enum Incoming {
+    Text(Utf8Bytes),
+    Binary(Bytes),
 }
 
 /// Shared multi-threaded runtime fallback for callers outside a multi-threaded Tokio context
@@ -72,13 +79,13 @@ where
     }
 }
 
-/// Runs the connection until it ends and says why. `on_text` gets each text frame. When
-/// `first_by` is set, a connection that has sent nothing by then is closed.
+/// Runs the connection until it ends and says why. `on_frame` gets each text or binary frame.
+/// When `first_by` is set, a connection that has sent nothing by then is closed.
 pub async fn pump<S>(
     ws: &mut WebSocketStream<S>,
     queue: &mut UnboundedReceiver<Cmd>,
     first_by: Option<Instant>,
-    mut on_text: impl FnMut(&str),
+    mut on_frame: impl FnMut(Incoming),
 ) -> String
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -115,6 +122,13 @@ where
                                 Err(_) => return reason.unwrap_or_else(|| "The other side stopped reading.".into()),
                             }
                         }
+                        Some(Cmd::Binary(data)) => {
+                            match tokio::time::timeout(WRITE_TIMEOUT, ws.feed(Message::Binary(data))).await {
+                                Ok(Ok(())) => fed = true,
+                                Ok(Err(e)) => return reason.unwrap_or_else(|| e.to_string()),
+                                Err(_) => return reason.unwrap_or_else(|| "The other side stopped reading.".into()),
+                            }
+                        }
                         Some(Cmd::Close) | None => {
                             should_close = true;
                             break;
@@ -138,8 +152,8 @@ where
                     }
                 }
                 if should_close {
-                    // Text queued just before the close (a session's `end`, for one) was flushed
-                    // above; now send the WebSocket close frame and wait briefly for the reply.
+                    // Frames queued just before the close (a session's `end`, for one) were
+                    // flushed above; now send the WebSocket close frame and wait briefly for reply.
                     let _ = tokio::time::timeout(WRITE_TIMEOUT, ws.send(Message::Close(None))).await;
                     closing = Some(Instant::now() + CLOSE_GRACE);
                 }
@@ -149,7 +163,13 @@ where
                     Some(Ok(Message::Text(text))) => {
                         heard = true;
                         if closing.is_none() {
-                            on_text(text.as_str());
+                            on_frame(Incoming::Text(text));
+                        }
+                    }
+                    Some(Ok(Message::Binary(data))) => {
+                        heard = true;
+                        if closing.is_none() {
+                            on_frame(Incoming::Binary(data));
                         }
                     }
                     Some(Ok(Message::Ping(_))) => {

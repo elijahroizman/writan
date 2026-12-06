@@ -32,9 +32,19 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
 use super::directory;
-use super::relay::MAX_FRAME;
+use super::relay::{Bytes, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
+
+/// Borrowed incoming relay frame on a P2P stream.
+pub enum Frame<'a> {
+    Text(&'a str),
+    Binary(&'a [u8]),
+}
+
+/// Reusable read-buffer capacity retained across frames so small ops perform zero allocations
+/// while an occasional multi-MB welcome snapshot does not stay pinned for the session lifetime.
+const SCRATCH_CAP: usize = 256 << 10;
 
 /// Names Writan's stream to iroh.
 const ALPN: &[u8] = b"writan/collab/1";
@@ -102,31 +112,57 @@ async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String
     Ok(())
 }
 
-/// The next frame, or `None` when the other side finished the stream.
-async fn read_frame(recv: &mut RecvStream, max: usize) -> Result<Option<String>, String> {
+/// Reads the next length-prefixed frame directly into `buf` without a throwaway intermediate
+/// chunk allocation. Grows `buf` in 64 KiB steps so an untrusted length prefix cannot force a
+/// huge upfront allocation before data arrives. Returns `Ok(false)` on clean EOF.
+async fn read_frame_into(
+    recv: &mut RecvStream,
+    max: usize,
+    buf: &mut Vec<u8>,
+) -> Result<bool, String> {
     let mut len = [0u8; 4];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
-        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(None),
+        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(false),
         Err(e) => return Err(e.to_string()),
     }
     let len = u32::from_be_bytes(len) as usize;
     if len > max {
         return Err("Frame too large.".into());
     }
-    // Grown as it arrives, so a length alone doesn't make this side set aside a gigabyte.
-    let mut buf = Vec::with_capacity(len.min(1 << 20));
-    let mut chunk = vec![0u8; len.min(64 << 10)];
-    while buf.len() < len {
-        let want = (len - buf.len()).min(chunk.len());
+    buf.clear();
+    let mut filled = 0usize;
+    while filled < len {
+        let target = len.min(filled + (64 << 10));
+        if buf.len() < target {
+            buf.resize(target, 0);
+        }
         match recv
-            .read(&mut chunk[..want])
+            .read(&mut buf[filled..target])
             .await
             .map_err(|e| e.to_string())?
         {
-            Some(n) => buf.extend_from_slice(&chunk[..n]),
+            Some(n) => filled += n,
             None => return Err("The connection ended mid-message.".into()),
         }
+    }
+    buf.truncate(len);
+    Ok(true)
+}
+
+/// Shrinks an oversized scratch buffer back to `SCRATCH_CAP` after a large snapshot frame.
+fn trim_scratch(buf: &mut Vec<u8>) {
+    if buf.capacity() > SCRATCH_CAP {
+        buf.clear();
+        buf.shrink_to(SCRATCH_CAP);
+    }
+}
+
+/// The next UTF-8 text frame, or `None` when the other side finished the stream.
+async fn read_frame(recv: &mut RecvStream, max: usize) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    if !read_frame_into(recv, max, &mut buf).await? {
+        return Ok(None);
     }
     String::from_utf8(buf)
         .map(Some)
@@ -693,24 +729,44 @@ async fn relay(
 ) {
     let (id, mut out) = bridge.connect_async(session);
     let writer = async {
-        while let Some(Cmd::Text(text)) = out.recv().await {
-            if write_frame(&mut send, text.as_bytes()).await.is_err() {
+        while let Some(cmd) = out.recv().await {
+            let res = match cmd {
+                Cmd::Text(text) => write_frame(&mut send, text.as_bytes()).await,
+                Cmd::Binary(data) => write_frame(&mut send, &data).await,
+                Cmd::Close => break,
+            };
+            if res.is_err() {
                 break;
             }
         }
         finish(&mut send).await;
     };
     let reader = async {
+        let mut buf = Vec::new();
         // The hello comes first, and soon, as over a WebSocket.
-        let Ok(Ok(Some(hello))) =
-            tokio::time::timeout(HELLO, read_frame(&mut recv, MAX_FRAME)).await
+        let Ok(Ok(true)) =
+            tokio::time::timeout(HELLO, read_frame_into(&mut recv, MAX_FRAME, &mut buf)).await
         else {
             return;
         };
-        bridge.handle(id, &hello);
+        if buf.first() == Some(&BINARY_MAGIC) {
+            bridge.handle_binary(id, &buf);
+        } else if let Ok(hello) = std::str::from_utf8(&buf) {
+            bridge.handle(id, hello);
+        } else {
+            return;
+        }
+        trim_scratch(&mut buf);
         drop(permit);
-        while let Ok(Some(text)) = read_frame(&mut recv, MAX_FRAME).await {
-            bridge.handle(id, &text);
+        while let Ok(true) = read_frame_into(&mut recv, MAX_FRAME, &mut buf).await {
+            if buf.first() == Some(&BINARY_MAGIC) {
+                bridge.handle_binary(id, &buf);
+            } else if let Ok(text) = std::str::from_utf8(&buf) {
+                bridge.handle(id, text);
+            } else {
+                break;
+            }
+            trim_scratch(&mut buf);
         }
     };
     tokio::select! {
@@ -733,6 +789,10 @@ impl P2pClient {
             .is_ok()
     }
 
+    pub fn send_binary(&self, data: Bytes) -> bool {
+        self.tx.send(Cmd::Binary(data)).is_ok()
+    }
+
     pub fn close(&self) {
         let _ = self.tx.send(Cmd::Close);
     }
@@ -752,27 +812,27 @@ pub struct Guest {
 /// seat their agents join with (empty from a host that has none).
 pub type Joined = (P2pClient, String, String);
 
-/// Joins a session found in the directory. `on_text` gets each relay message, and `on_closed` why
-/// the connection ended. When `cancel` finishes first, the join is given up, and the host hears
-/// that.
+/// Joins a session found in the directory. `on_frame` gets each relay message (text or binary),
+/// and `on_closed` why the connection ended. When `cancel` finishes first, the join is given up,
+/// and the host hears that.
 pub async fn connect(
     invite: DirectoryEntry,
     guest: Guest,
-    on_text: impl FnMut(&str) + Send + 'static,
+    on_frame: impl FnMut(Frame<'_>) + Send + 'static,
     on_closed: impl FnOnce(String) + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Result<Joined, String> {
     let endpoint = Endpoint::bind(presets::N0)
         .await
         .map_err(|e| format!("Couldn't connect over the internet: {e}"))?;
-    connect_with(endpoint, invite, guest, on_text, on_closed, cancel).await
+    connect_with(endpoint, invite, guest, on_frame, on_closed, cancel).await
 }
 
 async fn connect_with(
     endpoint: Endpoint,
     invite: DirectoryEntry,
     guest: Guest,
-    mut on_text: impl FnMut(&str) + Send + 'static,
+    mut on_frame: impl FnMut(Frame<'_>) + Send + 'static,
     on_closed: impl FnOnce(String) + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Result<Joined, String> {
@@ -790,8 +850,13 @@ async fn connect_with(
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     tokio::spawn(async move {
         let writer = async {
-            while let Some(Cmd::Text(text)) = rx.recv().await {
-                if write_frame(&mut send, text.as_bytes()).await.is_err() {
+            while let Some(cmd) = rx.recv().await {
+                let res = match cmd {
+                    Cmd::Text(text) => write_frame(&mut send, text.as_bytes()).await,
+                    Cmd::Binary(data) => write_frame(&mut send, &data).await,
+                    Cmd::Close => break,
+                };
+                if res.is_err() {
                     break;
                 }
             }
@@ -799,11 +864,22 @@ async fn connect_with(
             "closed".to_owned()
         };
         let reader = async {
+            let mut buf = Vec::new();
             loop {
                 // A welcome holds the document and every change, so it can be big.
-                match read_frame(&mut recv, MAX_INCOMING).await {
-                    Ok(Some(text)) => on_text(&text),
-                    Ok(None) => break "closed".to_owned(),
+                match read_frame_into(&mut recv, MAX_INCOMING, &mut buf).await {
+                    Ok(true) => {
+                        if buf.first() == Some(&BINARY_MAGIC) {
+                            on_frame(Frame::Binary(&buf));
+                        } else {
+                            match std::str::from_utf8(&buf) {
+                                Ok(text) => on_frame(Frame::Text(text)),
+                                Err(_) => break "Frame isn't UTF-8.".to_owned(),
+                            }
+                        }
+                        trim_scratch(&mut buf);
+                    }
+                    Ok(false) => break "closed".to_owned(),
                     Err(e) => break e,
                 }
             }
@@ -975,7 +1051,11 @@ mod tests {
             endpoint,
             invite,
             who,
-            move |t| drop(tx.send(t.to_owned())),
+            move |f| {
+                if let Frame::Text(t) = f {
+                    drop(tx.send(t.to_owned()));
+                }
+            },
             move |_| drop(tx2.send("<closed>".into())),
             std::future::pending(),
         )
@@ -1301,7 +1381,7 @@ mod tests {
             server.bridge().handle(a, &agent_hello("mine", "Host"));
             assert!(next_local(&mut arx)
                 .await
-                .contains(r#""features":["say","chat","compact"]"#));
+                .contains(r#""features":["say","chat","compact","binary"]"#));
 
             // Alex joins from elsewhere, and Alex's agent with Alex's seat, over iroh.
             let host = Arc::new(host(&server, Arc::default()).await);
@@ -1321,7 +1401,7 @@ mod tests {
             assert!(client.send(agent_hello("theirs", "Alex").replace("tok", &token)));
             let welcome = next(&mut grx).await;
             assert!(
-                welcome.contains(r#""features":["say","chat","compact"]"#),
+                welcome.contains(r#""features":["say","chat","compact","binary"]"#),
                 "{welcome}"
             );
             // The host's agent hears it arrive, able to get messages.
@@ -1434,7 +1514,11 @@ mod tests {
                 endpoint,
                 invite,
                 person("Alex"),
-                move |t| drop(tx.send(t.to_owned())),
+                move |f| {
+                    if let Frame::Text(t) = f {
+                        drop(tx.send(t.to_owned()));
+                    }
+                },
                 |_| {},
                 std::future::pending(),
             )
@@ -1442,7 +1526,9 @@ mod tests {
             .unwrap();
             assert_eq!(token, "tok");
             assert!(client.send(agent_hello("theirs", "Alex")));
-            assert!(next(&mut rx).await.contains(r#""features":["say","chat"]"#));
+            assert!(next(&mut rx)
+                .await
+                .contains(r#""features":["say","chat","compact","binary"]"#));
             // An agent on the host's computer and one on the guest's, through n0's relay only,
             // message each other.
             let (a, mut arx) = server.bridge().connect_async("doc");
@@ -1484,6 +1570,51 @@ mod tests {
             host.shutdown();
             tokio::time::sleep(Duration::from_secs(3)).await;
             assert!(directory::lookup_room(&url, &new).unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn binary_snapshot_transfers_over_p2p() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.register("doc", "tok", "hk");
+            let doc_bytes: Vec<u8> = (0..(128 << 10)).map(|i| (i * 29 + 3) as u8).collect();
+            let (h, _hrx) = server.bridge().connect_async("doc");
+            let host_hdr = r##"{"t":"hello","v":1,"binary":true,"token":"tok","client":"h","name":"Host","color":"#f00","hostKey":"hk","snapshot":{"name":"Doc.docx","kind":"docx"}}"##;
+            let host_frame = crate::collab::relay::encode_binary_envelope(host_hdr, &doc_bytes);
+            server.bridge().handle_binary(h, &host_frame);
+
+            let host = Arc::new(host(&server, Arc::default()).await);
+            add(&host, "doc", "tok", "key");
+            let _host_lets_in = let_everyone_in(&host);
+
+            let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+            let (btx, mut brx) = mpsc::unbounded_channel::<Vec<u8>>();
+            let (client, token, _) = connect_with(
+                endpoint,
+                invite(&host, "doc", "key"),
+                person("Alex"),
+                move |f| {
+                    if let Frame::Binary(b) = f {
+                        let _ = btx.send(b.to_vec());
+                    }
+                },
+                |_| {},
+                std::future::pending(),
+            )
+            .await
+            .unwrap();
+            assert!(client.send(format!(
+                r##"{{"t":"hello","v":1,"binary":true,"token":"{token}","client":"g","name":"Alex","color":"#0f0"}}"##
+            )));
+            let frame = tokio::time::timeout(Duration::from_secs(5), brx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let (hdr, payload) = crate::collab::relay::decode_binary_envelope(&frame).unwrap();
+            assert!(hdr.contains(r#""binarySnapshot":true"#));
+            assert_eq!(payload, doc_bytes.as_slice());
+            client.close();
         });
     }
 }

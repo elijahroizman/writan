@@ -81,8 +81,10 @@ export async function connectWeb(url: string, name: string, events: TransportEve
     as?.seat ?? null,
     as?.resume ?? false,
     () => waitingListeners.forEach((f) => f()),
-    (text: string) => {
-      if (!done) events.message(text)
+    (frame: string | Uint8Array) => {
+      if (done) return
+      if (typeof frame === 'string') events.message(frame)
+      else events.binary?.(frame)
     },
     (reason: string) => {
       if (done) return
@@ -95,6 +97,7 @@ export async function connectWeb(url: string, name: string, events: TransportEve
     seat: guest.seat,
     transport: {
       send: (data) => {
+        if (typeof data !== 'string') return
         if (!guest.send(data) && !done) {
           done = true
           events.closed('closed')
