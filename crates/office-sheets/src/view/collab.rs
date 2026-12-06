@@ -139,6 +139,7 @@ impl SheetsView {
     /// Starts sharing: from now on changes are kept to send, and undo goes through the checks.
     pub fn collab_start(&mut self, client: &str) {
         self.replica = Some(Replica::new(client, &self.doc));
+        self.journal = None;
         self.shared_styles = crate::excel(&self.doc).map_or(0, |x| x.styles.len());
         self.history = Default::default();
     }
@@ -164,6 +165,9 @@ impl SheetsView {
             self.others_changed = true;
         }
         if changed {
+            if let Some(j) = &mut self.journal {
+                j.invalidate();
+            }
             self.pending_cut = None;
             self.calc = None;
             self.recalculate();
@@ -176,10 +180,44 @@ impl SheetsView {
         self.replica.as_ref().is_some_and(|r| r.has_pending())
     }
 
-    /// Notes steps made here for sending, when shared.
+    pub fn recovery_start(&mut self) {
+        if self.replica.is_some() {
+            self.journal = None;
+            return;
+        }
+        self.shared_styles = crate::excel(&self.doc).map_or(0, |x| x.styles.len());
+        self.journal = Some(collab::Journal::new(&self.doc));
+    }
+
+    pub fn recovery_take(&mut self) -> collab::JournalTake {
+        collab::journal_take(self)
+    }
+
+    pub fn recovery_apply(&mut self, op: &Value) -> bool {
+        if !collab::journal_apply(self, op) {
+            return false;
+        }
+        self.others_changed = true;
+        self.pending_cut = None;
+        self.calc = None;
+        self.recalculate();
+        self.changed(None);
+        true
+    }
+
+    /// Notes steps made here for sending, when shared, and for local crash recovery.
     pub(crate) fn shared_made(&mut self, steps: &[CStep]) {
         if let Some(r) = &mut self.replica {
             r.made(steps.iter().cloned());
+        }
+        if let Some(j) = &mut self.journal {
+            j.made(steps.iter().cloned());
+        }
+    }
+
+    pub(crate) fn journal_made(&mut self, steps: impl IntoIterator<Item = CStep>) {
+        if let Some(j) = &mut self.journal {
+            j.made(steps);
         }
     }
 
@@ -425,6 +463,10 @@ impl Shared for SheetsView {
 
     fn replica(&mut self) -> &mut Option<Replica<CStep>> {
         &mut self.replica
+    }
+
+    fn journal(&mut self) -> &mut Option<collab::Journal<CStep>> {
+        &mut self.journal
     }
 
     fn doc(&mut self) -> &mut Document {

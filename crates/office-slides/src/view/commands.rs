@@ -212,6 +212,7 @@ impl SlidesView {
             for step in e.steps.iter().rev() {
                 self.apply(step, true);
             }
+            self.journal_made(e.steps.iter().rev().map(SStep::inverse));
         }
         self.sel = e.before;
         self.clamp_sel();
@@ -228,6 +229,7 @@ impl SlidesView {
             for step in &e.steps {
                 self.apply(step, false);
             }
+            self.journal_made(e.steps.iter().cloned());
         }
         self.sel = e.after;
         self.clamp_sel();

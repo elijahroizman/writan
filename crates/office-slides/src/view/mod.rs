@@ -136,6 +136,7 @@ pub struct SlidesView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<SStep>>,
+    pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
 }
@@ -198,6 +199,7 @@ impl SlidesView {
             chart_clipboard_scope: Default::default(),
             others_changed: false,
             replica: None,
+            journal: None,
             collab_extra: Vec::new(),
         }
     }
