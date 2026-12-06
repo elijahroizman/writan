@@ -111,14 +111,11 @@ try {
   })
 
   const thumb = (n) => page.locator(`.thumb[data-page="${n}"]`)
+  const pageNumber = page.getByRole('textbox', { name: 'Page number' })
   const expectCurrent = async (n, step, total = 3) => {
-    try {
-      await page.getByText(`Page ${n} of ${total}`, { exact: true }).waitFor({ timeout: 5000 })
-    } catch {
-      const shown = await page.evaluate(() => [...document.querySelectorAll('*')].find((e) => /^Page \d+ of \d+$/.test(e.textContent ?? '') && !e.children.length)?.textContent)
-      assert.fail(`${step}: expected page ${n} to be current, the inspector shows "${shown}"`)
-    }
-    assert.match((await thumb(n).getAttribute('class')) ?? '', /\bactive\b/, `${step}: thumbnail ${n} isn't highlighted`)
+    await thumb(n).and(page.locator('.active')).waitFor({ timeout: 5000 })
+    assert.equal(await pageNumber.inputValue(), String(n), `${step}: wrong page number in the footer`)
+    await page.locator('.canvas-bar').getByText(`/ ${total}`, { exact: true }).waitFor({ timeout: 5000 })
   }
 
   await thumb(2).waitFor()
@@ -134,13 +131,12 @@ try {
   await expectCurrent(1, 'clicking thumbnail 1 after the move')
 
   await page.evaluate(() => (window.__fake.saveAnswer = '/docs/extracted.pdf'))
-  await page.getByRole('button', { name: /Extract page as PDF/ }).click()
+  await page.getByRole('button', { name: 'Extract', exact: true }).click()
   await page.waitForFunction(() => window.__fake.writes.includes('/docs/extracted.pdf'))
   const extracted = Buffer.from(await page.evaluate(() => btoa(String.fromCharCode(...window.__fake.files.get('/docs/extracted.pdf').bytes))), 'base64').toString('latin1')
   assert.match(extracted, /\/Rotate\s+90\b/, 'the extracted page is not the rotated page that was clicked')
   assert.match(streams(extracted), /\(Page two\)/, 'the extracted page is not "Page two"')
 
-  const pageNumber = page.getByRole('textbox', { name: 'Page number' })
   await pageNumber.fill('1.5')
   await pageNumber.press('Enter')
   await expectCurrent(1, 'entering a fractional page number')

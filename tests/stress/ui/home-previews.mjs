@@ -7,10 +7,13 @@ import { launch, start, open, check, done } from './harness.mjs'
 const SAMPLES = resolve(import.meta.dirname, '../samples')
 const md = resolve(SAMPLES, 'S1-markdown-latin1.md')
 const docx = resolve(SAMPLES, 'S2-docx-css-font-names.docx')
+const encrypted = resolve(SAMPLES, '../corpus/files/irs-fw9-password.pdf')
 
-const { browser, page, logs } = await launch()
+const { browser, page, logs } = await launch({ init: () => {
+  localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false } }))
+} })
 
-/** What the preview store holds: path → { type, size, at }. */
+/** Read the stored preview metadata without loading the pictures into Node. */
 const stored = () =>
   page.evaluate(
     () =>
@@ -22,7 +25,7 @@ const stored = () =>
           const r = q.result.transaction('previews').objectStore('previews').getAll()
           r.onsuccess = () => {
             q.result.close()
-            res(Object.fromEntries(r.result.map((p) => [p.path, { type: p.type, size: p.bytes.byteLength, width: p.width, at: p.at }])))
+            res(Object.fromEntries(r.result.map((p) => [p.path, { type: p.type, size: p.bytes.byteLength, width: p.width, at: p.at, stamp: p.stamp }])))
           }
         }
       }),
@@ -92,6 +95,52 @@ try {
   await page.evaluate(() => window.__workspace.useWorkspace.getState().clearRecents())
   await until((s) => Object.keys(s).length === 0, 'the store to empty')
   check('clearing recent files removes every preview', Object.keys(await stored()).length === 0)
+
+  await open(page, encrypted)
+  await page.getByPlaceholder('Password', { exact: true }).fill('corpus')
+  await page.getByRole('button', { name: 'Unlock' }).click()
+  await page.locator('.password-box').waitFor({ state: 'detached' })
+  check('an unlocked PDF cannot produce a thumbnail', await page.evaluate(async () => {
+    const w = window.__workspace
+    return (await w.getEditor(w.useWorkspace.getState().activeId).preview()) === null
+  }))
+
+  await page.evaluate((path) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    return ws.closeTab(ws.tabs.find((t) => t.path === path).id)
+  }, md)
+  await open(page, md)
+  const saved = (await until((s) => s[md], 'the saved Markdown preview'))[md]
+  await page.evaluate(() => {
+    const w = window.__workspace
+    w.getEditor(w.useWorkspace.getState().activeId).viewMode('write')
+  })
+  await page.locator('.view[data-active=true] .cm-content').click()
+  await page.keyboard.insertText('Discard this preview text')
+  await page.waitForFunction(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    return ws.tabs.find((t) => t.id === ws.activeId)?.dirty
+  })
+  // Give the old edit-triggered capture time to run before discarding.
+  await page.waitForTimeout(4000)
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  await page.getByRole('button', { name: 'Don’t Save' }).click()
+  await page.waitForFunction((path) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === path), md)
+  check('discarding edits keeps the saved thumbnail', (await stored())[md]?.at === saved.at)
+
+  // Save As over a different recent file with a cached preview. The destination's image must be redrawn.
+  const dest = resolve(SAMPLES, 'S2-markdown-crlf.md')
+  await open(page, dest)
+  const oldDest = (await until((s) => s[dest], 'the destination preview'))[dest]
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+  await open(page, md)
+  // Let the source reuse its cached preview before Save As.
+  await page.waitForTimeout(2000)
+  const wrote = await page.evaluate((path) => window.__workspace.useWorkspace.getState().save(undefined, { to: path }), dest)
+  check('Save As overwrote the destination', wrote)
+  const replaced = (await until((s) => s[dest] && s[dest].stamp !== oldDest.stamp, 'the replacement preview'))[dest]
+  check('Save As redraws the destination thumbnail', replaced.at !== oldDest.at)
+  check('the unlocked PDF stays out of the preview cache', !(await stored())[encrypted])
 } catch (err) {
   check('home previews', false, err.message)
 } finally {

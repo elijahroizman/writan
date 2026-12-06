@@ -6,7 +6,7 @@
 
 export interface Preview {
   path: string
-  /** Digest of the file the picture shows; empty when it shows unsaved changes. */
+  /** Digest of the saved file the picture shows. */
   stamp: string
   type: string
   bytes: ArrayBuffer
@@ -60,7 +60,7 @@ export async function getPreviews(paths: string[]): Promise<Map<string, Preview>
   await run('readonly', (s) => {
     for (const path of paths) {
       const req = s.get(path)
-      req.onsuccess = () => req.result && out.set(path, req.result as Preview)
+      req.onsuccess = () => req.result?.stamp && out.set(path, req.result as Preview)
     }
   })
   return out
@@ -82,17 +82,6 @@ export async function putPreview(p: Preview, keep: string[]): Promise<void> {
     }
   })
   changed()
-}
-
-/** The file was saved without changes since its preview: it shows the file as it is now. */
-export async function restampPreview(path: string, stamp: string): Promise<void> {
-  await run('readwrite', (s) => {
-    const req = s.get(path)
-    req.onsuccess = () => {
-      const p = req.result as Preview | undefined
-      if (p && p.stamp !== stamp) s.put({ ...p, stamp })
-    }
-  })
 }
 
 /** Removes the previews of files that left Recent; `null` removes all of them. */

@@ -25,7 +25,7 @@ const marks = (xml) => /<w:(ins|del|rPrChange)\b/.test(xml)
 await section.waitFor()
 check('the inspector lists every tracked change', (await items()).length === 3, JSON.stringify(await items()))
 check('each change names its kind and author', (await items()).join('|') === 'InsertedAnnquick|DeletedBobslow|FormattedAnn', JSON.stringify(await items()))
-check('the section title counts them', /Track changes · 3/.test(await section.textContent()))
+check('the section counts them', (await section.locator('.block-count').textContent()) === '3')
 
 await page.getByRole('button', { name: 'Accept inserted change' }).click()
 check('accepting one insertion leaves the other changes', (await items()).join('|') === 'DeletedBobslow|FormattedAnn', JSON.stringify(await items()))
