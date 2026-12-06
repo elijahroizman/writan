@@ -67,19 +67,22 @@ runs:
         cmd_hash="$(printf '%s\n%s\n%s' "$RUN_CMD" "$NO_UPGRADE" "$CACHE_SALT" | sha256sum | cut -c1-12)"
         img="${ImageVersion:-unknown}"
         base_prefix="apt-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-"
+        tx_prefix="apt-tx-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "prefix=$base_prefix" >> "$GITHUB_OUTPUT"
-        echo "fast_prefix=apt-tx-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-${img}-${cmd_hash}-" >> "$GITHUB_OUTPUT"
+        echo "tx_prefix=$tx_prefix" >> "$GITHUB_OUTPUT"
+        echo "fast_prefix=${tx_prefix}${img}-${cmd_hash}-" >> "$GITHUB_OUTPUT"
     - name: Restore apt's downloads
       id: restore
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.setup.outputs.dir }}
         # Prefer the exact runner-image + command transaction cache for the fast dpkg path,
-        # falling back to the latest .deb archive for this package list when the image rotates.
+        # falling back to image-independent .deb archives when the runner image rotates.
         key: ${{ steps.setup.outputs.fast_prefix }}latest
         restore-keys: |
           ${{ steps.setup.outputs.fast_prefix }}
+          ${{ steps.setup.outputs.tx_prefix }}
           ${{ steps.setup.outputs.prefix }}
     - name: Fast install from exact runner-image cache
       id: fast
@@ -92,9 +95,11 @@ runs:
         NEEDRESTART_SUSPEND: "1"
       run: |
         set -euo pipefail
-        # Snapshot installed packages before any install attempt so fallback tidy can prune
-        # leftover archives from older caches and keep only packages selected by this transaction.
-        dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > "$RUNNER_TEMP/dpkg-before.txt"
+        # Snapshot installed packages only (excluding config-files/removed states) before any
+        # install attempt so fallback tidy keeps only packages installed by this transaction.
+        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+          | awk -F'\t' '$1 == "installed" { print $2 "\t" $3 "\t" $4 }' \
+          | sort > "$RUNNER_TEMP/dpkg-before.txt"
         shopt -s nullglob
         debs=("$DIR"/*.deb)
         if [[ "$MATCHED_KEY" == "$FAST_PREFIX"* ]] && [ "${#debs[@]}" -gt 0 ]; then
@@ -136,8 +141,11 @@ runs:
         set -euo pipefail
         # Keep only the exact packages installed or upgraded by this transaction so stale .deb
         # archives from older fallback caches are never replayed by the fast dpkg path.
-        dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\n' | sort > "$RUNNER_TEMP/dpkg-after.txt"
+        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+          | awk -F'\t' '$1 == "installed" { print $2 "\t" $3 "\t" $4 }' \
+          | sort > "$RUNNER_TEMP/dpkg-after.txt"
         comm -13 "$RUNNER_TEMP/dpkg-before.txt" "$RUNNER_TEMP/dpkg-after.txt" > "$RUNNER_TEMP/dpkg-added.txt"
+        expected="$(wc -l < "$RUNNER_TEMP/dpkg-added.txt")"
         sudo rm -rf "$DIR/lock" "$DIR/partial"
         sudo chown -R "$(id -u):$(id -g)" "$DIR"
         shopt -s nullglob
@@ -150,13 +158,17 @@ runs:
             rm -f "$deb"
           fi
         done
+        complete="false"
+        if [ "$expected" -gt 0 ] && [ "$kept" -eq "$expected" ]; then
+          complete="true"
+        fi
         hash="$(find "$DIR" -maxdepth 1 -name '*.deb' -printf '%f\n' | sort | sha256sum | cut -c1-16)"
-        echo "kept=$kept" >> "$GITHUB_OUTPUT"
+        echo "complete=$complete" >> "$GITHUB_OUTPUT"
         echo "key=$FAST_PREFIX$hash" >> "$GITHUB_OUTPUT"
-        echo "Kept $kept transaction package(s):"
+        echo "Kept $kept/$expected transaction package(s) (complete=$complete):"
         du -sh "$DIR"
     - name: Save apt's downloads
-      if: inputs.save == 'true' && steps.fast.outputs.hit != 'true' && steps.tidy.outputs.kept != '0' && steps.tidy.outputs.key != steps.restore.outputs.cache-matched-key
+      if: inputs.save == 'true' && steps.fast.outputs.hit != 'true' && steps.tidy.outputs.complete == 'true' && steps.tidy.outputs.key != steps.restore.outputs.cache-matched-key
       uses: actions/cache/save@v4
       with:
         path: ${{ steps.setup.outputs.dir }}
