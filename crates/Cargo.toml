@@ -44,6 +44,7 @@ pdf-writer = "0.15"
 subsetter = { version = "0.2", default-features = false }
 rustybuzz = "0.20"
 ttf-parser = "0.25"
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 lopdf = { version = "0.43", default-features = false }
 # The zlib-rs backend compresses PDF streams faster than miniz_oxide, also in WebAssembly.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -112,4 +113,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.wuff]
+opt-level = 3
+
+[profile.release.package.brotli-decompressor]
 opt-level = 3

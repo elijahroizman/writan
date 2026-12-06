@@ -21,8 +21,9 @@ pub fn shape_fast_vs_slow(
     spacing: f64,
 ) -> Result<(fonts::ShapedSnapshot, fonts::ShapedSnapshot), String> {
     let spec = fonts::FontSpec::parse(css_font);
-    let mut fast_fonts = fonts::Fonts::new(blobs);
-    let mut slow_fonts = fonts::Fonts::new(blobs);
+    let store = fonts::FontStore::new(blobs);
+    let mut fast_fonts = fonts::Fonts::new(&store);
+    let mut slow_fonts = fonts::Fonts::new(&store);
     let fast = fast_fonts.shape_inner(text, &spec, rtl, small_caps, spacing, true)?.snapshot();
     let slow = slow_fonts.shape_inner(text, &spec, rtl, small_caps, spacing, false)?.snapshot();
     Ok((fast, slow))
