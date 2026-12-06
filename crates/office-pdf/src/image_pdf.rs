@@ -9,6 +9,7 @@ use pdf_writer::{Filter, Name, Pdf, Ref};
 use png::{ColorType, Transformations};
 
 use crate::flate;
+use crate::fonts::FontStore;
 use crate::model::{ImagePdfPageInput, PdfMetadata};
 use crate::ocr_layer::write_words;
 use crate::svg_path::Matrix;
@@ -35,7 +36,8 @@ fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, K
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
 ) -> Result<Vec<u8>, String> {
-    let mut engine = Engine::new(media, fonts);
+    let font_store = FontStore::new(fonts);
+    let mut engine = Engine::new(media, &font_store);
     for page in pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
         let bytes = media.get(page.media_key.as_str()).map(AsRef::as_ref).ok_or_else(|| format!("Missing image: {}", page.media_key))?;

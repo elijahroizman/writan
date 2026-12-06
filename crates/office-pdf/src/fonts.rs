@@ -1,4 +1,5 @@
 use std::borrow::Borrow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -98,6 +99,43 @@ impl FontSpec {
     }
 }
 
+const WOFF2_SIGNATURE: &[u8; 4] = b"wOF2";
+
+struct FontBlob<'a> {
+    key: &'a str,
+    raw: &'a [u8],
+    decoded: OnceCell<Option<Vec<u8>>>,
+}
+
+impl<'a> FontBlob<'a> {
+    fn resolve(&self) -> Option<&[u8]> {
+        if self.raw.starts_with(WOFF2_SIGNATURE) {
+            self.decoded.get_or_init(|| wuff::decompress_woff2(self.raw).ok()).as_deref()
+        } else {
+            Some(self.raw)
+        }
+    }
+}
+
+pub(crate) struct FontStore<'a> {
+    blobs: Vec<FontBlob<'a>>,
+}
+
+impl<'a> FontStore<'a> {
+    pub fn new<K: Borrow<str> + Ord, V: AsRef<[u8]>>(blobs: &'a HashMap<K, V>) -> Self {
+        let mut entries: Vec<FontBlob<'a>> =
+            blobs.iter().map(|(k, v)| FontBlob { key: k.borrow(), raw: v.as_ref(), decoded: OnceCell::new() }).collect();
+        entries.sort_unstable_by_key(|entry| entry.key);
+        Self { blobs: entries }
+    }
+}
+
+enum FontSlot<'a> {
+    Unloaded,
+    Loaded(Box<Font<'a>>),
+    Invalid,
+}
+
 struct Font<'a> {
     bytes: &'a [u8],
     face: rustybuzz::Face<'a>,
@@ -123,7 +161,21 @@ impl FontId {
     }
 }
 
-type CandidateEntry = ((Vec<String>, bool, bool), Rc<[usize]>);
+/// Ordered variant slot indices for a single family (e.g. `[bold, regular]`).
+/// When the preferred variant fails to load, the next variant in the same family is tried.
+#[derive(Clone, Copy)]
+struct CandidateFamily {
+    slots: [usize; 4],
+    len: u8,
+}
+
+impl CandidateFamily {
+    fn slice(&self) -> &[usize] {
+        &self.slots[..usize::from(self.len)]
+    }
+}
+
+type CandidateEntry = ((Vec<String>, bool, bool), (Rc<[CandidateFamily]>, usize));
 
 /// A shape plan is made once per font, direction, script and small capitals: making one reads the
 /// font's layout tables, which takes longer than shaping a line.
@@ -163,7 +215,8 @@ const SHAPED_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const SHAPED_ENTRIES: usize = 32 * 1024;
 
 pub(crate) struct Fonts<'a> {
-    fonts: Vec<Font<'a>>,
+    store: &'a FontStore<'a>,
+    slots: Vec<FontSlot<'a>>,
     by_pair: HashMap<(&'a str, &'a str), usize>,
     candidate_cache: Vec<CandidateEntry>,
     plans: HashMap<PlanKey, ShapePlan>,
@@ -220,35 +273,21 @@ struct Run {
 
 impl<'a> Fonts<'a> {
     pub fn len(&self) -> usize {
-        self.fonts.len()
+        self.slots.len()
     }
 
-    pub fn new<K: Borrow<str> + Ord, V: AsRef<[u8]>>(blobs: &'a HashMap<K, V>) -> Self {
-        let mut entries: Vec<(&'a str, &'a [u8])> = blobs.iter().map(|(k, v)| (k.borrow(), v.as_ref())).collect();
-        entries.sort_unstable_by_key(|(key, _)| *key);
-        let mut fonts = Vec::new();
+    pub fn new(store: &'a FontStore<'a>) -> Self {
         let mut by_pair = HashMap::new();
-        for (key, bytes) in entries {
-            let Some(face) = rustybuzz::Face::from_slice(bytes, 0) else {
-                continue;
-            };
-            if face.tables().glyf.is_none() {
-                continue;
-            }
-            let postscript_name = face
-                .names()
-                .into_iter()
-                .filter(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-                .find_map(|name| name.to_string())
-                .unwrap_or_else(|| key.replace(':', "-"));
+        for (idx, blob) in store.blobs.iter().enumerate() {
             // The variant is the last part: a family name can itself hold a colon.
-            if let Some((family, variant)) = key.rsplit_once(':') {
-                by_pair.insert((family, variant), fonts.len());
+            if let Some((family, variant)) = blob.key.rsplit_once(':') {
+                by_pair.insert((family, variant), idx);
             }
-            fonts.push(Font { bytes, face, postscript_name, remapper: GlyphRemapper::new(), unicode: vec![BTreeMap::new()] });
         }
+        let slots = (0..store.blobs.len()).map(|_| FontSlot::Unloaded).collect();
         Self {
-            fonts,
+            store,
+            slots,
             by_pair,
             candidate_cache: Vec::new(),
             plans: HashMap::new(),
@@ -258,45 +297,99 @@ impl<'a> Fonts<'a> {
         }
     }
 
-    fn candidates(&mut self, spec: &FontSpec) -> Rc<[usize]> {
-        if let Some((_, cached)) = self
+    fn ensure_loaded(&mut self, idx: usize) -> Option<&Font<'a>> {
+        if matches!(self.slots[idx], FontSlot::Unloaded) {
+            let blob = &self.store.blobs[idx];
+            let loaded = blob.resolve().and_then(|bytes| {
+                let face = rustybuzz::Face::from_slice(bytes, 0)?;
+                face.tables().glyf?;
+                let postscript_name = face
+                    .names()
+                    .into_iter()
+                    .filter(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+                    .find_map(|name| name.to_string())
+                    .unwrap_or_else(|| blob.key.replace(':', "-"));
+                Some(Box::new(Font { bytes, face, postscript_name, remapper: GlyphRemapper::new(), unicode: vec![BTreeMap::new()] }))
+            });
+            self.slots[idx] = match loaded {
+                Some(font) => FontSlot::Loaded(font),
+                None => FontSlot::Invalid,
+            };
+        }
+        match &self.slots[idx] {
+            FontSlot::Loaded(font) => Some(font),
+            FontSlot::Invalid | FontSlot::Unloaded => None,
+        }
+    }
+
+    fn first_valid_in_family(&mut self, family: CandidateFamily) -> Option<usize> {
+        family.slice().iter().copied().find(|&idx| self.ensure_loaded(idx).is_some())
+    }
+
+    fn first_valid(&mut self, candidates: &[CandidateFamily]) -> Option<usize> {
+        for &family in candidates {
+            if let Some(idx) = self.first_valid_in_family(family) {
+                return Some(idx);
+            }
+        }
+        (0..self.slots.len()).find(|&idx| self.ensure_loaded(idx).is_some())
+    }
+
+    fn candidates(&mut self, spec: &FontSpec) -> (Rc<[CandidateFamily]>, usize) {
+        if let Some((_, (cached, explicit))) = self
             .candidate_cache
             .iter()
             .find(|((families, bold, italic), _)| *bold == spec.bold && *italic == spec.italic && families == &spec.families)
         {
-            return Rc::clone(cached);
+            return (Rc::clone(cached), *explicit);
         }
-        let mut fonts = Vec::new();
-        for family in spec.families.iter().map(String::as_str).chain(["liberation-sans", "noto-arabic", "noto-math", "noto-sans"]) {
-            let variants = match (spec.bold, spec.italic) {
-                (true, true) => &["bold-italic", "bold", "italic", "regular"][..],
-                (true, false) => &["bold", "regular"],
-                (false, true) => &["italic", "regular"],
-                (false, false) => &["regular"],
-            };
-            if let Some(&font) = variants.iter().find_map(|variant| self.by_pair.get(&(family, *variant))) {
-                if !fonts.contains(&font) {
-                    fonts.push(font);
+        let variants = match (spec.bold, spec.italic) {
+            (true, true) => &["bold-italic", "bold", "italic", "regular"][..],
+            (true, false) => &["bold", "regular"],
+            (false, true) => &["italic", "regular"],
+            (false, false) => &["regular"],
+        };
+        let mut seen_families = Vec::new();
+        let mut groups = Vec::new();
+        let mut explicit = 0;
+        let explicit_len = spec.families.len();
+        for (i, family) in
+            spec.families.iter().map(String::as_str).chain(["liberation-sans", "noto-arabic", "noto-math", "noto-sans"]).enumerate()
+        {
+            if i == explicit_len {
+                explicit = groups.len();
+            }
+            if seen_families.contains(&family) {
+                continue;
+            }
+            seen_families.push(family);
+            let mut slots = [0usize; 4];
+            let mut len = 0u8;
+            for variant in variants {
+                if let Some(&font) = self.by_pair.get(&(family, *variant)) {
+                    slots[usize::from(len)] = font;
+                    len += 1;
                 }
             }
+            if len > 0 {
+                groups.push(CandidateFamily { slots, len });
+            }
         }
-        if fonts.is_empty() {
-            fonts.extend(0..self.fonts.len());
+        if groups.is_empty() {
+            groups.extend((0..self.slots.len()).map(|idx| CandidateFamily { slots: [idx, 0, 0, 0], len: 1 }));
         }
-        let resolved: Rc<[usize]> = Rc::from(fonts);
+        let resolved: Rc<[CandidateFamily]> = Rc::from(groups);
         if self.candidate_cache.len() < 64 {
-            self.candidate_cache.push(((spec.families.clone(), spec.bold, spec.italic), Rc::clone(&resolved)));
+            self.candidate_cache.push(((spec.families.clone(), spec.bold, spec.italic), (Rc::clone(&resolved), explicit)));
         }
-        resolved
+        (resolved, explicit)
     }
 
-    fn choose_font(&self, candidates: &[usize], text: &str, small: bool) -> usize {
-        let letters = text.chars().filter(|&ch| !is_format_only(ch));
-        let mut best = (candidates[0], usize::MAX);
-        for &font in candidates {
-            let face = &self.fonts[font].face;
-            let missing = letters
-                .clone()
+    fn choose_font(&mut self, candidates: &[CandidateFamily], text: &str, small: bool, explicit_families: usize) -> Option<usize> {
+        let mut best: Option<(usize, usize)> = None;
+        let check = |face: &rustybuzz::Face<'_>| {
+            text.chars()
+                .filter(|&ch| !is_format_only(ch))
                 .filter(|&ch| {
                     if small {
                         ch.to_uppercase().any(|upper| face.glyph_index(upper).is_none())
@@ -304,15 +397,56 @@ impl<'a> Fonts<'a> {
                         face.glyph_index(ch).is_none()
                     }
                 })
-                .count();
-            if missing == 0 {
-                return font;
-            }
-            if missing < best.1 {
-                best = (font, missing);
+                .count()
+        };
+        let is_arabic = !text.is_ascii() && text.chars().any(|ch| ch.script() == Script::Arabic);
+        let mut order: Vec<CandidateFamily> = candidates.to_vec();
+        if is_arabic && explicit_families < order.len() {
+            // Try bundled WOFF2 Arabic fallback before undecoded WOFF2 Latin fallbacks so
+            // Liberation Sans isn't decompressed unnecessarily while preserving raw-TTF order.
+            let is_woff2 = |fam: &CandidateFamily| fam.slice().iter().any(|&idx| self.store.blobs[idx].raw.starts_with(WOFF2_SIGNATURE));
+            if is_woff2(&order[explicit_families]) {
+                if let Some(pos) = order[explicit_families..]
+                    .iter()
+                    .position(|fam| fam.slice().iter().any(|&idx| self.store.blobs[idx].key.starts_with("noto-arabic:")) && is_woff2(fam))
+                {
+                    let target = explicit_families + pos;
+                    let arabic_fam = order.remove(target);
+                    order.insert(explicit_families, arabic_fam);
+                }
             }
         }
-        best.0
+        for family in order {
+            let Some(font) = self.first_valid_in_family(family) else {
+                continue;
+            };
+            let Some(loaded) = self.ensure_loaded(font) else {
+                continue;
+            };
+            let missing = check(&loaded.face);
+            if missing == 0 {
+                return Some(font);
+            }
+            if best.is_none_or(|(_, best_missing)| missing < best_missing) {
+                best = Some((font, missing));
+            }
+        }
+        if best.is_some() {
+            return best.map(|(idx, _)| idx);
+        }
+        for font in 0..self.slots.len() {
+            let Some(loaded) = self.ensure_loaded(font) else {
+                continue;
+            };
+            let missing = check(&loaded.face);
+            if missing == 0 {
+                return Some(font);
+            }
+            if best.is_none_or(|(_, best_missing)| missing < best_missing) {
+                best = Some((font, missing));
+            }
+        }
+        best.map(|(idx, _)| idx)
     }
 
     pub fn shape(&mut self, text: &str, spec: &FontSpec, rtl: Option<bool>, small_caps: bool, spacing: f64) -> Result<ShapedText, String> {
@@ -376,28 +510,36 @@ impl<'a> Fonts<'a> {
         if text.is_empty() {
             return Ok(shaped);
         }
-        let candidates = self.candidates(spec);
-        if candidates.is_empty() {
+        let (candidates, explicit_families) = self.candidates(spec);
+        let Some(primary_idx) = self.first_valid(&candidates) else {
             return Err("PDF text requires a valid TrueType font in the font pack".into());
-        }
-        let primary = &self.fonts[candidates[0]].face;
-        let unit = spec.size / f64::from(primary.units_per_em());
-        shaped.ascent = f64::from(primary.ascender()) * unit;
-        shaped.descent = f64::from(-i32::from(primary.descender())) * unit;
+        };
+        let (ascent, descent, ascii_covered) = {
+            let primary = match &self.slots[primary_idx] {
+                FontSlot::Loaded(font) => &font.face,
+                _ => unreachable!("first_valid loaded primary_idx"),
+            };
+            let unit = spec.size / f64::from(primary.units_per_em());
+            let ascent = f64::from(primary.ascender()) * unit;
+            let descent = f64::from(-i32::from(primary.descender())) * unit;
+            let ascii_covered = allow_fast_path
+                && !small_caps
+                && rtl != Some(true)
+                && text.is_ascii()
+                && text.bytes().all(|b| primary.glyph_index(b as char).is_some());
+            (ascent, descent, ascii_covered)
+        };
+        shaped.ascent = ascent;
+        shaped.descent = descent;
 
         let mut clusters = Vec::new();
         // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
         // grapheme clustering and per-character font probing.
-        if allow_fast_path
-            && !small_caps
-            && rtl != Some(true)
-            && text.is_ascii()
-            && text.bytes().all(|b| primary.glyph_index(b as char).is_some())
-        {
+        if ascii_covered {
             let script = if text.bytes().any(|b| b.is_ascii_alphabetic()) { Script::Latin } else { Script::Common };
             self.shape_run(
                 text,
-                Run { range: 0..text.len(), style: RunStyle { font: candidates[0], script, caps: Caps::Normal } },
+                Run { range: 0..text.len(), style: RunStyle { font: primary_idx, script, caps: Caps::Normal } },
                 spec.size,
                 false,
                 spacing,
@@ -419,7 +561,7 @@ impl<'a> Fonts<'a> {
             let preferred_font = text[bidi_run.clone()]
                 .graphemes(true)
                 .find(|grapheme| grapheme.chars().any(|ch| !matches!(ch.script(), Script::Common | Script::Inherited | Script::Unknown)))
-                .map(|grapheme| self.choose_font(&candidates, grapheme, false));
+                .and_then(|grapheme| self.choose_font(&candidates, grapheme, false, explicit_families));
             let mut runs = Vec::<Run>::new();
             let mut script = first_strong.unwrap_or(Script::Common);
             for (offset, grapheme) in text[bidi_run.clone()].grapheme_indices(true) {
@@ -432,16 +574,21 @@ impl<'a> Fonts<'a> {
                 let font = if !small && is_neutral {
                     preferred_font
                         .filter(|&pref| {
-                            let face = &self.fonts[pref].face;
-                            grapheme.chars().all(|ch| is_format_only(ch) || face.glyph_index(ch).is_some())
+                            self.ensure_loaded(pref).is_some_and(|loaded| {
+                                grapheme.chars().all(|ch| is_format_only(ch) || loaded.face.glyph_index(ch).is_some())
+                            })
                         })
-                        .unwrap_or_else(|| self.choose_font(&candidates, grapheme, small))
+                        .or_else(|| self.choose_font(&candidates, grapheme, small, explicit_families))
+                        .unwrap_or(primary_idx)
                 } else {
-                    self.choose_font(&candidates, grapheme, small)
+                    self.choose_font(&candidates, grapheme, small, explicit_families).unwrap_or(primary_idx)
                 };
                 let caps = if !small {
                     Caps::Normal
-                } else if self.fonts[font].face.tables().gsub.is_some_and(|table| table.features.find(SMALL_CAPS).is_some()) {
+                } else if self
+                    .ensure_loaded(font)
+                    .is_some_and(|loaded| loaded.face.tables().gsub.is_some_and(|table| table.features.find(SMALL_CAPS).is_some()))
+                {
                     Caps::Native
                 } else {
                     Caps::Synthetic
@@ -471,7 +618,9 @@ impl<'a> Fonts<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, cursor: &mut f64, clusters: &mut Vec<Cluster>) {
-        let font = &mut self.fonts[run.style.font];
+        let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
+            unreachable!("shape_run called for unloaded font slot");
+        };
         let size = if run.style.caps == Caps::Synthetic { size * 0.78 } else { size };
         let unit = size / f64::from(font.face.units_per_em());
         let input = &text[run.range.clone()];
@@ -558,13 +707,18 @@ impl<'a> Fonts<'a> {
     }
 
     pub fn used(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.fonts.iter().enumerate().filter_map(|(id, font)| (!font.unicode[0].is_empty()).then_some((id, font.unicode.len())))
+        self.slots.iter().enumerate().filter_map(|(id, slot)| match slot {
+            FontSlot::Loaded(font) if !font.unicode[0].is_empty() => Some((id, font.unicode.len())),
+            _ => None,
+        })
     }
 
     pub fn embed(&self, pdf: &mut Pdf, next: &mut Ref) -> Result<BTreeMap<FontId, Ref>, String> {
         let mut refs = BTreeMap::new();
         for (index, _) in self.used() {
-            let font = &self.fonts[index];
+            let FontSlot::Loaded(font) = &self.slots[index] else {
+                unreachable!("used() only yields loaded font slots");
+            };
             let cid = next.bump();
             let descriptor = next.bump();
             let file = next.bump();
@@ -853,11 +1007,11 @@ mod tests {
             };
         }
         HashMap::from([
-            ("carlito:regular".into(), font!("Carlito-Regular.ttf")),
-            ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.ttf")),
-            ("liberation-sans:regular".into(), font!("LiberationSans-Regular.ttf")),
-            ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.ttf")),
-            ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.ttf")),
+            ("carlito:regular".into(), font!("Carlito-Regular.woff2")),
+            ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.woff2")),
+            ("liberation-sans:regular".into(), font!("LiberationSans-Regular.woff2")),
+            ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.woff2")),
+            ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.woff2")),
         ])
     }
 
@@ -868,8 +1022,10 @@ mod tests {
     #[test]
     fn remembered_shapes_match_fresh_ones() {
         let blobs = blobs();
-        let mut cached = Fonts::new(&blobs);
-        let mut fresh = Fonts::new(&blobs);
+        let store_a = FontStore::new(&blobs);
+        let store_b = FontStore::new(&blobs);
+        let mut cached = Fonts::new(&store_a);
+        let mut fresh = Fonts::new(&store_b);
         let specs =
             [FontSpec::parse("16px Calibri"), FontSpec::parse("bold italic 11pt Carlito, sans-serif"), FontSpec::parse("20px Arial")];
         for round in 0..3 {
@@ -885,8 +1041,12 @@ mod tests {
         assert!(cached.shaped_entries > 0);
         // The fonts end up with the same glyphs and Unicode maps, so they embed the same.
         assert_eq!(cached.used().collect::<Vec<_>>(), fresh.used().collect::<Vec<_>>());
-        for (a, b) in cached.fonts.iter().zip(&fresh.fonts) {
-            assert_eq!(a.unicode, b.unicode);
+        for (a, b) in cached.slots.iter().zip(&fresh.slots) {
+            match (a, b) {
+                (FontSlot::Loaded(a), FontSlot::Loaded(b)) => assert_eq!(a.unicode, b.unicode),
+                (FontSlot::Unloaded, FontSlot::Unloaded) | (FontSlot::Invalid, FontSlot::Invalid) => {}
+                _ => panic!("mismatched font slot states"),
+            }
         }
     }
 
@@ -895,7 +1055,8 @@ mod tests {
     #[test]
     fn shared_plans_shape_like_new_ones() {
         let blobs = blobs();
-        let fonts = Fonts::new(&blobs);
+        let store = FontStore::new(&blobs);
+        let mut fonts = Fonts::new(&store);
         let buffer = |text: &str, rtl: bool| {
             let mut buffer = UnicodeBuffer::new();
             buffer.push_str(text);
@@ -905,7 +1066,8 @@ mod tests {
             buffer
         };
         let smcp = [Feature::new(SMALL_CAPS, 1, ..)];
-        for font in &fonts.fonts {
+        for idx in 0..fonts.len() {
+            let font = fonts.ensure_loaded(idx).expect("bundled WOFF2 font must load");
             for (first, second, rtl) in [("office", "ﬁnal affix", false), ("مرحبا", "بالعالم ١٢٣", true), ("Hello", "Ελληνικά", false)]
             {
                 for features in [&[][..], &smcp[..]] {
@@ -926,5 +1088,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn woff2_decoding_is_lazy_and_raw_ttf_passes_through() {
+        let blobs = blobs();
+        let store = FontStore::new(&blobs);
+        let mut fonts = Fonts::new(&store);
+        let spec = FontSpec::parse("16px Calibri");
+        let shaped_woff2 = fonts.shape("Hello, world", &spec, None, false, 0.).unwrap().snapshot();
+        let decoded_count = store.blobs.iter().filter(|b| b.decoded.get().is_some()).count();
+        assert_eq!(decoded_count, 1, "only the primary font should be decoded for ASCII text");
+
+        // Passing raw TrueType bytes skips WOFF2 decompression and shapes identically.
+        let raw_ttf = wuff::decompress_woff2(&blobs["carlito:regular"]).unwrap();
+        let mut raw_map = blobs.clone();
+        raw_map.insert("carlito:regular".to_string(), raw_ttf);
+        let raw_store = FontStore::new(&raw_map);
+        let mut raw_fonts = Fonts::new(&raw_store);
+        let shaped_ttf = raw_fonts.shape("Hello, world", &spec, None, false, 0.).unwrap().snapshot();
+        assert_eq!(raw_store.blobs.iter().filter(|b| b.decoded.get().is_some()).count(), 0);
+        assert_eq!(shaped_woff2, shaped_ttf);
+    }
+
+    #[test]
+    fn all_bundled_woff2_fonts_decode_and_subset() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/engine/fonts");
+        let mut files = Vec::new();
+        for sub in ["", "pdf"] {
+            for entry in std::fs::read_dir(dir.join(sub)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) == Some("woff2") {
+                    files.push(path);
+                }
+            }
+        }
+        assert_eq!(files.len(), 24, "expected 24 bundled WOFF2 font files");
+        for path in files {
+            let woff2 = std::fs::read(&path).unwrap();
+            assert!(woff2.starts_with(WOFF2_SIGNATURE), "{} missing wOF2 header", path.display());
+            let map = HashMap::from([("test:regular".to_string(), woff2)]);
+            let store = FontStore::new(&map);
+            let mut fonts = Fonts::new(&store);
+            let font = fonts.ensure_loaded(0).unwrap_or_else(|| panic!("failed to load {}", path.display()));
+            let mut remapper = GlyphRemapper::new();
+            remapper.remap(0);
+            if let Some(gid) = font.face.glyph_index('A').or_else(|| font.face.glyph_index(' ')) {
+                remapper.remap(gid.0);
+            }
+            let subset = subsetter::subset(font.bytes, 0, &remapper).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(Face::parse(&subset, 0).is_ok(), "{} subset invalid", path.display());
+        }
+    }
+
+    #[test]
+    fn arabic_fallback_skips_decoding_unrelated_liberation_sans() {
+        let blobs = blobs();
+        let store = FontStore::new(&blobs);
+        let mut fonts = Fonts::new(&store);
+        let shaped = fonts.shape("مرحبا", &FontSpec::parse("16px Calibri"), Some(true), false, 0.).unwrap();
+        assert!(shaped.width > 0.);
+        let lib_blob = store.blobs.iter().find(|b| b.key == "liberation-sans:regular").unwrap();
+        assert!(lib_blob.decoded.get().is_none(), "Liberation Sans should not be decoded for Arabic fallback");
+    }
+
+    #[test]
+    fn corrupt_bold_variant_falls_back_to_same_family_regular() {
+        let blobs = HashMap::from([
+            ("carlito:bold".to_string(), b"wOF2corrupt-bold".to_vec()),
+            ("carlito:regular".to_string(), include_bytes!("../../../src/engine/fonts/Carlito-Regular.woff2").to_vec()),
+            ("liberation-sans:regular".to_string(), include_bytes!("../../../src/engine/fonts/LiberationSans-Regular.woff2").to_vec()),
+        ]);
+        let store = FontStore::new(&blobs);
+        let mut fonts = Fonts::new(&store);
+        let shaped = fonts.shape("Hello", &FontSpec::parse("bold 16px Calibri"), None, false, 0.).unwrap();
+        let carlito_regular = store.blobs.iter().position(|b| b.key == "carlito:regular").unwrap();
+        let lib_regular = store.blobs.iter().find(|b| b.key == "liberation-sans:regular").unwrap();
+        assert_eq!(shaped.clusters[0].font, carlito_regular);
+        assert!(lib_regular.decoded.get().is_none());
+    }
+
+    #[test]
+    fn corrupt_woff2_falls_back_or_errors_cleanly() {
+        let mut blobs = HashMap::from([
+            ("carlito:regular".to_string(), b"wOF2corrupt-data".to_vec()),
+            ("liberation-sans:regular".to_string(), include_bytes!("../../../src/engine/fonts/LiberationSans-Regular.woff2").to_vec()),
+        ]);
+        let store = FontStore::new(&blobs);
+        let mut fonts = Fonts::new(&store);
+        let shaped = fonts.shape("Hello", &FontSpec::parse("16px Calibri"), None, false, 0.).unwrap();
+        assert!(shaped.width > 0.);
+
+        blobs.remove("liberation-sans:regular");
+        let bad_store = FontStore::new(&blobs);
+        let mut bad_fonts = Fonts::new(&bad_store);
+        assert!(bad_fonts.shape("Hello", &FontSpec::parse("16px Calibri"), None, false, 0.).is_err());
     }
 }
