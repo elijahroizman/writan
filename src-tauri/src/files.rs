@@ -261,23 +261,34 @@ fn skipped(name: &str) -> bool {
 
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name
 /// (natural order, ignoring case). Hidden files are left out.
-#[tauri::command(async)]
-pub fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
-    let mut entries: Vec<DirEntry> = fs::read_dir(&path)
-        .map_err(|e| format!("Couldn't open the folder “{}”: {e}", display_name(&path)))?
+#[tauri::command]
+pub async fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_dir_sync(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn list_dir_sync(path: &str) -> Result<Vec<DirEntry>, String> {
+    let mut entries: Vec<DirEntry> = fs::read_dir(path)
+        .map_err(|e| format!("Couldn't open the folder “{}”: {e}", display_name(path)))?
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if skipped(&name) {
+            let file_name = entry.file_name();
+            let name_cow = file_name.to_string_lossy();
+            if skipped(&name_cow) {
                 return None;
             }
-            // Follows symlinks, so a linked folder opens like a folder.
-            let is_dir = fs::metadata(entry.path())
-                .map(|m| m.is_dir())
-                .unwrap_or(false);
+            // Check dirent file_type first to avoid an extra stat() syscall per entry;
+            // only stat symlinks (or unknown types) so symlinked folders still open like folders.
+            let is_dir = match entry.file_type() {
+                Ok(ft) if !ft.is_symlink() => ft.is_dir(),
+                _ => fs::metadata(entry.path())
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false),
+            };
             Some(DirEntry {
                 path: entry.path().to_string_lossy().into_owned(),
-                name,
+                name: name_cow.into_owned(),
                 is_dir,
             })
         })
@@ -290,6 +301,18 @@ pub fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
     Ok(entries)
 }
 
+#[inline]
+fn extension_matches(name: &str, extensions: &[String]) -> bool {
+    let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if ext.is_ascii() {
+        extensions.iter().any(|want| ext.eq_ignore_ascii_case(want))
+    } else {
+        extensions.contains(&ext.to_lowercase())
+    }
+}
+
 /// Every file under `root` with one of `extensions`, for searching a folder by name. Stops after
 /// `limit` files or 20 folders deep, so pointing it at a home folder can't run away.
 #[tauri::command]
@@ -298,80 +321,92 @@ pub async fn walk_dir(
     extensions: Vec<String>,
     limit: usize,
 ) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let extensions: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
-        let mut out = Vec::new();
-        let mut stack = vec![(PathBuf::from(&root), 0usize)];
-        while let Some((dir, depth)) = stack.pop() {
-            let Ok(read) = fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut subdirs = Vec::new();
-            for entry in read.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if skipped(&name) {
-                    continue;
-                }
-                let Ok(kind) = entry.file_type() else {
-                    continue;
-                };
-                if kind.is_dir() {
-                    if depth < 20 {
-                        subdirs.push(entry.path());
-                    }
-                } else if let Some(ext) = Path::new(&name).extension() {
-                    if extensions.contains(&ext.to_string_lossy().to_lowercase()) {
-                        out.push(entry.path().to_string_lossy().into_owned());
-                        if out.len() >= limit {
-                            return out;
-                        }
-                    }
-                }
-            }
-            subdirs.sort();
-            stack.extend(subdirs.into_iter().rev().map(|d| (d, depth + 1)));
-        }
-        out
-    })
-    .await
-    .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || walk_dir_sync(&root, &extensions, limit))
+        .await
+        .map_err(|e| e.to_string())
 }
 
-/// "file2" before "file10", ignoring case.
-pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, _) => return std::cmp::Ordering::Less,
-            (_, None) => return std::cmp::Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut na = String::new();
-                while let Some(c) = a.peek().copied().filter(|c| c.is_ascii_digit()) {
-                    na.push(c);
-                    a.next();
-                }
-                let mut nb = String::new();
-                while let Some(c) = b.peek().copied().filter(|c| c.is_ascii_digit()) {
-                    nb.push(c);
-                    b.next();
-                }
-                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
-                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
+pub(crate) fn walk_dir_sync(root: &str, extensions: &[String], limit: usize) -> Vec<String> {
+    let extensions: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
+    let mut out = Vec::new();
+    let mut stack = vec![(PathBuf::from(root), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut subdirs = Vec::new();
+        for entry in read.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if skipped(&name) {
+                continue;
             }
-            (Some(x), Some(y)) => {
-                let ord = x.to_lowercase().cmp(y.to_lowercase());
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < 20 {
+                    subdirs.push(entry.path());
                 }
-                a.next();
-                b.next();
+            } else if extension_matches(&name, &extensions) {
+                out.push(entry.path().to_string_lossy().into_owned());
+                if out.len() >= limit {
+                    return out;
+                }
             }
         }
+        subdirs.sort();
+        stack.extend(subdirs.into_iter().rev().map(|d| (d, depth + 1)));
     }
+    out
+}
+
+/// "file2" before "file10", ignoring case, with zero heap allocations.
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        let (x, y) = (ab[i], bb[j]);
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let i_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let j_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let mut ta = &ab[i_start..i];
+            while let Some((&b'0', rest)) = ta.split_first() {
+                ta = rest;
+            }
+            let mut tb = &bb[j_start..j];
+            while let Some((&b'0', rest)) = tb.split_first() {
+                tb = rest;
+            }
+            let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        } else if x < 0x80 && y < 0x80 {
+            let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        } else {
+            let ca = a[i..].chars().next().unwrap();
+            let cb = b[j..].chars().next().unwrap();
+            let ord = ca.to_lowercase().cmp(cb.to_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+            i += ca.len_utf8();
+            j += cb.len_utf8();
+        }
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -715,5 +750,45 @@ mod tests {
             .get(&format!("https://127.0.0.1:{}/", addr.port()))
             .call();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn list_dir_and_walk_dir_handle_symlinks_and_mixed_case_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub10");
+        let sub2 = dir.path().join("sub2");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&sub2).unwrap();
+        fs::create_dir_all(dir.path().join(".hidden")).unwrap();
+        fs::write(dir.path().join("Notes10.MD"), b"a").unwrap();
+        fs::write(dir.path().join("notes2.md"), b"b").unwrap();
+        fs::write(sub.join("Deck.PPTX"), b"c").unwrap();
+        fs::write(dir.path().join("ignored.bin"), b"d").unwrap();
+        #[cfg(unix)]
+        {
+            let target = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(target.path(), dir.path().join("linked_dir")).unwrap();
+            let entries = list_dir_sync(dir.path().to_str().unwrap()).unwrap();
+            let linked = entries.iter().find(|e| e.name == "linked_dir").unwrap();
+            assert!(
+                linked.is_dir,
+                "symlinked directory must be reported as is_dir"
+            );
+        }
+        let entries = list_dir_sync(dir.path().to_str().unwrap()).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(!names.contains(&".hidden"));
+        let pos_sub2 = names.iter().position(|&n| n == "sub2").unwrap();
+        let pos_sub10 = names.iter().position(|&n| n == "sub10").unwrap();
+        let pos_n2 = names.iter().position(|&n| n == "notes2.md").unwrap();
+        let pos_n10 = names.iter().position(|&n| n == "Notes10.MD").unwrap();
+        assert!(pos_sub2 < pos_sub10 && pos_sub10 < pos_n2 && pos_n2 < pos_n10);
+
+        let walked = walk_dir_sync(
+            dir.path().to_str().unwrap(),
+            &["md".to_string(), "pptx".to_string()],
+            10,
+        );
+        assert_eq!(walked.len(), 3);
     }
 }
