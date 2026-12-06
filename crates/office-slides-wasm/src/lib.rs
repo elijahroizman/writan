@@ -122,8 +122,8 @@ impl SlidesDoc {
     }
 
     #[wasm_bindgen(js_name = applyThemeBytes)]
-    pub fn apply_theme_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<bool, JsError> {
-        self.view.apply_theme_bytes(name, bytes).map_err(err)
+    pub fn apply_theme_bytes(&mut self, name: &str, bytes: &js_sys::Uint8Array) -> Result<bool, JsError> {
+        self.view.apply_theme_arc(name, shared_bytes(bytes)).map_err(err)
     }
 
     /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
@@ -241,8 +241,8 @@ impl SlidesDoc {
 
     /// Puts a picture in the middle of the active slide.
     #[wasm_bindgen(js_name = insertImage)]
-    pub fn insert_image(&mut self, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) -> String {
-        self.view.insert_image(bytes, content_type, width, height, name).to_string()
+    pub fn insert_image(&mut self, bytes: &js_sys::Uint8Array, content_type: &str, width: f64, height: f64, name: &str) -> String {
+        self.view.insert_image(shared_bytes(bytes), content_type, width, height, name).to_string()
     }
 
     /// Inserts a linked Excel table on the active slide, tagged with `tag`. Returns its frame id.
@@ -261,14 +261,22 @@ impl SlidesDoc {
 
     /// Inserts a linked Excel chart picture on the active slide, tagged with `tag`. Returns its frame id.
     #[wasm_bindgen(js_name = insertLinkedImage)]
-    pub fn insert_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) -> String {
-        self.view.insert_linked_image(tag, bytes, content_type, width, height, name).to_string()
+    pub fn insert_linked_image(
+        &mut self,
+        tag: &str,
+        bytes: &js_sys::Uint8Array,
+        content_type: &str,
+        width: f64,
+        height: f64,
+        name: &str,
+    ) -> String {
+        self.view.insert_linked_image(tag, shared_bytes(bytes), content_type, width, height, name).to_string()
     }
 
     /// Replaces the image bytes of a linked Excel chart across all slides; returns whether it was found.
     #[wasm_bindgen(js_name = updateLinkedImage)]
-    pub fn update_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str) -> bool {
-        self.view.update_linked_image(tag, bytes, content_type)
+    pub fn update_linked_image(&mut self, tag: &str, bytes: &js_sys::Uint8Array, content_type: &str) -> bool {
+        self.view.update_linked_image(tag, shared_bytes(bytes), content_type)
     }
 
     /// Removes `tag` from its frame without deleting the frame.
@@ -510,7 +518,7 @@ mod tests {
     #[test]
     fn legacy_ppt_converts_to_a_readable_pptx() {
         let ppt = minimal_ppt("Legacy slide");
-        let pptx = office_ppt_wasm::convert_legacy_ppt(&ppt).unwrap();
+        let pptx = office_ppt_wasm::convert_ppt_bytes(ppt).unwrap();
         assert!(pptx.starts_with(b"PK"));
         let mut view = open_view(std::sync::Arc::from(pptx)).unwrap();
         assert_eq!(view.slide_infos().len(), 1);

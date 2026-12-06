@@ -20,6 +20,8 @@ npm run dev        # UI in a browser at http://localhost:1420
 npm run app:dev    # desktop app with hot reload
 ```
 
+Release WebAssembly builds (`npm run build`) also run Binaryen's `wasm-opt` when it is on `PATH` (optional for local development; required in CI). Office WebAssembly modules compile with `+simd128`, which requires Safari 16.4 / macOS 13.3+, WebView2, Chromium 91+, Firefox 89+, or WebKitGTK 2.40+.
+
 ## Building an installer
 
 To build an installer for your own machine:

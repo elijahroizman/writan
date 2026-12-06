@@ -5,7 +5,7 @@
 //! It reads and writes every format, so it's kept apart from the editors' modules
 //! (`office-word-wasm`, `office-slides-wasm`, `office-sheets-wasm`), which each link one.
 
-use office_wasm::err;
+use office_wasm::{byte_array, err, shared_bytes};
 use wasm_bindgen::prelude::*;
 
 mod convert;
@@ -22,13 +22,19 @@ pub use pdf_docx::pdf_document_to_docx;
 
 /// Reconstructs an editable Word document from structured OCR results.
 #[wasm_bindgen(js_name = ocrToDocx)]
-pub fn ocr_to_docx(json: &str) -> Result<Vec<u8>, JsError> {
-    ocr_docx::ocr_document_to_docx(json).map_err(err)
+pub fn ocr_to_docx(json: &str) -> Result<js_sys::Uint8Array, JsError> {
+    let out = ocr_docx::ocr_document_to_docx(json).map_err(err)?;
+    Ok(byte_array(&out))
 }
 
 /// Rebuilds an editable Word document from a PDF's page layout (`layout` in the PDF worker),
 /// with the pictures' encoded bytes in `media` at the offsets the layout gives.
 #[wasm_bindgen(js_name = pdfToDocx)]
-pub fn pdf_to_docx(json: &str, media: &[u8]) -> Result<Vec<u8>, JsError> {
-    pdf_docx::pdf_document_to_docx(json, media).map_err(err)
+pub fn pdf_to_docx(json: &str, media: &js_sys::Uint8Array) -> Result<js_sys::Uint8Array, JsError> {
+    let media_len = media.length() as usize;
+    let out = pdf_docx::pdf_document_to_docx_with(json, media_len, |offset, length| {
+        shared_bytes(&media.subarray(offset as u32, (offset + length) as u32))
+    })
+    .map_err(err)?;
+    Ok(byte_array(&out))
 }

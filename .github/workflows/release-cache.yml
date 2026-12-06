@@ -91,7 +91,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the cached document engine
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
@@ -111,8 +111,13 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Install Binaryen wasm-opt
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
       - name: Build document engine
         if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          WRITAN_REQUIRE_WASM_OPT: "1"
         run: node scripts/engine.mjs
       # Exact hits are never saved again, so only run npm ci / tauri build when their caches missed.
       - if: steps.node.outputs.cache-hit != 'true' || steps.rust.outputs.cache-hit != 'true'

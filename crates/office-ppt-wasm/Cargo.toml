@@ -9,5 +9,6 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+js-sys.workspace = true
 office_oxide.workspace = true
 wasm-bindgen.workspace = true

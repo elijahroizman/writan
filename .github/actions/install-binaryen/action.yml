@@ -1,0 +1,104 @@
+name: Install Binaryen wasm-opt, with caching
+description: >
+  Downloads and verifies Binaryen's prebuilt release archive for the runner's OS and architecture,
+  caches `wasm-opt` (and its shared library on macOS/Windows), and adds its `bin` directory to PATH.
+
+inputs:
+  save:
+    description: Save the downloaded binary to the Actions cache. Off on tag runs where nothing else reads it.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Binaryen target
+      id: target
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="version_133"
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64)
+            target="x86_64-linux"
+            sha256="2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489"
+            ;;
+          Linux:ARM64)
+            target="aarch64-linux"
+            sha256="89c07ea56faf38d0fbecf36ca8ec0721756716185f265b568e133d427f299bf8"
+            ;;
+          macOS:ARM64)
+            target="arm64-macos"
+            sha256="ad66da82ac13f163e424b1643f16c6dfcccc98b5966296b43e52d3cab04f84a8"
+            ;;
+          macOS:X64)
+            target="x86_64-macos"
+            sha256="13a9b90be775c6389ce3d1f879cb8627bea56708ba8c122983941d53a8199b95"
+            ;;
+          Windows:X64)
+            target="x86_64-windows"
+            sha256="17a2cbeac6b5693c5fbafab3838d3c65fd9c1eb38b05f5baec6c657e8c84995b"
+            ;;
+          *)
+            echo "::error::Unsupported runner for Binaryen: ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 1
+            ;;
+        esac
+        dir="$HOME/.cache/binaryen/$version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "target=$target" >> "$GITHUB_OUTPUT"
+        echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "key=binaryen-${version}-${target}-${sha256:0:12}" >> "$GITHUB_OUTPUT"
+    - name: Restore cached wasm-opt
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/binaryen/${{ steps.target.outputs.version }}
+        key: ${{ steps.target.outputs.key }}
+    - name: Download and verify Binaryen
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.target.outputs.version }}
+        TARGET: ${{ steps.target.outputs.target }}
+        SHA256: ${{ steps.target.outputs.sha256 }}
+        DIR: ${{ steps.target.outputs.dir }}
+      run: |
+        set -euo pipefail
+        archive="binaryen-${VERSION}-${TARGET}.tar.gz"
+        url="https://github.com/WebAssembly/binaryen/releases/download/${VERSION}/${archive}"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL --retry 3 "$url" -o "$tmp/$archive"
+        if command -v sha256sum >/dev/null 2>&1; then
+          printf '%s  %s\n' "$SHA256" "$tmp/$archive" | sha256sum -c -
+        else
+          printf '%s  %s\n' "$SHA256" "$tmp/$archive" | shasum -a 256 -c -
+        fi
+        tar -xzf "$tmp/$archive" -C "$tmp"
+        src="$tmp/binaryen-${VERSION}"
+        rm -rf "$DIR"
+        mkdir -p "$DIR/bin" "$DIR/lib"
+        shopt -s nullglob
+        cp "$src"/bin/wasm-opt* "$DIR/bin/"
+        for dll in "$src"/bin/*.dll; do cp "$dll" "$DIR/bin/"; done
+        for lib in "$src"/lib/libbinaryen.dylib "$src"/lib/libbinaryen.so*; do cp "$lib" "$DIR/lib/"; done
+    - name: Save wasm-opt cache
+      if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/binaryen/${{ steps.target.outputs.version }}
+        key: ${{ steps.target.outputs.key }}
+    - name: Add wasm-opt to PATH
+      shell: bash
+      env:
+        DIR: ${{ steps.target.outputs.dir }}
+      run: |
+        set -euo pipefail
+        bin_dir="$DIR/bin"
+        if [ "${RUNNER_OS}" = "Windows" ]; then
+          bin_dir="$(cygpath -w "$bin_dir")"
+        fi
+        echo "$bin_dir" >> "$GITHUB_PATH"
+        "$DIR/bin/wasm-opt" --version

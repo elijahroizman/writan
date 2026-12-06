@@ -152,7 +152,12 @@ fn since<'a, S>(recent: &'a VecDeque<Applied<S>>, base: u64, author: &str) -> Ve
 
 /// Adds a picture to `doc` and returns its id. While shared, the id names this copy, so two
 /// copies adding pictures at once don't pick the same one.
-pub fn add_media<S: Step>(doc: &mut Document, replica: Option<&Replica<S>>, content_type: &str, bytes: Vec<u8>) -> String {
+pub fn add_media<S: Step>(
+    doc: &mut Document,
+    replica: Option<&Replica<S>>,
+    content_type: &str,
+    bytes: impl Into<std::sync::Arc<[u8]>>,
+) -> String {
     let Some(r) = replica else { return doc.add_media(content_type, bytes) };
     let tag = r.tag();
     let id = (1..).map(|n| format!("new-{tag}:{n}")).find(|id| doc.media(id).is_none()).unwrap();

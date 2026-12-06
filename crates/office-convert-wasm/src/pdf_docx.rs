@@ -252,8 +252,16 @@ fn is_cjk(c: char) -> bool {
 }
 
 pub fn pdf_document_to_docx(json: &str, media: &[u8]) -> Result<Vec<u8>, String> {
+    pdf_document_to_docx_with(json, media.len(), |offset, length| std::sync::Arc::from(&media[offset..offset + length]))
+}
+
+pub(crate) fn pdf_document_to_docx_with(
+    json: &str,
+    media_len: usize,
+    read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
+) -> Result<Vec<u8>, String> {
     let input: Input = serde_json::from_str(json).map_err(|e| format!("Invalid PDF layout JSON: {e}"))?;
-    write_document(input, media).map_err(|e| format!("Could not write the Word document: {e}"))
+    write_document(input, media_len, read_media).map_err(|e| format!("Could not write the Word document: {e}"))
 }
 
 struct Page {
@@ -264,7 +272,11 @@ struct Page {
     rules: Vec<BBox>,
 }
 
-fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
+fn write_document(
+    input: Input,
+    media_len: usize,
+    mut read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
+) -> office_core::Result<Vec<u8>> {
     let hidden = running_heads(&input.pages);
     let mut pictures_in = Vec::new();
     let mut pages = Vec::new();
@@ -289,7 +301,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
         let mut pictures = Vec::new();
         for picture in page.pictures {
             let b = BBox { x: picture.x, y: picture.y, w: picture.w, h: picture.h };
-            if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media.len() || picture.length == 0 {
+            if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
                 continue;
             }
             let within = |p: &Piece| inside(b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
@@ -368,7 +380,7 @@ fn write_document(input: Input, media: &[u8]) -> office_core::Result<Vec<u8>> {
             }
             ItemKind::Picture(index) => {
                 let picture = &pictures_in[*index];
-                let bytes = media[picture.offset..picture.offset + picture.length].to_vec();
+                let bytes = read_media(picture.offset, picture.length);
                 let id = document.add_media(&picture.content_type, bytes);
                 picture_count += 1;
                 blocks.push(Block::Paragraph(build_picture(item, id, picture_count, &geometry)));
