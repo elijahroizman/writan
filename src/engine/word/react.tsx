@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CenterState } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
+import { useEngineSelector } from '../selector'
 import type { WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
@@ -417,37 +418,13 @@ export function useDocxEditor(): WordEngine | null {
 const NO_SUB = () => () => {}
 const FIRST_PAGE = () => 1
 
-/** Equal, or objects whose own values are all equal (one level deep). */
-function shallowEqual(a: unknown, b: unknown) {
-  if (Object.is(a, b)) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
-  const ka = Object.keys(a)
-  if (ka.length !== Object.keys(b).length) return false
-  return ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
-}
-
 /**
  * Part of the engine's state, kept current: the component re-renders only when what `pick`
- * returns changes (compared one level deep), not on every keystroke.
+ * returns changes, not on every keystroke.
  */
 export function useWordSelector<T>(pick: (engine: WordEngine) => T, fallback: T): T {
   const { engine } = useCtx()
-  const last = useRef<{ tick: number; engine: WordEngine | null; value: T } | null>(null)
-  const pickRef = useRef(pick)
-  pickRef.current = pick
-  const snapshot = () => {
-    if (!engine) return fallback
-    const prev = last.current
-    if (prev && prev.engine === engine && prev.tick === engine.tick) return prev.value
-    const value = pickRef.current(engine)
-    if (prev && prev.engine === engine && shallowEqual(prev.value, value)) {
-      last.current = { tick: engine.tick, engine, value: prev.value }
-      return prev.value
-    }
-    last.current = { tick: engine.tick, engine, value }
-    return value
-  }
-  return useSyncExternalStore(engine?.subscribe ?? NO_SUB, snapshot)
+  return useEngineSelector(engine, pick, fallback)
 }
 
 export function useEditorState<T>(pick: (s: { page: WordState['page'] | null; selection: number; image: WordState['image']; table: WordState['table']; mathTag: WordState['mathTag'] }) => T): T {
@@ -615,17 +592,30 @@ export function useEditorValueCommand(slot: 'font.size' | 'list.lineSpacing'): V
 export function useEditorValueCommand(slot: 'text.color' | 'text.highlight'): ValueCommand<string>
 export function useEditorValueCommand(slot: 'font.size' | 'text.color' | 'text.highlight' | 'list.lineSpacing'): ValueCommand<number> | ValueCommand<string> {
   const engine = useDocxEditor()
-  const s = useWordSelector((e) => ({ size: e.state.size, lineSpacing: e.state.lineSpacing, color: e.state.color, highlight: e.state.highlight }), null)
-  const isEnabled = !!s
+  const value = useWordSelector((e): number | string | null => {
+    switch (slot) {
+      case 'font.size':
+        return e.state.size
+      case 'list.lineSpacing':
+        return e.state.lineSpacing
+      case 'text.color':
+        return e.state.color
+      case 'text.highlight':
+        return e.state.highlight
+    }
+  }, null)
+  const isEnabled = !!engine
   switch (slot) {
     case 'font.size':
-      return { value: s?.size ?? null, isEnabled, options: [], execute: (v: number) => void engine?.run({ cmd: 'size', halfPoints: v }) }
+      return { value: value as number | null, isEnabled, options: [], execute: (v: number) => void engine?.run({ cmd: 'size', halfPoints: v }) }
     case 'list.lineSpacing':
-      return { value: s?.lineSpacing ?? null, isEnabled, options: LINE_SPACINGS, execute: (v: number) => void engine?.run({ cmd: 'lineSpacing', value: v }) }
-    case 'text.color':
-      return { value: s?.color ? `#${s.color}` : null, isEnabled, options: [], execute: (hex: string) => void engine?.run({ cmd: 'color', hex: hex.replace(/^#/, '') }) }
+      return { value: value as number | null, isEnabled, options: LINE_SPACINGS, execute: (v: number) => void engine?.run({ cmd: 'lineSpacing', value: v }) }
+    case 'text.color': {
+      const hex = value as string | null
+      return { value: hex ? `#${hex}` : null, isEnabled, options: [], execute: (c: string) => void engine?.run({ cmd: 'color', hex: c.replace(/^#/, '') }) }
+    }
     case 'text.highlight':
-      return { value: s?.highlight ?? null, isEnabled, options: [], execute: (name: string) => void engine?.run({ cmd: 'highlight', name }) }
+      return { value: value as string | null, isEnabled, options: [], execute: (name: string) => void engine?.run({ cmd: 'highlight', name }) }
   }
 }
 
@@ -664,7 +654,6 @@ export interface PageSetup {
 
 export function usePageSetup() {
   const engine = useDocxEditor()
-  // Page setup only changes with the document (or the caret moving to another section).
   const pageSetupRaw = useWordSelector((e) => e.doc.pageSetup(), null)
   const pageSetup = useMemo(() => (pageSetupRaw ? (JSON.parse(pageSetupRaw) as PageSetup) : null), [pageSetupRaw])
   const headerFooter = useWordSelector((e) => e.state.headerFooter, null)
