@@ -189,15 +189,8 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
   }, [])
   useLayoutEffect(() => {
     if (!near || !content.current) return
-    let live = true
-    void import('../engine/paint').then(({ itemsHtml }) => {
-      if (!live || !content.current) return
-      const p = engine.paint(index, true)
-      if (p) content.current.innerHTML = itemsHtml(p.items, engine.styles, engine.media.url)
-    })
-    return () => {
-      live = false
-    }
+    const html = engine.paintHtml(index, true)
+    if (html !== null) content.current.innerHTML = html
     // mediaVersion: equations and converted pictures draw once they arrive, after the first paint.
   }, [near, engine, index, engine.mediaVersion])
   return (

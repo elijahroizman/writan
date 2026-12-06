@@ -305,6 +305,36 @@ export class MediaCache {
     return u
   }
 
+  /**
+   * Runs `render` with a non-reentrant URL lookup (safe inside Rust WASM `&mut self` calls such as
+   * `paintHtml`). Any uncached media ids are loaded once `render` returns, and `render` is re-run
+   * with `retry = true` if any resolved synchronously.
+   */
+  renderPinned<T>(render: (peek: MediaUrl, retry: boolean) => T): T {
+    return this.withPinned(() => {
+      const missing: string[] = []
+      const peek: MediaUrl = (id) => {
+        if (this.disposed) return undefined
+        if (this.pinDepth > 0) this.pinned.add(id)
+        const hit = this.urls.get(id)
+        if (hit) {
+          this.urls.delete(id)
+          this.urls.set(id, hit)
+          return hit.url
+        }
+        missing.push(id)
+        return undefined
+      }
+      const first = render(peek, false)
+      if (!missing.length) return first
+      let resolved = false
+      for (const id of missing) {
+        if (this.url(id)) resolved = true
+      }
+      return resolved ? render(peek, true) : first
+    })
+  }
+
   /** Pins every URL accessed inside `fn` so a render pass keeps its returned HTML URLs alive until the next pass. */
   withPinned<T>(fn: () => T): T {
     this.pinDepth++

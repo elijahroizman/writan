@@ -24,14 +24,15 @@ impl Font {
 
     /// The CSS `font` shorthand: what a canvas measures with and a page draws with.
     pub fn css(&self) -> String {
-        let mut s = String::new();
+        use std::fmt::Write as _;
+        let mut s = String::with_capacity(self.family.len() + 24);
         if self.italic {
             s.push_str("italic ");
         }
         if self.bold {
             s.push_str("bold ");
         }
-        s.push_str(&format!("{}px {}", self.size as f64 / 100.0, self.family));
+        let _ = write!(s, "{}px {}", self.size as f64 / 100.0, self.family);
         s
     }
 }
