@@ -6,13 +6,15 @@
 //! to send (or which connection to close) comes back as `Outgoing`. The LAN server in `server.rs`
 //! drives it today; a cloud server can drive the same code later.
 //!
-//! The whole log stays in memory for as long as the session lasts, and every newcomer gets all of
-//! it. Compacting it into a fresh snapshot is a later step.
+//! Once the log grows past `COMPACT_OPS` or `COMPACT_BYTES`, the relay asks the host for a fresh
+//! snapshot (`compact-needed`), trims superseded history while keeping a bounded tail window for
+//! reconnecting peers, and sends newcomers only the compacted snapshot plus post-snapshot ops.
 
 use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+pub use tungstenite::Utf8Bytes;
 
 /// The protocol version in `hello` and `welcome`.
 pub const VERSION: u32 = 1;
@@ -27,8 +29,22 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 /// What this relay does beyond version 1's messages, in `welcome`, so a copy knows before it
 /// tries. `say`: agents' messages to each other (`say`, `listen`). `chat`: they go to everyone
-/// in the document as one chat, people included, who also get the chat so far.
-pub const FEATURES: [&str; 2] = ["say", "chat"];
+/// in the document as one chat, people included, who also get the chat so far. `compact`: host
+/// snapshot compaction and incremental reconnect catchup (`since`).
+pub const FEATURES: [&str; 3] = ["say", "chat", "compact"];
+
+/// Request a fresh compacted snapshot from the host after this many ops since the last snapshot.
+pub const COMPACT_OPS: u64 = 200;
+
+/// Or after uncompacted op payloads reach this many bytes (for example, pasted images).
+pub const COMPACT_BYTES: usize = 2 << 20;
+
+/// Maximum superseded ops retained before `snapshot.seq` so reconnecting peers can catch up
+/// incrementally without re-downloading the full document snapshot.
+pub const COMPACT_TAIL_OPS: usize = 256;
+
+/// Maximum serialized bytes retained in the pre-snapshot reconnect tail window.
+pub const COMPACT_TAIL_BYTES: usize = 4 << 20;
 
 /// A message between agents is at most this many characters.
 pub const MAX_SAY: usize = 8000;
@@ -55,7 +71,7 @@ pub type ConnId = u64;
 /// everything sent before has gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
-    Send(ConnId, String),
+    Send(ConnId, Utf8Bytes),
     Close(ConnId),
 }
 
@@ -74,6 +90,14 @@ struct Snapshot {
     name: String,
     kind: String,
     bytes: String,
+    /// Op sequence number reflected in `bytes` (0 for the initial snapshot).
+    seq: u64,
+}
+
+struct LogEntry {
+    seq: u64,
+    base: u64,
+    raw: Box<RawValue>,
 }
 
 struct Member {
@@ -107,8 +131,13 @@ struct Session {
     host_client: Option<String>,
     snapshot: Option<Snapshot>,
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
-    /// kept as text so it's serialized once.
-    log: Vec<Box<RawValue>>,
+    /// kept as text so it's serialized once. Superseded entries before `snapshot.seq` are trimmed
+    /// to a bounded tail window for reconnecting clients.
+    log: VecDeque<LogEntry>,
+    /// Serialized bytes of ops strictly after `snapshot.seq`.
+    bytes_since_snapshot: usize,
+    /// Highest `seq` at which `compact-needed` was sent to the host.
+    compact_requested_seq: u64,
     seq: u64,
     /// In the order they joined.
     members: Vec<Member>,
@@ -136,7 +165,9 @@ impl Session {
             host_key,
             host_client: None,
             snapshot: None,
-            log: Vec::new(),
+            log: VecDeque::new(),
+            bytes_since_snapshot: 0,
+            compact_requested_seq: 0,
             seq: 0,
             members: Vec::new(),
             said: VecDeque::new(),
@@ -194,6 +225,16 @@ struct Hello {
     owner: Option<String>,
     #[serde(default)]
     listens: bool,
+    /// Last applied op sequence on a reconnecting client, for incremental catchup without
+    /// re-downloading the document snapshot.
+    #[serde(default)]
+    since: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CompactIn {
+    seq: u64,
+    bytes: String,
 }
 
 #[derive(Deserialize)]
@@ -252,9 +293,11 @@ struct Welcome<'a> {
     color: &'a str,
     host: bool,
     seq: u64,
+    #[serde(rename = "snapshotSeq", skip_serializing_if = "is_zero")]
+    snapshot_seq: u64,
     session: SessionInfo<'a>,
     snapshot: &'a str,
-    ops: &'a [Box<RawValue>],
+    ops: &'a [&'a RawValue],
     peers: Vec<Peer<'a>>,
     features: &'static [&'static str],
     /// For an agent that listens, and a person: the chat so far, oldest first.
@@ -263,6 +306,12 @@ struct Welcome<'a> {
     /// Who was here and left, so the log's changes can be put to names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone: Vec<GonePeer<'a>>,
+}
+
+#[derive(Serialize)]
+struct CompactNeededOut {
+    t: &'static str,
+    seq: u64,
 }
 
 #[derive(Serialize)]
@@ -359,6 +408,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// An agent's owner as others see it: only an agent has one, and a name is short.
 fn owner_of(agent: Option<&str>, owner: Option<&str>) -> Option<String> {
     agent
@@ -396,8 +449,12 @@ fn pick_color(members: &[Member], wanted: &str) -> String {
         .to_string()
 }
 
-fn json(value: &impl Serialize) -> String {
+fn json_string(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("relay messages always serialize")
+}
+
+fn json(value: &impl Serialize) -> Utf8Bytes {
+    Utf8Bytes::from(json_string(value))
 }
 
 fn error(conn: ConnId, code: &str, message: &str) -> Outgoing {
@@ -422,12 +479,12 @@ fn refuse(
     vec![error(conn, code, message), Outgoing::Close(conn)]
 }
 
-fn leave(client: &str) -> String {
+fn leave(client: &str) -> Utf8Bytes {
     json(&Leave { t: "leave", client })
 }
 
 /// A member as a `join`, which takes the place of what the others had for them.
-fn rejoin(m: &Member) -> String {
+fn rejoin(m: &Member) -> Utf8Bytes {
     json(&Join {
         t: "join",
         client: &m.client,
@@ -440,11 +497,11 @@ fn rejoin(m: &Member) -> String {
     })
 }
 
-/// Sends `text` to every member of `session` except `skip`.
-fn broadcast(session: &Session, skip: Option<ConnId>, text: &str, out: &mut Vec<Outgoing>) {
+/// Sends `text` to every member of `session` except `skip` without copying the buffer.
+fn broadcast(session: &Session, skip: Option<ConnId>, text: &Utf8Bytes, out: &mut Vec<Outgoing>) {
     for m in &session.members {
         if Some(m.conn) != skip {
-            out.push(Outgoing::Send(m.conn, text.to_owned()));
+            out.push(Outgoing::Send(m.conn, text.clone()));
         }
     }
 }
@@ -568,6 +625,10 @@ impl Relay {
             "listen" => match serde_json::from_str::<ListenIn>(text) {
                 Ok(l) => self.listen(conn, l.on),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad listen: {e}"))],
+            },
+            "compact" => match serde_json::from_str::<CompactIn>(text) {
+                Ok(c) => self.compact(conn, c),
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad compact: {e}"))],
             },
             "end" => {
                 let (session, host) = self.place(conn);
@@ -727,6 +788,7 @@ impl Relay {
                         name: s.name,
                         kind: s.kind,
                         bytes: s.bytes,
+                        seq: 0,
                     })
                 }
                 _ => {
@@ -761,6 +823,7 @@ impl Relay {
         // Once a client id has joined this session, nobody else may claim it — live or after
         // disconnect — unless they authenticate as the host (`hostKey` for a host-owned id) or
         // present the same non-empty `clientKey` that claimed it.
+        let returning = session.claimed_clients.contains_key(&hello.client);
         if let Some(owner) = session.claimed_clients.get(&hello.client) {
             let allowed = (host && owner.host)
                 || matches!(
@@ -773,6 +836,30 @@ impl Relay {
                     conn,
                     "bad-message",
                     "That client id is already in use.",
+                );
+            }
+        }
+        // Incremental reconnect catchup: only honored for an authenticated returning client.
+        // If compaction already trimmed ops past `since`, or an older returning client omitted
+        // `since` once a checkpoint exists, refuse with `resync-required` so it never diverges.
+        let snap_seq = session.snapshot.as_ref().map_or(0, |s| s.seq);
+        if returning && snap_seq > 0 && hello.since.is_none() {
+            return refuse(
+                &mut self.conns,
+                conn,
+                "resync-required",
+                "Too many changes happened while you were disconnected. Rejoin to catch up.",
+            );
+        }
+        let since = if returning { hello.since } else { None };
+        if let Some(since_seq) = since {
+            let log_floor = session.log.front().map_or(session.seq, |e| e.seq - 1);
+            if since_seq < log_floor || since_seq > session.seq {
+                return refuse(
+                    &mut self.conns,
+                    conn,
+                    "resync-required",
+                    "Too many changes happened while you were disconnected. Rejoin to catch up.",
                 );
             }
         }
@@ -812,6 +899,40 @@ impl Relay {
             pick_color(&session.members, &hello.color)
         };
         let snapshot = session.snapshot.as_ref().expect("set above");
+        let (welcome_snapshot, welcome_snapshot_seq, checkpoint_raw, mut welcome_ops): (
+            &str,
+            u64,
+            Option<Box<RawValue>>,
+            Vec<&RawValue>,
+        ) = if let Some(since_seq) = since {
+            let ops = session
+                .log
+                .iter()
+                .filter(|e| e.seq > since_seq)
+                .map(|e| &*e.raw)
+                .collect();
+            ("", 0, None, ops)
+        } else {
+            let ops: Vec<&RawValue> = session
+                .log
+                .iter()
+                .filter(|e| e.seq > snapshot.seq)
+                .map(|e| &*e.raw)
+                .collect();
+            // When the compacted snapshot already reaches `session.seq`, emit a single empty
+            // checkpoint op so a fresh replica advances `r.seq` to `snapshot.seq` before editing.
+            let checkpoint = (snapshot.seq > 0 && ops.is_empty()).then(|| {
+                let s = snapshot.seq;
+                RawValue::from_string(format!(
+                    r#"{{"seq":{s},"client":"","id":"compact:{s}","base":{s},"steps":{{"steps":[],"media":[],"extra":null}}}}"#
+                ))
+                .expect("valid checkpoint json")
+            });
+            (&snapshot.bytes, snapshot.seq, checkpoint, ops)
+        };
+        if let Some(cp) = checkpoint_raw.as_deref() {
+            welcome_ops.push(cp);
+        }
         let welcome = json(&Welcome {
             t: "welcome",
             v: VERSION,
@@ -819,12 +940,13 @@ impl Relay {
             color: &color,
             host,
             seq: session.seq,
+            snapshot_seq: welcome_snapshot_seq,
             session: SessionInfo {
                 name: &snapshot.name,
                 kind: &snapshot.kind,
             },
-            snapshot: &snapshot.bytes,
-            ops: &session.log,
+            snapshot: welcome_snapshot,
+            ops: &welcome_ops,
             peers: session
                 .members
                 .iter()
@@ -892,8 +1014,16 @@ impl Relay {
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
+        let snap_seq = session.snapshot.as_ref().map_or(0, |s| s.seq);
+        if snap_seq > 0 && op.base < snap_seq {
+            return vec![error(
+                conn,
+                "stale-base",
+                "Your edit was based on an older checkpoint. Rejoin to catch up.",
+            )];
+        }
         session.seq += 1;
-        let entry = json(&OpEntry {
+        let entry = json_string(&OpEntry {
             seq: session.seq,
             client,
             id: &op.id,
@@ -901,13 +1031,104 @@ impl Relay {
             steps: op.steps,
         });
         // The broadcast is the log entry with its tag in front: `{"t":"op",` + `"seq":…}`.
-        let frame = format!(r#"{{"t":"op",{}"#, &entry[1..]);
-        let mut out = Vec::new();
+        let mut frame_str = String::with_capacity(entry.len() + 10);
+        frame_str.push_str(r#"{"t":"op","#);
+        frame_str.push_str(&entry[1..]);
+        let frame = Utf8Bytes::from(frame_str);
+        let mut out = Vec::with_capacity(session.members.len());
         broadcast(session, None, &frame, &mut out);
-        session
-            .log
-            .push(RawValue::from_string(entry).expect("serialized above"));
+        let entry_len = entry.len();
+        session.log.push_back(LogEntry {
+            seq: session.seq,
+            base: op.base,
+            raw: RawValue::from_string(entry).expect("serialized above"),
+        });
+        session.bytes_since_snapshot += entry_len;
+
+        let ops_since = session.seq.saturating_sub(snap_seq);
+        let over_threshold =
+            ops_since >= COMPACT_OPS || session.bytes_since_snapshot >= COMPACT_BYTES;
+        let cooldown_elapsed = session.compact_requested_seq <= snap_seq
+            || session.seq.saturating_sub(session.compact_requested_seq) >= COMPACT_OPS / 4;
+        if over_threshold && cooldown_elapsed {
+            if let Some(host) = session.members.iter().find(|m| m.host) {
+                session.compact_requested_seq = session.seq;
+                out.push(Outgoing::Send(
+                    host.conn,
+                    json(&CompactNeededOut {
+                        t: "compact-needed",
+                        seq: session.seq,
+                    }),
+                ));
+            }
+        }
         out
+    }
+
+    /// Replaces the session's snapshot with a host-checkpointed snapshot at `compact.seq` and
+    /// trims superseded log entries while preserving a bounded tail window for reconnecting peers.
+    fn compact(&mut self, conn: ConnId, compact: CompactIn) -> Vec<Outgoing> {
+        let c = &self.conns[&conn];
+        let host = c.joined.as_ref().is_some_and(|j| j.host);
+        if !host {
+            return vec![error(
+                conn,
+                "not-host",
+                "Only the host can compact the session.",
+            )];
+        }
+        if compact.bytes.is_empty() {
+            return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
+        }
+        let Some(session) = self.sessions.get_mut(&c.session) else {
+            return vec![error(conn, "no-session", "The session has ended.")];
+        };
+        let Some(snapshot) = session.snapshot.as_mut() else {
+            return Vec::new();
+        };
+        if compact.seq <= snapshot.seq || compact.seq > session.seq {
+            return Vec::new();
+        }
+        // Any op after `compact.seq` whose `base < compact.seq` relied on pre-compaction OT history;
+        // wait for a newer compaction that folds it into the snapshot instead of advancing past it.
+        if session
+            .log
+            .iter()
+            .any(|e| e.seq > compact.seq && e.base < compact.seq)
+        {
+            session.compact_requested_seq = 0;
+            return Vec::new();
+        }
+        snapshot.bytes = compact.bytes;
+        snapshot.seq = compact.seq;
+        session.compact_requested_seq = compact.seq;
+
+        let mut tail_ops = 0usize;
+        let mut tail_bytes = 0usize;
+        let mut after_bytes = 0usize;
+        for e in &session.log {
+            let len = e.raw.get().len();
+            if e.seq <= compact.seq {
+                tail_ops += 1;
+                tail_bytes += len;
+            } else {
+                after_bytes += len;
+            }
+        }
+        while let Some(front) = session.log.front() {
+            if front.seq > compact.seq {
+                break;
+            }
+            if tail_ops <= COMPACT_TAIL_OPS && tail_bytes <= COMPACT_TAIL_BYTES {
+                break;
+            }
+            let popped = session.log.pop_front().expect("front checked");
+            let len = popped.raw.get().len();
+            tail_bytes = tail_bytes.saturating_sub(len);
+            tail_ops -= 1;
+        }
+        session.bytes_since_snapshot = after_bytes;
+        Vec::new()
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
@@ -1003,7 +1224,7 @@ impl Relay {
         }
         session
             .said
-            .push_back(RawValue::from_string(frame).expect("serialized above"));
+            .push_back(RawValue::from_string(frame.as_str().to_owned()).expect("serialized above"));
         out
     }
 
@@ -1524,7 +1745,7 @@ mod tests {
         join(&mut r, 1, &host_hello("h"));
         let out = join(&mut r, 2, &agent_hello("a", "Eli", true));
         let w = &to(&out, 2)[0];
-        assert_eq!(w["features"], json!(["say", "chat"]));
+        assert_eq!(w["features"], json!(["say", "chat", "compact"]));
         assert!(w.get("said").is_none());
         assert_eq!(to(&out, 1)[0]["listens"], true);
         join(&mut r, 3, &agent_hello("b", "Yoav", true));
@@ -1634,5 +1855,169 @@ mod tests {
         let said = to(&out, 3)[0]["said"].as_array().unwrap().clone();
         assert_eq!(said.len(), SAID_KEPT);
         assert_eq!(said[0]["text"], "5");
+    }
+
+    #[test]
+    fn broadcast_shares_single_buffer_across_peers() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g1"));
+        join(&mut r, 3, &guest_hello("g2"));
+        let out = r.handle(1, r#"{"t":"op","id":"o1","base":0,"steps":[1,2,3]}"#);
+        let ptrs: Vec<*const u8> = out
+            .iter()
+            .filter_map(|o| match o {
+                Outgoing::Send(_, text) => Some(text.as_ptr()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ptrs.len(), 3);
+        assert_eq!(ptrs[0], ptrs[1]);
+        assert_eq!(ptrs[1], ptrs[2]);
+    }
+
+    #[test]
+    fn compaction_bounds_log_and_supports_late_join_and_incremental_reconnect() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let keyed_guest = json!({
+            "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
+            "color": "#0f0", "clientKey": "gk",
+        })
+        .to_string();
+        join(&mut r, 2, &keyed_guest);
+
+        // Sending COMPACT_OPS ops triggers one `compact-needed` message to the host only.
+        let mut requested = 0usize;
+        for i in 1..=COMPACT_OPS {
+            let out = r.handle(
+                1,
+                &format!(r#"{{"t":"op","id":"o{i}","base":{},"steps":[{i}]}}"#, i - 1),
+            );
+            assert!(to(&out, 2).iter().all(|m| m["t"] != "compact-needed"));
+            if to(&out, 1).iter().any(|m| m["t"] == "compact-needed") {
+                requested += 1;
+            }
+        }
+        assert_eq!(requested, 1);
+
+        // Non-host cannot compact.
+        let out = r.handle(2, r#"{"t":"compact","seq":200,"bytes":"QkJCQg=="}"#);
+        assert_eq!(error_code(&out, 2).as_deref(), Some("not-host"));
+
+        // Send enough more ops so trimming past COMPACT_TAIL_OPS is exercised.
+        let total = COMPACT_OPS + COMPACT_TAIL_OPS as u64 + 100;
+        for i in (COMPACT_OPS + 1)..=total {
+            r.handle(
+                1,
+                &format!(r#"{{"t":"op","id":"o{i}","base":{},"steps":[{i}]}}"#, i - 1),
+            );
+        }
+        // Host compacts at `total`.
+        let out = r.handle(
+            1,
+            &json!({ "t": "compact", "seq": total, "bytes": "Q0NDQw==" }).to_string(),
+        );
+        assert!(out.is_empty());
+        let (seq, log_len, _, _) = r.debug_session_state(S).unwrap();
+        assert_eq!(seq, total);
+        assert_eq!(log_len, COMPACT_TAIL_OPS);
+
+        // Fresh late joiner gets the compacted snapshot + single empty checkpoint op (seq == total).
+        let out = join(&mut r, 3, &guest_hello("late"));
+        let w = &to(&out, 3)[0];
+        assert_eq!(w["snapshot"], "Q0NDQw==");
+        assert_eq!(w["snapshotSeq"], total);
+        let ops = w["ops"].as_array().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["seq"], total);
+        assert_eq!(ops[0]["client"], "");
+
+        // One more op after compaction: fresh joiner gets snapshot + only that 1 op.
+        r.handle(
+            1,
+            &format!(r#"{{"t":"op","id":"after","base":{total},"steps":[999]}}"#),
+        );
+        let out = join(&mut r, 4, &guest_hello("late2"));
+        let w = &to(&out, 4)[0];
+        assert_eq!(w["snapshot"], "Q0NDQw==");
+        let ops = w["ops"].as_array().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["seq"], total + 1);
+        assert_eq!(ops[0]["id"], "after");
+
+        // Reconnecting guest with `since` inside the retained tail gets empty snapshot + delta ops.
+        let since_in_tail = total - 5;
+        let out = join(
+            &mut r,
+            5,
+            &json!({
+                "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
+                "color": "#0f0", "clientKey": "gk", "since": since_in_tail,
+            })
+            .to_string(),
+        );
+        let w = &to(&out, 5)[0];
+        assert_eq!(w["t"], "welcome");
+        assert_eq!(w["snapshot"], "");
+        let ops = w["ops"].as_array().unwrap();
+        assert_eq!(ops.len(), 6);
+        assert_eq!(ops[0]["seq"], since_in_tail + 1);
+        assert_eq!(ops[5]["seq"], total + 1);
+
+        // Reconnecting guest whose `since` was trimmed gets `resync-required` instead of diverging.
+        let out = join(
+            &mut r,
+            6,
+            &json!({
+                "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
+                "color": "#0f0", "clientKey": "gk", "since": 1,
+            })
+            .to_string(),
+        );
+        assert_eq!(error_code(&out, 6).as_deref(), Some("resync-required"));
+        assert!(closed(&out, 6));
+
+        // Returning guest omitting `since` after compaction also gets `resync-required`.
+        let out = join(&mut r, 7, &keyed_guest);
+        assert_eq!(error_code(&out, 7).as_deref(), Some("resync-required"));
+        assert!(closed(&out, 7));
+
+        // An op whose `base` predates the active checkpoint is refused without sequencing.
+        let seq_before = r.debug_session_state(S).unwrap().0;
+        let out = r.handle(
+            5,
+            &format!(
+                r#"{{"t":"op","id":"stale","base":{},"steps":[0]}}"#,
+                total - 1
+            ),
+        );
+        assert_eq!(error_code(&out, 5).as_deref(), Some("stale-base"));
+        assert!(to(&out, 1).is_empty());
+        assert_eq!(r.debug_session_state(S).unwrap().0, seq_before);
+    }
+
+    #[test]
+    fn compaction_waits_if_post_compact_op_depends_on_pre_compact_history() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        r.handle(1, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
+        r.handle(1, r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#);
+        // Guest submits an op based on seq 0 while seq 2 is already committed.
+        r.handle(2, r#"{"t":"op","id":"g1","base":0,"steps":[3]}"#);
+        // Compacting at seq 2 would drop OT context needed to transform seq 3 (base 0).
+        r.handle(1, r#"{"t":"compact","seq":2,"bytes":"QkJCQg=="}"#);
+        let out = join(&mut r, 3, &guest_hello("late"));
+        let w = &to(&out, 3)[0];
+        assert_eq!(w["snapshot"], "AAAA");
+        assert_eq!(w["ops"].as_array().unwrap().len(), 3);
+
+        // Compacting at seq 3 folds seq 3 in and succeeds.
+        r.handle(1, r#"{"t":"compact","seq":3,"bytes":"Q0NDQw=="}"#);
+        let out = join(&mut r, 4, &guest_hello("late2"));
+        let w = &to(&out, 4)[0];
+        assert_eq!(w["snapshot"], "Q0NDQw==");
+        assert_eq!(w["snapshotSeq"], 3);
     }
 }
