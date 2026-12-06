@@ -233,9 +233,9 @@ if (verifyIgnored) {
   for (const group of groupByPackages(sampleTargets)) {
     await runCargo(buildCargoArgs(group))
   }
-  for (const group of groupByPackages(ignoredTargets)) {
-    await runCargo(buildCargoArgs(group, [], ['--ignored']))
-  }
-  // Also run any ignored doctests across the workspace without compiling integration test binaries.
-  await runCargo(['test', '--workspace', '--all-features', '--doc', '--', '--ignored'])
+  // Run distinct ignored groups concurrently (e.g. LibreOffice other_apps alongside big_sheets).
+  // Ignored doctests run in `engine-test` where all workspace crates are already compiled.
+  await Promise.all(
+    groupByPackages(ignoredTargets).map((group) => runCargo(buildCargoArgs(group, [], ['--ignored']))),
+  )
 }

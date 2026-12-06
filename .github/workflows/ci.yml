@@ -33,7 +33,7 @@ jobs:
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
       properties: ${{ steps.filter.outputs.properties }}
-      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
+      rust-cachekey: ${{ steps.rustc.outputs.cachekey }}
       engine-wasm-hit: ${{ steps.engine-lookup.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
@@ -131,12 +131,19 @@ jobs:
               - 'crates/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
-      # Resolve the stable Rust cache key once and probe whether the release WASM engine cache
-      # already exists. On a hit, `engine-wasm` is skipped and all 4 browser shards + web start
-      # immediately; on a miss, `engine-wasm` builds release WASM once instead of 5 times.
-      - id: toolchain
+      # Read the preinstalled rustc cachekey locally (same YYYYMMDD<4-char-hash> formula as
+      # dtolnay/rust-toolchain) without a network roundtrip blocking every downstream job. If the
+      # runner image ever lags latest stable, engine-lookup misses and `engine-wasm` resolves
+      # dtolnay/rust-toolchain@stable once.
+      - name: Read preinstalled rustc cache key
+        id: rustc
         if: github.event_name != 'pull_request' || steps.filter.outputs.frontend == 'true' || steps.filter.outputs.web == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        run: |
+          set -euo pipefail
+          ver="$(rustc --version --verbose)"
+          date="$(printf '%s\n' "$ver" | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')"
+          hash="$(printf '%s\n' "$ver" | sed -ne 's/^commit-hash: \(....\).*/\1/p')"
+          echo "cachekey=${date}${hash}" >> "$GITHUB_OUTPUT"
       - name: Check document engine cache
         id: engine-lookup
         if: github.event_name != 'pull_request' || steps.filter.outputs.frontend == 'true' || steps.filter.outputs.web == 'true'
@@ -147,21 +154,24 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
   engine-wasm:
     # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
-    # future runs, and uploads a same-run artifact so the 4 browser shards and web job never rebuild
+    # future runs, and uploads a same-run artifact so the browser shards and web job never rebuild
     # even if actions/cache fails to save.
     name: Build document engine WASM
     needs: changes
     if: (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.web == 'true') && needs.changes.outputs.engine-wasm-hit != 'true'
     runs-on: ubuntu-24.04
+    outputs:
+      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - name: Document engine cache
@@ -172,7 +182,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - uses: swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -250,7 +260,8 @@ jobs:
           workspaces: crates
           key: engine-test-debug0-mold
       - run: cargo nextest run --workspace --all-features --no-fail-fast
-      - run: cargo test --workspace --all-features --doc
+      # Include ignored doctests here while all workspace crates are already compiled.
+      - run: cargo test --workspace --all-features --doc -- --include-ignored
       - name: Verify engine-samples covers all ignored tests
         working-directory: .
         run: node scripts/engine-samples.mjs --verify-ignored
@@ -283,7 +294,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
@@ -297,11 +307,10 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
-          key: engine-samples-opt1-debug0-mold
+          key: engine-samples-debug0-mold
       - name: LibreOffice packages
-        # A real install with the downloads cached, not a cache of the installed files: that only
-        # holds the packages missing from the runner image it was made on, so it breaks when the
-        # image drops one.
+        # A real install with the downloads cached, using the fast dpkg path when the runner image
+        # and package list match.
         uses: ./.github/actions/apt-install
         with:
           name: libreoffice
@@ -369,6 +378,12 @@ jobs:
       run:
         working-directory: crates
     steps:
+      - name: Exclude workspace and Cargo from Defender scanning
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          } catch {}
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -383,8 +398,8 @@ jobs:
       - run: cargo nextest run -p office-engine --no-fail-fast
       - run: cargo test -p office-engine --doc
 
-  app:
-    name: App lint and test
+  app-lint:
+    name: App format and lint
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
@@ -409,25 +424,55 @@ jobs:
           components: clippy, rustfmt
       - uses: taiki-e/install-action@v2
         with:
+          tool: mold
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: app-lint-debug0-mold
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  app-test:
+    name: App tests
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          name: app
+          run: sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
           tool: nextest, mold
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: app-debug0-mold
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+          key: app-test-debug0-mold
       - run: cargo nextest run --no-fail-fast
-      - run: cargo test --doc
+      - name: Run doc-tests if present
+        run: |
+          if grep -rnE '(///|//!)[[:space:]]*```' src/; then
+            cargo test --doc
+          fi
 
-  app-native:
-    name: App check on macOS and Windows
+  app-macos:
+    name: App check on macOS
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -445,20 +490,76 @@ jobs:
           workspaces: src-tauri
           key: app-native-debug0
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --lib collab
+
+  app-windows-lint:
+    name: App lint on Windows
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - name: Exclude workspace and Cargo from Defender scanning
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          } catch {}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: app-win-lint-debug0
+      - run: cargo clippy --all-targets -- -D warnings
+
+  app-windows-test:
+    name: App collab test on Windows
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - name: Exclude workspace and Cargo from Defender scanning
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          } catch {}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: app-win-test-debug0
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
       # original, which once kept shared documents from connecting at all.
       - run: cargo test --lib collab
 
   frontend:
-    # The browser tests in four shards at once. The document engine comes from cache (or from the
+    # The browser tests in six shards at once. The document engine comes from cache (or from the
     # single `engine-wasm` job on a miss), and licenses come from cache when inputs are unchanged.
-    name: Frontend build and browser tests (${{ matrix.shard }}/4)
+    name: Frontend build and browser tests (${{ matrix.shard }}/6)
     needs: [changes, engine-wasm]
     if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -485,7 +586,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Use the cached or artifact document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
@@ -531,14 +632,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-shell-${{ steps.playwright.outputs.version }}
-      # Playwright's system packages (fonts, mostly) through the apt cache, without upgrading
-      # already-installed packages named on the command line (avoiding a slow ldconfig run).
+      # Playwright's system packages (fonts, mostly) through the apt cache, using the fast dpkg
+      # path on exact runner-image + Playwright-version hits.
       - name: Playwright system packages
         uses: ./.github/actions/apt-install
         with:
           name: playwright
           update: 'false'
           no-upgrade: 'true'
+          cache-salt: ${{ steps.playwright.outputs.version }}
           run: npx playwright install-deps chromium
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --only-shell chromium
@@ -565,14 +667,14 @@ jobs:
           verify_pack eng 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
           verify_pack heb 11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db
           verify_pack ara e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729
-      - run: npm run test:browser -- --shard=${{ matrix.shard }}/4
+      - run: npm run test:browser -- --shard=${{ matrix.shard }}/6
         env:
           BROWSER_TEST_JOBS: "4"
       # The fixed large-document/sheet corpus runs in the same production build. Timing budgets are
       # deliberately loose enough not to flap on a shared runner; the startup byte budget is the
       # tight regression signal for preload/bundle weight.
       - name: Performance corpus
-        if: matrix.shard == 3
+        if: matrix.shard == 5
         run: npm run perf
         env:
           PERF_BUDGET_STARTUP_BYTES: "600000"
@@ -619,13 +721,13 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Collaboration client cache
         id: collab
         uses: actions/cache@v4
         with:
           path: src/collab/wasm
-          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Use the cached or artifact builds
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
         env:
@@ -734,7 +836,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, engine-windows, collab-wasm, app, app-native, frontend, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, engine-windows, collab-wasm, app-lint, app-test, app-macos, app-windows-lint, app-windows-test, frontend, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:
