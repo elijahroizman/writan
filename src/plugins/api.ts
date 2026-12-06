@@ -105,9 +105,11 @@ export interface TexService {
   status(): Promise<TexStatus>
   /**
    * Compiles `source` as the tab's document. Files it \input s or \includegraphics come from the
-   * file's folder (a new document has none). A compile asked for while one runs waits its turn.
+   * file's folder (a new document has none). A newer compile supersedes any in-flight or waiting one.
    */
   compile(source: string, options: { engine: string }): Promise<TexResult>
+  /** Cancels any in-flight or queued compile for this tab. */
+  cancel?(): void
   /** Offers to install TeX (Writan's own dialog). Resolves with the status afterwards. */
   install(): Promise<TexStatus>
 }

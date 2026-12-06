@@ -12,14 +12,18 @@
     allow(dead_code, unused_imports)
 )]
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::http::header;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -28,6 +32,29 @@ const ENGINES: [&str; 3] = ["pdflatex", "xelatex", "lualatex"];
 /// A runaway document (an endless loop in a macro) is stopped after this long.
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RUNS: usize = 4;
+const TEX_CANCELLED_ERR: &str = "TEX_CANCELLED";
+const MAX_PREAMBLE_FMT_BYTES: usize = 64 * 1024;
+const TEX_CACHE_TTL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const TEX_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const PRUNE_INTERVAL_SECS: u64 = 600;
+const FMT_DIR_NAME: &str = "_fmt";
+
+static BIN_CACHE: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct TabBuildState {
+    generation: u64,
+    active_req_id: u64,
+    cancelled_up_to: u64,
+    active_fmt: Option<String>,
+    cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+static ACTIVE_BUILDS: LazyLock<Mutex<HashMap<String, TabBuildState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static LAST_PRUNE_SECS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,13 +146,38 @@ fn exe(name: &str) -> String {
     }
 }
 
-/// The folder holding a TeX program, and the program's path.
+fn invalidate_bin_cache() {
+    BIN_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// The folder holding a TeX program, and the program's path (cached across compiles).
 fn find(name: &str) -> Option<PathBuf> {
+    let cached = BIN_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(name)
+        .cloned();
+    if let Some(cached) = cached {
+        if cached.is_file() {
+            return Some(cached);
+        }
+        BIN_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+    }
     let file = exe(name);
-    search_dirs()
+    let found = search_dirs()
         .into_iter()
         .map(|dir| dir.join(&file))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file());
+    if let Some(ref path) = found {
+        BIN_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), path.clone());
+    }
+    found
 }
 
 /// A command that doesn't flash a console window on Windows.
@@ -218,25 +270,68 @@ pub(crate) fn safe_name(name: &str, fallback: &str) -> String {
     }
 }
 
-/// Runs a program to completion, killing it after COMPILE_TIMEOUT.
-fn run(mut cmd: Command) -> Result<bool, String> {
-    let mut child = cmd
+enum RunError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<RunError> for String {
+    fn from(err: RunError) -> Self {
+        match err {
+            RunError::Cancelled => TEX_CANCELLED_ERR.to_string(),
+            RunError::Failed(msg) => msg,
+        }
+    }
+}
+
+async fn wait_cancelled(cancel_rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *cancel_rx.borrow() {
+        return;
+    }
+    while cancel_rx.changed().await.is_ok() {
+        if *cancel_rx.borrow() {
+            return;
+        }
+    }
+    // Sender dropped without cancelling: never fire cancellation spuriously.
+    std::future::pending::<()>().await;
+}
+
+/// Runs a program with event-driven wait, killing it immediately on cancellation or COMPILE_TIMEOUT.
+async fn run_cancellable(
+    cmd: Command,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<bool, RunError> {
+    if *cancel_rx.borrow() {
+        return Err(RunError::Cancelled);
+    }
+    let mut tokio_cmd = tokio::process::Command::from(cmd);
+    tokio_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Couldn't start TeX: {e}"))?;
-    let started = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            return Ok(status.success());
+        .kill_on_drop(true);
+    let mut child = tokio_cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            invalidate_bin_cache();
         }
-        if started.elapsed() > COMPILE_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("TeX took more than two minutes and was stopped.".into());
+        RunError::Failed(format!("Couldn't start TeX: {e}"))
+    })?;
+    tokio::select! {
+        res = child.wait() => {
+            let status = res.map_err(|e| RunError::Failed(e.to_string()))?;
+            Ok(status.success())
         }
-        std::thread::sleep(Duration::from_millis(25));
+        () = wait_cancelled(cancel_rx) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(RunError::Cancelled)
+        }
+        () = tokio::time::sleep(COMPILE_TIMEOUT) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(RunError::Failed("TeX took more than two minutes and was stopped.".into()))
+        }
     }
 }
 
@@ -254,13 +349,732 @@ fn needs_rerun(log: &str) -> bool {
         || log.contains("(rerunfilecheck)")
 }
 
-fn compile(
+fn sha256_str(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'%' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Whether `source` references external files beside the document (so source-hash skip must not bypass recompiles).
+fn has_external_deps(source: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "\\input",
+        "\\include",
+        "\\subfile",
+        "\\bibliography",
+        "\\addbibresource",
+        "\\includegraphics",
+        "\\lstinputlisting",
+        "\\verbatiminput",
+        "\\import",
+        "\\subimport",
+        "\\pgfplotstableread",
+        "\\csvreader",
+        "\\DTLloaddb",
+        "\\CatchFileDef",
+        "\\openin",
+        "\\externaldocument",
+    ];
+    for line in source.lines() {
+        let code = strip_comment(line);
+        if NEEDLES.iter().any(|n| code.contains(n)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Splits a LaTeX source into `(preamble, body, body_line_offset)` when safe to precompile as a `.fmt`.
+/// Returns `None` when the preamble is too small, lacks `\usepackage`, or uses directives incompatible with `.fmt`.
+fn split_preamble(source: &str) -> Option<(&str, &str, usize)> {
+    const UNSAFE_IN_FMT: &[&str] = &[
+        "\\input",
+        "\\include",
+        "\\subfile",
+        "\\filecontents",
+        "\\dump",
+        "\\endofdump",
+        "\\write18",
+        "\\includeonly",
+        "\\import",
+        "\\subimport",
+        "\\externaldocument",
+        "\\IfFileExists",
+        "\\InputIfFileExists",
+        "\\openin",
+    ];
+    let mut offset = 0usize;
+    let mut split_at = None;
+    for (line_no, chunk) in source.split_inclusive('\n').enumerate() {
+        let code = strip_comment(chunk).trim_start();
+        if code.starts_with("\\begin{document}") {
+            split_at = Some((offset, line_no));
+            break;
+        }
+        offset += chunk.len();
+    }
+    let (pos, body_line_offset) = split_at?;
+    let preamble = &source[..pos];
+    let body = &source[pos..];
+    if preamble.is_empty() || preamble.len() > MAX_PREAMBLE_FMT_BYTES {
+        return None;
+    }
+    let mut has_docclass = false;
+    let mut has_usepackage = false;
+    for line in preamble.lines() {
+        let code = strip_comment(line);
+        if code.contains("\\documentclass") {
+            has_docclass = true;
+        }
+        if code.contains("\\usepackage") {
+            has_usepackage = true;
+        }
+        if UNSAFE_IN_FMT.iter().any(|u| code.contains(u)) {
+            return None;
+        }
+    }
+    if !has_docclass || !has_usepackage {
+        return None;
+    }
+    Some((preamble, body, body_line_offset))
+}
+
+/// Scans `root` for local TeX/style files. Returns `None` if the tree is too deep or large to
+/// establish dependency freshness safely (caller then bypasses `.fmt` and source-hash shortcuts).
+fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
+    const LOCAL_EXTS: &[&str] = &[
+        "sty", "cls", "def", "clo", "cfg", "ltx", "tex", "bib", "bst",
+    ];
+    const MAX_DEPTH: usize = 8;
+    const MAX_ENTRIES: usize = 512;
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('.')
+                || matches!(name_str, "node_modules" | "target" | "__pycache__")
+            {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                if depth >= MAX_DEPTH {
+                    return None;
+                }
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Some(ext) = Path::new(name_str).extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !LOCAL_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0u128, |d| d.as_nanos());
+            out.push((rel, meta.len(), mtime));
+            if out.len() >= MAX_ENTRIES {
+                return None;
+            }
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+fn preamble_fmt_key(
+    program: &Path,
+    cwd: &Path,
+    job: &str,
+    local_files: &[(String, u64, u128)],
+    preamble: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(program.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    if let Ok(meta) = fs::metadata(program) {
+        hasher.update(meta.len().to_le_bytes());
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0u128, |d| d.as_nanos());
+        hasher.update(mtime.to_le_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(job.as_bytes());
+    hasher.update(b"\0");
+    if !local_files.is_empty() {
+        hasher.update(cwd.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        for (name, len, mtime) in local_files {
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(len.to_le_bytes());
+            hasher.update(mtime.to_le_bytes());
+        }
+    }
+    hasher.update(b"\0");
+    hasher.update(preamble.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn fmt_log_has_format_error(log: &str) -> bool {
+    log.contains("Fatal format file error")
+        || log.contains("I'm stymied")
+        || log.contains("doesn't match the pool")
+        || log.contains("can't find the format file")
+}
+
+/// Ensures a precompiled `.fmt` exists for `preamble` (pdflatex only). Returns the stem path for `-fmt=`.
+async fn ensure_preamble_fmt(
+    build_root: &Path,
+    safe_tab: &str,
+    ctx: &CompileCtx<'_>,
+    local_files: &[(String, u64, u128)],
+    preamble: &str,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<Option<PathBuf>, RunError> {
+    let fmt_dir = build_root.join(FMT_DIR_NAME);
+    if fs::create_dir_all(&fmt_dir).is_err() {
+        return Ok(None);
+    }
+    let key = format!(
+        "pdflatex-{}",
+        preamble_fmt_key(ctx.program, ctx.cwd, ctx.job, local_files, preamble)
+    );
+    let fmt_path = fmt_dir.join(format!("{key}.fmt"));
+    let skip_path = fmt_dir.join(format!("{key}.skip"));
+    // Register active format BEFORE checking existence so the pruner cannot delete it in the gap.
+    set_tab_active_fmt(safe_tab, Some(key.clone()));
+    if fmt_path.is_file() {
+        return Ok(Some(fmt_dir.join(&key)));
+    }
+    if skip_path.is_file() {
+        set_tab_active_fmt(safe_tab, None);
+        return Ok(None);
+    }
+    let Ok(stage) = tempfile::Builder::new()
+        .prefix(".fmt-stage-")
+        .tempdir_in(&fmt_dir)
+    else {
+        set_tab_active_fmt(safe_tab, None);
+        return Ok(None);
+    };
+    let pre_tex = stage.path().join("preamble.tex");
+    let mut content = String::with_capacity(preamble.len() + 8);
+    content.push_str(preamble);
+    if !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("\\dump\n");
+    if fs::write(&pre_tex, content).is_err() {
+        set_tab_active_fmt(safe_tab, None);
+        return Ok(None);
+    }
+    let mut cmd = command(ctx.program);
+    // Run `-ini` with the document's real `-jobname` so `\jobname` in the preamble matches a full compile.
+    cmd.current_dir(ctx.cwd)
+        .arg("-ini")
+        .arg("-interaction=nonstopmode")
+        .arg(format!("-output-directory={}", stage.path().display()))
+        .arg(format!("-jobname={}", ctx.job))
+        .arg(if ctx.miktex {
+            "--restrict-write18"
+        } else {
+            "-shell-restricted"
+        });
+    if ctx.miktex {
+        cmd.arg("--enable-installer");
+    }
+    cmd.arg("&pdflatex").arg(&pre_tex);
+    let ok = match run_cancellable(cmd, cancel_rx).await {
+        Ok(ok) => ok,
+        Err(RunError::Cancelled) => {
+            set_tab_active_fmt(safe_tab, None);
+            return Err(RunError::Cancelled);
+        }
+        Err(RunError::Failed(_)) => {
+            let _ = fs::write(&skip_path, b"");
+            set_tab_active_fmt(safe_tab, None);
+            return Ok(None);
+        }
+    };
+    let produced = stage.path().join(format!("{}.fmt", ctx.job));
+    if ok && produced.is_file() {
+        if fs::rename(&produced, &fmt_path).is_ok() || fmt_path.is_file() {
+            return Ok(Some(fmt_dir.join(&key)));
+        }
+    } else {
+        let _ = fs::write(&skip_path, b"");
+    }
+    set_tab_active_fmt(safe_tab, None);
+    Ok(None)
+}
+
+fn dir_size(path: &Path) -> u64 {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.is_file() {
+            return meta.len();
+        }
+    }
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(ft) = entry.file_type() {
+            if ft.is_dir() {
+                total += dir_size(&p);
+            } else if ft.is_file() {
+                total += entry.metadata().map_or(0, |m| m.len());
+            }
+        }
+    }
+    total
+}
+
+fn entry_mtime(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(UNIX_EPOCH)
+}
+
+fn active_tab_keys() -> Vec<String> {
+    ACTIVE_BUILDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, s)| s.cancel_tx.is_some())
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+fn is_entry_active_locked(
+    map: &HashMap<String, TabBuildState>,
+    path: &Path,
+    build_root: &Path,
+    active_fmt_name: Option<&str>,
+) -> bool {
+    if path.parent() == Some(build_root.join(FMT_DIR_NAME).as_path()) {
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if fname.starts_with(".fmt-stage-") || active_fmt_name.is_some_and(|a| fname.starts_with(a))
+        {
+            return true;
+        }
+        return map.values().any(|s| {
+            s.cancel_tx.is_some()
+                && s.active_fmt
+                    .as_deref()
+                    .is_some_and(|a| fname.starts_with(a))
+        });
+    }
+    let Some(tab_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    map.get(tab_name).is_some_and(|s| s.cancel_tx.is_some())
+}
+
+fn is_entry_currently_active(
+    path: &Path,
+    build_root: &Path,
+    active_fmt_name: Option<&str>,
+) -> bool {
+    let map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    is_entry_active_locked(&map, path, build_root, active_fmt_name)
+}
+
+/// Atomically verifies `path` is still idle under `ACTIVE_BUILDS` and removes it, preventing
+/// TOCTOU races against newly-registering tab builds or `.fmt` lookups.
+fn remove_if_idle(
+    path: &Path,
+    is_dir: bool,
+    build_root: &Path,
+    protected_tabs: &[String],
+    active_fmt_name: Option<&str>,
+) -> bool {
+    let map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    if path.parent() == Some(build_root) {
+        if let Some(tab_name) = path.file_name().and_then(|n| n.to_str()) {
+            if protected_tabs.iter().any(|t| t == tab_name) {
+                return false;
+            }
+        }
+    }
+    if is_entry_active_locked(&map, path, build_root, active_fmt_name) {
+        return false;
+    }
+    if is_dir {
+        let _ = fs::remove_dir_all(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+    true
+}
+
+fn set_tab_active_fmt(safe_key: &str, fmt_name: Option<String>) {
+    let mut map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(state) = map.get_mut(safe_key) {
+        state.active_fmt = fmt_name;
+    }
+}
+
+/// Removes all auxiliary artifacts (including `\include`-generated `chapter.aux` files) in `build`
+/// before falling back from a failed `.fmt` pass to a clean full compile.
+fn clean_aux_files(build: &Path) {
+    const AUX_EXTS: &[&str] = &[
+        "pdf", "aux", "out", "toc", "lof", "lot", "bbl", "bcf", "nav", "snm", "vrb", "idx", "ilg",
+        "ind",
+    ];
+    let mut stack = vec![build.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_dir() {
+                    stack.push(path);
+                } else if ft.is_file()
+                    && path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| AUX_EXTS.iter().any(|a| e.eq_ignore_ascii_case(a)))
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
+fn prune_tex_cache_now(
+    build_root: &Path,
+    protected_tabs: &[String],
+    active_fmt_name: Option<&str>,
+    ttl: Duration,
+    max_bytes: u64,
+) {
+    let now = SystemTime::now();
+    let mut protected_bytes = 0u64;
+    let mut candidates: Vec<(PathBuf, bool, SystemTime, u64)> = Vec::new();
+    let Ok(entries) = fs::read_dir(build_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let path = entry.path();
+        if name_str == FMT_DIR_NAME {
+            if let Ok(fmt_entries) = fs::read_dir(&path) {
+                for fe in fmt_entries.flatten() {
+                    let fp = fe.path();
+                    let size = dir_size(&fp);
+                    if is_entry_currently_active(&fp, build_root, active_fmt_name) {
+                        protected_bytes = protected_bytes.saturating_add(size);
+                        continue;
+                    }
+                    let mtime = entry_mtime(&fp);
+                    let is_dir = fe.file_type().is_ok_and(|t| t.is_dir());
+                    candidates.push((fp, is_dir, mtime, size));
+                }
+            }
+            continue;
+        }
+        let size = dir_size(&path);
+        if protected_tabs.iter().any(|t| t == name_str.as_ref())
+            || is_entry_currently_active(&path, build_root, active_fmt_name)
+        {
+            protected_bytes = protected_bytes.saturating_add(size);
+            continue;
+        }
+        let mtime = entry_mtime(&path);
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        candidates.push((path, is_dir, mtime, size));
+    }
+
+    // 1. Delete idle entries older than TTL atomically under ACTIVE_BUILDS.
+    let mut remaining = Vec::new();
+    let mut total_bytes = protected_bytes;
+    for item in candidates {
+        let expired = now.duration_since(item.2).is_ok_and(|age| age > ttl);
+        if expired {
+            if !remove_if_idle(&item.0, item.1, build_root, protected_tabs, active_fmt_name) {
+                total_bytes = total_bytes.saturating_add(item.3);
+            }
+        } else {
+            total_bytes = total_bytes.saturating_add(item.3);
+            remaining.push(item);
+        }
+    }
+
+    // 2. If total (including protected active entries) exceeds max_bytes, delete oldest idle entries.
+    if total_bytes > max_bytes {
+        remaining.sort_by_key(|item| item.2);
+        for item in remaining {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if remove_if_idle(&item.0, item.1, build_root, protected_tabs, active_fmt_name) {
+                total_bytes = total_bytes.saturating_sub(item.3);
+            }
+        }
+    }
+}
+
+fn maybe_prune_tex_cache(build_root: PathBuf, active_tab: String, active_fmt_name: Option<String>) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let prev = LAST_PRUNE_SECS.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(prev) < PRUNE_INTERVAL_SECS {
+        return;
+    }
+    if LAST_PRUNE_SECS
+        .compare_exchange(prev, now_secs, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("tex-cache-prune".into())
+        .spawn(move || {
+            let mut protected = active_tab_keys();
+            if !protected.iter().any(|t| t == &active_tab) {
+                protected.push(active_tab);
+            }
+            prune_tex_cache_now(
+                &build_root,
+                &protected,
+                active_fmt_name.as_deref(),
+                TEX_CACHE_TTL,
+                TEX_CACHE_MAX_BYTES,
+            );
+        });
+}
+
+fn begin_tab_compile(
+    safe_key: &str,
+    request_id: Option<u64>,
+) -> Option<(
+    u64,
+    tokio::sync::watch::Receiver<bool>,
+    Arc<tokio::sync::Mutex<()>>,
+)> {
+    let mut map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let state = map
+        .entry(safe_key.to_string())
+        .or_insert_with(|| TabBuildState {
+            generation: 0,
+            active_req_id: 0,
+            cancelled_up_to: 0,
+            active_fmt: None,
+            cancel_tx: None,
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+        });
+    if let Some(req_id) = request_id {
+        if req_id > 0 && req_id <= state.cancelled_up_to {
+            return None;
+        }
+        state.active_req_id = req_id;
+    }
+    if let Some(prev) = state.cancel_tx.take() {
+        let _ = prev.send(true);
+    }
+    state.generation += 1;
+    let generation = state.generation;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    state.cancel_tx = Some(tx);
+    Some((generation, rx, Arc::clone(&state.lock)))
+}
+
+fn finish_tab_compile(safe_key: &str, generation: u64) {
+    let mut map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(state) = map.get_mut(safe_key) {
+        if state.generation == generation {
+            state.cancel_tx = None;
+            state.active_fmt = None;
+        }
+    }
+}
+
+fn cancel_tab_compile(safe_key: &str, request_id: Option<u64>) {
+    let mut map = ACTIVE_BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let state = map
+        .entry(safe_key.to_string())
+        .or_insert_with(|| TabBuildState {
+            generation: 0,
+            active_req_id: 0,
+            cancelled_up_to: 0,
+            active_fmt: None,
+            cancel_tx: None,
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+        });
+    if let Some(req_id) = request_id {
+        if req_id > 0 {
+            state.cancelled_up_to = state.cancelled_up_to.max(req_id);
+            if state.active_req_id == 0 || state.active_req_id <= req_id {
+                if let Some(tx) = state.cancel_tx.take() {
+                    let _ = tx.send(true);
+                }
+            }
+            return;
+        }
+    }
+    if let Some(tx) = state.cancel_tx.take() {
+        let _ = tx.send(true);
+    }
+}
+
+struct CompileCtx<'a> {
+    program: &'a Path,
+    miktex: bool,
+    cwd: &'a Path,
+    build: &'a Path,
+    job: &'a str,
+    tex: &'a Path,
+    log_path: &'a Path,
+}
+
+async fn run_compile_passes(
+    ctx: &CompileCtx<'_>,
+    fmt_stem: Option<&Path>,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<bool, RunError> {
+    let latex = || {
+        let mut cmd = command(ctx.program);
+        // One message per log line, so errors can be read back (TeX Live wraps at 79 otherwise).
+        cmd.current_dir(ctx.cwd)
+            .env("max_print_line", "10000")
+            .env("error_line", "254")
+            .env("half_error_line", "238")
+            .arg("-interaction=nonstopmode")
+            .arg("-file-line-error")
+            .arg(format!("-output-directory={}", ctx.build.display()));
+        if let Some(fmt) = fmt_stem {
+            cmd.arg(format!("-fmt={}", fmt.display()));
+        }
+        // \write18 may run only TeX's own safe list of programs, even if the TeX installation is set
+        // to allow any (people do that for minted): opening a downloaded .tex mustn't run commands.
+        cmd.arg(if ctx.miktex {
+            "--restrict-write18"
+        } else {
+            "-shell-restricted"
+        });
+        if ctx.miktex {
+            // Packages the document needs install by themselves instead of asking.
+            cmd.arg("--enable-installer");
+        }
+        cmd.arg(ctx.tex);
+        cmd
+    };
+
+    let mut bib_done = false;
+    let mut last_ok = false;
+    for _ in 0..MAX_RUNS {
+        last_ok = run_cancellable(latex(), cancel_rx).await?;
+        let log = read_lossy(ctx.log_path);
+        if !bib_done {
+            bib_done = true;
+            let aux = read_lossy(&ctx.build.join(format!("{}.aux", ctx.job)));
+            let bbl = ctx.build.join(format!("{}.bbl", ctx.job));
+            let bcf = ctx.build.join(format!("{}.bcf", ctx.job));
+            let biber = bcf.is_file() && (!bbl.is_file() || log.contains("Please (re)run Biber"));
+            let bibtex = !bcf.is_file()
+                && aux.contains("\\bibdata")
+                && (!bbl.is_file() || log.contains("Citation") && log.contains("undefined"));
+            if biber || bibtex {
+                let tool = if biber { "biber" } else { "bibtex" };
+                if let Some(bib_prog) = find(tool) {
+                    let mut cmd = command(&bib_prog);
+                    if biber {
+                        cmd.current_dir(ctx.build)
+                            .arg("--input-directory")
+                            .arg(ctx.cwd)
+                            .arg(ctx.job);
+                    } else {
+                        // bibtex reads .bib files from where it runs; BIBINPUTS adds the document's folder.
+                        let sep = if cfg!(windows) { ";" } else { ":" };
+                        let mut inputs = OsString::from(ctx.cwd.as_os_str());
+                        inputs.push(sep);
+                        cmd.current_dir(ctx.build)
+                            .env("BIBINPUTS", inputs)
+                            .arg(ctx.job);
+                    }
+                    run_cancellable(cmd, cancel_rx).await?;
+                    continue;
+                }
+            }
+        }
+        if !needs_rerun(&log) {
+            break;
+        }
+    }
+    Ok(last_ok)
+}
+
+async fn compile(
     build_root: PathBuf,
     key: &str,
     source: &str,
     dir: Option<&str>,
     engine: &str,
     job: &str,
+    cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(Option<Vec<u8>>, PathBuf, String), String> {
     if !ENGINES.contains(&engine) {
         return Err(format!("Unknown TeX engine “{engine}”."));
@@ -272,86 +1086,123 @@ fn compile(
             "TeX isn't installed.".to_string()
         }
     })?;
-    let build = build_root.join(safe_name(key, "document"));
+    let safe_tab = safe_name(key, "document");
+    let build = build_root.join(&safe_tab);
     fs::create_dir_all(&build).map_err(|e| e.to_string())?;
     let job = safe_name(job, "document");
     let tex = build.join(format!("{job}.tex"));
-    fs::write(&tex, source).map_err(|e| e.to_string())?;
     let pdf = build.join(format!("{job}.pdf"));
     let log_path = build.join(format!("{job}.log"));
-    // A failed compile mustn't hand back the last good PDF as if it were new.
-    let _ = fs::remove_file(&pdf);
+    let hash_path = build.join(".writan-hash");
 
     let cwd = dir
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
         .unwrap_or_else(|| build.clone());
-    let miktex = is_miktex(&program);
-    let latex = || {
-        let mut cmd = command(&program);
-        // One message per log line, so errors can be read back (TeX Live wraps at 79 otherwise).
-        cmd.current_dir(&cwd)
-            .env("max_print_line", "10000")
-            .env("error_line", "254")
-            .env("half_error_line", "238")
-            .arg("-interaction=nonstopmode")
-            .arg("-file-line-error")
-            .arg(format!("-output-directory={}", build.display()));
-        // \write18 may run only TeX's own safe list of programs, even if the TeX installation is set
-        // to allow any (people do that for minted): opening a downloaded .tex mustn't run commands.
-        cmd.arg(if miktex {
-            "--restrict-write18"
-        } else {
-            "-shell-restricted"
-        });
-        if miktex {
-            // Packages the document needs install by themselves instead of asking.
-            cmd.arg("--enable-installer");
-        }
-        cmd.arg(&tex);
-        cmd
+    let local_files = if cwd != build {
+        local_tex_files(&cwd)
+    } else {
+        Some(Vec::new())
     };
 
-    let mut bib_done = false;
-    for _ in 0..MAX_RUNS {
-        run(latex())?;
-        let log = read_lossy(&log_path);
-        if !bib_done {
-            bib_done = true;
-            let aux = read_lossy(&build.join(format!("{job}.aux")));
-            let bbl = build.join(format!("{job}.bbl"));
-            let bcf = build.join(format!("{job}.bcf"));
-            let biber = bcf.is_file() && (!bbl.is_file() || log.contains("Please (re)run Biber"));
-            let bibtex = !bcf.is_file()
-                && aux.contains("\\bibdata")
-                && (!bbl.is_file() || log.contains("Citation") && log.contains("undefined"));
-            if biber || bibtex {
-                let tool = if biber { "biber" } else { "bibtex" };
-                if let Some(program) = find(tool) {
-                    let mut cmd = command(&program);
-                    if biber {
-                        cmd.current_dir(&build)
-                            .arg("--input-directory")
-                            .arg(&cwd)
-                            .arg(&job);
-                    } else {
-                        // bibtex reads .bib files from where it runs; BIBINPUTS adds the document's folder.
-                        let sep = if cfg!(windows) { ";" } else { ":" };
-                        let mut inputs = OsString::from(cwd.as_os_str());
-                        inputs.push(sep);
-                        cmd.current_dir(&build).env("BIBINPUTS", inputs).arg(&job);
+    // Fast path: skip identical re-compiles only when dependency freshness is established and no local TeX files exist.
+    let self_contained =
+        !has_external_deps(source) && local_files.as_ref().is_some_and(Vec::is_empty);
+    let source_key = format!("{engine}\n{job}\n{}", sha256_str(source));
+    if self_contained
+        && pdf.is_file()
+        && log_path.is_file()
+        && fs::read_to_string(&hash_path).ok().as_deref() == Some(source_key.as_str())
+    {
+        return Ok((fs::read(&pdf).ok(), tex, read_lossy(&log_path)));
+    }
+
+    // A failed compile mustn't hand back the last good PDF as if it were new.
+    let _ = fs::remove_file(&pdf);
+    let _ = fs::remove_file(&hash_path);
+
+    let miktex = is_miktex(&program);
+    let ctx = CompileCtx {
+        program: &program,
+        miktex,
+        cwd: &cwd,
+        build: &build,
+        job: &job,
+        tex: &tex,
+        log_path: &log_path,
+    };
+
+    // Precompile the preamble into a cached `.fmt` for pdflatex, with transparent fallback to full compile.
+    let mut used_fmt_name: Option<String> = None;
+    let mut compiled_with_fmt = false;
+    if engine == "pdflatex" {
+        if let (Some(local_files), Some((preamble, body, body_line_offset))) =
+            (local_files.as_deref(), split_preamble(source))
+        {
+            if let Some(fmt_stem) = ensure_preamble_fmt(
+                &build_root,
+                &safe_tab,
+                &ctx,
+                local_files,
+                preamble,
+                cancel_rx,
+            )
+            .await
+            .map_err(String::from)?
+            {
+                let fmt_name = fmt_stem
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned);
+                let mut padded_body = String::with_capacity(body_line_offset * 2 + body.len());
+                for _ in 0..body_line_offset {
+                    padded_body.push_str("%\n");
+                }
+                padded_body.push_str(body);
+                fs::write(&tex, padded_body).map_err(|e| e.to_string())?;
+                match run_compile_passes(&ctx, Some(&fmt_stem), cancel_rx).await {
+                    Ok(true) => {
+                        let log = read_lossy(&log_path);
+                        if pdf.is_file() && !fmt_log_has_format_error(&log) {
+                            compiled_with_fmt = true;
+                            used_fmt_name = fmt_name;
+                        } else {
+                            if fmt_log_has_format_error(&log) {
+                                let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
+                            }
+                            clean_aux_files(&build);
+                        }
                     }
-                    run(cmd)?;
-                    continue;
+                    Ok(false) => {
+                        let log = read_lossy(&log_path);
+                        if fmt_log_has_format_error(&log) {
+                            let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
+                        }
+                        clean_aux_files(&build);
+                    }
+                    Err(RunError::Cancelled) => return Err(TEX_CANCELLED_ERR.to_string()),
+                    Err(RunError::Failed(_)) => {
+                        clean_aux_files(&build);
+                    }
                 }
             }
         }
-        if !needs_rerun(&log) {
-            break;
-        }
     }
+
+    if !compiled_with_fmt {
+        fs::write(&tex, source).map_err(|e| e.to_string())?;
+        run_compile_passes(&ctx, None, cancel_rx)
+            .await
+            .map_err(String::from)?;
+    }
+
+    let pdf_bytes = fs::read(&pdf).ok();
+    if self_contained && pdf_bytes.is_some() {
+        let _ = fs::write(&hash_path, &source_key);
+    }
+    maybe_prune_tex_cache(build_root, safe_tab, used_fmt_name);
     let log = read_lossy(&log_path);
-    Ok((fs::read(&pdf).ok(), tex, log))
+    Ok((pdf_bytes, tex, log))
 }
 
 /// Compiles and answers in one binary message: the PDF's length (u32, little-endian; 0 for
@@ -365,17 +1216,35 @@ pub async fn tex_compile<R: Runtime>(
     dir: Option<String>,
     engine: String,
     job: String,
+    request_id: Option<u64>,
 ) -> Result<Response, String> {
     let root = app
         .path()
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("tex");
-    let (pdf, file, log) = tauri::async_runtime::spawn_blocking(move || {
-        compile(root, &key, &source, dir.as_deref(), &engine, &job)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let safe_key = safe_name(&key, "document");
+    let Some((generation, mut cancel_rx, tab_lock)) = begin_tab_compile(&safe_key, request_id)
+    else {
+        return Err(TEX_CANCELLED_ERR.to_string());
+    };
+    let _tab_guard = tab_lock.lock().await;
+    if *cancel_rx.borrow() {
+        finish_tab_compile(&safe_key, generation);
+        return Err(TEX_CANCELLED_ERR.to_string());
+    }
+    let result = compile(
+        root,
+        &key,
+        &source,
+        dir.as_deref(),
+        &engine,
+        &job,
+        &mut cancel_rx,
+    )
+    .await;
+    finish_tab_compile(&safe_key, generation);
+    let (pdf, file, log) = result?;
     let pdf = pdf.unwrap_or_default();
     let file = file.to_string_lossy();
     let mut out = Vec::with_capacity(8 + pdf.len() + file.len() + log.len());
@@ -387,11 +1256,38 @@ pub async fn tex_compile<R: Runtime>(
     Ok(Response::new(out))
 }
 
+/// Immediately cancels any in-flight TeX compile for `key` (optionally scoped to `request_id`).
+#[tauri::command]
+pub async fn tex_cancel(key: String, request_id: Option<u64>) {
+    let safe_key = safe_name(&key, "document");
+    cancel_tab_compile(&safe_key, request_id);
+}
+
 /// A closed tab's build folder.
 #[tauri::command]
-pub fn tex_forget<R: Runtime>(app: AppHandle<R>, key: String) {
-    if let Ok(root) = app.path().app_cache_dir() {
-        let _ = fs::remove_dir_all(root.join("tex").join(safe_name(&key, "document")));
+pub async fn tex_forget<R: Runtime>(app: AppHandle<R>, key: String) {
+    let safe_key = safe_name(&key, "document");
+    cancel_tab_compile(&safe_key, None);
+    let Ok(root) = app.path().app_cache_dir() else {
+        return;
+    };
+    let target = root.join("tex").join(&safe_key);
+    let tab_lock = ACTIVE_BUILDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&safe_key)
+        .map(|s| Arc::clone(&s.lock));
+    if let Some(lock) = tab_lock {
+        let _guard = lock.lock().await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = fs::remove_dir_all(&target);
+        })
+        .await;
+    } else {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = fs::remove_dir_all(&target);
+        })
+        .await;
     }
 }
 
@@ -871,6 +1767,7 @@ pub async fn tex_install<R: Runtime>(
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let result = install(&app, &variant, &dir);
         let _ = fs::remove_dir_all(&dir);
+        invalidate_bin_cache();
         result?;
         Ok(status())
     })
@@ -1004,6 +1901,7 @@ pub async fn tex_uninstall<R: Runtime>(app: AppHandle<R>) -> Result<TexStatus, S
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let result = uninstall(&app, &dir);
         let _ = fs::remove_dir_all(&dir);
+        invalidate_bin_cache();
         result?;
         Ok(status())
     })
@@ -1062,6 +1960,8 @@ mod tests {
     #[test]
     #[ignore]
     fn compiles_with_tex() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let root = std::env::temp_dir().join(format!("ws-tex-test-{}", std::process::id()));
         let dir = root.join("doc");
         fs::create_dir_all(&dir).unwrap();
@@ -1072,15 +1972,17 @@ mod tests {
         .unwrap();
         fs::write(dir.join("refs.bib"), "@book{knuth, author={Donald Knuth}, title={The TeXbook}, year={1984}, publisher={Addison-Wesley}}\n").unwrap();
         let source = "\\documentclass{article}\n\\begin{document}\nSee section~\\ref{sec:inc} and \\cite{knuth}.\n\\input{chapter}\n\\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n";
-        let (pdf, file, log) = compile(
-            root.join("build"),
-            "tab1",
-            source,
-            dir.to_str(),
-            "pdflatex",
-            "My Doc",
-        )
-        .unwrap();
+        let (pdf, file, log) = rt
+            .block_on(compile(
+                root.join("build"),
+                "tab1",
+                source,
+                dir.to_str(),
+                "pdflatex",
+                "My Doc",
+                &mut cancel_rx,
+            ))
+            .unwrap();
         assert!(pdf.is_some_and(|p| p.starts_with(b"%PDF")), "{log}");
         assert!(file.ends_with("MyDoc.tex"));
         // References settled (a rerun) and the citation resolved (bibtex found refs.bib).
@@ -1090,24 +1992,198 @@ mod tests {
             "nothing is written beside the document"
         );
 
-        let (pdf, _, log) = compile(root.join("build"), "tab1", "\\documentclass{article}\n\\begin{document}\nText.\n\\nosuchcommand\n\\end{document}\n", dir.to_str(), "pdflatex", "My Doc").unwrap();
+        let (pdf, _, log) = rt
+            .block_on(compile(
+                root.join("build"),
+                "tab1",
+                "\\documentclass{article}\n\\begin{document}\nText.\n\\nosuchcommand\n\\end{document}\n",
+                dir.to_str(),
+                "pdflatex",
+                "My Doc",
+                &mut cancel_rx,
+            ))
+            .unwrap();
         assert!(log.contains(":4: Undefined control sequence"), "{log}");
         assert!(pdf.is_some());
 
-        let (pdf, _, _) = compile(
-            root.join("build"),
-            "tab1",
-            "\\documentclass{article}\n\\begin{document}\n\\input{missing}\n",
-            dir.to_str(),
-            "pdflatex",
-            "My Doc",
-        )
-        .unwrap();
+        let (pdf, _, _) = rt
+            .block_on(compile(
+                root.join("build"),
+                "tab1",
+                "\\documentclass{article}\n\\begin{document}\n\\input{missing}\n",
+                dir.to_str(),
+                "pdflatex",
+                "My Doc",
+                &mut cancel_rx,
+            ))
+            .unwrap();
         assert!(
             pdf.is_none(),
             "a fatal error makes no PDF, and the last one isn't handed back"
         );
+
+        // Precompiled preamble `.fmt` path: builds `.fmt`, preserves error line numbers, and hits source-hash skip.
+        let fmt_doc = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amssymb}\n\\begin{document}\nHello $e^{i\\pi}+1=0$.\n\\end{document}\n";
+        let (pdf1, _, log1) = rt
+            .block_on(compile(
+                root.join("build"),
+                "tab-fmt",
+                fmt_doc,
+                None,
+                "pdflatex",
+                "FmtDoc",
+                &mut cancel_rx,
+            ))
+            .unwrap();
+        assert!(pdf1.is_some_and(|p| p.starts_with(b"%PDF")), "{log1}");
+        assert!(
+            fs::read_dir(root.join("build").join(FMT_DIR_NAME))
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("fmt")),
+            "expected a cached .fmt file"
+        );
+        // Same preamble, edited body with an error on line 6 -> line 6 preserved in log.
+        let fmt_err = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amssymb}\n\\begin{document}\nHello.\n\\nosuchcommand\n\\end{document}\n";
+        let (pdf2, _, log2) = rt
+            .block_on(compile(
+                root.join("build"),
+                "tab-fmt",
+                fmt_err,
+                None,
+                "pdflatex",
+                "FmtDoc",
+                &mut cancel_rx,
+            ))
+            .unwrap();
+        assert!(pdf2.is_some());
+        assert!(log2.contains(":6: Undefined control sequence"), "{log2}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn splits_preamble_and_skips_unsafe_directives() {
+        let good = "\\documentclass{article}\n\\usepackage{amsmath}\n% \\begin{document} in comment\n\\title{Hi}\n\\begin{document}\nBody.\n\\end{document}\n";
+        let (pre, body, line_offset) = split_preamble(good).unwrap();
+        assert!(pre.contains("\\usepackage{amsmath}"));
+        assert!(body.starts_with("\\begin{document}"));
+        assert_eq!(line_offset, 4);
+
+        // No \usepackage -> skip .fmt overhead.
+        let minimal = "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n";
+        assert!(split_preamble(minimal).is_none());
+
+        // Preamble with \input -> skip .fmt so external macros aren't frozen.
+        let with_input = "\\documentclass{article}\n\\usepackage{amsmath}\n\\input{macros}\n\\begin{document}\nHi\n\\end{document}\n";
+        assert!(split_preamble(with_input).is_none());
+    }
+
+    #[test]
+    fn external_deps_detection() {
+        assert!(!has_external_deps(
+            "\\documentclass{article}\n% \\input{commented}\n\\begin{document}\nHello\n\\end{document}"
+        ));
+        assert!(has_external_deps(
+            "\\documentclass{article}\n\\begin{document}\n\\includegraphics{fig.png}\n\\end{document}"
+        ));
+        assert!(has_external_deps(
+            "\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_kills_running_process_promptly() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30"]);
+            let started = Instant::now();
+            let cancel_task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let _ = tx.send(true);
+            });
+            let res = run_cancellable(cmd, &mut rx).await;
+            cancel_task.await.unwrap();
+            assert!(matches!(res, Err(RunError::Cancelled)));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "cancellation took {:?}",
+                started.elapsed()
+            );
+        });
+    }
+
+    #[test]
+    fn prune_cache_enforces_size_budget_and_preserves_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("active-tab");
+        let old1 = dir.path().join("old-tab-1");
+        let old2 = dir.path().join("old-tab-2");
+        fs::create_dir_all(&active).unwrap();
+        fs::create_dir_all(&old1).unwrap();
+        fs::create_dir_all(&old2).unwrap();
+        fs::write(active.join("doc.pdf"), vec![1u8; 4096]).unwrap();
+        fs::write(old1.join("doc.pdf"), vec![2u8; 4096]).unwrap();
+        fs::write(old2.join("doc.pdf"), vec![3u8; 4096]).unwrap();
+
+        prune_tex_cache_now(
+            dir.path(),
+            &["active-tab".to_string()],
+            None,
+            Duration::from_secs(3600),
+            5000,
+        );
+        assert!(active.exists(), "active tab must be preserved");
+        // Protected active tab is 4096 B, so both 4096 B old tabs must be evicted to stay <= 5000 B.
+        assert!(!old1.exists() && !old2.exists());
+    }
+
+    #[test]
+    fn stale_cached_binary_removal_does_not_deadlock() {
+        let missing = std::env::temp_dir().join("writan-nonexistent-tex-bin-check");
+        let _ = fs::remove_file(&missing);
+        BIN_CACHE
+            .lock()
+            .unwrap()
+            .insert("writan_missing_bin".into(), missing);
+        assert!(find("writan_missing_bin").is_none());
+    }
+
+    #[test]
+    fn request_id_cancellation_handles_early_and_late_signals() {
+        let key = format!("req-id-test-{}", std::process::id());
+        // Early cancel for request 1 before it registers:
+        cancel_tab_compile(&key, Some(1));
+        assert!(begin_tab_compile(&key, Some(1)).is_none());
+        // Request 2 registers and is unaffected by a late cancel for request 1:
+        let (gen2, rx2, _lock) = begin_tab_compile(&key, Some(2)).unwrap();
+        cancel_tab_compile(&key, Some(1));
+        assert!(
+            !*rx2.borrow(),
+            "late cancel for req 1 must not cancel req 2"
+        );
+        // Cancel for request 2 cancels request 2:
+        cancel_tab_compile(&key, Some(2));
+        assert!(*rx2.borrow());
+        finish_tab_compile(&key, gen2);
+    }
+
+    #[test]
+    fn fmt_key_distinguishes_jobname_and_local_packages() {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        fs::write(d1.path().join("local.sty"), b"% v1").unwrap();
+        fs::write(d2.path().join("local.sty"), b"% version two").unwrap();
+        let pre = "\\documentclass{article}\n\\usepackage{local}\n";
+        let f1 = local_tex_files(d1.path()).unwrap();
+        let f2 = local_tex_files(d2.path()).unwrap();
+        let k1 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d1.path(), "doc", &f1, pre);
+        let k2 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d2.path(), "doc", &f2, pre);
+        let k3 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d1.path(), "other", &f1, pre);
+        assert_ne!(k1, k2, "different local.sty folders must not share a .fmt");
+        assert_ne!(k1, k3, "different job names must not share a .fmt");
     }
 
     #[test]
