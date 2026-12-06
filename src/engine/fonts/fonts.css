@@ -4,7 +4,7 @@
 
 @font-face {
   font-family: 'Carlito';
-  src: url('./Carlito-Regular.ttf') format('truetype');
+  src: url('./Carlito-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -12,7 +12,7 @@
 
 @font-face {
   font-family: 'Carlito';
-  src: url('./Carlito-Bold.ttf') format('truetype');
+  src: url('./Carlito-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -20,7 +20,7 @@
 
 @font-face {
   font-family: 'Carlito';
-  src: url('./Carlito-Italic.ttf') format('truetype');
+  src: url('./Carlito-Italic.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: block;
@@ -28,7 +28,7 @@
 
 @font-face {
   font-family: 'Carlito';
-  src: url('./Carlito-BoldItalic.ttf') format('truetype');
+  src: url('./Carlito-BoldItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: block;
@@ -36,7 +36,7 @@
 
 @font-face {
   font-family: 'Caladea';
-  src: url('./Caladea-Regular.ttf') format('truetype');
+  src: url('./Caladea-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -44,7 +44,7 @@
 
 @font-face {
   font-family: 'Caladea';
-  src: url('./Caladea-Bold.ttf') format('truetype');
+  src: url('./Caladea-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -52,7 +52,7 @@
 
 @font-face {
   font-family: 'Caladea';
-  src: url('./Caladea-Italic.ttf') format('truetype');
+  src: url('./Caladea-Italic.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: block;
@@ -60,7 +60,7 @@
 
 @font-face {
   font-family: 'Caladea';
-  src: url('./Caladea-BoldItalic.ttf') format('truetype');
+  src: url('./Caladea-BoldItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: block;
@@ -68,7 +68,7 @@
 
 @font-face {
   font-family: 'Liberation Sans';
-  src: url('./LiberationSans-Regular.ttf') format('truetype');
+  src: url('./LiberationSans-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -76,7 +76,7 @@
 
 @font-face {
   font-family: 'Liberation Sans';
-  src: url('./LiberationSans-Bold.ttf') format('truetype');
+  src: url('./LiberationSans-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -84,7 +84,7 @@
 
 @font-face {
   font-family: 'Liberation Sans';
-  src: url('./LiberationSans-Italic.ttf') format('truetype');
+  src: url('./LiberationSans-Italic.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: block;
@@ -92,7 +92,7 @@
 
 @font-face {
   font-family: 'Liberation Sans';
-  src: url('./LiberationSans-BoldItalic.ttf') format('truetype');
+  src: url('./LiberationSans-BoldItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: block;
@@ -100,7 +100,7 @@
 
 @font-face {
   font-family: 'Liberation Serif';
-  src: url('./LiberationSerif-Regular.ttf') format('truetype');
+  src: url('./LiberationSerif-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -108,7 +108,7 @@
 
 @font-face {
   font-family: 'Liberation Serif';
-  src: url('./LiberationSerif-Bold.ttf') format('truetype');
+  src: url('./LiberationSerif-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -116,7 +116,7 @@
 
 @font-face {
   font-family: 'Liberation Serif';
-  src: url('./LiberationSerif-Italic.ttf') format('truetype');
+  src: url('./LiberationSerif-Italic.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: block;
@@ -124,7 +124,7 @@
 
 @font-face {
   font-family: 'Liberation Serif';
-  src: url('./LiberationSerif-BoldItalic.ttf') format('truetype');
+  src: url('./LiberationSerif-BoldItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: block;
@@ -132,7 +132,7 @@
 
 @font-face {
   font-family: 'Liberation Mono';
-  src: url('./LiberationMono-Regular.ttf') format('truetype');
+  src: url('./LiberationMono-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: block;
@@ -140,7 +140,7 @@
 
 @font-face {
   font-family: 'Liberation Mono';
-  src: url('./LiberationMono-Bold.ttf') format('truetype');
+  src: url('./LiberationMono-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: block;
@@ -148,7 +148,7 @@
 
 @font-face {
   font-family: 'Liberation Mono';
-  src: url('./LiberationMono-Italic.ttf') format('truetype');
+  src: url('./LiberationMono-Italic.woff2') format('woff2');
   font-weight: 400;
   font-style: italic;
   font-display: block;
@@ -156,7 +156,7 @@
 
 @font-face {
   font-family: 'Liberation Mono';
-  src: url('./LiberationMono-BoldItalic.ttf') format('truetype');
+  src: url('./LiberationMono-BoldItalic.woff2') format('woff2');
   font-weight: 700;
   font-style: italic;
   font-display: block;
