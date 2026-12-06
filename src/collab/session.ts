@@ -333,6 +333,8 @@ const ERRORS: Record<string, string> = {
   'bad-token': 'This invite isn’t valid any more. Ask for a new code.',
   'no-session': 'This document isn’t being shared any more.',
   'not-ready': 'This document isn’t being shared any more.',
+  'resync-required': 'Too many changes happened while you were disconnected. Rejoin to catch up.',
+  'stale-base': 'Your copy fell behind a document checkpoint. Rejoin to catch up.',
   version: 'The person sharing has a different version of Writan.',
 }
 
@@ -368,12 +370,17 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
       seenChat(link.tabId)
       // Who left before this copy came, for the changes they made (Writan after 0.15.3).
       if (Array.isArray(msg.gone)) for (const g of msg.gone as Record<string, unknown>[]) if (typeof g.client === 'string' && typeof g.name === 'string') link.gone.set(g.client, peerOf({ ...g, color: '' }))
-      // On a reconnect the welcome is authoritative: anything still queued is in its log already.
-      // A change of ours that's already there was heard before the drop, so it isn't sent again.
+      // On a reconnect the welcome carries only ops past what this copy already applied or queued.
+      // Preserve any ops queued before `attach` so a pre-attach drop never replays earlier history.
       const ops = msg.ops as Record<string, unknown>[]
       for (const op of ops) if (op.client === link.client && typeof op.id === 'string') link.sent.delete(op.id)
-      link.queue = ops.map((op) => ({ data: JSON.stringify(op), client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
-      link.queuedSeq = Number(msg.seq) || 0
+      const seenSeq = Math.max(link.seq, link.queuedSeq)
+      const fresh = ops
+        .map((op) => ({ data: JSON.stringify(op), client: typeof op.client === 'string' ? op.client : null, seq: Number(op.seq) || 0 }))
+        .filter((op) => opened || op.seq > seenSeq)
+      if (opened) link.queue = fresh
+      else for (const op of fresh) link.queue.push(op)
+      link.queuedSeq = Math.max(link.queuedSeq, Number(msg.seq) || 0)
       link.welcomed = true
       start(link)
       return
@@ -874,7 +881,7 @@ async function reconnect(link: Link) {
     link.transport = opened.transport
     link.token = opened.token
     if (opened.seat) link.seat = opened.seat
-    hello(link, opened.token)
+    hello(link, opened.token, { since: Math.max(link.seq, link.queuedSeq) })
   } catch (err) {
     if (!current()) return
     const message = String((err as Error)?.message ?? err)

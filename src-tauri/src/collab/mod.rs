@@ -547,24 +547,20 @@ pub async fn collab_connect(
     url: String,
     events: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let pending = client::connect(&url)?;
-        let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
-        // Held while the connection starts, so a quick close can't remove it before it's added.
-        let mut clients = CLIENTS.lock().unwrap();
-        let (on_message, on_closed) = (Frames(events.clone()), Frames(events));
-        let client = pending.run(
-            move |data| on_message.message(data),
-            move |reason| {
-                CLIENTS.lock().unwrap().remove(&conn);
-                on_closed.closed(reason);
-            },
-        )?;
-        clients.insert(conn, Conn::Ws(client));
-        Ok(conn)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let pending = client::connect_async(&url).await?;
+    let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    // Held while the connection starts, so a quick close can't remove it before it's added.
+    let mut clients = CLIENTS.lock().unwrap();
+    let (on_message, on_closed) = (Frames(events.clone()), Frames(events));
+    let client = pending.run(
+        move |data| on_message.message(data),
+        move |reason| {
+            CLIENTS.lock().unwrap().remove(&conn);
+            on_closed.closed(reason);
+        },
+    )?;
+    clients.insert(conn, Conn::Ws(client));
+    Ok(conn)
 }
 
 /// Joins a session found in the directory (`writan-p2p://…` from `collab_find`), as `name`, and

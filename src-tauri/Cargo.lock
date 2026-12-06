@@ -5934,6 +5934,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "native-tls",
+ "tokio",
+ "tokio-native-tls",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7163,6 +7177,7 @@ name = "writan"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "getrandom 0.4.3",
  "gtk",
  "httparse",
@@ -7188,6 +7203,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite",
  "toml_edit 0.25.17+spec-1.1.0",
  "tungstenite",
  "ureq",

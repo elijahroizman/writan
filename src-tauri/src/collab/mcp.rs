@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedSender;
+use tungstenite::Utf8Bytes;
 
 use super::socket::Cmd;
 
@@ -103,7 +105,7 @@ pub struct Mcp {
     token: String,
     bridge_key: String,
     /// The page's connection, while it's open.
-    bridge: Option<(u64, Sender<Cmd>)>,
+    bridge: Option<(u64, UnboundedSender<Cmd>)>,
     next_bridge: u64,
     sessions: HashMap<String, Session>,
     /// Tool calls waiting for the page, by id.
@@ -129,9 +131,9 @@ impl Mcp {
     fn end(&mut self, session: &str) {
         if self.sessions.remove(session).is_some() {
             if let Some((_, tx)) = &self.bridge {
-                let _ = tx.send(Cmd::Text(
+                let _ = tx.send(Cmd::Text(Utf8Bytes::from(
                     json!({ "t": "end", "session": session }).to_string(),
-                ));
+                )));
             }
         }
     }
@@ -164,7 +166,7 @@ pub fn bridge_allowed(mcp: &SharedMcp, path: &str) -> bool {
 
 /// The page's bridge connected: calls go to it from now on. Returns its id for `bridge_text`
 /// and `bridge_closed`.
-pub fn bridge_opened(mcp: &SharedMcp, tx: Sender<Cmd>) -> u64 {
+pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
     let mut guard = mcp.lock().unwrap();
     let Some(m) = guard.as_mut() else {
         let _ = tx.send(Cmd::Close);
@@ -569,7 +571,7 @@ fn call_page(
             "local": who.local, "method": method, "params": params,
         })
         .to_string();
-        if bridge.send(Cmd::Text(text)).is_err() {
+        if bridge.send(Cmd::Text(Utf8Bytes::from(text))).is_err() {
             return json_rpc_error(id, -32603, "Writan's window isn't open.");
         }
         m.calls.insert(call, tx);

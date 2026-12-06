@@ -36,12 +36,14 @@ time = { version = "0.3", features = ["formatting"] }
 tempfile = "3"
 # Fast lossless compression for text-heavy version history objects (history.rs).
 zstd = { version = "0.14", default-features = false }
-# Co-editing over the LAN (collab/): a blocking WebSocket server and client, wss:// through native TLS.
+# Co-editing over the LAN (collab/): async WebSocket server and client, wss:// through native TLS.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "native-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Co-editing over the internet (collab/p2p.rs): QUIC, hole punching, and n0's relays when that fails.
 iroh = "1.5"
-# iroh's runtime, which Tauri's async commands already run on.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
+# iroh's runtime, which Tauri's async commands and collab sockets run on.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
 # Session ids, invite tokens and host keys for shared documents (collab/).
 getrandom = "0.4"
 # Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.
