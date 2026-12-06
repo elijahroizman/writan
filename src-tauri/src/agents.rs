@@ -20,8 +20,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use serde::Serialize;
+
+/// Serializes agent config mutations across blocking worker threads so `agents_sync`
+/// cannot race with `agents_remove` or concurrent installs.
+static AGENT_MUTATION_LOCK: Mutex<()> = Mutex::new(());
 
 /// The name Writan's server and skill go by in every agent.
 pub(crate) const NAME: &str = "writan";
@@ -104,16 +109,20 @@ pub struct Installed {
 
 /// Whether Writan's MCP server and skill are set up in `agent`, and whether the agent is there.
 #[tauri::command]
-pub fn agents_installed(agent: String) -> Result<Installed, String> {
-    let s = spec(&agent)?;
-    let home = home()?;
-    let skill = home.join(s.skills).join(NAME).join("SKILL.md").is_file();
-    let present = home.join(s.own_folder).is_dir();
-    Ok(Installed {
-        mcp: has_mcp(&home, s.config),
-        skill,
-        present,
+pub async fn agents_installed(agent: String) -> Result<Installed, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = spec(&agent)?;
+        let home = home()?;
+        let skill = home.join(s.skills).join(NAME).join("SKILL.md").is_file();
+        let present = home.join(s.own_folder).is_dir();
+        Ok(Installed {
+            mcp: has_mcp(&home, s.config),
+            skill,
+            present,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Whether the agent whose MCP config is `config` has Writan's server.
@@ -136,15 +145,13 @@ pub(crate) fn valid_mcp_url(url: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
 }
 
-/// Adds Writan's MCP server at `url` to `agent`, replacing an older one. Returns what it did.
-#[tauri::command]
-pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> {
-    if !valid_mcp_url(&url) {
+fn install_mcp_sync(agent: &str, url: &str) -> Result<String, String> {
+    if !valid_mcp_url(url) {
         return Err("That isn't a Writan MCP address.".into());
     }
-    let s = spec(&agent)?;
+    let s = spec(agent)?;
     let Some(file) = s.config else {
-        return claude_add(&url);
+        return claude_add(url);
     };
     let path = home()?.join(file);
     let before = match std::fs::read_to_string(&path) {
@@ -153,32 +160,59 @@ pub fn agents_install_mcp(agent: String, url: String) -> Result<String, String> 
         Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
     };
     let after = if file.ends_with(".toml") {
-        try_set_toml_server(file, &before, &url)?
+        try_set_toml_server(file, &before, url)?
     } else if file.ends_with(".json") {
-        set_json_server(file, &before, &url)?
+        set_json_server(file, &before, url)?
     } else {
-        set_yaml_server(&before, &url)?
+        set_yaml_server(&before, url)?
     };
     write(&path, &after)?;
     Ok(format!("Added to {}.", tilde(file)))
 }
 
+/// Adds Writan's MCP server at `url` to `agent`, replacing an older one. Returns what it did.
+#[tauri::command]
+pub async fn agents_install_mcp(agent: String, url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = AGENT_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        install_mcp_sync(&agent, &url)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Puts Writan's skill (`SKILL.md`, from the page) where `agent` finds skills.
 #[tauri::command]
-pub fn agents_install_skill(agent: String, skill: String) -> Result<String, String> {
-    let s = spec(&agent)?;
-    let dir = home()?.join(s.skills).join(NAME);
-    write(&dir.join("SKILL.md"), &skill)?;
-    Ok(format!(
-        "Added to {}.",
-        tilde(&format!("{}/{NAME}", s.skills))
-    ))
+pub async fn agents_install_skill(agent: String, skill: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = AGENT_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let s = spec(&agent)?;
+        let dir = home()?.join(s.skills).join(NAME);
+        write(&dir.join("SKILL.md"), &skill)?;
+        Ok(format!(
+            "Added to {}.",
+            tilde(&format!("{}/{NAME}", s.skills))
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Takes Writan's MCP server and skill back out of `agent`. Everything else stays.
 #[tauri::command]
-pub fn agents_remove(agent: String) -> Result<String, String> {
-    remove(&home()?, &agent)
+pub async fn agents_remove(agent: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = AGENT_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        remove(&home()?, &agent)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn remove(home: &Path, agent: &str) -> Result<String, String> {
@@ -239,36 +273,43 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
 /// A new version's MCP address or skill isn't what an agent has: bring the ones that have it up
 /// to date. Runs at startup, so after the app updates, every agent set up before follows.
 #[tauri::command]
-pub fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
-    if !valid_mcp_url(&url) {
-        return Err("That isn't a Writan MCP address.".into());
-    }
-    let home = home()?;
-    let mut updated = Vec::new();
-    for s in SPECS {
-        let want = format!("{url}?agent={}", s.id);
-        let stale = match s.config {
-            Some(file) => std::fs::read_to_string(home.join(file))
-                .ok()
-                .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
-            None => std::fs::read_to_string(home.join(".claude.json"))
-                .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
-                .is_some_and(|u| u != want),
-        };
-        if stale && agents_install_mcp(s.id.into(), want).is_ok() {
-            updated.push(format!("{}:mcp", s.id));
+pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = AGENT_MUTATION_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !valid_mcp_url(&url) {
+            return Err("That isn't a Writan MCP address.".into());
         }
-        let file = home.join(s.skills).join(NAME).join("SKILL.md");
-        if file.is_file()
-            && std::fs::read_to_string(&file).is_ok_and(|t| t != skill)
-            && write(&file, &skill).is_ok()
-        {
-            updated.push(format!("{}:skill", s.id));
+        let home = home()?;
+        let mut updated = Vec::new();
+        for s in SPECS {
+            let want = format!("{url}?agent={}", s.id);
+            let stale = match s.config {
+                Some(file) => std::fs::read_to_string(home.join(file))
+                    .ok()
+                    .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
+                None => std::fs::read_to_string(home.join(".claude.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
+                    .is_some_and(|u| u != want),
+            };
+            if stale && install_mcp_sync(s.id, &want).is_ok() {
+                updated.push(format!("{}:mcp", s.id));
+            }
+            let file = home.join(s.skills).join(NAME).join("SKILL.md");
+            if file.is_file()
+                && std::fs::read_to_string(&file).is_ok_and(|t| t != skill)
+                && write(&file, &skill).is_ok()
+            {
+                updated.push(format!("{}:skill", s.id));
+            }
         }
-    }
-    Ok(updated)
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn tilde(rel: &str) -> String {
