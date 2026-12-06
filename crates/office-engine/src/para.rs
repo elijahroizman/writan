@@ -827,7 +827,10 @@ impl Builder<'_, '_, '_> {
         self.x += width;
     }
 
-    /// Places a piece too long for a line, character by character, breaking lines as it fills.
+    /// Places a piece too long for a line. ASCII pieces (URLs, identifiers, hashes) use exponential
+    /// and binary search over character boundaries so long tokens examine O(N log L) bytes total;
+    /// non-ASCII text keeps sequential splitting so shaped scripts whose prefix widths can shrink
+    /// (e.g. Arabic ligatures) preserve exact break points.
     fn place_split(&mut self, p: &Piece) {
         let PieceKind::Text(style) = p.kind else {
             if self.x + p.width > self.right() && self.has_content() {
@@ -838,18 +841,50 @@ impl Builder<'_, '_, '_> {
         };
         let text = &self.spec.text[p.start as usize..p.end as usize];
         let mut seg_start = p.start;
-        let mut iter = text.char_indices().peekable();
-        while let Some((i, _)) = iter.next() {
-            let next = iter.peek().map(|(n, _)| *n).unwrap_or(text.len());
-            let upto = &self.spec.text[seg_start as usize..p.start as usize + next];
-            let w = self.ctx.width(style, upto);
-            // A line takes at least one character; one already holding the start of the word
-            // (from a run before this one) may take none of this run's.
-            let at = p.start + i as u32;
-            if self.x + w > self.right() + 0.01 && (at > seg_start || self.has_content()) {
-                if at > seg_start {
-                    let done = &self.spec.text[seg_start as usize..at as usize];
-                    let dw = self.ctx.width(style, done);
+        if text.is_ascii() && self.ctx.host.monotonic_ascii() {
+            let len = text.len();
+            let mut lo_idx = 0usize;
+            while lo_idx < len {
+                seg_start = p.start + lo_idx as u32;
+                let avail = self.right() + 0.01 - self.x;
+                // Exponential (galloping) search from `lo_idx` to bracket the wrap point in O(log L)
+                // without hashing the entire remaining suffix on every line.
+                let mut step = 1usize;
+                let mut fit_hi = lo_idx;
+                let mut fit_w: Option<f64> = None;
+                let mut over_hi = len;
+                loop {
+                    let probe = (lo_idx + step).min(len);
+                    let cand = &self.spec.text[seg_start as usize..p.start as usize + probe];
+                    let w = self.ctx.width(style, cand);
+                    if w <= avail {
+                        fit_hi = probe;
+                        fit_w = Some(w);
+                        if probe == len {
+                            break;
+                        }
+                        step *= 2;
+                    } else {
+                        over_hi = probe;
+                        break;
+                    }
+                }
+                if fit_hi == len {
+                    break;
+                }
+                if fit_hi == lo_idx {
+                    if self.has_content() {
+                        self.finish_line(seg_start, seg_start, LineEnd::Wrap, None);
+                        self.start_line(false);
+                        continue;
+                    }
+                    if lo_idx + 1 == len {
+                        // Only one character left on a fresh line: keep it without a trailing blank wrap.
+                        break;
+                    }
+                    // A fresh line always takes at least one character.
+                    let at = seg_start + 1;
+                    let dw = self.ctx.width(style, &self.spec.text[seg_start as usize..at as usize]);
                     self.place(&Piece {
                         start: seg_start,
                         end: at,
@@ -858,10 +893,66 @@ impl Builder<'_, '_, '_> {
                         kind: PieceKind::Text(style),
                         break_after: false,
                     });
+                    self.finish_line(at, at, LineEnd::Wrap, None);
+                    self.start_line(false);
+                    lo_idx += 1;
+                    continue;
                 }
+                // Binary search within `(fit_hi, over_hi)` for the largest prefix that fits.
+                let mut lo = fit_hi;
+                let mut hi = over_hi - 1;
+                while lo < hi {
+                    let mid = lo + (hi - lo).div_ceil(2);
+                    let cand = &self.spec.text[seg_start as usize..p.start as usize + mid];
+                    let w = self.ctx.width(style, cand);
+                    if w <= avail {
+                        lo = mid;
+                        fit_w = Some(w);
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                let at = p.start + lo as u32;
+                let dw = fit_w.unwrap_or_else(|| self.ctx.width(style, &self.spec.text[seg_start as usize..at as usize]));
+                self.place(&Piece {
+                    start: seg_start,
+                    end: at,
+                    width: dw,
+                    trailing: 0.0,
+                    kind: PieceKind::Text(style),
+                    break_after: false,
+                });
                 self.finish_line(at, at, LineEnd::Wrap, None);
                 self.start_line(false);
-                seg_start = at;
+                lo_idx = lo;
+            }
+            seg_start = p.start + lo_idx as u32;
+        } else {
+            let mut iter = text.char_indices().peekable();
+            while let Some((i, _)) = iter.next() {
+                let next = iter.peek().map(|(n, _)| *n).unwrap_or(text.len());
+                let upto = &self.spec.text[seg_start as usize..p.start as usize + next];
+                let w = self.ctx.width(style, upto);
+                // A line takes at least one character; one already holding the start of the word
+                // (from a run before this one) may take none of this run's.
+                let at = p.start + i as u32;
+                if self.x + w > self.right() + 0.01 && (at > seg_start || self.has_content()) {
+                    if at > seg_start {
+                        let done = &self.spec.text[seg_start as usize..at as usize];
+                        let dw = self.ctx.width(style, done);
+                        self.place(&Piece {
+                            start: seg_start,
+                            end: at,
+                            width: dw,
+                            trailing: 0.0,
+                            kind: PieceKind::Text(style),
+                            break_after: false,
+                        });
+                    }
+                    self.finish_line(at, at, LineEnd::Wrap, None);
+                    self.start_line(false);
+                    seg_start = at;
+                }
             }
         }
         let rest = &self.spec.text[seg_start as usize..p.end as usize];
@@ -1955,5 +2046,93 @@ mod tests {
             }
             assert_eq!(got, expected, "mismatch for {s:?}");
         }
+    }
+
+    #[test]
+    fn place_split_uses_logarithmic_measurements_and_exact_breaks() {
+        use crate::measure::Font;
+        struct CountHost(FixedMeasurer, usize, usize);
+        impl Measurer for CountHost {
+            fn width(&mut self, font: &Font, text: &str) -> f64 {
+                self.1 += 1;
+                self.2 += text.len();
+                self.0.width(font, text)
+            }
+            fn metrics(&mut self, font: &Font) -> Metrics {
+                self.0.metrics(font)
+            }
+            fn monotonic_ascii(&self) -> bool {
+                true
+            }
+        }
+        let (_, mut measure, mut styles, s) = setup();
+        let mut host = CountHost(FixedMeasurer::default(), 0, 0);
+        // Distinct chars prevent cache aliasing so total examined bytes reflects real hashing work.
+        let url: String = (0..4000).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let l = {
+            let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+            let spec = ParaSpec::plain(&url, s);
+            layout(&mut ctx, &spec, 100.0)
+        };
+        assert_eq!(l.lines.len(), 200);
+        for (idx, line) in l.lines.iter().enumerate() {
+            assert_eq!((line.start, line.end), ((idx * 20) as u32, ((idx + 1) * 20) as u32));
+        }
+        // Galloping + binary search examines O(N log L) bytes (~15x N), not O(N^2 / L) (~400,000+ bytes).
+        assert!(host.2 < 100_000, "expected subquadratic examined bytes, got {} bytes across {} calls", host.2, host.1);
+
+        // Non-ASCII shaped text whose prefix width shrinks preserves sequential break behavior.
+        struct NonMonotonic;
+        impl Measurer for NonMonotonic {
+            fn width(&mut self, _font: &Font, text: &str) -> f64 {
+                match text.chars().count() {
+                    1 => 94.14,
+                    2 => 103.56,
+                    3 => 87.50,
+                    n => n as f64 * 40.0,
+                }
+            }
+            fn metrics(&mut self, _font: &Font) -> Metrics {
+                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0 }
+            }
+        }
+        let (_, mut nm_measure, mut nm_styles, ns) = setup();
+        let mut nm_host = NonMonotonic;
+        let mut ctx = Ctx { host: &mut nm_host, measure: &mut nm_measure, styles: &mut nm_styles };
+        let l_ar = layout(&mut ctx, &ParaSpec::plain("بلاكم", ns), 10.0);
+        // At 10px (0.1x of 100px width): 1 char = 9.414 <= 10.0, 2 chars = 10.356 > 10.0, 3 chars = 8.750.
+        // Sequential splitting breaks after 1 char.
+        assert_eq!(&"بلاكم"[l_ar.lines[0].start as usize..l_ar.lines[0].end as usize], "ب");
+
+        // Custom measurers that do not opt into `monotonic_ascii()` also keep sequential ASCII splitting.
+        // Prefixes 1..=5 measure 9.0, 9.5, 10.5, 9.0, 20.0 at 10px: galloping (1, 2, 4) would skip
+        // index 3's overflow and take 4 chars, whereas sequential splitting breaks after 2 chars.
+        struct NonMonotonicAscii;
+        impl Measurer for NonMonotonicAscii {
+            fn width(&mut self, _font: &Font, text: &str) -> f64 {
+                match text.len() {
+                    1 => 90.0,
+                    2 => 95.0,
+                    3 => 105.0,
+                    4 => 90.0,
+                    n => n as f64 * 40.0,
+                }
+            }
+            fn metrics(&mut self, _font: &Font) -> Metrics {
+                Metrics { ascent: 8.0, descent: 2.0, gap: 0.0 }
+            }
+        }
+        let (_, mut am_measure, mut am_styles, ans) = setup();
+        let mut am_host = NonMonotonicAscii;
+        let mut ctx = Ctx { host: &mut am_host, measure: &mut am_measure, styles: &mut am_styles };
+        let l_ascii_nm = layout(&mut ctx, &ParaSpec::plain("abcde", ans), 10.0);
+        assert_eq!(&"abcde"[l_ascii_nm.lines[0].start as usize..l_ascii_nm.lines[0].end as usize], "ab");
+
+        // Single oversized char on an empty line stays on 1 line (no trailing empty wrap).
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let single = ParaSpec::plain("W", s);
+        let l_single = layout(&mut ctx, &single, 1.0);
+        assert_eq!(l_single.lines.len(), 1);
+        assert_eq!((l_single.lines[0].start, l_single.lines[0].end), (0, 1));
     }
 }

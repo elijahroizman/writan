@@ -385,7 +385,7 @@ fn write_fill(f: &Fill) -> Element {
     let mut p = x("patternFill").with_attr("", "patternType", &f.pattern);
     let named = |local: &str, c: &Color| {
         let mut e = write_color(c);
-        e.local = local.to_string();
+        e.local = local.into();
         e
     };
     if let Some(c) = &f.fg {

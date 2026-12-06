@@ -9,7 +9,6 @@ pub mod names;
 pub mod props;
 pub mod rels;
 
-use std::collections::HashMap;
 use std::hash::Hasher;
 use std::io::{Cursor, Read, Write};
 use std::sync::{Arc, OnceLock};
@@ -21,6 +20,7 @@ pub use content_types::ContentTypes;
 pub use props::Properties;
 pub use rels::{Relationship, Relationships};
 
+use crate::fx::FxHashMap;
 use crate::xml::{self, XmlDoc};
 use crate::{Error, Result};
 
@@ -39,9 +39,10 @@ pub struct Package {
     /// Entry of `[Content_Types].xml` in the source zip, while the types are unchanged.
     content_types_entry: Option<usize>,
     parts: Vec<Part>,
-    index: HashMap<u64, Vec<usize>>,
+    index: FxHashMap<u64, Vec<usize>>,
     /// The zip this package was read from; cloning one shares the parsed directory.
     source: Option<Archive>,
+    source_len: usize,
 }
 
 #[derive(Clone)]
@@ -91,9 +92,11 @@ impl Package {
     pub fn read_arc(data: Arc<[u8]>) -> Result<Package> {
         #[cfg(test)]
         READS.with(|n| n.set(n.get() + 1));
+        let source_len = data.len();
         let mut archive = ZipArchive::new(Cursor::new(data))?;
-        let mut parts: Vec<Part> = Vec::new();
-        let mut index = HashMap::new();
+        let mut parts: Vec<Part> = Vec::with_capacity(archive.len());
+        let mut index = FxHashMap::default();
+        index.reserve(archive.len());
         let mut content_types_entry = None;
         let mut total = 0u64;
         for i in 0..archive.len() {
@@ -123,7 +126,8 @@ impl Package {
                 }
             }
         }
-        let mut pkg = Package { content_types: ContentTypes::default(), content_types_entry, parts, index, source: Some(archive) };
+        let mut pkg =
+            Package { content_types: ContentTypes::default(), content_types_entry, parts, index, source: Some(archive), source_len };
         let entry = content_types_entry.ok_or_else(|| Error::MissingPart(content_types::PART.into()))?;
         let ct = pkg.decompress(entry, MAX_XML_SIZE)?;
         let doc = xml::parse(&ct).map_err(|message| Error::Xml { part: content_types::PART.into(), message })?;
@@ -133,10 +137,19 @@ impl Package {
 
     /// The package as a zip. Unchanged parts are copied from the source still compressed.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let mut source = self.source.clone();
+        let mut est = self.source_len;
+        for part in &self.parts {
+            if part.entry.is_none() {
+                if let Some(data) = part.data.get() {
+                    est = est.saturating_add(if is_precompressed(&part.name) { data.len() } else { data.len() / 3 + 128 });
+                }
+            }
+        }
+        est = est.saturating_add(self.parts.len() * 96 + 1024).min(64 << 20);
+        let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(est)));
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(Some(4));
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         // Under the part's own name, which is the entry's unless the entry's used `\`.
         let mut copy = |zip: &mut ZipWriter<_>, entry: usize, name: &str| -> Result<()> {
             let archive = source.as_mut().expect("parts with an entry come from a source zip");
@@ -254,9 +267,10 @@ impl Package {
         Ok(part.data.get_or_init(|| data))
     }
 
-    /// A part, parsed.
+    /// A part, parsed without pinning a duplicate inflated XML copy in the package.
     pub fn xml(&self, name: &str) -> Result<XmlDoc> {
-        xml::parse(self.xml_bytes(name)?).map_err(|message| Error::Xml { part: name.into(), message })
+        let bytes = self.xml_bytes_uncached(name)?;
+        xml::parse(&bytes).map_err(|message| Error::Xml { part: name.into(), message })
     }
 
     /// A part, parsed once and kept: copies of the package (each save makes one) share it until

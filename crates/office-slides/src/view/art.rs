@@ -101,7 +101,7 @@ fn read_art(pkg: &Package, part: &str, media: &mut Document) -> Option<Art> {
                         let name = super::text::LVL_NAMES[lvl];
                         if lst.child(ns::A, name).is_none() {
                             let mut copy = ppr.clone();
-                            copy.local = name.to_string();
+                            copy.local = name.into();
                             lst.push(copy);
                         }
                     }

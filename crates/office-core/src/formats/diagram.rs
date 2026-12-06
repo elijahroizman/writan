@@ -23,9 +23,9 @@ pub fn shapes(pkg: &Package, part: &str, graphic_data: &Element, size: (Emu, Emu
     let Some(ids) = graphic_data.child(ns::DGM, "relIds") else { return Vec::new() };
     let Ok(rels) = pkg.rels(part) else { return Vec::new() };
     let target = |id: &str| rels.get(id).and_then(|rel| pkg.target(part, rel)).filter(|t| pkg.has(t));
-    let Some(data) = ids.attr_ns(ns::R, "dm").and_then(target).and_then(|t| pkg.xml(&t).ok()) else { return Vec::new() };
+    let Some(data) = ids.attr_ns(ns::R, "dm").and_then(target).and_then(|t| pkg.xml_shared(&t).ok()) else { return Vec::new() };
     let drawing =
-        data.root.descendant(ns::DSP, "dataModelExt").and_then(|e| e.attr("relId")).and_then(target).and_then(|t| pkg.xml(&t).ok());
+        data.root.descendant(ns::DSP, "dataModelExt").and_then(|e| e.attr("relId")).and_then(target).and_then(|t| pkg.xml_shared(&t).ok());
     let cached = drawing.and_then(|d| d.root.child(ns::DSP, "spTree").map(cached_shapes)).unwrap_or_default();
     if !cached.is_empty() {
         return cached;
