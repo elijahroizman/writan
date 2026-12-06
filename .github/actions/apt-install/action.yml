@@ -3,8 +3,10 @@ description: >
   Runs an apt-get install with the .deb files kept in the Actions cache. Ubuntu's mirror for
   the runners is sometimes very slow (100 kB/s has made LibreOffice take 19 minutes and
   Playwright's fonts 5), so the packages come from the cache and apt downloads only what is
-  missing or newer. It caches the downloads, not the installed files, so apt still installs
-  exactly what it would without the cache, whatever the runner image already has.
+  missing or newer. When the cached .deb set matches the exact runner image version and install
+  command, dpkg installs only the exact packages recorded by that transaction without a slow
+  apt-get update, falling back to full apt-get update + install whenever the runner image,
+  package list, or dpkg audit check differs.
 
 inputs:
   name:
@@ -16,6 +18,12 @@ inputs:
   update:
     description: Run apt-get update first. Off when the command updates by itself.
     default: 'true'
+  no-upgrade:
+    description: Prevent apt-get from upgrading already-installed packages named on the command line (dependencies may still upgrade if required).
+    default: 'false'
+  cache-salt:
+    description: Extra salt for the exact-image fast dpkg cache key (for example, the Playwright version).
+    default: ''
   save:
     description: Save new downloads. Off where nothing else could read the cache (tag runs).
     default: 'true'
@@ -26,55 +34,141 @@ runs:
     - name: Keep apt's downloads
       id: setup
       shell: bash
+      env:
+        NO_UPGRADE: ${{ inputs.no-upgrade }}
+        RUN_CMD: ${{ inputs.run }}
+        CACHE_SALT: ${{ inputs.cache-salt }}
       run: |
         set -euo pipefail
         . /etc/os-release
         dir="$HOME/.cache/apt-archives"
         mkdir -p "$dir/partial"
         # apt fetches as the _apt user, which can't reach the runner's home directory.
+        # Skip translation indexes, per-file fsync on ephemeral runners, and slow post-update
+        # hooks (command-not-found, appstream, needrestart, man-db) that add 10-15s per run.
         sudo tee /etc/apt/apt.conf.d/90ci-archives > /dev/null <<CONF
         Dir::Cache::Archives "$dir";
         APT::Keep-Downloaded-Packages "true";
         Binary::apt::APT::Keep-Downloaded-Packages "true";
         APT::Sandbox::User "root";
+        Acquire::Languages "none";
+        DPkg::Options:: "--force-unsafe-io";
         CONF
-        # Rebuilding the man page index after every install takes up to a minute, for nothing.
-        sudo rm -f /var/lib/man-db/auto-update
+        if [ "$NO_UPGRADE" = "true" ]; then
+          printf 'APT::Get::Upgrade "false";\n' | sudo tee -a /etc/apt/apt.conf.d/90ci-archives > /dev/null
+        fi
+        # Preserve non-interactive env vars across sudo (including nested sudo in playwright install-deps).
+        printf 'Defaults env_keep += "DEBIAN_FRONTEND NEEDRESTART_SUSPEND"\n' | sudo tee /etc/sudoers.d/90ci-apt > /dev/null
+        sudo chmod 0440 /etc/sudoers.d/90ci-apt
+        sudo rm -f /var/lib/man-db/auto-update \
+          /etc/apt/apt.conf.d/50command-not-found \
+          /etc/apt/apt.conf.d/50appstream \
+          /etc/apt/apt.conf.d/99needrestart
+        cmd_hash="$(printf '%s\n%s\n%s' "$RUN_CMD" "$NO_UPGRADE" "$CACHE_SALT" | sha256sum | cut -c1-12)"
+        img="${ImageVersion:-unknown}"
+        base_prefix="apt-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-"
+        tx_prefix="apt-tx-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
-        echo "prefix=apt-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-" >> "$GITHUB_OUTPUT"
+        echo "prefix=$base_prefix" >> "$GITHUB_OUTPUT"
+        echo "tx_prefix=$tx_prefix" >> "$GITHUB_OUTPUT"
+        echo "fast_prefix=${tx_prefix}${img}-${cmd_hash}-" >> "$GITHUB_OUTPUT"
     - name: Restore apt's downloads
       id: restore
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.setup.outputs.dir }}
-        # Never an exact hit: the newest cache for this list and system is restored, and a new
-        # one saved when the downloads changed.
-        key: ${{ steps.setup.outputs.prefix }}latest
-        restore-keys: ${{ steps.setup.outputs.prefix }}
-    - name: Refresh package index
-      if: inputs.update == 'true'
-      shell: bash
-      run: sudo apt-get update
-    - name: Install
-      shell: bash
-      run: ${{ inputs.run }}
-    - name: Tidy apt's downloads
-      id: tidy
+        # Prefer the exact runner-image + command transaction cache for the fast dpkg path,
+        # falling back to image-independent .deb archives when the runner image rotates.
+        key: ${{ steps.setup.outputs.fast_prefix }}latest
+        restore-keys: |
+          ${{ steps.setup.outputs.fast_prefix }}
+          ${{ steps.setup.outputs.tx_prefix }}
+          ${{ steps.setup.outputs.prefix }}
+    - name: Fast install from exact runner-image cache
+      id: fast
       shell: bash
       env:
         DIR: ${{ steps.setup.outputs.dir }}
-        PREFIX: ${{ steps.setup.outputs.prefix }}
+        FAST_PREFIX: ${{ steps.setup.outputs.fast_prefix }}
+        MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_SUSPEND: "1"
       run: |
         set -euo pipefail
-        # Drop versions the mirror no longer has, so the cache doesn't grow with every update.
-        sudo apt-get autoclean -y > /dev/null
+        # Snapshot installed packages only (excluding config-files/removed states) before any
+        # install attempt so fallback tidy keeps only packages installed by this transaction.
+        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+          | awk -F'\t' '$1 == "installed" { print $2 "\t" $3 "\t" $4 }' \
+          | sort > "$RUNNER_TEMP/dpkg-before.txt"
+        shopt -s nullglob
+        debs=("$DIR"/*.deb)
+        if [[ "$MATCHED_KEY" == "$FAST_PREFIX"* ]] && [ "${#debs[@]}" -gt 0 ]; then
+          if sudo dpkg --force-unsafe-io -i "${debs[@]}" && [ -z "$(sudo dpkg --audit)" ]; then
+            echo "Installed ${#debs[@]} cached packages via fast dpkg path."
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Fast dpkg install incomplete; falling back to apt-get."
+          echo "needs_fix=true" >> "$GITHUB_OUTPUT"
+        fi
+        echo "hit=false" >> "$GITHUB_OUTPUT"
+    - name: Refresh package index
+      if: steps.fast.outputs.hit != 'true' && (inputs.update == 'true' || steps.fast.outputs.needs_fix == 'true')
+      shell: bash
+      run: sudo apt-get update -qq
+    - name: Repair partial dpkg state before fallback
+      if: steps.fast.outputs.hit != 'true' && steps.fast.outputs.needs_fix == 'true'
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_SUSPEND: "1"
+      run: sudo apt-get install -f -y --no-install-recommends
+    - name: Install
+      if: steps.fast.outputs.hit != 'true'
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_SUSPEND: "1"
+      run: ${{ inputs.run }}
+    - name: Tidy apt's downloads
+      id: tidy
+      if: steps.fast.outputs.hit != 'true'
+      shell: bash
+      env:
+        DIR: ${{ steps.setup.outputs.dir }}
+        FAST_PREFIX: ${{ steps.setup.outputs.fast_prefix }}
+      run: |
+        set -euo pipefail
+        # Keep only the exact packages installed or upgraded by this transaction so stale .deb
+        # archives from older fallback caches are never replayed by the fast dpkg path.
+        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n' \
+          | awk -F'\t' '$1 == "installed" { print $2 "\t" $3 "\t" $4 }' \
+          | sort > "$RUNNER_TEMP/dpkg-after.txt"
+        comm -13 "$RUNNER_TEMP/dpkg-before.txt" "$RUNNER_TEMP/dpkg-after.txt" > "$RUNNER_TEMP/dpkg-added.txt"
+        expected="$(wc -l < "$RUNNER_TEMP/dpkg-added.txt")"
         sudo rm -rf "$DIR/lock" "$DIR/partial"
         sudo chown -R "$(id -u):$(id -g)" "$DIR"
+        shopt -s nullglob
+        kept=0
+        for deb in "$DIR"/*.deb; do
+          pkg_id="$(dpkg-deb -W --showformat='${Package}\t${Version}\t${Architecture}\n' "$deb")"
+          if grep -Fqx "$pkg_id" "$RUNNER_TEMP/dpkg-added.txt"; then
+            kept=$((kept + 1))
+          else
+            rm -f "$deb"
+          fi
+        done
+        complete="false"
+        if [ "$expected" -gt 0 ] && [ "$kept" -eq "$expected" ]; then
+          complete="true"
+        fi
         hash="$(find "$DIR" -maxdepth 1 -name '*.deb' -printf '%f\n' | sort | sha256sum | cut -c1-16)"
-        echo "key=$PREFIX$hash" >> "$GITHUB_OUTPUT"
+        echo "complete=$complete" >> "$GITHUB_OUTPUT"
+        echo "key=$FAST_PREFIX$hash" >> "$GITHUB_OUTPUT"
+        echo "Kept $kept/$expected transaction package(s) (complete=$complete):"
         du -sh "$DIR"
     - name: Save apt's downloads
-      if: inputs.save == 'true' && steps.tidy.outputs.key != steps.restore.outputs.cache-matched-key
+      if: inputs.save == 'true' && steps.fast.outputs.hit != 'true' && steps.tidy.outputs.complete == 'true' && steps.tidy.outputs.key != steps.restore.outputs.cache-matched-key
       uses: actions/cache/save@v4
       with:
         path: ${{ steps.setup.outputs.dir }}
