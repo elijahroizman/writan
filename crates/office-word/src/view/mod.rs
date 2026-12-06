@@ -149,8 +149,16 @@ pub struct WordView {
     pub(crate) revision: u64,
     /// Ranges of body text highlighted over the page: find's matches, comments' text.
     pub(crate) marks: Vec<Mark>,
+    /// Bumps whenever `marks` changes, to invalidate cached mark overlay rects.
+    pub(crate) marks_version: u64,
+    /// Bumps whenever pagination (`self.pages`) is recomputed.
+    pub(crate) pagination_version: u64,
+    /// Cached overlay rects for body marks, keyed by `(revision, marks_version)`.
+    pub(crate) cached_mark_rects: Option<CachedMarkOverlay>,
     /// What changed in the body since the last layout (see [`Dirty`]).
     pub(crate) dirty: Dirty,
+    /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
+    pub(crate) spell_dirty: SpellDirty,
     /// The body was handed out for changing and no change was recorded: lay it all out again.
     pub(crate) unrecorded: bool,
     /// Which list each paragraph is in, by its markup, style and level (see `body_labels`).
@@ -226,6 +234,76 @@ impl Dirty {
     }
 }
 
+/// What changed in the body since the spellchecker last checked it. Unlike [`Dirty`] (which is
+/// drained on every layout pass), this accumulates across edits until the spellchecker commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpellDirty {
+    Clean,
+    /// Top-level body blocks `first..end` (in current body coordinates) changed, and the body has
+    /// `delta` more top-level blocks than when last checked. Blocks `< first` are unchanged;
+    /// blocks `>= end` match old blocks `>= (end - delta)` shifted by `+delta`.
+    Blocks {
+        first: u32,
+        end: u32,
+        delta: i64,
+    },
+    /// Whole body should be re-checked (initial open, unrecorded mutation, etc.).
+    Full,
+}
+
+impl SpellDirty {
+    /// Notes that `removed` top-level blocks at `index` were replaced by `inserted` ones.
+    pub(crate) fn splice(&mut self, index: u32, removed: u32, inserted: u32) {
+        let d = inserted as i64 - removed as i64;
+        let end_new = index.saturating_add(inserted);
+        *self = match *self {
+            SpellDirty::Full => SpellDirty::Full,
+            SpellDirty::Clean => SpellDirty::Blocks { first: index, end: end_new, delta: d },
+            SpellDirty::Blocks { first, end, delta } => {
+                // Exact untouched suffix: s1 = max(end, index + removed) shifts to s2 = max(end + d, index + inserted).
+                let next_end = (end as i64 + d).max(end_new as i64).max(0) as u32;
+                SpellDirty::Blocks { first: first.min(index), end: next_end, delta: delta + d }
+            }
+        };
+    }
+
+    /// Notes a change to a splice's container: the top-level block it's in, or the body itself.
+    pub(crate) fn note(&mut self, splice: &Splice, undo: bool) {
+        match splice.container.first() {
+            Some(top) => self.splice(*top, 1, 1),
+            None => {
+                let (removed, inserted) = (splice.removed.len() as u32, splice.inserted.len() as u32);
+                if undo {
+                    self.splice(splice.index, inserted, removed)
+                } else {
+                    self.splice(splice.index, removed, inserted)
+                }
+            }
+        }
+    }
+}
+
+/// Snapshot of body paragraphs that changed since the spellchecker last acknowledged a check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpellDelta {
+    Clean { block_count: u32 },
+    Blocks { first: u32, end: u32, old_end: u32, delta: i64, block_count: u32 },
+    Full { block_count: u32 },
+}
+
+type OverlayMarkRect = (usize, f64, f64, f64, f64, String, String);
+type CachedMarkOverlay = (u64, u64, Vec<OverlayMarkRect>);
+
+/// Cached single-paragraph mark rects, valid while pagination, paragraph layout, and position match.
+#[derive(Clone, Debug)]
+pub(crate) struct MarkRectCache {
+    pagination: u64,
+    layout: std::sync::Weak<office_engine::para::ParaLayout>,
+    dx_bits: u64,
+    y_bits: u64,
+    rects: Vec<(usize, f64, f64, f64, f64)>,
+}
+
 /// A highlighted range of body text, in a named set.
 #[derive(Clone, Debug)]
 pub struct Mark {
@@ -234,15 +312,64 @@ pub struct Mark {
     pub id: String,
     pub from: Pos,
     pub to: Pos,
+    pub(crate) cached: Option<MarkRectCache>,
+}
+
+/// Zero-allocation check that `offset` is a UTF-8 character boundary within `p`'s flat text.
+fn is_para_char_boundary(p: &Paragraph, offset: u32) -> bool {
+    let mut at = 0u32;
+    for inline in &p.content {
+        if offset == at {
+            return true;
+        }
+        let n = text::inline_len(inline);
+        if offset < at + n {
+            return match inline {
+                Inline::Text(r) => r.text.is_char_boundary((offset - at) as usize),
+                // Inside a multi-byte inline object (U+FFFC) is never a character boundary.
+                _ => false,
+            };
+        }
+        at += n;
+    }
+    offset == at
 }
 
 /// Whether `p` is still a place a mark may end: an existing paragraph, at a character boundary.
 fn mark_pos_valid(blocks: &[Block], p: &Pos) -> bool {
-    pos::para(blocks, &p.path).is_some_and(|q| {
-        let flat = text::flat(q);
-        let offset = p.offset as usize;
-        offset <= flat.text.len() && flat.text.is_char_boundary(offset)
-    })
+    pos::para(blocks, &p.path).is_some_and(|q| is_para_char_boundary(q, p.offset))
+}
+
+/// Walks blocks recursively, appending `(path, flat_text)` for every paragraph in reading order,
+/// matching `office_engine::pos::next_para` (skipping covered table cells and raw blocks).
+fn collect_paragraphs(blocks: &[Block], prefix: &mut Vec<u32>, start_index: u32, out: &mut Vec<(Vec<u32>, String)>) {
+    for (i, b) in blocks.iter().enumerate() {
+        let idx = start_index + i as u32;
+        match b {
+            Block::Paragraph(p) => {
+                prefix.push(idx);
+                out.push((prefix.clone(), text::flat(p).text));
+                prefix.pop();
+            }
+            Block::Table(t) => {
+                prefix.push(idx);
+                for (r, row) in t.rows.iter().enumerate() {
+                    prefix.push(r as u32);
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        if cell.covered {
+                            continue;
+                        }
+                        prefix.push(c as u32);
+                        collect_paragraphs(&cell.blocks, prefix, 0, out);
+                        prefix.pop();
+                    }
+                    prefix.pop();
+                }
+                prefix.pop();
+            }
+            Block::Raw { .. } => {}
+        }
+    }
 }
 
 /// One page drawn: its size and items.
@@ -325,7 +452,11 @@ impl WordView {
             styles_sent: 0,
             revision: 0,
             marks: Vec::new(),
+            marks_version: 0,
+            pagination_version: 0,
+            cached_mark_rects: None,
             dirty: Dirty::Full,
+            spell_dirty: SpellDirty::Full,
             unrecorded: false,
             list_memo: HashMap::new(),
             last_lists: Vec::new(),
@@ -504,7 +635,12 @@ impl WordView {
             first = last + 1;
         }
         let dirty = std::mem::replace(&mut self.dirty, Dirty::Clean);
-        let dirty = if self.unrecorded { Dirty::Full } else { dirty };
+        let dirty = if self.unrecorded {
+            self.spell_dirty = SpellDirty::Full;
+            Dirty::Full
+        } else {
+            dirty
+        };
         self.unrecorded = false;
         // Blocks laid out last time can be kept when the sections are the same ones, moved at most
         // by the blocks added or removed.
@@ -574,6 +710,7 @@ impl WordView {
         let t_flow = timing::now();
         if !same_pagination {
             self.pages = paginate::paginate(self, host);
+            self.pagination_version += 1;
         }
         let t_pages = timing::now();
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
@@ -590,10 +727,148 @@ impl WordView {
         let kept: Vec<Mark> = marks
             .into_iter()
             .filter(|(_, from, to)| from <= to && mark_pos_valid(blocks, from) && mark_pos_valid(blocks, to))
-            .map(|(id, from, to)| Mark { set: set.to_string(), id, from, to })
+            .map(|(id, from, to)| Mark { set: set.to_string(), id, from, to, cached: None })
             .collect();
         self.marks.retain(|m| m.set != set);
         self.marks.extend(kept);
+        self.marks_version += 1;
+        self.cached_mark_rects = None;
+    }
+
+    /// Incrementally updates marks in set `set`: drops marks whose top-level block falls in
+    /// `from..old_end` (or whose id is in `remove_ids`), shifts surviving marks at top-level block
+    /// `>= old_end` by `+delta`, and appends `marks`.
+    pub fn patch_marks(&mut self, set: &str, from: u32, old_end: u32, delta: i64, remove_ids: &[String], marks: Vec<(String, Pos, Pos)>) {
+        let remove_set: Option<std::collections::HashSet<&str>> =
+            (!remove_ids.is_empty()).then(|| remove_ids.iter().map(String::as_str).collect());
+        let has_range = from < old_end || delta != 0;
+        if has_range || remove_set.is_some() {
+            let mut next = Vec::with_capacity(self.marks.len() + marks.len());
+            for mut m in std::mem::take(&mut self.marks) {
+                if m.set != set {
+                    next.push(m);
+                    continue;
+                }
+                if let Some(ref ids) = remove_set {
+                    if ids.contains(m.id.as_str()) {
+                        continue;
+                    }
+                }
+                if has_range {
+                    let Some(&b_from) = m.from.path.0.first() else { continue };
+                    let Some(&b_to) = m.to.path.0.first() else { continue };
+                    if from < old_end && b_from < old_end && b_to >= from {
+                        continue;
+                    }
+                    if delta != 0 {
+                        if b_from >= old_end {
+                            let shifted = b_from as i64 + delta;
+                            if shifted < 0 || shifted > u32::MAX as i64 {
+                                continue;
+                            }
+                            m.from.path.0[0] = shifted as u32;
+                            m.cached = None;
+                        }
+                        if b_to >= old_end {
+                            let shifted = b_to as i64 + delta;
+                            if shifted < 0 || shifted > u32::MAX as i64 {
+                                continue;
+                            }
+                            m.to.path.0[0] = shifted as u32;
+                            m.cached = None;
+                        }
+                    }
+                }
+                next.push(m);
+            }
+            self.marks = next;
+        }
+        let blocks = self.blocks(StoryId::Body);
+        let kept: Vec<Mark> = marks
+            .into_iter()
+            .filter(|(_, from, to)| from <= to && mark_pos_valid(blocks, from) && mark_pos_valid(blocks, to))
+            .map(|(id, from, to)| Mark { set: set.to_string(), id, from, to, cached: None })
+            .collect();
+        self.marks.extend(kept);
+        self.marks_version += 1;
+        self.cached_mark_rects = None;
+    }
+
+    /// Peeks what changed in the body since [`WordView::ack_spell_dirty`] was last called.
+    /// Does not clear the dirty state so an aborted async check never loses earlier edits.
+    pub fn spell_delta(&self) -> SpellDelta {
+        let block_count = self.body_block_count() as u32;
+        if self.unrecorded {
+            return SpellDelta::Full { block_count };
+        }
+        match self.spell_dirty {
+            SpellDirty::Clean => SpellDelta::Clean { block_count },
+            SpellDirty::Full => SpellDelta::Full { block_count },
+            SpellDirty::Blocks { first, end, delta } => {
+                let old_end = end as i64 - delta;
+                if first > block_count || end > block_count || old_end < first as i64 || old_end > u32::MAX as i64 {
+                    SpellDelta::Full { block_count }
+                } else {
+                    SpellDelta::Blocks { first, end, old_end: old_end as u32, delta, block_count }
+                }
+            }
+        }
+    }
+
+    /// Marks the body as clean for spellchecking, once the caller commits its check results.
+    pub fn ack_spell_dirty(&mut self) {
+        if !self.unrecorded {
+            self.spell_dirty = SpellDirty::Clean;
+        }
+    }
+
+    /// Extracts `(path, flat_text)` for all body paragraphs inside top-level blocks `from..to`.
+    pub fn paragraphs_in_blocks(&self, from: u32, to: u32) -> Vec<(Vec<u32>, String)> {
+        let blocks = self.blocks(StoryId::Body);
+        let lo = (from as usize).min(blocks.len());
+        let hi = (to as usize).min(blocks.len());
+        if lo >= hi {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(hi - lo);
+        let mut prefix = Vec::with_capacity(4);
+        collect_paragraphs(&blocks[lo..hi], &mut prefix, lo as u32, &mut out);
+        out
+    }
+
+    /// Top-level body block range `[start, end)` visible on pages `from_page..=to_page` (0-based).
+    pub fn page_block_range(&self, from_page: usize, to_page: usize) -> Option<(u32, u32)> {
+        if self.pages.is_empty() || from_page > to_page || from_page >= self.pages.len() {
+            return None;
+        }
+        let lo_page = from_page;
+        let hi_page = to_page.min(self.pages.len() - 1);
+        let mut min_block = u32::MAX;
+        let mut max_block = 0u32;
+        let mut found = false;
+        for p in &self.pages[lo_page..=hi_page] {
+            // Skip notes-only continuation pages that carry no body slice.
+            if p.bottom <= p.top + 0.01 {
+                continue;
+            }
+            let Some(sf) = self.sections.get(p.section) else { continue };
+            let boxes = &sf.flow.blocks;
+            if boxes.is_empty() {
+                continue;
+            }
+            // Binary search for blocks intersecting `[p.top, p.bottom)`.
+            let start = boxes.partition_point(|b| b.bottom_y() <= p.top + 0.01);
+            let end = boxes.partition_point(|b| b.top_y() < p.bottom - 0.01);
+            if start >= end || start >= boxes.len() {
+                continue;
+            }
+            let b_start = sf.first + start as u32;
+            let b_end = sf.first + end.min(boxes.len()) as u32;
+            min_block = min_block.min(b_start);
+            max_block = max_block.max(b_end);
+            found = true;
+        }
+        found.then_some((min_block, max_block.min(self.body_block_count() as u32)))
     }
 
     /// A font finished loading: measure everything again.
@@ -816,7 +1091,10 @@ impl WordView {
             out.image = Some(img);
         }
         // Borrow the parts apart: the document and layout to read, the measurer to use.
-        let WordView { doc, sections, pages, measure, styles, sel, marks, .. } = self;
+        let revision = self.revision;
+        let marks_version = self.marks_version;
+        let pagination_version = self.pagination_version;
+        let WordView { doc, sections, pages, measure, styles, sel, marks, cached_mark_rects, .. } = self;
         let blocks: &[Block] = match &doc.body {
             Body::Flow { blocks } => blocks,
             _ => &[],
@@ -827,14 +1105,25 @@ impl WordView {
             sections.get(i).filter(|s| b >= s.first).map(|_| i)
         };
         let mut ctx = Ctx { host, measure, styles };
-        let mut rects_for = |from: &Pos, to: &Pos, through_marks: bool, out: &mut Vec<(usize, f64, f64, f64, f64)>| {
+        let rects_for = |ctx: &mut Ctx, from: &Pos, to: &Pos, through_marks: bool, out: &mut Vec<(usize, f64, f64, f64, f64)>| {
+            if from.path == to.path {
+                if let Some(si) = section_of(&from.path) {
+                    if let Some((pb, dx, dy)) = sections[si].flow.find(&from.path) {
+                        for (x, y, w, h) in display::selection_rects(ctx, pb, dx, dy, from.offset, to.offset, false) {
+                            let (page, px, py) = to_page(pages, si, x, y);
+                            out.push((page, px, py, w, h));
+                        }
+                    }
+                }
+                return;
+            }
             for path in pos::paras_between(blocks, &from.path, &to.path) {
                 let Some(si) = section_of(&path) else { continue };
                 let Some((pb, dx, dy)) = sections[si].flow.find(&path) else { continue };
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { len };
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, b, !through_marks && path != to.path) {
+                for (x, y, w, h) in display::selection_rects(ctx, pb, dx, dy, a, b, !through_marks && path != to.path) {
                     let (page, px, py) = to_page(pages, si, x, y);
                     out.push((page, px, py, w, h));
                 }
@@ -842,16 +1131,63 @@ impl WordView {
         };
         let (from, to) = sel.ordered();
         if !sel.is_collapsed() {
-            rects_for(&from, &to, false, &mut out.rects);
+            rects_for(&mut ctx, &from, &to, false, &mut out.rects);
         }
-        for mark in marks.iter().filter(|m| m.from <= m.to && mark_pos_valid(blocks, &m.from) && mark_pos_valid(blocks, &m.to)) {
+        if let Some((rev, mv, ref cached)) = *cached_mark_rects {
+            if rev == revision && mv == marks_version {
+                out.marks = cached.clone();
+            } else {
+                *cached_mark_rects = None;
+            }
+        }
+        if cached_mark_rects.is_none() && !marks.is_empty() {
+            let mut computed = Vec::with_capacity(marks.len());
             let mut rects = Vec::new();
-            rects_for(&mark.from, &mark.to, true, &mut rects);
-            out.marks.extend(rects.into_iter().map(|(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+            for mark in marks.iter_mut() {
+                if mark.from > mark.to || !mark_pos_valid(blocks, &mark.from) || !mark_pos_valid(blocks, &mark.to) {
+                    mark.cached = None;
+                    continue;
+                }
+                if mark.from.path == mark.to.path {
+                    let Some(si) = section_of(&mark.from.path) else { continue };
+                    let Some((pb, dx, dy)) = sections[si].flow.find(&mark.from.path) else { continue };
+                    let dx_bits = dx.to_bits();
+                    let y_bits = (pb.y + dy).to_bits();
+                    if let Some(ref c) = mark.cached {
+                        if c.pagination == pagination_version
+                            && c.dx_bits == dx_bits
+                            && c.y_bits == y_bits
+                            && std::sync::Weak::as_ptr(&c.layout) == std::sync::Arc::as_ptr(&pb.layout)
+                        {
+                            computed.extend(c.rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+                            continue;
+                        }
+                    }
+                    let mut m_rects = Vec::new();
+                    for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
+                        let (page, px, py) = to_page(pages, si, x, y);
+                        m_rects.push((page, px, py, w, h));
+                    }
+                    computed.extend(m_rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+                    mark.cached = Some(MarkRectCache {
+                        pagination: pagination_version,
+                        layout: std::sync::Arc::downgrade(&pb.layout),
+                        dx_bits,
+                        y_bits,
+                        rects: m_rects,
+                    });
+                } else {
+                    rects.clear();
+                    rects_for(&mut ctx, &mark.from, &mark.to, true, &mut rects);
+                    computed.extend(rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+                }
+            }
+            out.marks = computed.clone();
+            *cached_mark_rects = Some((revision, marks_version, computed));
         }
         let len = pos::para(blocks, &sel.focus.path).map(text::len).unwrap_or(0);
         let mut lines = Vec::new();
-        rects_for(&Pos::new(sel.focus.path.clone(), 0), &Pos::new(sel.focus.path.clone(), len), true, &mut lines);
+        rects_for(&mut ctx, &Pos::new(sel.focus.path.clone(), 0), &Pos::new(sel.focus.path.clone(), len), true, &mut lines);
         for (page, x, y, w, h) in lines {
             match out.paragraph.iter_mut().find(|b| b.0 == page) {
                 Some(b) => {

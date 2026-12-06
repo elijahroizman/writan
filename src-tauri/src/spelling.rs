@@ -12,7 +12,17 @@ pub async fn spell_check<R: Runtime>(
     app: AppHandle<R>,
     words: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    run(app, move |s| s.misspelled(&words)).await
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac::check_all(app, words).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        run(app, move |s| s.misspelled(&words)).await
+    }
 }
 
 /// Corrections for a misspelled word, best first.
@@ -35,17 +45,15 @@ pub async fn spell_learn<R: Runtime>(app: AppHandle<R>, word: String) -> Result<
 /// Hebrew or Arabic alphabet go only to a checker for a language written in it.
 #[cfg(any(windows, target_os = "linux"))]
 fn can_judge(language: &str, word: &str) -> bool {
-    let lang = language
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let lang = language.split(['-', '_']).next().unwrap_or("");
     let has = |ranges: &[std::ops::RangeInclusive<u32>]| {
         word.chars()
             .any(|c| ranges.iter().any(|r| r.contains(&(c as u32))))
     };
     if has(&[0x0590..=0x05FF, 0xFB1D..=0xFB4F]) {
-        return matches!(lang.as_str(), "he" | "iw" | "yi");
+        return lang.eq_ignore_ascii_case("he")
+            || lang.eq_ignore_ascii_case("iw")
+            || lang.eq_ignore_ascii_case("yi");
     }
     if has(&[
         0x0600..=0x06FF,
@@ -54,21 +62,80 @@ fn can_judge(language: &str, word: &str) -> bool {
         0xFB50..=0xFDFF,
         0xFE70..=0xFEFF,
     ]) {
-        return matches!(
-            lang.as_str(),
-            "ar" | "fa" | "ur" | "ps" | "ug" | "ku" | "ckb" | "sd"
-        );
+        return ["ar", "fa", "ur", "ps", "ug", "ku", "ckb", "sd"]
+            .iter()
+            .any(|code| lang.eq_ignore_ascii_case(code));
     }
     true
 }
 
+#[cfg(not(windows))]
 trait Speller {
+    #[cfg(not(target_os = "macos"))]
     fn misspelled(&mut self, words: &[String]) -> Vec<String>;
     fn suggest(&mut self, word: &str) -> Vec<String>;
     fn learn(&mut self, word: &str);
 }
 
-// ---- macOS: NSSpellChecker, on the main thread like the rest of AppKit.
+// ---- macOS: NSSpellChecker, batched into newline-joined NSStrings on the main thread.
+
+/// Maximum words per `NSString` batch dispatched to the macOS main thread, keeping individual
+/// main-thread hops well under a frame budget while avoiding per-word ObjC/XPC round-trips.
+#[cfg(any(target_os = "macos", test))]
+const MAC_BATCH_WORDS: usize = 128;
+
+/// A batch of words packed into a single newline-delimited string with UTF-16 `(start, end, idx)`
+/// spans, plus indices of any words containing whitespace that must be checked individually.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+struct PackedBatch {
+    text: String,
+    spans: Vec<(usize, usize, usize)>,
+    total_utf16: usize,
+    fallback: Vec<usize>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn pack_word_batch(words: &[String]) -> PackedBatch {
+    let mut text = String::new();
+    let mut spans = Vec::with_capacity(words.len());
+    let mut fallback = Vec::new();
+    let mut utf16 = 0usize;
+
+    for (idx, word) in words.iter().enumerate() {
+        if word.is_empty() {
+            continue;
+        }
+        if word.chars().any(char::is_whitespace) {
+            fallback.push(idx);
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+            utf16 += 1;
+        }
+        let start = utf16;
+        text.push_str(word);
+        utf16 += word.encode_utf16().count();
+        spans.push((start, utf16, idx));
+    }
+
+    PackedBatch {
+        text,
+        spans,
+        total_utf16: utf16,
+        fallback,
+    }
+}
+
+/// Finds the span index in `spans` covering UTF-16 offset `location`, if any.
+#[cfg(any(target_os = "macos", test))]
+fn find_span_at(spans: &[(usize, usize, usize)], location: usize) -> Option<usize> {
+    let pos = spans.partition_point(|&(start, _, _)| start <= location);
+    let idx = pos.checked_sub(1)?;
+    let (start, end, _) = spans[idx];
+    (location >= start && location < end).then_some(idx)
+}
 
 #[cfg(target_os = "macos")]
 async fn run<R: Runtime, T: Send + Default + 'static>(
@@ -77,7 +144,8 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
 ) -> Result<T, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = tx.send(f(&mut mac::Mac));
+        let out = objc2::rc::autoreleasepool(|_| f(&mut mac::Mac));
+        let _ = tx.send(out);
     })
     .map_err(|e| e.to_string())?;
     Ok(rx.await.unwrap_or_default())
@@ -86,23 +154,84 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
 #[cfg(target_os = "macos")]
 mod mac {
     use objc2_app_kit::NSSpellChecker;
-    use objc2_foundation::{NSNotFound, NSRange, NSString};
+    use objc2_foundation::{NSInteger, NSNotFound, NSRange, NSString};
+    use tauri::{AppHandle, Runtime};
+
+    use super::{find_span_at, pack_word_batch, MAC_BATCH_WORDS};
 
     pub struct Mac;
 
-    impl super::Speller for Mac {
-        fn misspelled(&mut self, words: &[String]) -> Vec<String> {
-            let checker = NSSpellChecker::sharedSpellChecker();
-            words
-                .iter()
-                .filter(|w| {
-                    let range = checker.checkSpellingOfString_startingAt(&NSString::from_str(w), 0);
-                    range.location != NSNotFound as usize && range.length > 0
-                })
-                .cloned()
-                .collect()
+    pub async fn check_all<R: Runtime>(
+        app: AppHandle<R>,
+        words: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for chunk in words.chunks(MAC_BATCH_WORDS) {
+            let chunk_vec = chunk.to_vec();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let bad = objc2::rc::autoreleasepool(|_| check_chunk(&chunk_vec));
+                let _ = tx.send(bad);
+            })
+            .map_err(|e| e.to_string())?;
+            out.extend(rx.await.unwrap_or_default());
+        }
+        Ok(out)
+    }
+
+    fn check_chunk(words: &[String]) -> Vec<String> {
+        let checker = NSSpellChecker::sharedSpellChecker();
+        let batch = pack_word_batch(words);
+        let mut flagged = vec![false; words.len()];
+
+        if !batch.text.is_empty() {
+            let ns_text = NSString::from_str(&batch.text);
+            let mut offset = 0usize;
+            while offset < batch.total_utf16 {
+                let range = unsafe {
+                    checker
+                        .checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                            &ns_text,
+                            offset as NSInteger,
+                            None,
+                            false,
+                            0,
+                            std::ptr::null_mut(),
+                        )
+                };
+                if range.location == NSNotFound as usize
+                    || range.length == 0
+                    || range.location < offset
+                {
+                    break;
+                }
+                if let Some(span_idx) = find_span_at(&batch.spans, range.location) {
+                    let (_, end, orig_idx) = batch.spans[span_idx];
+                    flagged[orig_idx] = true;
+                    offset = end.saturating_add(1);
+                } else {
+                    offset = range.location.saturating_add(range.length.max(1));
+                }
+            }
         }
 
+        for idx in batch.fallback {
+            let range =
+                checker.checkSpellingOfString_startingAt(&NSString::from_str(&words[idx]), 0);
+            if range.location != NSNotFound as usize && range.length > 0 {
+                flagged[idx] = true;
+            }
+        }
+
+        words
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| flagged[i])
+            .map(|(_, w)| w.clone())
+            .collect()
+    }
+
+    impl super::Speller for Mac {
         fn suggest(&mut self, word: &str) -> Vec<String> {
             let checker = NSSpellChecker::sharedSpellChecker();
             let text = NSString::from_str(word);
@@ -119,19 +248,14 @@ mod mac {
     }
 }
 
-// ---- Windows: the system spell checker (ISpellChecker), in the user's language.
+// ---- Windows: persistent dedicated MTA worker holding a cached ISpellChecker.
 
 #[cfg(windows)]
 async fn run<R: Runtime, T: Send + Default + 'static>(
     _app: AppHandle<R>,
-    f: impl FnOnce(&mut dyn Speller) -> T + Send + 'static,
+    f: impl FnOnce(&mut win::WinSession) -> T + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || match win::Win::new() {
-        Some(mut s) => f(&mut s),
-        None => T::default(),
-    })
-    .await
-    .map_err(|e| e.to_string())
+    win::dispatch(f).await
 }
 
 /// Ordered BCP-47 language tags to try with Windows' `ISpellCheckerFactory`.
@@ -199,17 +323,190 @@ fn windows_language_candidates(
 
 #[cfg(windows)]
 mod win {
-    use windows::core::{HSTRING, PWSTR};
+    use std::sync::{mpsc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use windows::core::{HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::S_FALSE;
     use windows::Win32::Globalization::{
         GetUserDefaultLocaleName, GetUserPreferredUILanguages, ISpellChecker, ISpellCheckerFactory,
         SpellCheckerFactory, MUI_LANGUAGE_NAME,
     };
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
     };
 
-    /// The checker, and its language's tag.
-    pub struct Win(ISpellChecker, String);
+    /// How often the persistent worker checks whether Windows language preferences changed.
+    const LANG_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+    type Job = Box<dyn FnOnce(&mut WinSession) + Send + 'static>;
+    static WORKER: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    fn spawn_worker() -> Result<mpsc::Sender<Job>, String> {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        std::thread::Builder::new()
+            .name("writan-spell-win".into())
+            .spawn(move || {
+                let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if hr.is_err() {
+                    let _ = init_tx.send(Err(format!("CoInitializeEx failed: {hr:?}")));
+                    return;
+                }
+                let _com = ComGuard(true);
+                let _ = init_tx.send(Ok(()));
+                let mut session = WinSession::new();
+                while let Ok(job) = rx.recv() {
+                    job(&mut session);
+                }
+            })
+            .map_err(|e| format!("failed to spawn Windows spellcheck worker: {e}"))?;
+        init_rx
+            .recv()
+            .map_err(|_| "Windows spellcheck worker exited during COM init".to_string())??;
+        Ok(tx)
+    }
+
+    fn send_job(job: Job) -> Result<(), String> {
+        let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = Some(job);
+        for _ in 0..2 {
+            if guard.is_none() {
+                *guard = Some(spawn_worker()?);
+            }
+            let tx = guard.as_ref().expect("worker sender initialized");
+            match tx.send(pending.take().expect("job present")) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::SendError(returned)) => {
+                    *guard = None;
+                    pending = Some(returned);
+                }
+            }
+        }
+        Err("Windows spellcheck worker stopped".to_string())
+    }
+
+    pub async fn dispatch<T: Send + Default + 'static>(
+        f: impl FnOnce(&mut WinSession) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        send_job(Box::new(move |session| {
+            let _ = tx.send(f(session));
+        }))?;
+        Ok(rx.await.unwrap_or_default())
+    }
+
+    /// Persistent worker-owned spellchecker instance, recreated only on language change or COM error.
+    pub struct WinSession {
+        cached: Option<Win>,
+        last_lang_check: Instant,
+    }
+
+    impl WinSession {
+        fn new() -> Self {
+            Self {
+                cached: None,
+                last_lang_check: Instant::now(),
+            }
+        }
+
+        fn ensure_checker(&mut self) -> Option<&mut Win> {
+            if self.cached.is_none() {
+                self.last_lang_check = Instant::now();
+                self.cached = Win::new();
+            } else if self.last_lang_check.elapsed() >= LANG_REFRESH_INTERVAL {
+                self.last_lang_check = Instant::now();
+                let candidates = current_language_candidates();
+                if self
+                    .cached
+                    .as_ref()
+                    .is_some_and(|w| w.candidates != candidates)
+                {
+                    self.cached = Win::new_with_candidates(candidates);
+                }
+            }
+            self.cached.as_mut()
+        }
+
+        fn recreate(&mut self) -> Option<&mut Win> {
+            self.last_lang_check = Instant::now();
+            self.cached = Win::new();
+            self.cached.as_mut()
+        }
+
+        pub fn misspelled(&mut self, words: &[String]) -> Vec<String> {
+            if self.ensure_checker().is_none() {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for w in words {
+                let first = match self.cached.as_mut() {
+                    Some(checker) => checker.check_word(w),
+                    None => break,
+                };
+                match first {
+                    Ok(true) => out.push(w.clone()),
+                    Ok(false) => {}
+                    Err(_) => {
+                        // Recreate the COM checker once and retry just this word, preserving
+                        // every already-classified word in the batch.
+                        if let Some(checker) = self.recreate() {
+                            if let Ok(true) = checker.check_word(w) {
+                                out.push(w.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        pub fn suggest(&mut self, word: &str) -> Vec<String> {
+            let res = match self.ensure_checker() {
+                Some(w) => w.suggest_word(word),
+                None => return Vec::new(),
+            };
+            match res {
+                Ok(out) => out,
+                Err(_) => self
+                    .recreate()
+                    .and_then(|w| w.suggest_word(word).ok())
+                    .unwrap_or_default(),
+            }
+        }
+
+        pub fn learn(&mut self, word: &str) {
+            let res = match self.ensure_checker() {
+                Some(w) => w.learn_word(word),
+                None => return,
+            };
+            if res.is_err() {
+                if let Some(w) = self.recreate() {
+                    let _ = w.learn_word(word);
+                }
+            }
+        }
+    }
+
+    struct Win {
+        checker: ISpellChecker,
+        lang: String,
+        candidates: Vec<String>,
+        /// Reusable NUL-terminated UTF-16 buffer to avoid per-word HSTRING allocations.
+        utf16: Vec<u16>,
+    }
 
     fn user_profile_languages() -> Vec<String> {
         windows_registry::CURRENT_USER
@@ -247,26 +544,31 @@ mod win {
         }
     }
 
+    fn current_language_candidates() -> Vec<String> {
+        let locale = unsafe {
+            let mut name = [0u16; 85];
+            let n = GetUserDefaultLocaleName(&mut name);
+            if n > 1 {
+                Some(String::from_utf16_lossy(&name[..n as usize - 1]))
+            } else {
+                None
+            }
+        };
+        let profile = user_profile_languages();
+        let ui = user_preferred_ui_languages();
+        super::windows_language_candidates(&profile, &ui, locale.as_deref())
+    }
+
     impl Win {
-        /// A checker for the user's language, or English when Windows has none for it.
-        pub fn new() -> Option<Self> {
+        fn new() -> Option<Self> {
+            Self::new_with_candidates(current_language_candidates())
+        }
+
+        fn new_with_candidates(candidates: Vec<String>) -> Option<Self> {
             unsafe {
-                // Already initialised on this thread is fine.
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let factory: ISpellCheckerFactory =
                     CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-                let mut name = [0u16; 85];
-                let n = GetUserDefaultLocaleName(&mut name);
-                let locale = if n > 1 {
-                    Some(String::from_utf16_lossy(&name[..n as usize - 1]))
-                } else {
-                    None
-                };
-                let profile = user_profile_languages();
-                let ui = user_preferred_ui_languages();
-                let candidates =
-                    super::windows_language_candidates(&profile, &ui, locale.as_deref());
-                for tag in candidates {
+                for tag in &candidates {
                     let name = HSTRING::from(tag.as_str());
                     if factory
                         .IsSupported(&name)
@@ -274,60 +576,72 @@ mod win {
                         .unwrap_or(false)
                     {
                         if let Ok(checker) = factory.CreateSpellChecker(&name) {
-                            return Some(Win(checker, tag));
+                            return Some(Win {
+                                checker,
+                                lang: tag.clone(),
+                                candidates,
+                                utf16: Vec::with_capacity(64),
+                            });
                         }
                     }
                 }
                 None
             }
         }
-    }
 
-    impl super::Speller for Win {
-        fn misspelled(&mut self, words: &[String]) -> Vec<String> {
-            words
-                .iter()
-                .filter(|w| super::can_judge(&self.1, w))
-                .filter(|w| unsafe {
-                    let Ok(errors) = self.0.Check(&HSTRING::from(w.as_str())) else {
-                        return false;
-                    };
-                    let mut error = None;
-                    errors.Next(&mut error).is_ok() && error.is_some()
-                })
-                .cloned()
-                .collect()
+        fn fill_utf16(&mut self, word: &str) -> PCWSTR {
+            self.utf16.clear();
+            self.utf16.extend(word.encode_utf16());
+            self.utf16.push(0);
+            PCWSTR(self.utf16.as_ptr())
         }
 
-        fn suggest(&mut self, word: &str) -> Vec<String> {
+        fn check_word(&mut self, word: &str) -> windows::core::Result<bool> {
+            if word.is_empty() || word.contains('\0') || !super::can_judge(&self.lang, word) {
+                return Ok(false);
+            }
+            let ptr = self.fill_utf16(word);
+            let errors = unsafe { self.checker.Check(ptr)? };
+            let mut error = None;
+            let hr = unsafe { errors.Next(&mut error) };
+            hr.ok()?;
+            Ok(hr != S_FALSE && error.is_some())
+        }
+
+        fn suggest_word(&mut self, word: &str) -> windows::core::Result<Vec<String>> {
             let mut out = Vec::new();
+            if word.is_empty() || word.contains('\0') {
+                return Ok(out);
+            }
+            let ptr = self.fill_utf16(word);
             unsafe {
-                let Ok(list) = self.0.Suggest(&HSTRING::from(word)) else {
-                    return out;
-                };
+                let list = self.checker.Suggest(ptr)?;
                 loop {
                     let mut item = [PWSTR::null()];
                     let mut fetched = 0u32;
-                    if list
-                        .Next(&mut item, Some(&mut fetched as *mut u32))
-                        .is_err()
-                        || fetched == 0
-                    {
+                    let hr = list.Next(&mut item, Some(&mut fetched as *mut u32));
+                    hr.ok()?;
+                    if fetched == 0 {
                         break;
                     }
                     if let Ok(s) = item[0].to_string() {
                         out.push(s);
                     }
                     CoTaskMemFree(Some(item[0].0 as *const _));
+                    if hr == S_FALSE {
+                        break;
+                    }
                 }
             }
-            out
+            Ok(out)
         }
 
-        fn learn(&mut self, word: &str) {
-            unsafe {
-                let _ = self.0.Add(&HSTRING::from(word));
+        fn learn_word(&mut self, word: &str) -> windows::core::Result<()> {
+            if word.is_empty() || word.contains('\0') {
+                return Ok(());
             }
+            let ptr = self.fill_utf16(word);
+            unsafe { self.checker.Add(ptr) }
         }
     }
 }
@@ -340,20 +654,19 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
     f: impl FnOnce(&mut dyn Speller) -> T + Send + 'static,
 ) -> Result<T, String> {
     use tauri::Manager;
-    let words = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|d| d.join("spelling-words.txt"));
+    let words = if linux::SPELLER.get().is_none() {
+        app.path()
+            .app_data_dir()
+            .ok()
+            .map(|d| d.join("spelling-words.txt"))
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = linux::SPELLER.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(linux::Hunspell::load(words));
-        }
-        match guard.as_mut() {
-            Some(s) => f(s),
-            None => T::default(),
-        }
+        let mutex =
+            linux::SPELLER.get_or_init(|| std::sync::Mutex::new(linux::Hunspell::load(words)));
+        let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut *guard)
     })
     .await
     .map_err(|e| e.to_string())
@@ -362,9 +675,9 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
 #[cfg(target_os = "linux")]
 pub(crate) mod linux {
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
 
-    pub static SPELLER: Mutex<Option<Hunspell>> = Mutex::new(None);
+    pub static SPELLER: OnceLock<Mutex<Hunspell>> = OnceLock::new();
 
     pub struct Hunspell {
         dict: Option<spellbook::Dictionary>,
@@ -572,6 +885,39 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
     _f: impl FnOnce(&mut dyn Speller) -> T + Send + 'static,
 ) -> Result<T, String> {
     Ok(T::default())
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::{find_span_at, pack_word_batch, MAC_BATCH_WORDS};
+
+    #[test]
+    fn packs_ascii_unicode_and_surrogate_pair_utf16_spans() {
+        let words: Vec<String> = ["hello", "café", "a😀b", "don't", "two words", ""]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let batch = pack_word_batch(&words);
+        assert_eq!(batch.text, "hello\ncafé\na😀b\ndon't");
+        // "hello" = 5, \n = 1 -> "café" at 6..10, \n = 1 -> "a😀b" (1+2+1=4 UTF-16 units) at 11..15, \n = 1 -> "don't" at 16..21
+        assert_eq!(
+            batch.spans,
+            vec![(0, 5, 0), (6, 10, 1), (11, 15, 2), (16, 21, 3)]
+        );
+        assert_eq!(batch.total_utf16, 21);
+        assert_eq!(batch.fallback, vec![4]);
+        const { assert!(MAC_BATCH_WORDS >= 64) };
+
+        // Exact boundaries and interior offsets map back to the right word; newlines map to None.
+        assert_eq!(find_span_at(&batch.spans, 0), Some(0));
+        assert_eq!(find_span_at(&batch.spans, 4), Some(0));
+        assert_eq!(find_span_at(&batch.spans, 5), None); // '\n'
+        assert_eq!(find_span_at(&batch.spans, 6), Some(1));
+        assert_eq!(find_span_at(&batch.spans, 12), Some(2)); // inside emoji surrogate pair
+        assert_eq!(find_span_at(&batch.spans, 15), None); // '\n'
+        assert_eq!(find_span_at(&batch.spans, 20), Some(3));
+        assert_eq!(find_span_at(&batch.spans, 21), None);
+    }
 }
 
 #[cfg(test)]
