@@ -20,8 +20,15 @@ use wasm_bindgen::prelude::*;
 const ALPN: &[u8] = b"writan/collab/1";
 /// The host's answers before the relay's messages are at most this long (`MAX_JOIN_FRAME`).
 const MAX_JOIN_FRAME: usize = 4096;
-/// A welcome holds the document and every change, so it can be big (`MAX_INCOMING`).
-const MAX_INCOMING: usize = 1 << 30;
+/// Aligned with the relay's 64 MiB frame cap (`MAX_FRAME` in relay.rs) for uploads and normal frames.
+const MAX_FRAME: usize = 64 << 20;
+/// Welcome frames can bundle a snapshot plus accumulated ops above `MAX_FRAME` (`MAX_INCOMING`
+/// in client.rs); post-welcome frames and uploads are capped at `MAX_FRAME`.
+const MAX_WELCOME: usize = 1 << 30;
+/// Leading byte for binary snapshot envelopes (`BINARY_MAGIC` in relay.rs).
+const BINARY_MAGIC: u8 = 0x01;
+/// Reusable scratch capacity kept across frames; oversized snapshot buffers shrink back to this.
+const SCRATCH_CAP: usize = 256 << 10;
 /// Dialing, opening the stream and sending the key take at most this long (`HANDSHAKE`).
 const HANDSHAKE: Duration = Duration::from_secs(20);
 /// How long the host has to let this copy in (`APPROVAL`, with some slack).
@@ -66,6 +73,9 @@ struct Answer {
 }
 
 async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
+    if payload.len() > MAX_FRAME {
+        return Err("Frame too large.".to_owned());
+    }
     let len = u32::try_from(payload.len()).map_err(|_| "Frame too large.".to_owned())?;
     for part in std::iter::once(&len.to_be_bytes()[..]).chain(payload.chunks(64 << 10)) {
         timeout(WRITE_TIMEOUT, send.write_all(part))
@@ -76,28 +86,41 @@ async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String
     Ok(())
 }
 
-/// The next frame, or `None` when the host finished the stream.
-async fn read_frame(recv: &mut RecvStream, max: usize) -> Result<Option<String>, String> {
+/// Reads the next length-prefixed frame directly into `buf` without a throwaway intermediate
+/// chunk allocation. Grows `buf` in 64 KiB steps so an untrusted length prefix cannot allocate
+/// up front before data arrives. Returns `Ok(false)` when the host finished the stream.
+async fn read_frame_into(recv: &mut RecvStream, max: usize, buf: &mut Vec<u8>) -> Result<bool, String> {
     let mut len = [0u8; 4];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
-        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(None),
+        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(false),
         Err(e) => return Err(e.to_string()),
     }
     let len = u32::from_be_bytes(len) as usize;
     if len > max {
         return Err("Frame too large.".into());
     }
-    let mut buf = Vec::with_capacity(len.min(1 << 20));
-    let mut chunk = vec![0u8; len.min(64 << 10)];
-    while buf.len() < len {
-        let want = (len - buf.len()).min(chunk.len());
-        match recv.read(&mut chunk[..want]).await.map_err(|e| e.to_string())? {
-            Some(n) => buf.extend_from_slice(&chunk[..n]),
+    buf.clear();
+    let mut filled = 0usize;
+    while filled < len {
+        let target = len.min(filled + (64 << 10));
+        if buf.len() < target {
+            buf.resize(target, 0);
+        }
+        match recv.read(&mut buf[filled..target]).await.map_err(|e| e.to_string())? {
+            Some(n) => filled += n,
             None => return Err("The connection ended mid-message.".into()),
         }
     }
-    String::from_utf8(buf).map(Some).map_err(|_| "Frame isn't UTF-8.".into())
+    buf.truncate(len);
+    Ok(true)
+}
+
+fn trim_scratch(buf: &mut Vec<u8>) {
+    if buf.capacity() > SCRATCH_CAP {
+        buf.clear();
+        buf.shrink_to(SCRATCH_CAP);
+    }
 }
 
 /// A connection to the person sharing, once they let this copy in.
@@ -122,7 +145,7 @@ impl Guest {
         self.seat.clone()
     }
 
-    /// Sends one of the relay's messages. False once the connection has ended.
+    /// Sends one text relay message. False once the connection has ended.
     pub fn send(&self, text: String) -> bool {
         self.tx.send(Some(text)).is_ok()
     }
@@ -139,7 +162,8 @@ fn error(message: impl Into<String>) -> JsError {
 
 /// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`. `waiting` is
 /// called once the host has been asked; the promise resolves once they let this copy in. After
-/// that `on_text` gets each relay message, and `on_closed` why the connection ended, once.
+/// that `on_message` gets each relay message (a string for JSON text, or a `Uint8Array` for a
+/// binary snapshot envelope), and `on_closed` why the connection ended, once.
 #[wasm_bindgen]
 pub async fn join(
     entry: String,
@@ -147,7 +171,7 @@ pub async fn join(
     seat: Option<String>,
     resume: bool,
     waiting: js_sys::Function,
-    on_text: js_sys::Function,
+    on_message: js_sys::Function,
     on_closed: js_sys::Function,
 ) -> Result<Guest, JsError> {
     let entry: Entry = serde_json::from_str(&entry).map_err(|_| error("That isn’t an internet invite."))?;
@@ -173,12 +197,27 @@ pub async fn join(
             "closed".to_owned()
         };
         let reader = async {
+            let mut buf = Vec::new();
+            let mut first = true;
             loop {
-                match read_frame(&mut recv, MAX_INCOMING).await {
-                    Ok(Some(text)) => {
-                        let _ = on_text.call1(&JsValue::NULL, &JsValue::from_str(&text));
+                let limit = if first { MAX_WELCOME } else { MAX_FRAME };
+                match read_frame_into(&mut recv, limit, &mut buf).await {
+                    Ok(true) => {
+                        first = false;
+                        if buf.first() == Some(&BINARY_MAGIC) {
+                            let arr = js_sys::Uint8Array::from(buf.as_slice());
+                            let _ = on_message.call1(&JsValue::NULL, &arr.into());
+                        } else {
+                            match std::str::from_utf8(&buf) {
+                                Ok(text) => {
+                                    let _ = on_message.call1(&JsValue::NULL, &JsValue::from_str(text));
+                                }
+                                Err(_) => break "Frame isn't UTF-8.".to_owned(),
+                            }
+                        }
+                        trim_scratch(&mut buf);
                     }
-                    Ok(None) => break "closed".to_owned(),
+                    Ok(false) => break "closed".to_owned(),
                     Err(e) => break e,
                 }
             }
@@ -211,12 +250,16 @@ async fn admit(
     .await
     .map_err(|_| unreachable("it took too long".into()))??;
     let mut wait = HANDSHAKE;
+    let mut buf = Vec::new();
     loop {
-        let text = timeout(wait, read_frame(&mut recv, MAX_JOIN_FRAME))
+        let got = timeout(wait, read_frame_into(&mut recv, MAX_JOIN_FRAME, &mut buf))
             .await
-            .map_err(|_| "The person sharing didn’t answer.".to_owned())??
-            .ok_or("The person sharing closed the connection.")?;
-        let a: Answer = serde_json::from_str(&text).map_err(|_| "The person sharing sent something unexpected.".to_owned())?;
+            .map_err(|_| "The person sharing didn’t answer.".to_owned())??;
+        if !got {
+            return Err("The person sharing closed the connection.".to_owned());
+        }
+        let text = std::str::from_utf8(&buf).map_err(|_| "Frame isn't UTF-8.".to_owned())?;
+        let a: Answer = serde_json::from_str(text).map_err(|_| "The person sharing sent something unexpected.".to_owned())?;
         if a.ok {
             return Ok((conn, send, recv, a));
         }

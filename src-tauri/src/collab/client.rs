@@ -10,8 +10,9 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::Utf8Bytes;
+use tungstenite::{Bytes, Utf8Bytes};
 
+pub use super::socket::Incoming;
 use super::socket::{pump, runtime, Cmd};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -93,20 +94,36 @@ pub fn connect(url: &str) -> Result<Pending, String> {
 }
 
 impl Pending {
-    /// Starts reading on an async task. `on_text` gets each text frame; `on_closed` gets
-    /// why the connection ended, once, after the last `on_text`.
-    pub fn run(
+    /// Starts reading on an async task. `on_frame` gets each text or binary frame; `on_closed`
+    /// gets why the connection ended, once, after the last frame.
+    pub fn run_frames(
         self,
-        mut on_text: impl FnMut(&str) + Send + 'static,
+        mut on_frame: impl FnMut(Incoming) + Send + 'static,
         on_closed: impl FnOnce(String) + Send + 'static,
     ) -> Result<Client, String> {
         let (queue, mut rx) = mpsc::unbounded_channel();
         let mut ws = self.ws;
         runtime().spawn(async move {
-            let reason = pump(&mut ws, &mut rx, None, &mut on_text).await;
+            let reason = pump(&mut ws, &mut rx, None, &mut on_frame).await;
             on_closed(reason);
         });
         Ok(Client { queue })
+    }
+
+    /// Starts reading text frames on an async task (convenience wrapper for text-only callers).
+    pub fn run(
+        self,
+        mut on_text: impl FnMut(&str) + Send + 'static,
+        on_closed: impl FnOnce(String) + Send + 'static,
+    ) -> Result<Client, String> {
+        self.run_frames(
+            move |frame| {
+                if let Incoming::Text(text) = frame {
+                    on_text(text.as_str());
+                }
+            },
+            on_closed,
+        )
     }
 }
 
@@ -114,6 +131,11 @@ impl Client {
     /// Queues a text frame. False once the connection has ended.
     pub fn send(&self, text: String) -> bool {
         self.queue.send(Cmd::Text(Utf8Bytes::from(text))).is_ok()
+    }
+
+    /// Queues a binary envelope frame. False once the connection has ended.
+    pub fn send_binary(&self, data: Bytes) -> bool {
+        self.queue.send(Cmd::Binary(data)).is_ok()
     }
 
     /// Sends what's queued, then closes.

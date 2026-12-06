@@ -64,6 +64,13 @@ impl Conn {
         }
     }
 
+    fn send_binary(&self, data: relay::Bytes) -> bool {
+        match self {
+            Conn::Ws(c) => c.send_binary(data),
+            Conn::P2p(c) => c.send_binary(data),
+        }
+    }
+
     fn close(&self) {
         match self {
             Conn::Ws(c) => c.close(),
@@ -155,6 +162,10 @@ impl Frames {
         let _ = self
             .0
             .send(InvokeResponseBody::Raw(data.as_bytes().to_vec()));
+    }
+
+    fn binary(&self, data: &[u8]) {
+        let _ = self.0.send(InvokeResponseBody::Raw(data.to_vec()));
     }
 
     fn closed(&self, reason: String) {
@@ -552,8 +563,11 @@ pub async fn collab_connect(
     // Held while the connection starts, so a quick close can't remove it before it's added.
     let mut clients = CLIENTS.lock().unwrap();
     let (on_message, on_closed) = (Frames(events.clone()), Frames(events));
-    let client = pending.run(
-        move |data| on_message.message(data),
+    let client = pending.run_frames(
+        move |frame| match frame {
+            socket::Incoming::Text(data) => on_message.message(data.as_str()),
+            socket::Incoming::Binary(data) => on_message.binary(&data),
+        },
         move |reason| {
             CLIENTS.lock().unwrap().remove(&conn);
             on_closed.closed(reason);
@@ -598,7 +612,10 @@ pub async fn collab_connect_p2p(
     let joined = p2p::connect(
         invite,
         guest,
-        move |data: &str| on_message.message(data),
+        move |frame| match frame {
+            p2p::Frame::Text(data) => on_message.message(data),
+            p2p::Frame::Binary(data) => on_message.binary(data),
+        },
         move |reason| {
             {
                 let mut clients = CLIENTS.lock().unwrap();
@@ -651,8 +668,9 @@ pub fn collab_cancel_joins(up_to: u32) {
     }
 }
 
-/// Sends one text frame on a connection: the body, as UTF-8 bytes, on the connection named by
-/// the `x-conn` header. Raw, so a big change isn't escaped into JSON and read back out of it.
+/// Sends one text or binary frame on a connection: raw bytes on the connection named by the
+/// `x-conn` header. Frames starting with `relay::BINARY_MAGIC` travel as raw binary envelopes;
+/// all other frames are UTF-8 JSON text.
 #[tauri::command]
 pub fn collab_send(request: Request<'_>) -> Result<(), String> {
     let conn = request
@@ -664,6 +682,14 @@ pub fn collab_send(request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected the message as bytes.".into());
     };
+    if bytes.first() == Some(&relay::BINARY_MAGIC) {
+        let data = relay::Bytes::from(bytes.clone());
+        let clients = CLIENTS.lock().unwrap();
+        return match clients.get(&conn) {
+            Some(c) if c.send_binary(data) => Ok(()),
+            _ => Err("Not connected.".into()),
+        };
+    }
     let data = String::from_utf8(bytes.clone()).map_err(|_| "The message isn't UTF-8.")?;
     let clients = CLIENTS.lock().unwrap();
     match clients.get(&conn) {

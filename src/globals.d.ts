@@ -11,7 +11,15 @@ declare module 'virtual:collab-wasm' {
     free(): void
   }
   export default function init(): Promise<unknown>
-  export function join(entry: string, name: string, seat: string | null, resume: boolean, waiting: () => void, onText: (text: string) => void, onClosed: (reason: string) => void): Promise<Guest>
+  export function join(
+    entry: string,
+    name: string,
+    seat: string | null,
+    resume: boolean,
+    waiting: () => void,
+    onMessage: (frame: string | Uint8Array) => void,
+    onClosed: (reason: string) => void,
+  ): Promise<Guest>
 }
 
 /** WebApp in the web build, desktop App elsewhere (vite.config.ts). */
