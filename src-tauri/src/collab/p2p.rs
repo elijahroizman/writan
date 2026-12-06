@@ -728,7 +728,9 @@ pub struct P2pClient {
 
 impl P2pClient {
     pub fn send(&self, text: String) -> bool {
-        self.tx.send(Cmd::Text(text)).is_ok()
+        self.tx
+            .send(Cmd::Text(tungstenite::Utf8Bytes::from(text)))
+            .is_ok()
     }
 
     pub fn close(&self) {
@@ -1276,7 +1278,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             if let crate::collab::socket::Cmd::Text(t) = cmd {
-                return t;
+                return t.as_str().to_owned();
             }
         }
     }
@@ -1297,7 +1299,9 @@ mod tests {
             // The host's agent, on the host's computer.
             let (a, mut arx) = server.bridge().connect_async("doc");
             server.bridge().handle(a, &agent_hello("mine", "Host"));
-            assert!(next_local(&mut arx).await.contains(r#""features":["say","chat"]"#));
+            assert!(next_local(&mut arx)
+                .await
+                .contains(r#""features":["say","chat","compact"]"#));
 
             // Alex joins from elsewhere, and Alex's agent with Alex's seat, over iroh.
             let host = Arc::new(host(&server, Arc::default()).await);
@@ -1316,7 +1320,10 @@ mod tests {
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
             assert!(client.send(agent_hello("theirs", "Alex").replace("tok", &token)));
             let welcome = next(&mut grx).await;
-            assert!(welcome.contains(r#""features":["say","chat"]"#), "{welcome}");
+            assert!(
+                welcome.contains(r#""features":["say","chat","compact"]"#),
+                "{welcome}"
+            );
             // The host's agent hears it arrive, able to get messages.
             let join = next_local(&mut arx).await;
             assert!(

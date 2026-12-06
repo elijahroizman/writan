@@ -19,11 +19,14 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
@@ -31,32 +34,14 @@ use tungstenite::protocol::WebSocketConfig;
 use super::codes::{self, SharedCodes};
 use super::mcp::{self, Mcp, SharedMcp};
 use super::relay::{ConnId, Outgoing, Policy, Relay, MAX_FRAME};
-use super::socket::{pump, set_pump_timeouts, Cmd};
+use super::socket::{pump, runtime, Cmd};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-enum Outbox {
-    Sync(Sender<Cmd>),
-    Async(tokio::sync::mpsc::UnboundedSender<Cmd>),
-}
-
-impl Outbox {
-    fn send(&self, cmd: Cmd) {
-        match self {
-            Outbox::Sync(tx) => {
-                let _ = tx.send(cmd);
-            }
-            Outbox::Async(tx) => {
-                let _ = tx.send(cmd);
-            }
-        }
-    }
-}
-
 struct State {
     relay: Relay,
-    queues: HashMap<ConnId, Outbox>,
+    queues: HashMap<ConnId, mpsc::UnboundedSender<Cmd>>,
     next: ConnId,
 }
 
@@ -67,12 +52,12 @@ impl State {
             match o {
                 Outgoing::Send(conn, text) => {
                     if let Some(q) = self.queues.get(&conn) {
-                        q.send(Cmd::Text(text));
+                        let _ = q.send(Cmd::Text(text));
                     }
                 }
                 Outgoing::Close(conn) => {
                     if let Some(q) = self.queues.remove(&conn) {
-                        q.send(Cmd::Close);
+                        let _ = q.send(Cmd::Close);
                     }
                 }
             }
@@ -89,15 +74,12 @@ pub struct RelayBridge {
 }
 
 impl RelayBridge {
-    pub fn connect_async(
-        &self,
-        session: &str,
-    ) -> (ConnId, tokio::sync::mpsc::UnboundedReceiver<Cmd>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    pub fn connect_async(&self, session: &str) -> (ConnId, mpsc::UnboundedReceiver<Cmd>) {
+        let (tx, rx) = mpsc::unbounded_channel();
         let mut s = self.state.lock().unwrap();
         let conn = s.next;
         s.next += 1;
-        s.queues.insert(conn, Outbox::Async(tx));
+        s.queues.insert(conn, tx);
         s.relay.connect(conn, session);
         (conn, rx)
     }
@@ -123,7 +105,8 @@ pub struct Server {
     codes: SharedCodes,
     port: u16,
     stop: Arc<AtomicBool>,
-    accepting: Option<JoinHandle<()>>,
+    stop_tx: watch::Sender<bool>,
+    accept_done: Option<std::sync::mpsc::Receiver<()>>,
     discovering: Option<JoinHandle<()>>,
 }
 
@@ -142,21 +125,34 @@ impl Server {
             })
             .ok_or(last)?;
         let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        let rt = runtime();
+        let async_listener = {
+            let _enter = rt.enter();
+            AsyncTcpListener::from_std(listener)?
+        };
         let state = Arc::new(Mutex::new(State {
             relay: Relay::new(policy),
             queues: HashMap::new(),
             next: 1,
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let mcp: SharedMcp = Arc::new(Mutex::new(None));
         let codes: SharedCodes = Arc::default();
-        let accepting = {
-            let (state, mcp, codes, stop) =
-                (state.clone(), mcp.clone(), codes.clone(), stop.clone());
-            std::thread::Builder::new()
-                .name("collab-accept".into())
-                .spawn(move || accept(listener, state, mcp, codes, port, stop))?
-        };
+        {
+            let (state, mcp, codes) = (state.clone(), mcp.clone(), codes.clone());
+            rt.spawn(accept(
+                async_listener,
+                state,
+                mcp,
+                codes,
+                port,
+                stop_rx,
+                done_tx,
+            ));
+        }
         // Without the UDP port (something else has it), codes are still found over TCP.
         let discovering = UdpSocket::bind(("0.0.0.0", codes::DISCOVERY_PORT))
             .ok()
@@ -173,7 +169,8 @@ impl Server {
             codes,
             port,
             stop,
-            accepting: Some(accepting),
+            stop_tx,
+            accept_done: Some(done_rx),
             discovering,
         })
     }
@@ -246,11 +243,9 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // `accept` blocks until someone connects, so connect to wake it.
-        let _ =
-            TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_secs(1));
-        if let Some(t) = self.accepting.take() {
-            let _ = t.join();
+        let _ = self.stop_tx.send(true);
+        if let Some(done) = self.accept_done.take() {
+            let _ = done.recv_timeout(Duration::from_millis(500));
         }
         if let Some(t) = self.discovering.take() {
             let _ = t.join();
@@ -258,32 +253,39 @@ impl Drop for Server {
     }
 }
 
-fn accept(
-    listener: TcpListener,
+async fn accept(
+    listener: AsyncTcpListener,
     state: Shared,
     mcp: SharedMcp,
     codes: SharedCodes,
     port: u16,
-    stop: Arc<AtomicBool>,
+    mut stop_rx: watch::Receiver<bool>,
+    done_tx: std::sync::mpsc::SyncSender<()>,
 ) {
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            break;
+    loop {
+        tokio::select! {
+            _ = stop_rx.changed() => break,
+            res = listener.accept() => {
+                let Ok((stream, _)) = res else { continue };
+                let _ = stream.set_nodelay(true);
+                let (state, mcp, codes) = (state.clone(), mcp.clone(), codes.clone());
+                tokio::spawn(serve(stream, state, mcp, codes, port));
+            }
         }
-        let Ok(stream) = stream else { continue };
-        let (state, mcp, codes) = (state.clone(), mcp.clone(), codes.clone());
-        let _ = std::thread::Builder::new()
-            .name("collab-conn".into())
-            .spawn(move || serve(stream, state, mcp, codes, port));
     }
+    drop(listener);
+    let _ = done_tx.send(());
 }
 
 /// The path a request is for, read without taking it off the socket, so the WebSocket
 /// handshake can still read the whole request.
-fn peek_path(stream: &TcpStream, by: Instant) -> Option<String> {
+async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<String> {
     let mut buf = [0u8; 4096];
     loop {
-        let n = stream.peek(&mut buf).ok()?;
+        let n = tokio::time::timeout_at(by, stream.peek(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
         if n == 0 {
             return None;
         }
@@ -295,34 +297,42 @@ fn peek_path(stream: &TcpStream, by: Instant) -> Option<String> {
         if n == buf.len() || Instant::now() >= by {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
+    let std_stream = stream.into_std().ok()?;
+    std_stream.set_nonblocking(false).ok()?;
+    std_stream.set_read_timeout(Some(HELLO_TIMEOUT)).ok()?;
+    std_stream.set_write_timeout(Some(HELLO_TIMEOUT)).ok()?;
+    Some(std_stream)
 }
 
 /// The page's end of the MCP server: agents' tool calls go out on it, and answers come back.
 /// Only this computer can open it.
-fn bridge(stream: TcpStream, mcp: SharedMcp, path: &str) {
+async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Instant) {
     let local = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
     if !local || !mcp::bridge_allowed(&mcp, path) {
-        let mut s = &stream;
-        let _ = std::io::Write::write_all(
-            &mut s,
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
         return;
     }
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
         .max_frame_size(Some(MAX_FRAME));
-    let Ok(mut ws) = tungstenite::accept_with_config(stream, Some(config)) else {
+    let Ok(Ok(mut ws)) = tokio::time::timeout_at(
+        by,
+        tokio_tungstenite::accept_async_with_config(stream, Some(config)),
+    )
+    .await
+    else {
         return;
     };
-    if set_pump_timeouts(ws.get_ref()).is_err() {
-        return;
-    }
-    let (tx, rx) = channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let id = mcp::bridge_opened(&mcp, tx);
-    pump(&mut ws, &rx, None, |text| mcp::bridge_text(&mcp, text));
+    pump(&mut ws, &mut rx, None, |text| mcp::bridge_text(&mcp, text)).await;
     mcp::bridge_closed(&mcp, id);
 }
 
@@ -332,19 +342,28 @@ fn session_from_path(path: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
-fn serve(stream: TcpStream, state: Shared, mcp: SharedMcp, codes: SharedCodes, port: u16) {
-    let started = Instant::now();
-    // Timeouts go on the socket that reads, never a clone: on Windows a clone's don't reach it,
-    // and a read that never times out keeps the pump from sending anything.
-    if stream.set_read_timeout(Some(HELLO_TIMEOUT)).is_err()
-        || stream.set_write_timeout(Some(HELLO_TIMEOUT)).is_err()
-    {
-        return;
-    }
-    match peek_path(&stream, started + HELLO_TIMEOUT) {
-        Some(p) if p.starts_with("/mcp/") => return mcp::serve_http(stream, &mcp),
-        Some(p) if p.starts_with("/bridge/") => return bridge(stream, mcp, &p),
-        Some(p) if p.starts_with("/join/") => return codes::serve_http(stream, &codes, port),
+async fn serve(
+    stream: AsyncTcpStream,
+    state: Shared,
+    mcp: SharedMcp,
+    codes: SharedCodes,
+    port: u16,
+) {
+    let by = Instant::now() + HELLO_TIMEOUT;
+    match peek_path(&stream, by).await {
+        Some(p) if p.starts_with("/mcp/") => {
+            if let Some(s) = into_blocking_std(stream) {
+                tokio::task::spawn_blocking(move || mcp::serve_http(s, &mcp));
+            }
+            return;
+        }
+        Some(p) if p.starts_with("/bridge/") => return bridge(stream, mcp, &p, by).await,
+        Some(p) if p.starts_with("/join/") => {
+            if let Some(s) = into_blocking_std(stream) {
+                tokio::task::spawn_blocking(move || codes::serve_http(s, &codes, port));
+            }
+            return;
+        }
         _ => {}
     }
     let mut session = String::new();
@@ -367,27 +386,30 @@ fn serve(stream: TcpStream, state: Shared, mcp: SharedMcp, codes: SharedCodes, p
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
         .max_frame_size(Some(MAX_FRAME));
-    let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, check_path, Some(config)) else {
+    let Ok(Ok(mut ws)) = tokio::time::timeout_at(
+        by,
+        tokio_tungstenite::accept_hdr_async_with_config(stream, check_path, Some(config)),
+    )
+    .await
+    else {
         return;
     };
-    if set_pump_timeouts(ws.get_ref()).is_err() {
-        return;
-    }
 
-    let (tx, rx) = channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let conn = {
         let mut s = state.lock().unwrap();
         let conn = s.next;
         s.next += 1;
-        s.queues.insert(conn, Outbox::Sync(tx));
+        s.queues.insert(conn, tx);
         s.relay.connect(conn, &session);
         conn
     };
-    pump(&mut ws, &rx, Some(started + HELLO_TIMEOUT), |text| {
+    pump(&mut ws, &mut rx, Some(by), |text| {
         let mut s = state.lock().unwrap();
         let out = s.relay.handle(conn, text);
         s.dispatch(out);
-    });
+    })
+    .await;
     let mut s = state.lock().unwrap();
     s.queues.remove(&conn);
     let out = s.relay.disconnect(conn);
@@ -713,5 +735,70 @@ mod tests {
             &mut ws,
             json!({ "t": "hello", "v": 1, "token": "x", "client": "c" }),
         );
+    }
+
+    #[test]
+    fn collab_async_socket_delivers_burst_past_batch_limit_before_close() {
+        let server = Server::start(Policy::Open, &[0]).unwrap();
+        let url = format!("ws://127.0.0.1:{}/v1/burst", server.port());
+        let (htx, hrx) = std::sync::mpsc::channel::<String>();
+        let host = super::super::client::connect(&url)
+            .unwrap()
+            .run(
+                move |t| {
+                    let _ = htx.send(t.to_owned());
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(host.send(
+            r#"{"t":"hello","v":1,"token":"t","client":"h","hostKey":"k","snapshot":{"name":"a.docx","kind":"docx","bytes":"AAAA"}}"#
+                .into()
+        ));
+        assert!(hrx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .contains("welcome"));
+
+        let (gtx, grx) = std::sync::mpsc::channel::<String>();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel::<String>();
+        let guest = super::super::client::connect(&url)
+            .unwrap()
+            .run(
+                move |t| {
+                    let _ = gtx.send(t.to_owned());
+                },
+                move |r| {
+                    let _ = closed_tx.send(r);
+                },
+            )
+            .unwrap();
+        assert!(guest.send(r#"{"t":"hello","v":1,"token":"t","client":"g"}"#.into()));
+        assert!(grx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .contains("welcome"));
+
+        // Queue 65 frames (> MAX_BATCH = 64) back-to-back followed immediately by `end` + close.
+        for i in 1..=65u64 {
+            assert!(host.send(format!(
+                r#"{{"t":"op","id":"b{i}","base":{},"steps":[{i}]}}"#,
+                i - 1
+            )));
+        }
+        assert!(host.send(r#"{"t":"end"}"#.into()));
+        host.close();
+
+        for i in 1..=65u64 {
+            let msg: Value =
+                serde_json::from_str(&grx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+            assert_eq!(msg["t"], "op");
+            assert_eq!(msg["seq"], i);
+            assert_eq!(msg["id"], format!("b{i}"));
+        }
+        let end: Value =
+            serde_json::from_str(&grx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+        assert_eq!(end["t"], "end");
+        assert!(closed_rx.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

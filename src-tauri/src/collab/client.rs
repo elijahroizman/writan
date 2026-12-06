@@ -3,16 +3,16 @@
 //!
 //! The host's app uses it too, over 127.0.0.1, so sharing and joining run the same code.
 
-use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
+use tokio::net::TcpStream;
+use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::WebSocket;
+use tungstenite::Utf8Bytes;
 
-use super::socket::{pump, set_pump_timeouts, Cmd};
+use super::socket::{pump, runtime, Cmd};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,17 +24,17 @@ pub(super) const MAX_INCOMING: usize = 1 << 30;
 /// A connection that's open but not yet reading, so the caller can file it away before the
 /// first message or the close can arrive.
 pub struct Pending {
-    ws: WebSocket<MaybeTlsStream<TcpStream>>,
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
 }
 
 /// A running connection. Dropping it closes the connection.
 pub struct Client {
-    queue: Sender<Cmd>,
+    queue: UnboundedSender<Cmd>,
 }
 
-/// Connects to `ws://` or `wss://` and does the WebSocket handshake. A query string (an invite
-/// link's token) isn't sent: the token goes in the hello.
-pub fn connect(url: &str) -> Result<Pending, String> {
+/// Connects asynchronously to `ws://` or `wss://` and performs the WebSocket handshake. A query
+/// string (an invite link's token) isn't sent: the token goes in the hello.
+pub async fn connect_async(url: &str) -> Result<Pending, String> {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     let request = url.into_client_request().map_err(|e| e.to_string())?;
     let uri = request.uri();
@@ -51,57 +51,61 @@ pub fn connect(url: &str) -> Result<Pending, String> {
         .to_owned();
     let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
 
+    let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| format!("Timed out finding {host}."))?
+    .map_err(|e| e.to_string())?
+    .collect();
+
     let mut last = format!("Couldn't find {host}.");
-    let stream = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| e.to_string())?
-        .find_map(
-            |addr| match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    last = e.to_string();
-                    None
-                }
-            },
-        )
-        .ok_or(last)?;
-    // Timeouts go on this socket, never a clone: on Windows a clone's don't reach it, and a
-    // read that never times out keeps the pump from sending anything (the hello included).
-    stream
-        .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)))
-        .map_err(|e| e.to_string())?;
+    let mut connected = None;
+    for addr in addrs {
+        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(s)) => {
+                connected = Some(s);
+                break;
+            }
+            Ok(Err(e)) => last = e.to_string(),
+            Err(_) => last = "Connection timed out.".into(),
+        }
+    }
+    let stream = connected.ok_or(last)?;
+    stream.set_nodelay(true).map_err(|e| e.to_string())?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_INCOMING))
         .max_frame_size(Some(MAX_INCOMING));
-    let (ws, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None)
-        .map_err(|e| e.to_string())?;
-    let tcp = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s,
-        MaybeTlsStream::NativeTls(s) => s.get_ref(),
-        _ => return Err("Unexpected kind of connection.".into()),
-    };
-    set_pump_timeouts(tcp).map_err(|e| e.to_string())?;
+    let (ws, _) = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None),
+    )
+    .await
+    .map_err(|_| "WebSocket handshake timed out.".to_owned())?
+    .map_err(|e| e.to_string())?;
     Ok(Pending { ws })
 }
 
+/// Synchronous wrapper around [`connect_async`] for tests and non-async callers.
+pub fn connect(url: &str) -> Result<Pending, String> {
+    runtime().block_on(connect_async(url))
+}
+
 impl Pending {
-    /// Starts reading on a thread of its own. `on_text` gets each text frame; `on_closed` gets
+    /// Starts reading on an async task. `on_text` gets each text frame; `on_closed` gets
     /// why the connection ended, once, after the last `on_text`.
     pub fn run(
         self,
         mut on_text: impl FnMut(&str) + Send + 'static,
         on_closed: impl FnOnce(String) + Send + 'static,
     ) -> Result<Client, String> {
-        let (queue, rx): (Sender<Cmd>, Receiver<Cmd>) = channel();
+        let (queue, mut rx) = mpsc::unbounded_channel();
         let mut ws = self.ws;
-        std::thread::Builder::new()
-            .name("collab-client".into())
-            .spawn(move || {
-                let reason = pump(&mut ws, &rx, None, &mut on_text);
-                on_closed(reason);
-            })
-            .map_err(|e| e.to_string())?;
+        runtime().spawn(async move {
+            let reason = pump(&mut ws, &mut rx, None, &mut on_text).await;
+            on_closed(reason);
+        });
         Ok(Client { queue })
     }
 }
@@ -109,7 +113,7 @@ impl Pending {
 impl Client {
     /// Queues a text frame. False once the connection has ended.
     pub fn send(&self, text: String) -> bool {
-        self.queue.send(Cmd::Text(text)).is_ok()
+        self.queue.send(Cmd::Text(Utf8Bytes::from(text))).is_ok()
     }
 
     /// Sends what's queued, then closes.
