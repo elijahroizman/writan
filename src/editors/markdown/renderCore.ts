@@ -132,20 +132,81 @@ function renderFrontmatter(data: Record<string, unknown>): string {
 }
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
-const HTML_TAG_RE = /<!--[\s\S]*?-->|<\/([a-zA-Z][\w:-]*)\s*>|<([a-zA-Z][\w:-]*)(?:\s[^<>]*?)?(\/?)>/g
+const TAG_NAME_RE = /^[a-zA-Z][\w:-]*/
 
 /** Net open-tag balance change for a raw `html_block` so split `<details>...</details>` stays grouped. */
 function htmlBlockBalanceDelta(html: string): number {
   let delta = 0
-  HTML_TAG_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = HTML_TAG_RE.exec(html)) !== null) {
-    if (m[1]) {
-      delta--
-    } else if (m[2]) {
-      const tag = m[2].toLowerCase()
-      if (!m[3] && !VOID_TAGS.has(tag)) delta++
+  let i = 0
+  while (i < html.length) {
+    const lt = html.indexOf('<', i)
+    if (lt === -1) break
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4)
+      i = end === -1 ? html.length : end + 3
+      continue
     }
+    if (html.startsWith('<![CDATA[', lt)) {
+      const end = html.indexOf(']]>', lt + 9)
+      i = end === -1 ? html.length : end + 3
+      continue
+    }
+    const next = html[lt + 1]
+    if (next === '!' || next === '?') {
+      const end = html.indexOf('>', lt + 2)
+      i = end === -1 ? html.length : end + 1
+      continue
+    }
+    if (next === '/') {
+      const m = TAG_NAME_RE.exec(html.slice(lt + 2))
+      if (m) {
+        let j = lt + 2 + m[0].length
+        while (j < html.length && /\s/.test(html[j])) j++
+        if (html[j] === '>') {
+          delta--
+          i = j + 1
+          continue
+        }
+      }
+      i = lt + 2
+      continue
+    }
+    const m = TAG_NAME_RE.exec(html.slice(lt + 1))
+    if (!m) {
+      i = lt + 1
+      continue
+    }
+    const tag = m[0].toLowerCase()
+    let j = lt + 1 + m[0].length
+    const boundary = html[j]
+    if (boundary && !/[\s/>]/.test(boundary)) {
+      i = lt + 1
+      continue
+    }
+    // Scan attributes respecting single/double quotes so `<` or `>` inside attribute values never split a tag.
+    let quote: string | null = null
+    let lastNonWs = ''
+    let closed = false
+    while (j < html.length) {
+      const ch = html[j]
+      if (quote) {
+        if (ch === quote) quote = null
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+        lastNonWs = ch
+      } else if (ch === '>') {
+        closed = true
+        j++
+        break
+      } else if (!/\s/.test(ch)) {
+        lastNonWs = ch
+      }
+      j++
+    }
+    if (closed && lastNonWs !== '/' && !VOID_TAGS.has(tag)) {
+      delta++
+    }
+    i = closed ? j : lt + 1
   }
   return delta
 }

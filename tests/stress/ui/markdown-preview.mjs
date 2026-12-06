@@ -13,15 +13,17 @@ const BASE_PNG = Buffer.from(
 )
 const img0Path = join(dir, 'fig0.png')
 const img1Path = join(dir, 'fig1.png')
+const img2Path = join(dir, 'fig2.png')
 const mdPath = join(dir, 'doc.md')
 const txtPath = join(dir, 'notes.txt')
 
 writeFileSync(img0Path, Buffer.concat([BASE_PNG, Buffer.alloc(4096, 1)]))
 writeFileSync(img1Path, Buffer.concat([BASE_PNG, Buffer.alloc(4096, 2)]))
+writeFileSync(img2Path, Buffer.concat([BASE_PNG, Buffer.alloc(4096, 3)]))
 
 const sections = ['# Top Heading\n\nIntro paragraph.\n']
 sections.push(
-  `<details>
+  `<details title="1 < 2">
 <summary>Toggle Details</summary>
 
 Inside details body.
@@ -38,6 +40,9 @@ Inside details body.
 `,
 )
 for (let i = 1; i <= 25; i++) {
+  if (i === 3) {
+    sections.push('\n<div style="display:none">\n\n## Hidden Heading\n\n</div>\n')
+  }
   sections.push(
     `## Section ${i}
 
@@ -96,9 +101,11 @@ try {
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'md')
     const details = body?.querySelector('details')
     const evilImg = body?.querySelector('img[data-writan-src="x"]')
+    const activeOutlineAtTop = document.querySelector('.view[data-active="true"] .outline-item.active .label')?.textContent ?? null
     return {
       tabBytesReleased: tab?.bytes === null,
       detailsHasBody: !!details && details.textContent?.includes('Inside details body.'),
+      activeOutlineAtTop,
       xssRan: !!window.__mdXssRan,
       scriptCount: body?.querySelectorAll('script').length ?? -1,
       styleCount: body?.querySelectorAll('style').length ?? -1,
@@ -108,7 +115,8 @@ try {
     }
   })
   assert.equal(initialCheck.tabBytesReleased, true, 'disk-backed markdown tab should release tab.bytes')
-  assert.equal(initialCheck.detailsHasBody, true, 'multi-block <details> should keep inner paragraph inside <details>')
+  assert.equal(initialCheck.detailsHasBody, true, 'multi-block <details title="1 < 2"> should keep inner paragraph inside <details>')
+  assert.notEqual(initialCheck.activeOutlineAtTop, 'Hidden Heading', 'hidden heading must not hijack active outline')
   assert.equal(initialCheck.xssRan, false, 'XSS payload must not execute')
   assert.equal(initialCheck.scriptCount, 0, '<script> must be stripped')
   assert.equal(initialCheck.styleCount, 0, '<style> must be stripped')
@@ -231,6 +239,42 @@ try {
   })
   assert.ok(scrollResult.afterTop > scrollResult.beforeTop + 100, `expected preview to scroll, got ${scrollResult.beforeTop} -> ${scrollResult.afterTop}`)
   assert.ok(scrollResult.activeOutline && scrollResult.activeOutline !== 'Top Heading', `expected active outline heading to advance, got ${scrollResult.activeOutline}`)
+
+  // Printing from source-only mode with a newly added uncached local image must resolve it from disk.
+  await page.evaluate(() => {
+    const ws = window.__workspace
+    const id = ws.useWorkspace.getState().activeId
+    ws.useWorkspace.setState((s) => ({ leftOpen: { ...s.leftOpen, md: false } }))
+    ws.getEditor(id)?.viewMode?.('write')
+  })
+  await page.waitForSelector('.view[data-active="true"] .md-split.mode-write .cm-content', { timeout: 5000 })
+  await cm.click()
+  await page.keyboard.press('Home')
+  await page.keyboard.type('![Figure 2](./fig2.png)\n\n')
+  const printImg = await page.evaluate(async () => {
+    const origPrint = window.print
+    let snapshot = null
+    window.print = () => {
+      const img = document.querySelector('#print-root img[alt="Figure 2"]')
+      snapshot = {
+        found: !!img,
+        srcIsBlob: !!img?.src.startsWith('blob:'),
+        naturalWidth: img?.naturalWidth ?? 0,
+      }
+    }
+    try {
+      const ws = window.__workspace
+      const id = ws.useWorkspace.getState().activeId
+      await ws.getEditor(id)?.print?.()
+      window.dispatchEvent(new Event('afterprint'))
+    } finally {
+      window.print = origPrint
+    }
+    return snapshot
+  })
+  assert.equal(printImg?.found, true, 'print output should include newly added image')
+  assert.equal(printImg?.srcIsBlob, true, 'print output should resolve uncached local image to blob: URL')
+  assert.ok((printImg?.naturalWidth ?? 0) > 0, 'printed local image should load with naturalWidth > 0')
 
   // Open a plain .txt file and check releaseTabBytes, dirty tracking, and undo-to-clean.
   await open(page, txtPath)

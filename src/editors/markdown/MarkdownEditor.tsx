@@ -85,6 +85,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findState, setFindState] = useState<{ count: number; current: number } | null>(null)
+  const findOpenRef = useRef(findOpen)
+  findOpenRef.current = findOpen
   const savedDoc = useRef<Text | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const sourceHost = useRef<HTMLDivElement>(null)
@@ -120,6 +122,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const imageUrlsRef = useRef(new Map<string, ImageCacheEntry>())
   const failedImagesRef = useRef(new Set<string>())
   const imagePathReqRef = useRef(new Map<string, number>())
+  const imageReqSeqRef = useRef(0)
   const imageGenerationRef = useRef(0)
 
   useEffect(() => {
@@ -130,14 +133,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const preview = previewRef.current
     const article = articleRef.current
     if (!preview || !article || preview.offsetParent === null) return false
+    const previewTop = preview.getBoundingClientRect().top - preview.scrollTop
     const lines: { line: number; top: number }[] = []
     for (const el of article.querySelectorAll<HTMLElement>('[data-line]')) {
+      if (el.offsetParent === null) continue
       const n = Number(el.dataset.line)
-      if (!Number.isNaN(n)) lines.push({ line: n, top: el.offsetTop })
+      if (!Number.isNaN(n)) lines.push({ line: n, top: el.getBoundingClientRect().top - previewTop })
     }
     const headings: { id: string; top: number }[] = []
     for (const h of article.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
-      headings.push({ id: h.id, top: h.offsetTop })
+      if (h.offsetParent === null) continue
+      headings.push({ id: h.id, top: h.getBoundingClientRect().top - previewTop })
     }
     lineOffsetsRef.current = lines
     headingOffsetsRef.current = headings
@@ -232,7 +238,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         continue
       }
 
-      const reqId = (imagePathReqRef.current.get(path) ?? 0) + 1
+      const reqId = ++imageReqSeqRef.current
       imagePathReqRef.current.set(path, reqId)
 
       const liveMatchingImgs = () => {
@@ -309,6 +315,14 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
       setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
       updateActiveHeading()
+      if (findOpenRef.current && findQuery.current && previewRef.current) {
+        const preview = previewRef.current
+        const needle = findQuery.current.toLowerCase()
+        const haystack = preview.innerText.toLowerCase()
+        let count = 0
+        for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++
+        setFindState({ count, current: count ? currentMatchIndex(preview, needle) : 0 })
+      }
     },
     [syncLocalImages, updateActiveHeading],
   )
@@ -325,8 +339,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     renderInFlightRef.current = true
     queuedRenderRef.current = false
     void renderMarkdownAsync(src).then((payload) => {
-      renderInFlightRef.current = false
       if (!aliveRef.current || epoch !== renderEpochRef.current) return
+      renderInFlightRef.current = false
       applyRenderPayload(payload, rev)
       if (queuedRenderRef.current && needsPreviewRef.current) {
         queuedRenderRef.current = false
@@ -360,6 +374,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       aliveRef.current = false
       window.clearTimeout(renderTimerRef.current)
       renderEpochRef.current++
+      renderInFlightRef.current = false
+      queuedRenderRef.current = false
+      imageGenerationRef.current++
       for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
       cache.clear()
       failed.clear()
@@ -370,13 +387,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // Initial render and catch-up when preview/outline becomes visible after hidden edits.
   useEffect(() => {
     if (!needsPreview) return
-    if (renderedRevRef.current === file.revision) return
+    if (renderedRevRef.current === file.revision) {
+      // Re-resolve local images after a React Strict Mode cleanup cleared the Blob URL cache.
+      if (mountedBlocksRef.current.length) syncLocalImages(false)
+      return
+    }
     if (renderedRevRef.current === -1 && initial.length <= SYNC_MOUNT_LIMIT) {
       applyRenderPayload(renderMarkdownBlocksSync(initial), file.revision)
     } else {
       schedulePreview(0)
     }
-  }, [needsPreview, file, initial, applyRenderPayload, schedulePreview])
+  }, [needsPreview, file, initial, applyRenderPayload, schedulePreview, syncLocalImages])
 
   // Clear cached image URLs when Save As moves the file to a different folder.
   const prevPathRef = useRef(tab.path)
@@ -591,18 +612,49 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           const liveHtml = renderedRevRef.current === file.revision ? articleRef.current?.innerHTML : undefined
           const html = liveHtml ?? renderMarkdown(viewRef.current?.state.doc.toString() ?? initial).html
           root.innerHTML = `<article class="md-body md-print">${html}</article>`
-          if (!liveHtml && tabPathRef.current && !tabPathRef.current.startsWith('browser:')) {
+          const tempUrls: string[] = []
+          if (tabPathRef.current && !tabPathRef.current.startsWith('browser:')) {
             const dir = platform.dirname(tabPathRef.current)
+            const byPath = new Map<string, HTMLImageElement[]>()
             for (const img of root.querySelectorAll('img')) {
-              const raw = img.getAttribute('src') ?? ''
-              if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
+              const src = img.getAttribute('src') ?? ''
+              if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
+              const raw = img.dataset.writanSrc ?? src
               const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
+              if (!IMAGE_EXT.test(path)) {
+                img.classList.add('missing')
+                img.removeAttribute('src')
+                continue
+              }
               const cached = imageUrlsRef.current.get(path)
-              if (cached) img.src = cached.url
+              if (cached) {
+                img.src = cached.url
+              } else {
+                const list = byPath.get(path) ?? []
+                list.push(img)
+                byPath.set(path, list)
+              }
             }
+            await Promise.all(
+              [...byPath.entries()].map(async ([path, imgs]) => {
+                try {
+                  const bytes = await platform.readFile(path)
+                  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
+                  tempUrls.push(url)
+                  for (const img of imgs) img.src = url
+                } catch {
+                  for (const img of imgs) {
+                    img.classList.add('missing')
+                    img.removeAttribute('src')
+                  }
+                }
+              }),
+            )
           }
           await waitForImages(root)
-          schedulePrintCleanup()
+          schedulePrintCleanup(() => {
+            for (const url of tempUrls) URL.revokeObjectURL(url)
+          })
           window.print()
         },
       }),
