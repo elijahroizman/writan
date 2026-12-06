@@ -69,6 +69,17 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
+# Fast development and non-perf CI WebAssembly profile: opt-level 1, no LTO, no debug info, and
+# parallel codegen units cut cold and incremental rebuild times sharply while production builds
+# keep full fat-LTO release.
+[profile.wasm-fast]
+inherits = "dev"
+opt-level = 1
+debug = false
+panic = "abort"
+lto = "off"
+codegen-units = 16
+
 [profile.release.package.office-core]
 opt-level = 3
 

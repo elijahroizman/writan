@@ -4,21 +4,43 @@
 // modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
 // crates/Cargo.toml.
 //
+// Pass --fast (or WRITAN_WASM_PROFILE=wasm-fast) to use the `wasm-fast` profile for local dev and
+// non-perf CI checks. Production builds default to full fat-LTO `release`.
+//
 // With --web, also builds crates/collab-wasm, the iroh client the web build joins shared documents
 // with (docs/internals/web.md). Its crypto library has C code, so that needs a C compiler that
 // targets WebAssembly: clang on Linux, or Homebrew's llvm on a Mac
 // (CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang).
 
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findExecutable } from './wasm-tools.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const root = join(dirname(script), '..')
 const crates = join(root, 'crates')
 const env = { ...process.env, CARGO_TARGET_DIR: resolve(crates, process.env.CARGO_TARGET_DIR ?? 'target') }
-const shared = Math.max(...[script, join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
+const force = process.argv.includes('--force')
+
+function resolveProfile() {
+  if (process.argv.includes('--fast')) return 'wasm-fast'
+  const requested = process.env.WRITAN_WASM_PROFILE?.trim()
+  if (!requested || requested === 'release') return 'release'
+  if (requested === 'fast' || requested === 'wasm-fast') return 'wasm-fast'
+  throw new Error(`Unknown WRITAN_WASM_PROFILE "${requested}". Expected "release" or "wasm-fast".`)
+}
+
+const profile = resolveProfile()
+const cargoProfileArgs = profile === 'release' ? ['--release'] : ['--profile', profile]
+const sharedOffice = Math.max(...[script, join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
+const scriptMtime = statSync(script).mtimeMs
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
 
 function newest(path) {
   const info = statSync(path)
@@ -27,14 +49,48 @@ function newest(path) {
     .map(name => newest(join(path, name))))
 }
 
-/** What to build: the package, where its bindings go, the crates it's made of, wasm-bindgen's flags. */
-function stale(pkg, output, sources, flags = [], cwd = crates, target = env.CARGO_TARGET_DIR, always = false) {
+function readStamp(stampPath) {
+  if (!existsSync(stampPath)) return null
+  try {
+    const data = JSON.parse(readFileSync(stampPath, 'utf8'))
+    if (typeof data?.profile !== 'string' || typeof data?.rawWasmSha256 !== 'string' || !data?.outputs || typeof data.outputs !== 'object') {
+      return null
+    }
+    return data
+  } catch {
+    return null
+  }
+}
+
+function profileSatisfied(builtProfile) {
+  // A release build satisfies both release and wasm-fast; a wasm-fast build never satisfies release.
+  if (profile === 'release') return builtProfile === 'release'
+  return builtProfile === 'wasm-fast' || builtProfile === 'release'
+}
+
+function makeJob(pkg, output, sources, flags = [], { cwd = crates, target = env.CARGO_TARGET_DIR, shared = sharedOffice } = {}) {
   const name = pkg.replaceAll('-', '_')
   const out = join(root, output)
-  const built = [name + '_bg.wasm', name + '.js', name + '.d.ts'].map(file => join(out, file))
-  const changed = Math.max(shared, ...sources.map(source => newest(join(crates, source))))
-  if (!always && !process.argv.includes('--force') && built.every(file => existsSync(file) && statSync(file).mtimeMs >= changed)) return []
-  return [{ pkg, name, output, out, flags, cwd, target }]
+  const requiredFiles = [name + '_bg.wasm', name + '.js', name + '.d.ts']
+  const stampPath = join(out, `${name}.stamp.json`)
+  return { pkg, name, output, out, requiredFiles, stampPath, sources, flags, cwd, target, shared }
+}
+
+function isFresh(job) {
+  if (force) return false
+  const stamp = readStamp(job.stampPath)
+  if (!stamp || !profileSatisfied(stamp.profile)) return false
+  const changed = Math.max(job.shared, ...job.sources.map(source => newest(join(crates, source))))
+  for (const file of job.requiredFiles) {
+    const full = join(job.out, file)
+    if (!existsSync(full) || statSync(full).mtimeMs < changed) return false
+    if (!stamp.outputs[file]) return false
+  }
+  for (const [file, expectedHash] of Object.entries(stamp.outputs)) {
+    const full = join(job.out, file)
+    if (!existsSync(full) || sha256File(full) !== expectedHash) return false
+  }
+  return true
 }
 
 const run = (cmd, args, opts) =>
@@ -45,31 +101,57 @@ const run = (cmd, args, opts) =>
     child.on('exit', (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(' ')} ${signal ? `was killed by ${signal}` : `exited with ${code}`}`))))
   })
 
-/**
- * Builds a workspace's stale packages with one cargo run, so they compile side by side and share
- * their dependencies, then writes each one's bindings.
- */
-async function build(jobs) {
-  if (!jobs.length) return
-  const { cwd, target } = jobs[0]
-  await run('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown', ...jobs.flatMap(j => ['-p', j.pkg])], { cwd, env: { ...env, CARGO_TARGET_DIR: target } })
-  await Promise.all(jobs.map(async ({ name, out, output, flags, pkg }) => {
-    const wasm = join(target, 'wasm32-unknown-unknown', 'release', name + '.wasm')
+async function bindModule(job, rawWasm, rawWasmSha256) {
+  mkdirSync(job.out, { recursive: true })
+  const stageDir = join(job.out, `.staging-${job.name}-${process.pid}-${Date.now()}`)
+  mkdirSync(stageDir, { recursive: true })
+  try {
     // Strip debugger-only function names to reduce the amount of code the app loads.
-    await run('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...flags, '--out-dir', out, wasm])
-    console.log(`Built ${pkg} into ${output}`)
-  }))
+    await run('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...job.flags, '--out-dir', stageDir, rawWasm])
+    const generatedFiles = readdirSync(stageDir).filter(f => !f.startsWith('.')).sort()
+    const outputs = {}
+    for (const file of generatedFiles) {
+      outputs[file] = sha256File(join(stageDir, file))
+    }
+    // Remove previous stamp before replacing live files so an interrupted update can never
+    // appear valid under a stale profile or digest.
+    rmSync(job.stampPath, { force: true })
+    for (const file of generatedFiles) {
+      renameSync(join(stageDir, file), join(job.out, file))
+    }
+    const stampTmp = `${job.stampPath}.tmp-${process.pid}`
+    writeFileSync(stampTmp, JSON.stringify({ profile, rawWasmSha256, outputs }, null, 2) + '\n')
+    renameSync(stampTmp, job.stampPath)
+    console.log(`Built ${job.pkg} (${profile}) into ${job.output}`)
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true })
+  }
 }
 
-/** The newest of `names` on the PATH (`llvm-ar`, else `llvm-ar-18`, `llvm-ar-17`…), or null. */
-function onPath(name) {
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    if (!existsSync(dir)) continue
-    const found = readdirSync(dir).filter(f => f === name || new RegExp(`^${name}-\\d+$`).test(f))
-      .sort((a, b) => (Number(b.split('-').pop()) || 1e9) - (Number(a.split('-').pop()) || 1e9))
-    if (found.length) return join(dir, found[0])
+/**
+ * Builds stale packages for a workspace. Passes `workspaceJobs` to Cargo so shared dependencies
+ * always resolve one unified feature graph, then runs wasm-bindgen for every module that was
+ * marked stale or whose compiled raw `.wasm` digest changed (e.g. via Cargo feature unification).
+ */
+async function build(staleJobs, workspaceJobs = staleJobs) {
+  if (!staleJobs.length) return
+  const { cwd, target } = workspaceJobs[0]
+  await run(
+    'cargo',
+    ['build', ...cargoProfileArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
+    { cwd, env: { ...env, CARGO_TARGET_DIR: target } },
+  )
+  const staleSet = new Set(staleJobs.map(j => j.pkg))
+  const toBind = []
+  for (const job of workspaceJobs) {
+    const rawWasm = join(target, 'wasm32-unknown-unknown', profile, job.name + '.wasm')
+    const rawWasmSha256 = sha256File(rawWasm)
+    const stamp = readStamp(job.stampPath)
+    if (staleSet.has(job.pkg) || !stamp || stamp.rawWasmSha256 !== rawWasmSha256 || !profileSatisfied(stamp.profile)) {
+      toBind.push({ job, rawWasm, rawWasmSha256 })
+    }
   }
-  return null
+  await Promise.all(toBind.map(({ job, rawWasm, rawWasmSha256 }) => bindModule(job, rawWasm, rawWasmSha256)))
 }
 
 // What each Office module is made of: the shared crates, and its format's. office-word draws
@@ -83,33 +165,36 @@ const convert = ['office-sheets', 'office-slides', 'office-word', 'office-conver
 // its format uses it, and start a fresh instance from the compiled code. The conversion worker
 // is ended instead (src/lib/workerRpc.ts), so its module doesn't need one.
 const reset = ['--experimental-reset-state-function']
-const modules = [
-  ['office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset],
-  ['office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset],
-  ['office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset],
-  ['office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []],
-  ['office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []],
-  ['office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []],
+const officeJobs = [
+  makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset),
+  makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
+  makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset),
+  makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
+  makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []),
+  makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
 ]
-const stales = modules.flatMap(([pkg, output, sources, flags]) => stale(pkg, output, sources, flags))
-// All or none: built together, their shared dependencies get the same features (a PDF-only
-// build would pick another compressor), so the output never depends on which one changed.
-const engines = stales.length ? modules.flatMap(([pkg, output, , flags]) => stale(pkg, output, [], flags, crates, env.CARGO_TARGET_DIR, true)) : []
+const staleEngines = officeJobs.filter(job => !isFresh(job))
 
-let web = []
+let webJobs = []
+let staleWeb = []
 if (process.argv.includes('--web')) {
   // Unless set already: clang, and LLVM's ar, which knows WebAssembly objects.
-  env.CC_wasm32_unknown_unknown ??= 'clang'
-  env.AR_wasm32_unknown_unknown ??= onPath('llvm-ar') ?? 'llvm-ar'
+  env.CC_wasm32_unknown_unknown ??= findExecutable('clang', env) ?? 'clang'
+  env.AR_wasm32_unknown_unknown ??= findExecutable('llvm-ar', env) ?? 'llvm-ar'
   // Its own workspace, with its own lock file (crates/collab-wasm/Cargo.toml).
   // Its own target directory (unless CARGO_TARGET_DIR says otherwise), so it builds while the
   // engines do instead of waiting for their lock, and CI's cache of that workspace holds it.
   const target = process.env.CARGO_TARGET_DIR ? env.CARGO_TARGET_DIR : join(crates, 'collab-wasm', 'target')
-  web = stale('collab-wasm', 'src/collab/wasm', ['collab-wasm'], [], join(crates, 'collab-wasm'), target)
+  webJobs = [makeJob('collab-wasm', 'src/collab/wasm', ['collab-wasm'], [], {
+    cwd: join(crates, 'collab-wasm'),
+    target,
+    shared: scriptMtime,
+  })]
+  staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
 // The two workspaces build at once: each spends a while linking on one core.
-await Promise.all([build(engines), build(web)])
+await Promise.all([build(staleEngines, officeJobs), build(staleWeb, webJobs)])
 
 // The single module the Office formats were built into before they were split. Left behind, it
 // would let an import of it that was missed keep working here and fail in a clean build.
