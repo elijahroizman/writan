@@ -1158,6 +1158,21 @@ impl WordView {
         PagePaint { width: display::r(p.width), height: display::r(p.height), items }
     }
 
+    /// Bumps whenever pagination (`self.pages`) is recomputed.
+    pub fn pagination_version(&self) -> u64 {
+        self.pagination_version
+    }
+
+    /// Draws a page directly to escaped HTML, bypassing JSON display-list serialization.
+    pub fn paint_html<F>(&mut self, host: &mut dyn Measurer, page: usize, prefix: &str, media: &mut F) -> (f64, f64, String)
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let p = self.paint(host, page);
+        let html = office_engine::html::render_items_html(&p.items, prefix, &self.styles, &mut self.measure, host, media);
+        (p.width, p.height, html)
+    }
+
     /// Paint styles the host hasn't had yet. Call after painting.
     pub fn new_styles(&mut self) -> Vec<office_engine::style::PaintStyle> {
         let out = display::styles_since(&self.styles, self.styles_sent);

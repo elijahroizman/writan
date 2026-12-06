@@ -11,7 +11,6 @@ import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
-import { itemsHtml } from '../paint'
 import type { WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
@@ -137,9 +136,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
       const was = painted.current.get(i)
       if (!el || was === sig) continue
       // A page already on screen is only sent again when its drawing changed.
-      const p = engine.paint(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.mediaVersion))
-      if (p) {
-        el.innerHTML = engine.media.withPinned(() => itemsHtml(p.items, engine.styles, engine.media.url))
+      const html = engine.paintHtml(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.mediaVersion))
+      if (html !== null) {
+        el.innerHTML = html
         paintedNow = true
       }
       painted.current.set(i, sig)

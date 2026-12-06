@@ -388,9 +388,21 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       this.drawn.set(info.id, hit)
       return hit.html
     }
-    const p = JSON.parse(this.doc.paint(index)) as { items: PaintItem[]; styles: import('../paint').PaintStyle[] }
-    this.styles.add(p.styles)
-    return this.cacheHtml(index, p.items)
+    const mediaIds = new Set<string>()
+    const html = this.media.renderPinned((peek) =>
+      this.doc.paintHtml(index, this.styles.prefix, (id: string) => {
+        mediaIds.add(id)
+        return peek(id)
+      }),
+    )
+    const newStyles = this.doc.takeNewStyles()
+    if (newStyles) this.styles.add(JSON.parse(newStyles))
+    if (this.drawn.size >= MAX_DRAWN_SLIDES) {
+      const oldest = this.drawn.keys().next().value
+      if (oldest !== undefined) this.drawn.delete(oldest)
+    }
+    this.drawn.set(info.id, { revision: info.revision, html, mediaIds })
+    return html
   }
 
   /** Builds HTML from an already-painted display list and stores it in the slide cache. */

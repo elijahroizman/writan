@@ -163,6 +163,11 @@ pub fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
+/// Resolves a media URL through a JS callback `(id: string) => string | undefined`.
+pub fn resolve_media(cb: &js_sys::Function, id: &str) -> Option<String> {
+    cb.call1(&JsValue::NULL, &JsValue::from_str(id)).ok()?.as_string().filter(|s| !s.is_empty())
+}
+
 /// Copies bytes straight into the JavaScript array handed back, without first making another
 /// full-size Rust vector inside WebAssembly memory.
 pub fn byte_array(bytes: &[u8]) -> js_sys::Uint8Array {

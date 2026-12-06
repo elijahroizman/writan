@@ -8,7 +8,7 @@ use wasm_bindgen::prelude::*;
 
 use office_engine::pos::{Path, Pos, Selection};
 
-use office_wasm::{byte_array, byte_offset, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_bytes, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct SlidesDoc {
@@ -155,6 +155,24 @@ impl SlidesDoc {
         let p = self.view.paint(&mut m, index);
         let styles = self.view.new_styles();
         json(&SlidePaintOut { width: p.width, height: p.height, items: &p.items, styles: &styles })
+    }
+
+    /// Draws a slide directly to escaped HTML, bypassing JSON display-list serialization.
+    #[wasm_bindgen(js_name = paintHtml)]
+    pub fn paint_html(&mut self, index: usize, prefix: &str, media_cb: &js_sys::Function) -> String {
+        let mut m = JsMeasurer(&self.host);
+        self.view.paint_html(&mut m, index, prefix, &mut |id| resolve_media(media_cb, id))
+    }
+
+    /// Returns any newly registered paint styles as a JSON array, or `""` if none were added.
+    #[wasm_bindgen(js_name = takeNewStyles)]
+    pub fn take_new_styles(&mut self) -> String {
+        let styles = self.view.new_styles();
+        if styles.is_empty() {
+            String::new()
+        } else {
+            json(&styles)
+        }
     }
 
     /// The frames on a slide, as the inspector reads them.
