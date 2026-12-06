@@ -33,10 +33,45 @@ function resolveProfile() {
   throw new Error(`Unknown WRITAN_WASM_PROFILE "${requested}". Expected "release" or "wasm-fast".`)
 }
 
+function simdOverrideState(flags) {
+  let last = null
+  for (const m of flags.matchAll(/([+-])simd128\b/g)) last = m[1]
+  return last
+}
+
 const profile = resolveProfile()
 const cargoProfileArgs = profile === 'release' ? ['--release'] : ['--profile', profile]
+const rustflagsOverride = env.CARGO_ENCODED_RUSTFLAGS || env.RUSTFLAGS || ''
+const simdEnabled =
+  process.env.WRITAN_WASM_SIMD !== '0' && (!rustflagsOverride || simdOverrideState(rustflagsOverride) === '+')
+const wasmOptPath = profile === 'release' ? findExecutable('wasm-opt', env) : null
+const requireWasmOpt = profile === 'release' && process.env.WRITAN_REQUIRE_WASM_OPT === '1'
+const wasmOptFlags = [
+  '-O3',
+  '--enable-simd',
+  '--enable-bulk-memory',
+  '--enable-nontrapping-float-to-int',
+  '--enable-sign-ext',
+  '--enable-mutable-globals',
+  '--enable-reference-types',
+  '--enable-multivalue',
+  '--strip-debug',
+  '--strip-producers',
+]
+let warnedMissingWasmOpt = false
 const sharedOffice = Math.max(...[script, join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
 const scriptMtime = statSync(script).mtimeMs
+
+function wasmEnvFor(job) {
+  const next = { ...env, CARGO_TARGET_DIR: job.target }
+  if (job.simd && !rustflagsOverride) {
+    const existing = next.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS ?? ''
+    if (simdOverrideState(existing) !== '+') {
+      next.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = `${existing} -C target-feature=+simd128`.trim()
+    }
+  }
+  return next
+}
 
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
@@ -68,18 +103,31 @@ function profileSatisfied(builtProfile) {
   return builtProfile === 'wasm-fast' || builtProfile === 'release'
 }
 
-function makeJob(pkg, output, sources, flags = [], { cwd = crates, target = env.CARGO_TARGET_DIR, shared = sharedOffice } = {}) {
+function makeJob(
+  pkg,
+  output,
+  sources,
+  flags = [],
+  { cwd = crates, target = env.CARGO_TARGET_DIR, shared = sharedOffice, simd = simdEnabled, optimize = true } = {},
+) {
   const name = pkg.replaceAll('-', '_')
   const out = join(root, output)
   const requiredFiles = [name + '_bg.wasm', name + '.js', name + '.d.ts']
   const stampPath = join(out, `${name}.stamp.json`)
-  return { pkg, name, output, out, requiredFiles, stampPath, sources, flags, cwd, target, shared }
+  return { pkg, name, output, out, requiredFiles, stampPath, sources, flags, cwd, target, shared, simd, optimize }
+}
+
+function stampMatches(job, stamp) {
+  if (!stamp || !profileSatisfied(stamp.profile)) return false
+  if (Boolean(stamp.simd) !== job.simd) return false
+  if (job.optimize && profile === 'release' && (wasmOptPath || requireWasmOpt) && stamp.wasmOpt !== true) return false
+  return true
 }
 
 function isFresh(job) {
   if (force) return false
   const stamp = readStamp(job.stampPath)
-  if (!stamp || !profileSatisfied(stamp.profile)) return false
+  if (!stampMatches(job, stamp)) return false
   const changed = Math.max(job.shared, ...job.sources.map(source => newest(join(crates, source))))
   for (const file of job.requiredFiles) {
     const full = join(job.out, file)
@@ -95,7 +143,14 @@ function isFresh(job) {
 
 const run = (cmd, args, opts) =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: 'inherit', ...opts })
+    const child =
+      process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd)
+        ? spawn(
+            process.env.ComSpec ?? 'cmd.exe',
+            ['/d', '/s', '/c', `"${[cmd, ...args].map((a) => `"${String(a).replaceAll('"', '""')}"`).join(' ')}"`],
+            { stdio: 'inherit', windowsVerbatimArguments: true, ...opts },
+          )
+        : spawn(cmd, args, { stdio: 'inherit', ...opts })
     child.on('error', reject)
     // A child killed by a signal exits with no code: that's a failure too.
     child.on('exit', (code, signal) => (code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(' ')} ${signal ? `was killed by ${signal}` : `exited with ${code}`}`))))
@@ -108,6 +163,21 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   try {
     // Strip debugger-only function names to reduce the amount of code the app loads.
     await run('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...job.flags, '--out-dir', stageDir, rawWasm])
+    let didWasmOpt = false
+    if (job.optimize && profile === 'release') {
+      if (wasmOptPath) {
+        const bgWasm = join(stageDir, `${job.name}_bg.wasm`)
+        const optWasm = `${bgWasm}.opt`
+        await run(wasmOptPath, [...wasmOptFlags, bgWasm, '-o', optWasm])
+        renameSync(optWasm, bgWasm)
+        didWasmOpt = true
+      } else if (requireWasmOpt) {
+        throw new Error('wasm-opt is required (WRITAN_REQUIRE_WASM_OPT=1) but was not found on PATH.')
+      } else if (!warnedMissingWasmOpt) {
+        warnedMissingWasmOpt = true
+        console.warn('wasm-opt not found on PATH; skipping Binaryen post-optimization for release WASM.')
+      }
+    }
     const generatedFiles = readdirSync(stageDir).filter(f => !f.startsWith('.')).sort()
     const outputs = {}
     for (const file of generatedFiles) {
@@ -120,9 +190,10 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       renameSync(join(stageDir, file), join(job.out, file))
     }
     const stampTmp = `${job.stampPath}.tmp-${process.pid}`
-    writeFileSync(stampTmp, JSON.stringify({ profile, rawWasmSha256, outputs }, null, 2) + '\n')
+    writeFileSync(stampTmp, JSON.stringify({ profile, simd: job.simd, wasmOpt: didWasmOpt, rawWasmSha256, outputs }, null, 2) + '\n')
     renameSync(stampTmp, job.stampPath)
-    console.log(`Built ${job.pkg} (${profile}) into ${job.output}`)
+    const tags = [profile, ...(job.simd ? ['simd128'] : []), ...(didWasmOpt ? ['wasm-opt'] : [])].join(', ')
+    console.log(`Built ${job.pkg} (${tags}) into ${job.output}`)
   } finally {
     rmSync(stageDir, { recursive: true, force: true })
   }
@@ -139,7 +210,7 @@ async function build(staleJobs, workspaceJobs = staleJobs) {
   await run(
     'cargo',
     ['build', ...cargoProfileArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
-    { cwd, env: { ...env, CARGO_TARGET_DIR: target } },
+    { cwd, env: wasmEnvFor(workspaceJobs[0]) },
   )
   const staleSet = new Set(staleJobs.map(j => j.pkg))
   const toBind = []
@@ -147,7 +218,7 @@ async function build(staleJobs, workspaceJobs = staleJobs) {
     const rawWasm = join(target, 'wasm32-unknown-unknown', profile, job.name + '.wasm')
     const rawWasmSha256 = sha256File(rawWasm)
     const stamp = readStamp(job.stampPath)
-    if (staleSet.has(job.pkg) || !stamp || stamp.rawWasmSha256 !== rawWasmSha256 || !profileSatisfied(stamp.profile)) {
+    if (staleSet.has(job.pkg) || !stamp || stamp.rawWasmSha256 !== rawWasmSha256 || !stampMatches(job, stamp)) {
       toBind.push({ job, rawWasm, rawWasmSha256 })
     }
   }
@@ -189,6 +260,8 @@ if (process.argv.includes('--web')) {
     cwd: join(crates, 'collab-wasm'),
     target,
     shared: scriptMtime,
+    simd: false,
+    optimize: false,
   })]
   staleWeb = webJobs.filter(job => !isFresh(job))
 }

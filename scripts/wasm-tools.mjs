@@ -17,6 +17,16 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+function envValue(env, key, isWin) {
+  if (env[key] !== undefined) return env[key]
+  if (!isWin) return undefined
+  const lower = key.toLowerCase()
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower) return v
+  }
+  return undefined
+}
+
 /**
  * Resolves `name` (or an explicit path) on PATH. Matches exact names, versioned binaries
  * (`llvm-ar-18`, `clang-19`), and Windows executable extensions (`PATHEXT` / `.exe`).
@@ -25,7 +35,7 @@ export function findExecutable(name, env = process.env, platform = process.platf
   if (!name) return null
   const isWin = platform === 'win32'
   const exts = isWin
-    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean).map((e) => e.toLowerCase())
+    ? (envValue(env, 'PATHEXT', true) ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean).map((e) => e.toLowerCase())
     : []
   const hasExplicitExt = isWin && exts.some((ext) => name.toLowerCase().endsWith(ext))
 
@@ -47,7 +57,9 @@ export function findExecutable(name, env = process.env, platform = process.platf
       : new RegExp(`^${escaped}(?:-(\\d+))?(?:${exts.map(escapeRegExp).join('|')})$`, 'i')
     : new RegExp(`^${escaped}(?:-(\\d+))?$`)
 
-  for (const dir of (env.PATH ?? '').split(delimiter)) {
+  const pathVar = envValue(env, 'PATH', isWin) ?? ''
+  const sep = isWin ? ';' : delimiter
+  for (const dir of pathVar.split(sep)) {
     if (!dir || !existsSync(dir)) continue
     let entries
     try {
@@ -61,9 +73,10 @@ export function findExecutable(name, env = process.env, platform = process.platf
       if (!m) continue
       const full = join(dir, file)
       if (!isExecutableFile(full, platform)) continue
-      // Prefer exact (unversioned) name, then highest numeric suffix.
-      const rank = m[1] ? Number(m[1]) : 1e9
-      matches.push({ full, rank })
+      // Prefer exact (unversioned) name, then highest numeric suffix; on Windows prefer .exe over batch shims.
+      const baseRank = m[1] ? Number(m[1]) : 1e9
+      const extRank = isWin ? (file.toLowerCase().endsWith('.exe') ? 1 : 0) : 0
+      matches.push({ full, rank: baseRank * 2 + extRank })
     }
     if (matches.length) {
       matches.sort((a, b) => b.rank - a.rank)

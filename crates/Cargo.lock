@@ -591,6 +591,7 @@ dependencies = [
 name = "office-convert-wasm"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "office-core",
  "office-engine",
  "office-sheets",
@@ -655,6 +656,7 @@ dependencies = [
 name = "office-pdf-wasm"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "office-pdf",
  "serde_json",
  "wasm-bindgen",
@@ -664,6 +666,7 @@ dependencies = [
 name = "office-ppt-wasm"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "office_oxide",
  "wasm-bindgen",
 ]

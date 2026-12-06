@@ -140,7 +140,7 @@ impl SlidesView {
     }
 
     /// Adds a picture, under an id unique among the copies when shared.
-    pub(crate) fn add_media(&mut self, content_type: &str, bytes: Vec<u8>) -> String {
+    pub(crate) fn add_media(&mut self, content_type: &str, bytes: impl Into<std::sync::Arc<[u8]>>) -> String {
         collab::add_media(&mut self.doc, self.replica.as_ref(), content_type, bytes)
     }
 

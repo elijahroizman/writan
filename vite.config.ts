@@ -199,8 +199,8 @@ export default defineConfig({
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
-    // Safari 15 ships with macOS 12, the oldest version we support.
-    target: 'safari15',
+    // Safari 16.4 ships with macOS 13.3, the oldest version with WebAssembly SIMD128 support.
+    target: 'safari16.4',
     chunkSizeWarningLimit: 4000,
     sourcemap: false,
   },

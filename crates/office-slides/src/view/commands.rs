@@ -1400,7 +1400,7 @@ impl SlidesView {
 
     /// A picture (its bytes and media type), `width` by `height` pixels, fitted inside most of
     /// the slide and centered.
-    pub fn insert_image(&mut self, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) -> u32 {
+    pub fn insert_image(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str, width: f64, height: f64, name: &str) -> u32 {
         let (w, h) = self.size();
         let k = (w * 0.6 / width.max(1.0)).min(h * 0.6 / height.max(1.0)).min(1.0);
         let (bw, bh) = (width * k, height * k);
@@ -1614,7 +1614,15 @@ impl SlidesView {
     }
 
     /// Inserts a picture tagged with `tag` in `frame.description` (for linked Excel charts).
-    pub fn insert_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) -> u32 {
+    pub fn insert_linked_image(
+        &mut self,
+        tag: &str,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        width: f64,
+        height: f64,
+        name: &str,
+    ) -> u32 {
         let (w, h) = self.size();
         let k = (w * 0.55 / width.max(1.0)).min(h * 0.45 / height.max(1.0)).min(1.0);
         let (pref_w, pref_h) = (width * k, height * k);
@@ -1645,7 +1653,7 @@ impl SlidesView {
     }
 
     /// Replaces the image bytes of every picture frame carrying `tag` in place (including inside groups), preserving position and size.
-    pub fn update_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str) -> bool {
+    pub fn update_linked_image(&mut self, tag: &str, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str) -> bool {
         let matching_slides: Vec<usize> = self
             .slides()
             .iter()

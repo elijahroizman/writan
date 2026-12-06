@@ -116,7 +116,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the restored document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
@@ -139,6 +139,11 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Install Binaryen wasm-opt
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci --prefer-offline --no-audit --no-fund
       # After the caches above, so their keys are the ones release-cache.yml saved. Cargo updates
       # the lockfile's own entry for the new version.
@@ -191,6 +196,7 @@ jobs:
           echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
       - uses: tauri-apps/tauri-action@v0
         env:
+          WRITAN_REQUIRE_WASM_OPT: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
