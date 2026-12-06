@@ -625,3 +625,54 @@ property(
 test('Writan’s own theme sets nothing over app.css', () => {
   for (const mode of ['dark', 'light']) assert.deepEqual(themeVars(PRESETS.find((t) => t.id === DEFAULT_THEME), mode), {})
 })
+
+// ── MediaCache LRU eviction & 32-bit opacity scan
+
+globalThis.OffscreenCanvas ??= class {
+  getContext() {
+    return { font: '', measureText: (t) => ({ width: t.length * 8, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 }) }
+  }
+}
+const { MediaCache } = await load('engine/paint.ts')
+const { isOpaqueRgba } = await load('lib/images/decode.ts')
+
+test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL revocation', () => {
+  const revoked = []
+  let seq = 0
+  const origCreate = URL.createObjectURL
+  const origRevoke = URL.revokeObjectURL
+  URL.createObjectURL = () => `blob:test-${++seq}`
+  URL.revokeObjectURL = (u) => void revoked.push(u)
+  try {
+    const blobs = new Map([
+      ['a', { bytes: new Uint8Array(400), type: 'image/png' }],
+      ['b', { bytes: new Uint8Array(400), type: 'image/png' }],
+      ['c', { bytes: new Uint8Array(400), type: 'image/png' }],
+    ])
+    const cache = new MediaCache((id) => blobs.get(id) ?? null, undefined, 900, 10)
+    const uA = cache.url('a')
+    const uB = cache.url('b')
+    assert.equal(cache.urlCount, 2)
+    assert.equal(cache.urlBytes, 800)
+    // Touch 'a' to promote it to MRU before adding 'c', so 'b' is evicted.
+    assert.equal(cache.url('a'), uA)
+    cache.url('c')
+    assert.equal(cache.urlCount, 2)
+    assert.equal(cache.urlBytes, 800)
+    assert.deepEqual(revoked, [uB])
+    cache.dispose()
+    assert.equal(cache.urlCount, 0)
+    assert.equal(cache.urlBytes, 0)
+  } finally {
+    URL.createObjectURL = origCreate
+    URL.revokeObjectURL = origRevoke
+  }
+})
+
+test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent buffers', () => {
+  const opaque = new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255])
+  assert.equal(isOpaqueRgba(opaque), true)
+  const translucent = new Uint8ClampedArray(opaque)
+  translucent[7] = 254
+  assert.equal(isOpaqueRgba(translucent), false)
+})

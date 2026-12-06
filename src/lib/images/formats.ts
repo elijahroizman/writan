@@ -101,3 +101,93 @@ export const isVector = (f: PictureFormat | null) => f === 'svg' || f === 'emf' 
 
 /** Formats a document's picture may have to be turned into another before the web view shows it. */
 export const needsWebPicture = (f: PictureFormat | null) => f === 'emf' || f === 'wmf' || f === 'tiff' || f === 'heic'
+
+/** Reads pixel dimensions from PNG, JPEG (respecting EXIF orientation), GIF, BMP, or WebP headers without decoding pixels. */
+export function rasterDimensions(bytes: Uint8Array, format: PictureFormat | null = sniffPicture(bytes)): { width: number; height: number } | null {
+  if (!format) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (format === 'png' && bytes.length >= 24) {
+    const width = view.getUint32(16, false)
+    const height = view.getUint32(20, false)
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (format === 'gif' && bytes.length >= 10) {
+    const width = view.getUint16(6, true)
+    const height = view.getUint16(8, true)
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (format === 'bmp' && bytes.length >= 26) {
+    const width = Math.abs(view.getInt32(18, true))
+    const height = Math.abs(view.getInt32(22, true))
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (format === 'webp' && bytes.length >= 30) {
+    const chunk = ascii(bytes, 12, 16)
+    if (chunk === 'VP8X') {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
+      return { width, height }
+    }
+    if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      const width = view.getUint16(26, true) & 0x3fff
+      const height = view.getUint16(28, true) & 0x3fff
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+      const bits = view.getUint32(21, true)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+  }
+  if (format === 'jpeg' && bytes.length >= 4) {
+    let orientation = 1
+    let i = 2
+    while (i + 4 <= bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i++
+        continue
+      }
+      while (i < bytes.length && bytes[i] === 0xff) i++
+      if (i >= bytes.length) break
+      const marker = bytes[i++]
+      if (marker === 0xd9 || marker === 0xda) break
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+      if (i + 2 > bytes.length) break
+      const len = (bytes[i] << 8) | bytes[i + 1]
+      if (len < 2 || i + len > bytes.length) break
+      if (marker === 0xe1 && len >= 16 && ascii(bytes, i + 2, i + 8) === 'Exif\0\0') {
+        const tiffStart = i + 8
+        const tiffLen = len - 8
+        if (tiffLen >= 8) {
+          const tag = view.getUint16(tiffStart, false)
+          const le = tag === 0x4949 ? true : tag === 0x4d4d ? false : null
+          if (le !== null && view.getUint16(tiffStart + 2, le) === 42) {
+            const ifd = view.getUint32(tiffStart + 4, le)
+            if (ifd + 2 <= tiffLen) {
+              const count = Math.min(128, view.getUint16(tiffStart + ifd, le))
+              for (let k = 0; k < count; k++) {
+                const entry = tiffStart + ifd + 2 + k * 12
+                if (entry + 12 > tiffStart + tiffLen) break
+                if (view.getUint16(entry, le) === 0x0112 && view.getUint16(entry + 2, le) === 3 && view.getUint32(entry + 4, le) === 1) {
+                  const val = view.getUint16(entry + 8, le)
+                  if (val >= 1 && val <= 8) orientation = val
+                  break
+                }
+              }
+            }
+          }
+        }
+      } else if (
+        len >= 7 &&
+        ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf))
+      ) {
+        const height = (bytes[i + 3] << 8) | bytes[i + 4]
+        const width = (bytes[i + 5] << 8) | bytes[i + 6]
+        if (width > 0 && height > 0) {
+          return orientation >= 5 && orientation <= 8 ? { width: height, height: width } : { width, height }
+        }
+      }
+      i += len
+    }
+  }
+  return null
+}

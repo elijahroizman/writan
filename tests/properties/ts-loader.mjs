@@ -10,7 +10,7 @@ const EMPTY = 'data:text/javascript,export default ""'
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.includes('?')) return { url: EMPTY, shortCircuit: true }
+    if (specifier.includes('?') || specifier.endsWith('.css')) return { url: EMPTY, shortCircuit: true }
     try {
       return next(specifier, context)
     } catch (error) {

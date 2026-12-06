@@ -2,13 +2,55 @@ import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { loadLatexMath } from '../../math/lazyLatex'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
-import { decodePicture, drawPicture, encodeCanvas } from '../images/decode'
+import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
 import { isVector, PICTURE_MIME, pictureFormat } from '../images/formats'
+import { callMediaWorker } from '../images/mediaClient'
+import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
 import { pdfEngineClient } from './client'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
 
 const PX_TO_PT = 72 / 96
+const MEDIA_CONCURRENCY = Math.min(6, Math.max(2, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4))
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  let failed = false
+  let firstError: unknown
+  const count = Math.min(limit, items.length)
+  await Promise.allSettled(
+    Array.from({ length: count }, async () => {
+      while (!failed && next < items.length) {
+        if (signal?.aborted) {
+          if (!failed) {
+            failed = true
+            firstError = signal.reason ?? new DOMException('Aborted', 'AbortError')
+          }
+          return
+        }
+        const idx = next++
+        try {
+          results[idx] = await fn(items[idx], idx)
+        } catch (err) {
+          if (!failed) {
+            failed = true
+            firstError = err
+          }
+          return
+        }
+      }
+    }),
+  )
+  if (failed) throw firstError
+  signal?.throwIfAborted?.()
+  return results
+}
 
 export interface OcrLayerInput {
   pageIndex: number
@@ -164,12 +206,43 @@ async function encodeRgba(rgba: { data: Uint8ClampedArray; width: number; height
  * photos (HEIC, WebP, AVIF) become JPEG, as the canvas export made them: PNG would make a phone
  * photo's PDF many times bigger.
  */
-async function convertRasterForPdf(bytes: Uint8Array, hint: string): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
+async function convertRasterForPdf(
+  bytes: Uint8Array,
+  hint: string,
+  signal?: AbortSignal,
+): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
+  const guessedMime = guessImageMime(bytes, hint)
+  const photo = guessedMime === 'image/heic' || guessedMime === 'image/webp' || guessedMime === 'image/avif'
+  if (typeof Worker !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
+    try {
+      const copy = toTransferCopy(bytes)
+      const res = await callMediaWorker({ kind: 'convertRaster', bytes: copy, mime: guessedMime, photo }, [copy.buffer], signal)
+      if (res.kind === 'convertRaster') {
+        return { bytes: res.bytes, mime: res.mime, width: res.width, height: res.height }
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err
+      // Fall back to main-thread decode when worker OffscreenCanvas/codecs are unavailable.
+    }
+  }
+  if (!photo && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
+    try {
+      const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: guessedMime }))
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      try {
+        canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
+        const blob = await canvas.convertToBlob({ type: 'image/png' })
+        return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png', width: bitmap.width, height: bitmap.height }
+      } finally {
+        bitmap.close()
+        canvas.width = canvas.height = 0
+      }
+    } catch {
+      // Fall through to full decode path below.
+    }
+  }
   const rgba = await decodeImageToRgba(bytes, hint)
-  const photo = ['image/heic', 'image/webp', 'image/avif'].includes(guessImageMime(bytes, hint))
-  let opaque = true
-  for (let i = 3; opaque && i < rgba.data.length; i += 4) opaque = rgba.data[i] === 255
-  const mime = photo && opaque ? 'image/jpeg' : 'image/png'
+  const mime = photo && isOpaqueRgba(rgba.data) ? 'image/jpeg' : 'image/png'
   return { bytes: await encodeRgba(rgba, mime), mime, width: rgba.width, height: rgba.height }
 }
 
@@ -376,56 +449,60 @@ async function resolveMediaPack(
   keys: Set<string>,
   lookup: (id: string) => { bytes: Uint8Array | undefined; type: string } | null,
   extraEntries: ReadonlyMap<string, Uint8Array> = new Map(),
+  signal?: AbortSignal,
 ): Promise<{ pack: Uint8Array; hasSvg: boolean }> {
+  const keyList = [...keys]
+  const latex = keyList.some((id) => id.startsWith(LATEX_MATH_PREFIX)) ? await loadLatexMath() : null
+  const prepared = await mapWithConcurrency(
+    keyList,
+    MEDIA_CONCURRENCY,
+    async (id): Promise<{ entry: [string, Uint8Array] | null; hasSvg: boolean }> => {
+      const extra = extraEntries.get(id)
+      if (extra) return { entry: [id, extra], hasSvg: false }
+      if (id.startsWith(LATEX_MATH_PREFIX)) {
+        const rendered = latex?.renderLatexTagToSvgBytes(id)
+        return rendered ? { entry: [id, rendered.bytes], hasSvg: true } : { entry: null, hasSvg: false }
+      }
+      const found = lookup(id)
+      if (!found?.bytes?.length) return { entry: null, hasSvg: false }
+      let raw = { bytes: found.bytes, type: found.type }
+      // A Windows metafile goes in as the SVG it's drawn as.
+      const format = pictureFormat(raw.bytes, raw.type)
+      if (format === 'emf' || format === 'wmf') {
+        const { metafileToSvg } = await import('../images/metafile')
+        const drawn = await metafileToSvg(raw.bytes, signal).catch(() => null)
+        if (!drawn) return { entry: null, hasSvg: false }
+        raw = { bytes: drawn.svg, type: PICTURE_MIME.svg }
+      }
+      if (isSvg(raw.bytes, raw.type)) {
+        if (svgNeedsRasterFallback(raw.bytes)) {
+          try {
+            return { entry: [id, await rasterizeSvgToPng(raw.bytes)], hasSvg: false }
+          } catch {
+            // Fall back to direct SVG path parser if browser rasterization fails.
+          }
+        }
+        return { entry: [id, raw.bytes], hasSvg: true }
+      }
+      if (isJpeg(raw.bytes) || isPng(raw.bytes)) {
+        return { entry: [id, raw.bytes], hasSvg: false }
+      }
+      try {
+        const converted = await convertRasterForPdf(raw.bytes, raw.type, signal)
+        return { entry: [id, converted.bytes], hasSvg: false }
+      } catch (err) {
+        if (signal?.aborted) throw err
+        // Skip unreadable image rather than crashing export.
+        return { entry: null, hasSvg: false }
+      }
+    },
+    signal,
+  )
   const entries: Array<[string, Uint8Array]> = []
   let hasSvg = false
-  const latex = [...keys].some((id) => id.startsWith(LATEX_MATH_PREFIX)) ? await loadLatexMath() : null
-  for (const id of keys) {
-    const extra = extraEntries.get(id)
-    if (extra) {
-      entries.push([id, extra])
-      continue
-    }
-    if (id.startsWith(LATEX_MATH_PREFIX)) {
-      const rendered = latex?.renderLatexTagToSvgBytes(id)
-      if (rendered) {
-        hasSvg = true
-        entries.push([id, rendered.bytes])
-      }
-      continue
-    }
-    const found = lookup(id)
-    if (!found?.bytes?.length) continue
-    let raw = { bytes: found.bytes, type: found.type }
-    // A Windows metafile goes in as the SVG it's drawn as.
-    const format = pictureFormat(raw.bytes, raw.type)
-    if (format === 'emf' || format === 'wmf') {
-      const { metafileToSvg } = await import('../images/metafile')
-      const drawn = await metafileToSvg(raw.bytes).catch(() => null)
-      if (!drawn) continue
-      raw = { bytes: drawn.svg, type: PICTURE_MIME.svg }
-    }
-    if (isSvg(raw.bytes, raw.type)) {
-      if (svgNeedsRasterFallback(raw.bytes)) {
-        try {
-          entries.push([id, await rasterizeSvgToPng(raw.bytes)])
-          continue
-        } catch {
-          // Fall back to direct SVG path parser if browser rasterization fails.
-        }
-      }
-      hasSvg = true
-      entries.push([id, raw.bytes])
-    } else if (isJpeg(raw.bytes) || isPng(raw.bytes)) {
-      entries.push([id, raw.bytes])
-    } else {
-      try {
-        const converted = await convertRasterForPdf(raw.bytes, raw.type)
-        entries.push([id, converted.bytes])
-      } catch {
-        // Skip unreadable image rather than crashing export.
-      }
-    }
+  for (const item of prepared) {
+    if (item.hasSvg) hasSvg = true
+    if (item.entry) entries.push(item.entry)
   }
   return { pack: packBlobs(entries), hasSvg }
 }
@@ -438,7 +515,7 @@ async function resolveMediaPack(
 const RASTER_TEXT_RE =
   /[^\u0000-\u052F\u0591-\u06FF\u0750-\u077F\u0870-\u08FF\u1AB0-\u1ACE\u1C80-\u1C88\u1D00-\u23E1\u2460-\u2475\u24EA-\u266F\u2776-\u277F\u27C0-\u27FF\u2900-\u2B4C\u2C60-\u2C7F\u2DE0-\u2E5D\uA640-\uA69F\uA700-\uA7FF\uFB00-\uFE2F\uFE70-\uFEFF\uFFFC\uFFFD\u{1D400}-\u{1D7FF}\u{1EE00}-\u{1EEF1}]/u
 
-let textProbeCtx: CanvasRenderingContext2D | null = null
+let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null
 
 type TextOverlayMeta = { key: string; boxW: number; offsetX: number; offsetY: number; width: number; height: number }
 
@@ -452,7 +529,7 @@ async function renderTextToPng(
   rtl: boolean,
 ): Promise<{ bytes: Uint8Array; boxW: number; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
-  const probe = (textProbeCtx ??= document.createElement('canvas').getContext('2d')!)
+  const probe = (textProbeCtx ??= (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d')!)
   probe.font = font
   probe.textBaseline = 'alphabetic'
   const metrics = probe.measureText(text)
@@ -470,11 +547,9 @@ async function renderTextToPng(
   const botPx = Math.max(descent, Math.ceil((metrics.actualBoundingBoxDescent ?? descent) + 1))
   const width = boxW + padLeft + padRight
   const height = topPx + botPx
-  const canvas = document.createElement('canvas')
-  try {
-    canvas.width = Math.max(1, Math.ceil(width * scale))
-    canvas.height = Math.max(1, Math.ceil(height * scale))
-    const ctx = canvas.getContext('2d')!
+  const cw = Math.max(1, Math.ceil(width * scale))
+  const ch = Math.max(1, Math.ceil(height * scale))
+  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => {
     ctx.scale(scale, scale)
     ctx.translate(padLeft + drawX, topPx)
     if (sx !== 1) ctx.scale(sx, 1)
@@ -482,6 +557,22 @@ async function renderTextToPng(
     ctx.fillStyle = color || '#000000'
     ctx.textBaseline = 'alphabetic'
     ctx.fillText(text, 0, 0)
+  }
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(cw, ch)
+    try {
+      draw(canvas.getContext('2d')!)
+      const blob = await canvas.convertToBlob({ type: 'image/png' })
+      return { bytes: new Uint8Array(await blob.arrayBuffer()), boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
+    } finally {
+      canvas.width = canvas.height = 0
+    }
+  }
+  const canvas = document.createElement('canvas')
+  try {
+    canvas.width = cw
+    canvas.height = ch
+    draw(canvas.getContext('2d')!)
     const blob = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode text fallback PNG.'))), 'image/png'),
     )
@@ -491,17 +582,66 @@ async function renderTextToPng(
   }
 }
 
-async function prepareTextOverlays(
+interface PendingTextOverlay {
+  cacheKey: string
+  mediaKey: string
+  text: string
+  font: string
+  color: string
+  widthPx: number
+  ascent: number
+  descent: number
+  rtl: boolean
+}
+
+function collectPendingTextOverlays(
+  items: PaintItem[],
+  styleSheet: StyleSheet,
+  overlayCache: Map<string, TextOverlayMeta>,
+  seen: Set<string>,
+  pending: PendingTextOverlay[],
+  nextIndex: { value: number },
+) {
+  for (const item of items) {
+    if (item.t === 'group') {
+      collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex)
+      continue
+    }
+    if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) continue
+    const resolved = styleSheet.style(item.s)
+    const color = resolved?.style.color ?? '#000000'
+    if (color === 'transparent') continue
+    const font = resolved?.style.font ?? '16px sans-serif'
+    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}`
+    if (overlayCache.has(cacheKey) || seen.has(cacheKey)) continue
+    seen.add(cacheKey)
+    const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
+    const ascent = resolved?.ascent ?? fontSize * 0.85
+    const descent = resolved?.descent ?? fontSize * 0.25
+    pending.push({
+      cacheKey,
+      mediaKey: `__wpdf_text_${nextIndex.value++}`,
+      text: item.text,
+      font,
+      color,
+      widthPx: item.w,
+      ascent,
+      descent,
+      rtl: !!item.rtl,
+    })
+  }
+}
+
+function applyTextOverlays(
   items: PaintItem[],
   styleSheet: StyleSheet,
   ctx: CollectContext,
-  extraMedia: Map<string, Uint8Array>,
-  overlayCache = new Map<string, TextOverlayMeta>(),
-): Promise<PdfPaintItem[]> {
+  overlayCache: Map<string, TextOverlayMeta>,
+): PdfPaintItem[] {
   const out: PdfPaintItem[] = []
   for (const item of items) {
     if (item.t === 'group') {
-      out.push({ ...item, items: await prepareTextOverlays(item.items, styleSheet, ctx, extraMedia, overlayCache) })
+      out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache) })
       continue
     }
     if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) {
@@ -520,14 +660,7 @@ async function prepareTextOverlays(
     const descent = resolved?.descent ?? fontSize * 0.25
     const baseline = item.y - (resolved?.style.shift ?? 0)
     const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}`
-    let meta = overlayCache.get(cacheKey)
-    if (!meta) {
-      const overlay = await renderTextToPng(item.text, font, color, item.w, ascent, descent, !!item.rtl)
-      const key = `__wpdf_text_${extraMedia.size}`
-      extraMedia.set(key, overlay.bytes)
-      meta = { key, boxW: overlay.boxW, offsetX: overlay.offsetX, offsetY: overlay.offsetY, width: overlay.width, height: overlay.height }
-      overlayCache.set(cacheKey, meta)
-    }
+    const meta = overlayCache.get(cacheKey)!
     ctx.mediaKeys.add(meta.key)
     const yTop = baseline - ascent
     if (resolved?.style.background) {
@@ -544,6 +677,40 @@ async function prepareTextOverlays(
     out.push({ ...item, invisible: true })
   }
   return out
+}
+
+async function prepareTextOverlays(
+  items: PaintItem[],
+  styleSheet: StyleSheet,
+  ctx: CollectContext,
+  extraMedia: Map<string, Uint8Array>,
+  overlayCache = new Map<string, TextOverlayMeta>(),
+  signal?: AbortSignal,
+): Promise<PdfPaintItem[]> {
+  const pending: PendingTextOverlay[] = []
+  collectPendingTextOverlays(items, styleSheet, overlayCache, new Set(), pending, { value: extraMedia.size })
+  if (pending.length) {
+    const rendered = await mapWithConcurrency(
+      pending,
+      MEDIA_CONCURRENCY,
+      (job) => renderTextToPng(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl),
+      signal,
+    )
+    for (let i = 0; i < pending.length; i++) {
+      const job = pending[i]
+      const overlay = rendered[i]
+      extraMedia.set(job.mediaKey, overlay.bytes)
+      overlayCache.set(job.cacheKey, {
+        key: job.mediaKey,
+        boxW: overlay.boxW,
+        offsetX: overlay.offsetX,
+        offsetY: overlay.offsetY,
+        width: overlay.width,
+        height: overlay.height,
+      })
+    }
+  }
+  return applyTextOverlays(items, styleSheet, ctx, overlayCache)
 }
 
 function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [number, number] {
@@ -633,7 +800,7 @@ export async function exportWordToPdf(bytes: Uint8Array, title?: string, signal?
       signal?.throwIfAborted?.()
       const p = engine.paintStandalone(i)
       walkItems(p.items, ctx)
-      const items = await prepareTextOverlays(p.items, engine.styles, ctx, extraMedia, overlayCache)
+      const items = await prepareTextOverlays(p.items, engine.styles, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: p.width * PX_TO_PT,
         heightPt: p.height * PX_TO_PT,
@@ -655,6 +822,7 @@ export async function exportWordToPdf(bytes: Uint8Array, title?: string, signal?
           return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
         },
         extraMedia,
+        signal,
       ),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
@@ -686,7 +854,7 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
       signal?.throwIfAborted?.()
       const rawItems = engine.paintItems(i)
       walkItems(rawItems, ctx)
-      const items = await prepareTextOverlays(rawItems, engine.styles, ctx, extraMedia, overlayCache)
+      const items = await prepareTextOverlays(rawItems, engine.styles, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: wPt,
         heightPt: hPt,
@@ -707,6 +875,7 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
           return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
         },
         extraMedia,
+        signal,
       ),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
@@ -793,7 +962,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
         ...pictures.map((p): PaintItem => ({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop })),
       ]
       walkItems(rawPaintItems, ctx)
-      const preparedItems = await prepareTextOverlays(rawPaintItems, engine.styles, ctx, extraMedia, overlayCache)
+      const preparedItems = await prepareTextOverlays(rawPaintItems, engine.styles, ctx, extraMedia, overlayCache, signal)
 
       let usedW = Math.max(1, g.x(cols))
       let usedH = Math.max(1, g.y(rows))
@@ -878,6 +1047,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
           return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
         },
         extraMedia,
+        signal,
       ),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
@@ -905,56 +1075,55 @@ export async function exportImageToPdf(bytes: Uint8Array, nameOrMime: string, oc
 
 export async function exportImagesToPdf(images: ImagePdfPageSpec[], signal?: AbortSignal): Promise<Uint8Array> {
   if (!images.length) throw new Error('At least one image is required for PDF export.')
-  const pagesJson: Array<{
-    mediaKey: string
-    mime: string
-    widthPt: number
-    heightPt: number
-    ocrLayer?: OcrLayerInput
-  }> = []
-  const mediaEntries: Array<[string, Uint8Array]> = []
-  const ocrLayers: OcrLayerInput[] = []
 
-  for (let i = 0; i < images.length; i++) {
-    signal?.throwIfAborted?.()
-    const item = images[i]
-    const mediaKey = `img-${i}`
-    let outBytes = item.bytes
-    let outMime = guessImageMime(item.bytes, item.nameOrMime)
-    let width: number
-    let height: number
+  const prepared = await mapWithConcurrency(
+    images,
+    MEDIA_CONCURRENCY,
+    async (item, i) => {
+      const mediaKey = `img-${i}`
+      let outBytes = item.bytes
+      let outMime = guessImageMime(item.bytes, item.nameOrMime)
+      let width: number
+      let height: number
 
-    if (isJpeg(item.bytes) || isPng(item.bytes)) {
-      const dims = await resolveImageDimensions(item.bytes, outMime)
-      width = dims.width
-      height = dims.height
-    } else if (isVector(pictureFormat(item.bytes, item.nameOrMime))) {
-      // A drawing (SVG, EMF, WMF): a page its own size, with the drawing sharp enough to print.
-      const { canvas, scale } = await drawPicture(item.bytes, item.nameOrMime, { vectorSize: 3000 })
-      try {
-        outBytes = await encodeCanvas(canvas, 'image/png')
-        outMime = 'image/png'
-        width = canvas.width / scale
-        height = canvas.height / scale
-      } finally {
-        canvas.width = canvas.height = 0
+      if (isJpeg(item.bytes) || isPng(item.bytes)) {
+        const dims = await resolveImageDimensions(item.bytes, outMime)
+        width = dims.width
+        height = dims.height
+      } else if (isVector(pictureFormat(item.bytes, item.nameOrMime))) {
+        // A drawing (SVG, EMF, WMF): a page its own size, with the drawing sharp enough to print.
+        const { canvas, scale } = await drawPicture(item.bytes, item.nameOrMime, { vectorSize: 3000 })
+        try {
+          outBytes = await encodeCanvas(canvas, 'image/png')
+          outMime = 'image/png'
+          width = canvas.width / scale
+          height = canvas.height / scale
+        } finally {
+          canvas.width = canvas.height = 0
+        }
+      } else {
+        const converted = await convertRasterForPdf(item.bytes, item.nameOrMime, signal)
+        outBytes = converted.bytes
+        outMime = converted.mime
+        width = converted.width
+        height = converted.height
       }
-    } else {
-      const converted = await convertRasterForPdf(item.bytes, item.nameOrMime)
-      outBytes = converted.bytes
-      outMime = converted.mime
-      width = converted.width
-      height = converted.height
-    }
 
-    const widthPt = item.ocrLayer?.pageWidthPt ?? Math.max(72, width * PX_TO_PT)
-    const heightPt = item.ocrLayer?.pageHeightPt ?? Math.max(72, height * PX_TO_PT)
-    const layer = item.ocrLayer ? { ...item.ocrLayer, pageIndex: i, pageWidthPt: widthPt, pageHeightPt: heightPt } : undefined
-    if (layer) ocrLayers.push(layer)
+      const widthPt = item.ocrLayer?.pageWidthPt ?? Math.max(72, width * PX_TO_PT)
+      const heightPt = item.ocrLayer?.pageHeightPt ?? Math.max(72, height * PX_TO_PT)
+      const layer = item.ocrLayer ? { ...item.ocrLayer, pageIndex: i, pageWidthPt: widthPt, pageHeightPt: heightPt } : undefined
+      return {
+        entry: [mediaKey, outBytes] as [string, Uint8Array],
+        page: { mediaKey, mime: outMime, widthPt, heightPt, ocrLayer: layer },
+        layer,
+      }
+    },
+    signal,
+  )
 
-    mediaEntries.push([mediaKey, outBytes])
-    pagesJson.push({ mediaKey, mime: outMime, widthPt, heightPt, ocrLayer: layer })
-  }
+  const pagesJson = prepared.map((p) => p.page)
+  const mediaEntries = prepared.map((p) => p.entry)
+  const ocrLayers = prepared.flatMap((p) => (p.layer ? [p.layer] : []))
 
   const fontPack = ocrLayers.length ? await loadFontsForOcrLayers(ocrLayers) : packBlobs([])
   return await pdfEngineClient.imagesToPdf(JSON.stringify(pagesJson), packBlobs(mediaEntries), fontPack, signal)

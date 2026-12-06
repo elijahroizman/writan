@@ -195,37 +195,154 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
  * converted first: until it is, it has no URL, and `late` runs when it arrives so the document
  * draws it.
  */
+const DEFAULT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
+const DEFAULT_MEDIA_MAX_ENTRIES = 256
+
 export class MediaCache {
-  private urls = new Map<string, string>()
+  private urls = new Map<string, { url: string; bytes: number }>()
+  private totalUrlBytes = 0
   /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
   private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
-  /** Media ids that finished lazy conversion since the last `takeLateIds()` drain. */
+  private convertedBytes = 0
+  /** Media ids that finished lazy conversion or were evicted since the last `takeLateIds()` drain. */
   private lateIds = new Set<string>()
+  /** Pinned media ids active during a print/render batch; protected from mid-batch eviction. */
+  private pinned = new Set<string>()
+  /** Media ids referenced by the most recent render/print pass, kept alive for the DOM/print consumer. */
+  private lastActive = new Set<string>()
+  private pinDepth = 0
+  private evictNotifyScheduled = false
   /** Set when the document is freed: nothing may read it after that (a print waiting on a picture). */
   disposed = false
 
+  private read: (id: string) => { bytes: Uint8Array; type: string } | null
+  private late?: () => void
+  private maxBytes: number
+  private maxEntries: number
+
   constructor(
-    private read: (id: string) => { bytes: Uint8Array; type: string } | null,
-    private late?: () => void,
-  ) {}
+    read: (id: string) => { bytes: Uint8Array; type: string } | null,
+    late?: () => void,
+    maxBytes = DEFAULT_MEDIA_MAX_BYTES,
+    maxEntries = DEFAULT_MEDIA_MAX_ENTRIES,
+  ) {
+    this.read = read
+    this.late = late
+    this.maxBytes = maxBytes
+    this.maxEntries = maxEntries
+  }
+
+  private scheduleEvictNotify() {
+    if (this.evictNotifyScheduled || !this.late) return
+    this.evictNotifyScheduled = true
+    queueMicrotask(() => {
+      this.evictNotifyScheduled = false
+      if (!this.disposed && this.lateIds.size) this.late?.()
+    })
+  }
+
+  private evict(keepId?: string) {
+    const isProtected = (key: string) => key === keepId || this.pinned.has(key) || this.lastActive.has(key)
+    // First shed unconsumed converted byte buffers under the shared byte budget.
+    for (const [key, entry] of this.converted) {
+      if (this.totalUrlBytes + this.convertedBytes <= this.maxBytes) break
+      if (isProtected(key) || entry instanceof Promise) continue
+      this.converted.delete(key)
+      if (entry) this.convertedBytes -= entry.bytes.byteLength
+    }
+    // Then evict oldest unprotected Blob URLs and notify renderers so cached HTML drops revoked URLs.
+    let evictedAny = false
+    for (const [key, entry] of this.urls) {
+      if (this.urls.size <= this.maxEntries && this.totalUrlBytes + this.convertedBytes <= this.maxBytes) break
+      if (isProtected(key)) continue
+      this.urls.delete(key)
+      this.totalUrlBytes -= entry.bytes
+      URL.revokeObjectURL(entry.url)
+      this.lateIds.add(key)
+      evictedAny = true
+    }
+    if (evictedAny) this.scheduleEvictNotify()
+  }
 
   url = (id: string): string | undefined => {
     if (this.disposed) return undefined
-    let u = this.urls.get(id)
-    if (u) return u
+    if (this.pinDepth > 0) this.pinned.add(id)
+    const hit = this.urls.get(id)
+    if (hit) {
+      this.urls.delete(id)
+      this.urls.set(id, hit)
+      if (this.pinDepth === 0) {
+        this.lastActive.clear()
+        this.evict(id)
+      }
+      return hit.url
+    }
     const done = this.converted.get(id)
     if (done instanceof Promise) return undefined
     const m = done ?? this.read(id)
-    if (!m) return undefined
+    if (!m) {
+      if (this.pinDepth === 0) {
+        this.lastActive.clear()
+        this.evict()
+      }
+      return undefined
+    }
     if (done === undefined && needsWebPicture(pictureFormat(m.bytes, m.type))) {
       this.convert(id, m)
       return undefined
     }
-    u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
-    this.urls.set(id, u)
+    const size = m.bytes.byteLength
+    const u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
+    this.urls.set(id, { url: u, bytes: size })
+    this.totalUrlBytes += size
     // Release converted byte buffers once the browser holds them in the Blob URL.
-    if (done !== undefined) this.converted.delete(id)
+    if (done !== undefined) {
+      this.converted.delete(id)
+      if (done) this.convertedBytes -= done.bytes.byteLength
+    }
+    if (this.pinDepth === 0) this.lastActive.clear()
+    this.evict(id)
     return u
+  }
+
+  /** Pins every URL accessed inside `fn` so a render pass keeps its returned HTML URLs alive until the next pass. */
+  withPinned<T>(fn: () => T): T {
+    this.pinDepth++
+    try {
+      return fn()
+    } finally {
+      this.pinDepth--
+      if (this.pinDepth === 0) {
+        this.lastActive = new Set(this.pinned)
+        this.pinned.clear()
+        this.evict()
+      }
+    }
+  }
+
+  /** Pins every URL accessed inside an async batch (such as multi-slide printing) until the next pass. */
+  async withPinnedAsync<T>(fn: () => Promise<T>): Promise<T> {
+    this.pinDepth++
+    try {
+      return await fn()
+    } finally {
+      this.pinDepth--
+      if (this.pinDepth === 0) {
+        this.lastActive = new Set(this.pinned)
+        this.pinned.clear()
+        this.evict()
+      }
+    }
+  }
+
+  /** Total bytes currently held by active Blob URLs and pending conversions. */
+  get urlBytes(): number {
+    return this.totalUrlBytes + this.convertedBytes
+  }
+
+  /** Number of active Blob URLs currently cached. */
+  get urlCount(): number {
+    return this.urls.size
   }
 
   /** The picture's URL once it can be shown, waiting for its conversion if it needs one. */
@@ -245,10 +362,21 @@ export class MediaCache {
       }
     }
     walk(items)
-    await Promise.all(ids.map(this.load))
+    this.pinDepth++
+    for (const id of ids) this.pinned.add(id)
+    try {
+      await Promise.all(ids.map(this.load))
+    } finally {
+      this.pinDepth--
+      if (this.pinDepth === 0) {
+        this.lastActive = new Set(this.pinned)
+        this.pinned.clear()
+        this.evict()
+      }
+    }
   }
 
-  /** Drains media ids that recently completed lazy conversion. */
+  /** Drains media ids that recently completed lazy conversion or eviction. */
   takeLateIds(): string[] {
     if (!this.lateIds.size) return []
     const ids = Array.from(this.lateIds)
@@ -261,8 +389,13 @@ export class MediaCache {
       .then(({ webPicture }) => webPicture(m.bytes, m.type))
       .catch(() => null)
       .then((shown) => {
-        if (this.converted.get(id) !== job) return
-        this.converted.set(id, shown && { bytes: shown.bytes, type: shown.type })
+        if (this.disposed || this.converted.get(id) !== job) return
+        const entry = shown && { bytes: shown.bytes, type: shown.type }
+        this.converted.set(id, entry)
+        if (entry) {
+          this.convertedBytes += entry.bytes.byteLength
+          this.evict(id)
+        }
         this.lateIds.add(id)
         this.late?.()
       })
@@ -271,9 +404,14 @@ export class MediaCache {
 
   dispose() {
     this.disposed = true
-    for (const u of this.urls.values()) URL.revokeObjectURL(u)
+    for (const entry of this.urls.values()) URL.revokeObjectURL(entry.url)
     this.urls.clear()
+    this.totalUrlBytes = 0
     this.converted.clear()
+    this.convertedBytes = 0
+    this.pinned.clear()
+    this.lastActive.clear()
+    this.pinDepth = 0
     this.lateIds.clear()
   }
 }

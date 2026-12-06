@@ -63,6 +63,21 @@ impl std::fmt::Debug for Package {
 }
 
 impl Package {
+    /// Rough heap footprint of loaded parts in this package, for history budget accounting.
+    pub fn approx_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>() + std::mem::size_of_val(self.parts.as_slice());
+        for part in &self.parts {
+            bytes += part.name.capacity();
+            if let Some(raw) = part.data.get() {
+                bytes += raw.capacity();
+            }
+            if let Some(doc) = part.parsed.get() {
+                bytes += doc.root.approx_bytes();
+            }
+        }
+        bytes
+    }
+
     /// An empty package: just the standard content types.
     pub fn new() -> Package {
         Package { content_types: ContentTypes::standard(), ..Default::default() }
