@@ -991,7 +991,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           start += searched === batchKeys.length ? batchIndices.length : batchEnds[searched - 1]
           for (const p of batchPages.slice(0, searched)) {
             const own = ownByKey.get(p.key) ?? []
-            const recognized = s.ocrText(p)
+            let recognized = s.ocrText(p)
+            if (!recognized && s.ocrEvictedMatches(p, query)) {
+              await recognizePages({
+                store: s,
+                pages: [p],
+                current: () => pageRef.current,
+                signal: job.signal,
+                onProgress: () => {},
+                onPage: () => {},
+              }).catch(() => {})
+              if (job.signal.aborted) return
+              recognized = s.ocrText(p)
+            }
             const found = recognized ? [...own, ...searchPageText(recognized, query)] : own
             if (found.length) hits.set(p.key, found)
             run.searched.add(p.key)
@@ -1096,15 +1108,26 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return
     }
     const gaveUp = ocrGaveUpRef.current
-    const todo = store.pages.filter((p) => scanned.has(p.key) && !gaveUp.has(p.key) && !store.ocrText(p))
+    const todo = store.pages.filter((p) => scanned.has(p.key) && !gaveUp.has(p.key) && !store.hasOcrRecognized(p))
     if (!todo.length) {
       ocrActiveRef.current = false
       return
     }
     const job = new AbortController()
+    const completed = new Set<number>()
     ocrActiveRef.current = true
     countOnce('ocr')
-    void recognizePages({ store, pages: todo, current: () => pageRef.current, signal: job.signal, onProgress: setOcrProgress, onPage: recognizedPage })
+    void recognizePages({
+      store,
+      pages: todo,
+      current: () => pageRef.current,
+      signal: job.signal,
+      onProgress: setOcrProgress,
+      onPage: (p) => {
+        completed.add(p.key)
+        recognizedPage(p)
+      },
+    })
       .catch((err) => {
         if (!job.signal.aborted) console.warn('Text recognition stopped', err)
         setOcrProgress(null)
@@ -1113,8 +1136,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ocrActiveRef.current = false
         if (job.signal.aborted) return
         // A run that ended without reading a page gave up on it (or couldn't start at all).
-        for (const p of todo) if (!store.ocrText(p)) gaveUp.add(p.key)
-        if (store.pages.some((p) => scannedKeysRef.current.has(p.key) && !gaveUp.has(p.key) && !store.ocrText(p))) {
+        for (const p of todo) if (!completed.has(p.key) && !store.hasOcrRecognized(p)) gaveUp.add(p.key)
+        if (store.pages.some((p) => scannedKeysRef.current.has(p.key) && !gaveUp.has(p.key) && !store.hasOcrRecognized(p))) {
           setOcrKick((k) => k + 1)
         }
       })

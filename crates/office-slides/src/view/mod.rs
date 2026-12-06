@@ -91,6 +91,43 @@ pub enum SStep {
     },
 }
 
+fn approx_frame_bytes(frame: &Frame) -> usize {
+    let mut bytes = std::mem::size_of::<Frame>() + frame.name.capacity() + frame.description.as_ref().map_or(0, String::capacity);
+    match &frame.content {
+        FrameContent::Shape { text, .. } => {
+            if let Some(body) = text {
+                bytes += body.paragraphs.iter().map(office_engine::history::approx_para_bytes).sum::<usize>();
+            }
+        }
+        FrameContent::Picture { image } => {
+            bytes += image.media.capacity() + image.name.capacity() + image.description.as_ref().map_or(0, String::capacity);
+        }
+        FrameContent::Table { table } => {
+            bytes += table.rows.len() * 128;
+            for row in &table.rows {
+                for cell in &row.cells {
+                    bytes += office_engine::history::approx_blocks_bytes(&cell.blocks);
+                }
+            }
+        }
+        FrameContent::Group { frames } => {
+            bytes += frames.iter().map(approx_frame_bytes).sum::<usize>();
+        }
+        FrameContent::Raw { xml, chart_part } => {
+            bytes += xml.approx_bytes() + chart_part.as_ref().map_or(0, String::capacity);
+        }
+    }
+    bytes
+}
+
+pub(super) fn approx_slide_bytes(slide: &Slide) -> usize {
+    std::mem::size_of::<Slide>()
+        + slide.frames.iter().map(approx_frame_bytes).sum::<usize>()
+        + slide.name.as_ref().map_or(0, String::capacity)
+        + slide.part.as_ref().map_or(0, String::capacity)
+        + slide.layout.as_ref().map_or(0, String::capacity)
+}
+
 impl Step for SStep {
     fn absorb(&mut self, next: &Self) -> bool {
         match (self, next) {
@@ -100,6 +137,27 @@ impl Step for SStep {
             }
             _ => false,
         }
+    }
+
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                SStep::Slide { before, after, .. } => approx_slide_bytes(before) + approx_slide_bytes(after),
+                SStep::InsertSlides { slides, .. } => slides.iter().map(approx_slide_bytes).sum(),
+                SStep::RemoveSlides { removed, fallback } => {
+                    removed.iter().map(|(_, s)| approx_slide_bytes(s)).sum::<usize>() + fallback.as_deref().map_or(0, approx_slide_bytes)
+                }
+                SStep::MoveSlide { .. } => 0,
+                SStep::SetHidden { changes } => changes.capacity() * std::mem::size_of::<(usize, bool, bool)>(),
+                SStep::Deck { before, after } => {
+                    before.iter().map(approx_slide_bytes).sum::<usize>() + after.iter().map(approx_slide_bytes).sum::<usize>()
+                }
+                SStep::Notes { before, after, .. } => {
+                    before.iter().map(office_engine::history::approx_para_bytes).sum::<usize>()
+                        + after.iter().map(office_engine::history::approx_para_bytes).sum::<usize>()
+                }
+                SStep::Design { before, after } => before.approx_bytes() + after.approx_bytes(),
+            }
     }
 }
 
