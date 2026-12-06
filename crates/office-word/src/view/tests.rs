@@ -1659,3 +1659,246 @@ fn deleting_row_below_merged_cell_moves_caret_to_merge_owner() {
     v.table_op(TableOp::InsertRow { below: false });
     assert_eq!(v.selection().focus.path, Path(vec![0, 0, 0, 0]));
 }
+
+#[test]
+fn spell_delta_tracks_edits_splits_merges_undo_redo_and_unrecorded_mutations() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["alpha", "brwon", "gamma", "delta"])).unwrap();
+    // Freshly opened document starts Full.
+    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
+    v.ack_spell_dirty();
+    assert_eq!(v.spell_delta(), SpellDelta::Clean { block_count: 4 });
+
+    // Single-paragraph edit dirties only that block, even after layout() clears layout dirty.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 5)));
+    v.insert_text("x");
+    v.layout(&mut host);
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 2, delta: 0, block_count: 4 });
+    // Peek does not clear dirty state: editing block 2 expands the dirty window to 1..3.
+    v.set_selection(Selection::caret(Pos::new(Path::top(2), 0)));
+    v.insert_text("z");
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 3, delta: 0, block_count: 4 });
+    v.ack_spell_dirty();
+    assert_eq!(v.spell_delta(), SpellDelta::Clean { block_count: 4 });
+
+    // Paragraph split via Enter: replaces block 1 with blocks 1..3 (delta +1).
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 2)));
+    v.enter();
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 2, delta: 1, block_count: 5 });
+    v.ack_spell_dirty();
+
+    // Paragraph merge via Backspace at start of block 2: replaces blocks 1..3 with block 1 (delta -1).
+    v.set_selection(Selection::caret(Pos::new(Path::top(2), 0)));
+    v.backspace(false);
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 3, delta: -1, block_count: 4 });
+    v.ack_spell_dirty();
+
+    // Undo restores the split (delta +1), redo merges again (delta -1).
+    assert!(v.undo());
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 2, delta: 1, block_count: 5 });
+    v.ack_spell_dirty();
+    assert!(v.redo());
+    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 3, delta: -1, block_count: 4 });
+    v.ack_spell_dirty();
+
+    // Unrecorded body mutation promotes to Full before and after layout().
+    let _ = v.blocks_mut(StoryId::Body);
+    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
+    v.layout(&mut host);
+    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
+}
+
+#[test]
+fn incremental_patch_marks_matches_full_scan_across_edits_splits_merges_and_undo() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&[
+        "hello zzqone world",
+        "second zzqtwo line",
+        "third clean paragraph",
+        "fourth zzqfour end",
+        "fifth zzqfive tail",
+    ]))
+    .unwrap();
+
+    // Deterministic fake spellchecker: words starting with "zzq" are misspelled.
+    let mut next_id = 0u64;
+    let mut find_bad = |paras: &[(Vec<u32>, String)]| -> Vec<(String, Pos, Pos)> {
+        let mut out = Vec::new();
+        for (path, text) in paras {
+            let mut at = 0usize;
+            for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+                let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+                if word.starts_with("zzq") {
+                    next_id += 1;
+                    let from = Pos::new(Path(path.clone()), at as u32);
+                    let to = Pos::new(Path(path.clone()), (at + word.len()) as u32);
+                    out.push((next_id.to_string(), from, to));
+                }
+                at += part.len();
+            }
+        }
+        out
+    };
+
+    let mut sync_incremental = |v: &mut WordView| {
+        match v.spell_delta() {
+            SpellDelta::Clean { .. } => {}
+            SpellDelta::Full { block_count } => {
+                let paras = v.paragraphs_in_blocks(0, block_count);
+                v.set_marks("spelling", find_bad(&paras));
+                v.ack_spell_dirty();
+            }
+            SpellDelta::Blocks { first, end, old_end, delta, .. } => {
+                let paras = v.paragraphs_in_blocks(first, end);
+                v.patch_marks("spelling", first, old_end, delta, &[], find_bad(&paras));
+                v.ack_spell_dirty();
+            }
+        }
+    };
+
+    let assert_matches_full = |v: &mut WordView, host: &mut FixedMeasurer, step: &str| {
+        let inc_overlay = v.overlay(host).marks;
+        let inc_spans: Vec<(Path, u32, u32)> = {
+            let mut s: Vec<_> = v.marks.iter().filter(|m| m.set == "spelling").map(|m| (m.from.path.clone(), m.from.offset, m.to.offset)).collect();
+            s.sort();
+            s
+        };
+        let all_paras = v.paragraphs_in_blocks(0, v.body_block_count() as u32);
+        let mut full_spans: Vec<(Path, u32, u32)> = Vec::new();
+        for (path, text) in &all_paras {
+            let mut at = 0usize;
+            for part in text.split_inclusive(|c: char| !c.is_alphanumeric()) {
+                let word = part.trim_end_matches(|c: char| !c.is_alphanumeric());
+                if word.starts_with("zzq") {
+                    full_spans.push((Path(path.clone()), at as u32, (at + word.len()) as u32));
+                }
+                at += part.len();
+            }
+        }
+        full_spans.sort();
+        assert_eq!(inc_spans, full_spans, "incremental spans diverged at step: {step}");
+        assert_eq!(inc_overlay.len(), full_spans.len(), "overlay mark count diverged at step: {step}");
+    };
+
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "initial");
+
+    // Sequence of edits, splits, merges, multi-block deletes, inserts, undos, redos, and learn-word removals.
+    v.set_selection(Selection::caret(Pos::new(Path::top(2), 6)));
+    v.insert_text("zzqadded ");
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "insert typo in middle");
+
+    // Split paragraph 1 in the middle of "zzqtwo".
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 10)));
+    v.enter();
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "split paragraph");
+
+    // Combine two edits before syncing (split + insert in another block).
+    v.set_selection(Selection::caret(Pos::new(Path::top(4), 0)));
+    v.insert_text("zzqmulti ");
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+    v.enter();
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "batched multi-block edit + split");
+
+    // Merge paragraphs back via Backspace.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.backspace(false);
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "merge paragraph");
+
+    // Delete blocks in the middle.
+    v.delete_blocks(&[], 1, 2).unwrap();
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "delete_blocks");
+
+    // Insert new paragraphs.
+    v.insert_paragraphs(&[], 1, &[0], &[("zzqins1 ok".into(), None), ("ok zzqins2".into(), None)]).unwrap();
+    sync_incremental(&mut v);
+    assert_matches_full(&mut v, &mut host, "insert_paragraphs");
+
+    // Multiple undos and redos.
+    for i in 0..5 {
+        if v.undo() {
+            sync_incremental(&mut v);
+            assert_matches_full(&mut v, &mut host, &format!("undo #{i}"));
+        }
+    }
+    for i in 0..5 {
+        if v.redo() {
+            sync_incremental(&mut v);
+            assert_matches_full(&mut v, &mut host, &format!("redo #{i}"));
+        }
+    }
+
+    // Remove specific mark ids (simulating Learn Spelling / Ignore Spelling).
+    let target_id = v.marks[0].id.clone();
+    let before_count = v.marks.len();
+    v.patch_marks("spelling", 0, 0, 0, &[target_id.clone()], Vec::new());
+    assert_eq!(v.marks.len(), before_count - 1);
+    assert!(v.marks.iter().all(|m| m.id != target_id));
+    assert_eq!(v.overlay(&mut host).marks.len(), before_count - 1);
+}
+
+#[test]
+fn page_block_range_locates_visible_blocks_on_multi_page_doc() {
+    let mut host = FixedMeasurer::default();
+    let texts: Vec<String> = (0..120).map(|i| format!("paragraph number {i} with enough text to span pages")).collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut v = WordView::open(&doc_bytes(&refs)).unwrap();
+    v.layout(&mut host);
+    assert!(v.page_count() >= 2, "expected multiple pages, got {}", v.page_count());
+    let (s0, e0) = v.page_block_range(0, 0).expect("page 0 range");
+    let (s1, e1) = v.page_block_range(1, 1).expect("page 1 range");
+    assert_eq!(s0, 0);
+    assert!(e0 > s0 && e0 < 120);
+    assert!(s1 >= e0.saturating_sub(1) && e1 > s1);
+}
+
+#[test]
+fn overlay_mark_cache_reuses_rects_across_caret_moves_and_invalidates_on_edit() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["hello zzqbad world", "second line"])).unwrap();
+    v.layout(&mut host);
+    v.set_marks("spelling", vec![("1".into(), Pos::new(Path::top(0), 6), Pos::new(Path::top(0), 12))]);
+    let o1 = v.overlay(&mut host);
+    assert_eq!(o1.marks.len(), 1);
+    assert!(v.cached_mark_rects.is_some());
+
+    // Caret move preserves revision and marks_version, reusing cached mark rects identically.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 3)));
+    let o2 = v.overlay(&mut host);
+    assert_eq!(o2.marks, o1.marks);
+
+    // Editing shifts text and bumps revision, invalidating cache cleanly.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("prefix ");
+    let o3 = v.overlay(&mut host);
+    assert_ne!(o3.marks[0].1, o1.marks[0].1);
+}
+
+#[test]
+fn patch_marks_drops_multi_paragraph_span_crossing_dirty_block() {
+    let mut v = WordView::open(&doc_bytes(&["zero", "one", "two"])).unwrap();
+    v.set_marks("comment", vec![("c1".into(), Pos::new(Path::top(0), 0), Pos::new(Path::top(2), 3))]);
+    assert_eq!(v.marks.len(), 1);
+    // Replacing interior block 1 invalidates the span crossing blocks 0..=2.
+    v.patch_marks("comment", 1, 2, 0, &[], Vec::new());
+    assert!(v.marks.is_empty());
+}
+
+#[test]
+fn page_block_range_returns_none_past_end_or_on_empty_body_slice() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["only one paragraph"])).unwrap();
+    v.layout(&mut host);
+    assert_eq!(v.page_block_range(0, 0), Some((0, 1)));
+    assert_eq!(v.page_block_range(5, 6), None);
+    // Simulate a notes-only continuation page whose body slice is empty (top == bottom).
+    let mut empty_page = v.pages[0].clone();
+    empty_page.top = empty_page.bottom;
+    v.pages.push(empty_page);
+    assert_eq!(v.page_block_range(1, 1), None);
+}

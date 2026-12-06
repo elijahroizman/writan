@@ -30,20 +30,66 @@ function backend(): Backend | null {
 
 export const spellingAvailable = () => !!backend()
 
+/** Cap on remembered dictionary lookups so long sessions stay bounded in memory. */
+export const MAX_KNOWN_WORDS = 50_000
+
+/** Bounded LRU cache mapping checked words to `true` (spelled right) or `false` (misspelled). */
+export class WordCache {
+  private readonly map = new Map<string, boolean>()
+  private readonly capacity: number
+
+  constructor(capacity = MAX_KNOWN_WORDS) {
+    this.capacity = Math.max(1, capacity)
+  }
+
+  get size(): number {
+    return this.map.size
+  }
+
+  has(word: string): boolean {
+    return this.map.has(word)
+  }
+
+  get(word: string): boolean | undefined {
+    const v = this.map.get(word)
+    if (v === undefined) return undefined
+    // Promote to most-recently-used.
+    this.map.delete(word)
+    this.map.set(word, v)
+    return v
+  }
+
+  set(word: string, ok: boolean): void {
+    if (this.map.has(word)) this.map.delete(word)
+    this.map.set(word, ok)
+    while (this.map.size > this.capacity) {
+      const oldest = this.map.keys().next().value
+      if (oldest === undefined) break
+      this.map.delete(oldest)
+    }
+  }
+
+  clear(): void {
+    this.map.clear()
+  }
+}
+
 /** Words already asked about: true when spelled right. */
-const known = new Map<string, boolean>()
+const known = new WordCache(MAX_KNOWN_WORDS)
 /** Words the user chose to ignore, until Writan quits. */
 const ignored = new Set<string>()
-const listeners = new Set<() => void>()
+/** Words the user learned in this session, protected from stale in-flight check responses. */
+const learned = new Set<string>()
+const listeners = new Set<(word?: string) => void>()
 
 /** Tells documents to check again, after a word was learned or ignored. */
-export function onSpellingChanged(f: () => void) {
+export function onSpellingChanged(f: (word?: string) => void) {
   listeners.add(f)
   return () => {
     listeners.delete(f)
   }
 }
-const changed = () => listeners.forEach((f) => f())
+const changed = (word?: string) => listeners.forEach((f) => f(word))
 
 export interface Word {
   word: string
@@ -82,18 +128,38 @@ export async function misspelled(words: Iterable<string>): Promise<Set<string>> 
   const out = new Set<string>()
   if (!b) return out
   const unique = [...new Set(words)]
-  const ask = unique.filter((w) => !known.has(w))
+  // Keep this request's answers locally so LRU eviction or concurrent calls cannot lose them.
+  const resolved = new Map<string, boolean>()
+  const ask: string[] = []
+  for (const w of unique) {
+    if (ignored.has(w) || learned.has(w)) {
+      resolved.set(w, true)
+      continue
+    }
+    const cached = known.get(w)
+    if (cached !== undefined) resolved.set(w, cached)
+    else ask.push(w)
+  }
   for (let i = 0; i < ask.length; i += 400) {
     const chunk = ask.slice(i, i + 400)
     try {
       const bad = new Set(await b.check(chunk))
-      for (const w of chunk) known.set(w, !bad.has(w))
+      for (const w of chunk) {
+        const ok = learned.has(w) || !bad.has(w)
+        known.set(w, ok)
+        resolved.set(w, ok)
+      }
     } catch {
       // No checker: nothing is underlined.
-      for (const w of chunk) known.set(w, true)
+      for (const w of chunk) {
+        known.set(w, true)
+        resolved.set(w, true)
+      }
     }
   }
-  for (const w of unique) if (known.get(w) === false && !ignored.has(w)) out.add(w)
+  for (const [w, ok] of resolved) {
+    if (!ok && !ignored.has(w) && !learned.has(w)) out.add(w)
+  }
   return out
 }
 
@@ -114,14 +180,15 @@ export async function spellingMenu(word: string, replace: (with_: string) => voi
       separatorBefore: true,
       onSelect: () => {
         ignored.add(word)
-        changed()
+        changed(word)
       },
     },
     {
       label: 'Learn Spelling',
       onSelect: () => {
+        learned.add(word)
         known.set(word, true)
-        changed()
+        changed(word)
         void b.learn(word).catch(() => {})
       },
     },
