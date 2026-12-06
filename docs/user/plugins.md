@@ -1,6 +1,6 @@
 # Plugins
 
-Word, PowerPoint, Excel, CSV, PDF, Markdown, text and images are built in. LaTeX is optional and off until you turn it on, in the onboarding on first launch or later in **Settings › General**.
+Word, PowerPoint, Excel, CSV, PDF, Markdown, text and images are built in. LaTeX is optional and off until you turn it on, in the onboarding on first launch or later in **Settings › Plugins**.
 
 | Plugin | Opens | Size | How it arrives |
 | --- | --- | --- | --- |
@@ -28,7 +28,7 @@ LaTeX works like Markdown: source and preview side by side, and ⌘E (Ctrl+E on 
 
 Typing `\` lists LaTeX's commands, as VS Code's LaTeX extension does: `\frac{}{}`, `\section{}`, `\alpha` and the rest. Keep typing to narrow the list, then press Tab or Return to put one in; Tab then moves between its braces. `\begin{` lists the environments and adds the matching `\end`, `\ref{` lists the document's labels, and commands made with `\newcommand` are listed too.
 
-LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › General**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
+LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › Plugins**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
 
 ### Getting TeX
 
@@ -38,6 +38,6 @@ If there's no TeX when you turn LaTeX on, Writan offers to install it:
 - **Windows:** MiKTeX, just for your user account, through winget. If winget isn't there or fails, MiKTeX's own installer is downloaded and checked against its published SHA-256.
 - **Debian, Ubuntu:** TeX Live through apt, after asking for your password.
 
-You can hide the install window while it runs; **Settings › General** shows the progress. When you turn LaTeX off, Writan asks whether to remove TeX too (only if it knows how it was installed). It's unticked unless you choose it.
+You can hide the install window while it runs; **Settings › Plugins** shows the progress. When you turn LaTeX off, Writan asks whether to remove TeX too (only if it knows how it was installed). It's unticked unless you choose it.
 
 Installing and removing TeX on Windows are still being tested. If either fails, the message includes what winget or the installer said. Put that in an [issue](https://github.com/elijahroizman/writan/issues).

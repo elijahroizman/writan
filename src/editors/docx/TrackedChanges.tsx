@@ -1,7 +1,8 @@
 import { Check, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { displayName } from '../../collab/state'
-import { Button, Hint, IconButton, Section, Switch, TextField } from '../../components/ui'
+import { Button, Hint, IconButton, Switch, TextField } from '../../components/ui'
+import { BlockRow, Count } from '../blocks'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { authorName } from './Comments'
@@ -29,7 +30,7 @@ export function trackAuthor(): string {
  * Track changes: recording edits as tracked changes (the document's setting), showing them
  * with or without their marks, and the body's changes, each to go to, accept or reject.
  */
-export function TrackedChangesSection() {
+export function TrackedChanges() {
   const editor = useDocxEditor()
   const changes = useWordSelector((e) => e.revisions(), NONE)
   const tracking = useWordSelector((e) => e.state.tracking, false)
@@ -48,11 +49,10 @@ export function TrackedChangesSection() {
     if (editor.selectRevision(index)) editor.focus()
   }
   return (
-    <Section title={changes.length ? `Track changes · ${changes.length}` : 'Track changes'} collapsible defaultOpen={tracking || changes.length > 0}>
-      <div className="revision-toggle">
-        <span>Track changes</span>
-        <Switch label="Track changes" checked={tracking} onChange={(on) => editor.setTracking(on, name.trim())} />
-      </div>
+    <>
+      <BlockRow end={<Switch label="Track changes" checked={tracking} onChange={(on) => editor.setTracking(on, name.trim())} />}>
+        Track changes <Count n={changes.length} />
+      </BlockRow>
       {tracking && !trackAuthor() && (
         <TextField
           value={name}
@@ -66,10 +66,7 @@ export function TrackedChangesSection() {
       )}
       {changes.length > 0 && (
         <>
-          <div className="revision-toggle">
-            <span>Show markup</span>
-            <Switch label="Show markup" checked={markup} onChange={(show) => editor.showMarkup(show)} />
-          </div>
+          <BlockRow end={<Switch label="Show markup" checked={markup} onChange={(show) => editor.showMarkup(show)} />}>Show markup</BlockRow>
           <div className="row">
             <Button style={{ flex: 1 }} onClick={() => resolve(true)} title="Keep every change and remove its mark">
               <Check size={14} /> Accept all
@@ -101,9 +98,6 @@ export function TrackedChangesSection() {
           {changes.length > SHOWN && <Hint tone="faint">and {changes.length - SHOWN} more</Hint>}
         </>
       )}
-      <Hint tone="faint" as="p">
-        {tracking ? 'Edits are marked for others to accept or reject.' : changes.length ? 'Undo reverses accepting or rejecting.' : 'Turn on to mark your edits for review.'}
-      </Hint>
-    </Section>
+    </>
   )
 }

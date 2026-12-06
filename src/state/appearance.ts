@@ -8,10 +8,12 @@
 import { create } from 'zustand'
 import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
-import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import { useWorkspace } from './workspace'
 
 const KEY = 'workspace.appearance'
+/** 2: the built-in themes became well-known ones (RETIRED_THEME_IDS went). */
+const VERSION = 2
 
 interface AppearanceState {
   /** Theme ids for each appearance. */
@@ -64,8 +66,11 @@ function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
         if (typeof t.css === 'string' && t.css.trim()) theme.css = t.css.slice(0, THEME_CSS_MAX_LENGTH)
         return theme
       })
-    // A published theme isn't read yet, so its id is kept; an unknown one shows the default.
-    const known = (id: unknown) => typeof id === 'string' && (PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
+    // A published theme isn't read yet, so its id is kept; an unknown one shows the default. Saved
+    // before version 2, a retired built-in's id moves to Writan's own (after that, it can name a
+    // theme in the themes folder).
+    const retired = (id: unknown) => p.v !== VERSION && RETIRED_THEME_IDS.includes(id as string)
+    const known = (id: unknown) => typeof id === 'string' && !retired(id) && (PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
     return { light: known(p.light) ? (p.light as string) : DEFAULT_THEME_ID, dark: known(p.dark) ? (p.dark as string) : DEFAULT_THEME_ID, custom }
   } catch {
     return none
@@ -76,7 +81,7 @@ export const useAppearance = create<AppearanceState>((set, get) => {
   const persist = () => {
     const { light, dark, custom } = get()
     try {
-      localStorage.setItem(KEY, JSON.stringify({ light, dark, custom }))
+      localStorage.setItem(KEY, JSON.stringify({ v: VERSION, light, dark, custom }))
     } catch (err) {
       console.warn('Themes weren’t saved', err)
     }

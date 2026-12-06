@@ -1,12 +1,15 @@
-import { PanelLeft, PanelRight, Search, X, ChevronUp, ChevronDown, ChevronRight, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
+import { Search, X, ChevronUp, ChevronDown, ChevronRight, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { createContext, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
 import { shortcut } from '../lib/platform'
-import { Button, DocBadge, IconButton } from './ui'
+import { AgentsPanel, useAgentsShown } from './AgentChat'
+import { Button, IconButton, KindIcon } from './ui'
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
 const savedWidths = (() => {
@@ -73,10 +76,28 @@ export function Resizer({ side }: { side: 'left' | 'right' | 'explorer' }) {
   )
 }
 
+/** Which side panels each open tab's editor has, and which are open: the title bar's toggles follow the tab in front. */
+export const usePanels = create<Record<string, { left: boolean; right: boolean; leftOpen: boolean; rightOpen: boolean }>>(() => ({}))
+
+/** The docked footer row's right end, where an editor's CanvasBar goes. Undefined outside a Workbench. */
+const FootContext = createContext<HTMLElement | null | undefined>(undefined)
+
 /**
- * Three-pane layout shared by every editor: a navigation sidebar on the left,
- * the document in the middle, and an inspector on the right. Which panels are
- * open is remembered per document type.
+ * The document's controls (page or slide position, zoom, undo): docked in the footer row under
+ * the document. Outside a Workbench (a plugin's editor on its own) they float at the bottom.
+ */
+export function CanvasBar({ children }: { children: ReactNode }) {
+  const foot = useContext(FootContext)
+  if (foot === undefined) return <div className="canvas-bar floating">{children}</div>
+  if (!foot) return null
+  return createPortal(<div className="canvas-bar">{children}</div>, foot)
+}
+
+/**
+ * Three-pane layout shared by every editor: a navigation sidebar on the left, the document in
+ * the middle with its footer row, and an inspector on the right. The side panels are columns of
+ * soft blocks (Section); which are open is remembered per document type, and their toggles are in
+ * the title bar.
  */
 export function Workbench({
   tab,
@@ -87,6 +108,7 @@ export function Workbench({
 }: {
   tab: DocTab
   left?: ReactNode
+  /** Counts for the footer row: pages, words, sheets. */
   leftFooter?: ReactNode
   right?: ReactNode
   children: ReactNode
@@ -95,51 +117,53 @@ export function Workbench({
   const split = useWorkspace((s) => (s.split?.includes(tab.id) ? (s.splitPanels[tab.id] ?? NO_PANELS) : null))
   const leftShown = useWorkspace((s) => s.leftOpen[tab.kind])
   const rightShown = useWorkspace((s) => s.rightOpen[tab.kind])
+  // The agents in a shared document and their chat take the inspector's place while they're shown.
+  const agents = useAgentsShown(tab.id)
   const leftOpen = left != null && (split ? split.left : leftShown)
-  const rightOpen = right != null && (split ? split.right : rightShown)
-  const toggleLeft = (kind: DocKind) => useWorkspace.getState().toggleLeft(kind, tab.id)
-  const toggleRight = (kind: DocKind) => useWorkspace.getState().toggleRight(kind, tab.id)
+  const rightOpen = agents || (right != null && (split ? split.right : rightShown))
+  const [foot, setFoot] = useState<HTMLElement | null>(null)
+
+  useEffect(() => {
+    usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen } })
+  }, [tab.id, left != null, right != null, leftOpen, rightOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(
+    () => () =>
+      usePanels.setState((s) => {
+        const { [tab.id]: _gone, ...rest } = s
+        return rest
+      }, true),
+    [tab.id],
+  )
 
   return (
     <div className="workbench">
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
-          <div className="sidebar-header">
-            <DocBadge kind={tab.kind} />
-            <span className="title" title={tab.path ?? tab.title}>
-              {tab.title}
-            </span>
-            <IconButton label="Hide sidebar (⌘\)" onClick={() => toggleLeft(tab.kind)}>
-              <PanelLeft size={16} />
-            </IconButton>
-          </div>
           <div className="sidebar-scroll">{left}</div>
-          {leftFooter && <div className="sidebar-footer">{leftFooter}</div>}
           <Resizer side="left" />
         </aside>
       )}
       <main className="canvas">
-        {(!leftOpen && left != null) || (!rightOpen && right != null) ? (
-          <div className="canvas-toggles">
-            {!leftOpen && left != null ? (
-              <IconButton label="Show sidebar (⌘\)" onClick={() => toggleLeft(tab.kind)}>
-                <PanelLeft size={16} />
-              </IconButton>
-            ) : (
-              <span />
-            )}
-            {!rightOpen && right != null && (
-              <IconButton label="Show inspector (⌥⌘\)" onClick={() => toggleRight(tab.kind)}>
-                <PanelRight size={16} />
-              </IconButton>
-            )}
-          </div>
-        ) : null}
-        {children}
+        {split && <SplitHead tab={tab} />}
+        <div className="canvas-body">
+          <FootContext.Provider value={foot}>{children}</FootContext.Provider>
+        </div>
+        <footer className="panel-foot">
+          {leftFooter && <div className="panel-foot-status">{leftFooter}</div>}
+          <div className="panel-foot-end" ref={setFoot} />
+        </footer>
       </main>
       {rightOpen && (
-        <aside className="pane right" aria-label="Inspector">
-          <div className="sidebar-scroll">{right}</div>
+        <aside className="pane right" aria-label={agents ? 'Agents' : 'Inspector'}>
+          <div className="sidebar-scroll">
+            {agents ? (
+              <Suspense fallback={null}>
+                <AgentsPanel tabId={tab.id} />
+              </Suspense>
+            ) : (
+              right
+            )}
+          </div>
           <Resizer side="right" />
         </aside>
       )}
@@ -149,17 +173,37 @@ export function Workbench({
 
 const NO_PANELS = { left: false, right: false }
 
-/** Inspector header row with the panel toggle, mirroring the left sidebar header. */
-export function InspectorHeader({ kind, children }: { kind: DocKind; children?: ReactNode }) {
-  const toggleRight = useWorkspace((s) => s.toggleRight)
+/** A split view pane's name, over its document; the focused pane's is highlighted. */
+function SplitHead({ tab }: { tab: DocTab }) {
   return (
-    <div className="sidebar-header inspector-header">
-      <div className="title">{children}</div>
-      <IconButton label="Hide inspector (⌥⌘\)" onClick={() => toggleRight(kind)}>
-        <PanelRight size={16} />
+    <div className="split-head">
+      <KindIcon kind={tab.kind} size={13} />
+      <span className="split-head-title" title={tab.path ?? tab.title}>
+        {tab.title}
+      </span>
+      <IconButton
+        label="Close this side"
+        size="sm"
+        onClick={(e) => {
+          e.stopPropagation()
+          const ws = useWorkspace.getState()
+          const other = ws.split?.find((id) => id !== tab.id)
+          if (other) ws.activate(other)
+          void ws.splitWith(null)
+        }}
+      >
+        <X size={13} />
       </IconButton>
     </div>
   )
+}
+
+/**
+ * Kept for the editors that still pass a title: the inspector has no header row now. Its blocks
+ * name themselves, and the toggle is in the title bar.
+ */
+export function InspectorHeader(_props: { kind: DocKind; children?: ReactNode }) {
+  return null
 }
 
 /** Floating find box used by every editor, with a replace row for editors that can replace. */

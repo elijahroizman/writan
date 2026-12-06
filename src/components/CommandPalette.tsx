@@ -7,6 +7,8 @@ import {
   ArrowUp,
   BookOpen,
   Bold,
+  Bot,
+  ChartNoAxesColumn,
   BringToFront,
   ChevronLeft,
   ChevronRight,
@@ -87,6 +89,8 @@ import { SHORTCUTS, keysFor } from '../state/shortcuts'
 import { getEditor, HOME_TAB_ID, useWorkspace } from '../state/workspace'
 import { orbBackground } from '../lib/themes'
 import { allThemes, useAppearance } from '../state/appearance'
+import { useAi } from '../state/ai'
+import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import { recentItems } from './paletteItems'
 import { Kbd, KindIcon, Modal } from './ui'
 
@@ -229,14 +233,50 @@ const COMMAND_KEYWORDS: Record<string, string> = {
 }
 
 /** Commands that only work on a document. From Home they show greyed out, so searching for one explains itself. */
-const NEEDS_DOCUMENT = new Set(['share', 'save', 'save-as', 'revert', 'convert-file', 'edit-as-word', 'copy-markdown', 'export-markdown', 'export-pdf', 'bundle-pdf', 'print', 'report-render', 'close-tab', 'duplicate-tab', 'version-history', 'find', 'replace', 'split-view', 'toggle-left', 'toggle-right', 'zoom-in', 'zoom-out', 'zoom-reset', 'focus-mode', 'typewriter', 'focus-dim'])
+const NEEDS_DOCUMENT = new Set([
+  'share',
+  'save',
+  'save-as',
+  'revert',
+  'convert-file',
+  'edit-as-word',
+  'copy-markdown',
+  'export-markdown',
+  'export-pdf',
+  'bundle-pdf',
+  'print',
+  'report-render',
+  'close-tab',
+  'duplicate-tab',
+  'version-history',
+  'find',
+  'replace',
+  'split-view',
+  'toggle-left',
+  'toggle-right',
+  'zoom-in',
+  'zoom-out',
+  'zoom-reset',
+  'focus-mode',
+  'typewriter',
+  'focus-dim',
+])
 
 const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'general', label: 'General' },
-  { page: 'autosave', label: 'Autosave' },
   { page: 'appearance', label: 'Appearance' },
-  { page: 'shortcuts', label: 'Keyboard Shortcuts' },
+  { page: 'shortcuts', label: 'Keyboard shortcuts' },
+  { page: 'autosave', label: 'Autosave' },
+  { page: 'history', label: 'Version history' },
+  { page: 'ocr', label: 'Scanned PDFs' },
+  { page: 'ai', label: 'AI agents' },
+  { page: 'plugins', label: 'Plugins' },
+  { page: 'updates', label: 'Updates' },
+  { page: 'about', label: 'About' },
 ]
+
+/** The heading a command is listed under, from its shortcut group. */
+const SECTION: Record<string, string> = { 'Files and tabs': 'Files', Editing: 'Edit', View: 'View' }
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
@@ -246,6 +286,9 @@ function commandItems(): PaletteItem[] {
   const scope: Scope | null = tab?.kind === 'docx' || tab?.kind === 'pptx' ? tab.kind : null
   const editor = getEditor(ws.activeId)
   const items: PaletteItem[] = []
+  // The document's own commands are listed under its name.
+  const docSection = tab?.title ?? 'Document'
+  const settings = useSettings.getState()
 
   for (const def of SHORTCUTS) {
     if (def.fixed || HIDDEN.has(def.id)) continue
@@ -253,9 +296,30 @@ function commandItems(): PaletteItem[] {
     const keywords = COMMAND_KEYWORDS[def.id]
     if (def.scope === 'app') {
       if (commandAvailable(def.id)) {
-        items.push({ id: `cmd:${def.id}`, label: sentence(def.label), group: 'Commands', icon: commandIcon(def.id), keys, keywords, run: () => runCommand(def.id) })
+        items.push({
+          id: `cmd:${def.id}`,
+          label: sentence(def.label),
+          group: 'Commands',
+          section: SECTION[def.group] ?? docSection,
+          icon: commandIcon(def.id),
+          keys,
+          keywords,
+          value: commandValue(def.id),
+          run: () => runCommand(def.id),
+        })
       } else if (!tab && NEEDS_DOCUMENT.has(def.id)) {
-        items.push({ id: `cmd:${def.id}`, label: sentence(def.label), detail: 'Open a document first', group: 'Commands', icon: commandIcon(def.id), keys, keywords, disabled: true, run: () => {} })
+        items.push({
+          id: `cmd:${def.id}`,
+          label: sentence(def.label),
+          detail: 'Open a document first',
+          group: 'Commands',
+          section: SECTION[def.group] ?? docSection,
+          icon: commandIcon(def.id),
+          keys,
+          keywords,
+          disabled: true,
+          run: () => {},
+        })
       }
       continue
     }
@@ -263,7 +327,7 @@ function commandItems(): PaletteItem[] {
     const fits = def.scope === 'text' ? scope !== null : def.scope === scope
     const action = editor?.actions?.[def.id]
     if (!fits || !action) continue
-    items.push({ id: `cmd:${def.id}`, label: sentence(def.label), group: 'Commands', icon: commandIcon(def.id), keys, keywords, run: () => void action() })
+    items.push({ id: `cmd:${def.id}`, label: sentence(def.label), group: 'Commands', section: docSection, icon: commandIcon(def.id), keys, keywords, run: () => void action() })
   }
 
   for (const kind of enabledKinds(usePlugins.getState().enabled)) {
@@ -273,6 +337,7 @@ function commandItems(): PaletteItem[] {
       label: sentence(kind.create.title),
       detail: kind.create.hint,
       group: 'Commands',
+      section: 'New',
       icon: <KindIcon kind={kind.id} />,
       keywords: `new create ${kind.label}`,
       run: () => ws.newDocument(kind.id),
@@ -284,17 +349,84 @@ function commandItems(): PaletteItem[] {
       id: `theme:${mode}`,
       label: `Appearance: ${mode === 'system' ? 'Match the system' : sentence(mode)}`,
       group: 'Commands',
+      section: 'Settings',
+      on: ws.themeMode === mode,
       icon: THEME_ICONS[mode],
       keywords: 'theme color mode',
       run: () => ws.setThemeMode(mode),
     })
   }
+  // Settings people flip often, with their switch.
+  const toggles: (Omit<PaletteItem, 'group' | 'section' | 'run'> & { set(on: boolean): void })[] = [
+    { id: 'toggle:autosave', label: 'Autosave', icon: <Save size={14} />, keywords: 'save automatically', on: settings.autosave.enabled, set: (enabled) => settings.setAutosave({ enabled }) },
+    { id: 'toggle:history', label: 'Keep version history', icon: <History size={14} />, keywords: 'versions copies', on: settings.history, set: settings.setHistory },
+    {
+      id: 'toggle:agents',
+      label: 'Let AI agents into documents',
+      icon: <Bot size={14} />,
+      keywords: 'ai agents mcp claude codex',
+      on: useAi.getState().agents,
+      set: (on) => useAi.getState().setAgents(on),
+    },
+    {
+      id: 'toggle:analytics',
+      label: 'Send anonymous usage data',
+      icon: <ChartNoAxesColumn size={14} />,
+      keywords: 'analytics privacy help make writan better',
+      on: analyticsShownOn(useAnalytics.getState().choice),
+      set: setAnalytics,
+    },
+  ]
+  for (const { set, on, ...t } of toggles) items.push({ ...t, on, group: 'Commands', section: 'Settings', run: () => set(!on) })
+  items.push({
+    id: 'settings:sidebars',
+    label: 'Customise sidebars',
+    group: 'Commands',
+    section: 'Settings',
+    icon: <PanelRight size={14} />,
+    keywords: 'settings sidebars customize inspector blocks panels order hide show preferences options',
+    run: () => useSettings.getState().setOpen(true, 'sidebars'),
+  })
   for (const { page, label } of SETTINGS_PAGES) {
-    items.push({ id: `settings:${page}`, label: `Settings: ${label}`, group: 'Commands', icon: <SlidersHorizontal size={14} />, keywords: 'preferences options', run: () => useSettings.getState().setOpen(true, page) })
+    items.push({
+      id: `settings:${page}`,
+      label: `Settings: ${label}`,
+      group: 'Commands',
+      section: 'Settings',
+      icon: <SlidersHorizontal size={14} />,
+      keywords: 'preferences options',
+      run: () => useSettings.getState().setOpen(true, page),
+    })
   }
-  items.push({ id: 'check-updates', label: 'Check for updates…', group: 'Commands', icon: <Rocket size={14} />, keywords: 'version upgrade', run: () => runCommand('check-updates') })
-  if (ws.recents.length) items.push({ id: 'clear-recents', label: 'Clear recent files', group: 'Commands', icon: <Trash2 size={14} />, keywords: 'history', run: () => ws.clearRecents() })
+  items.push({
+    id: 'check-updates',
+    label: 'Check for updates…',
+    group: 'Commands',
+    section: 'Settings',
+    icon: <Rocket size={14} />,
+    keywords: 'version upgrade',
+    run: () => runCommand('check-updates'),
+  })
+  if (ws.recents.length)
+    items.push({ id: 'clear-recents', label: 'Clear recent files', group: 'Commands', section: 'Files', icon: <Trash2 size={14} />, keywords: 'history', run: () => ws.clearRecents() })
+  // Listed by heading: the document's commands first, settings last.
+  const order = [docSection, 'Files', 'Edit', 'View', 'New', 'Settings']
+  const rank = (i: PaletteItem) => (order.indexOf(i.section ?? '') + order.length + 1) % (order.length + 1)
   return items
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || a.i - b.i)
+    .map(({ item }) => item)
+}
+
+/** A command's current value, shown at its end: the theme in use. */
+function commandValue(id: string): string | undefined {
+  if (id === 'toggle-theme') return sentence(useWorkspace.getState().theme)
+  if (id === 'change-theme') {
+    const { light, dark } = useAppearance.getState()
+    const current = useWorkspace.getState().theme === 'dark' ? dark : light
+    return allThemes().find((t) => t.id === current)?.name
+  }
+  return undefined
 }
 
 function tabItems(): PaletteItem[] {
@@ -412,9 +544,7 @@ export function CommandPalette() {
       // Nothing typed: tabs, then a few recent files, then every command (a folder's files wait for a search, except when picking).
       let recent = 0
       let folder = 0
-      return pool
-        .filter((i) => !i.disabled && (i.group === 'Folder' ? !!picker && folder++ < 8 : i.group !== 'Recent' || recent++ < 5))
-        .map((item) => ({ item, at: [] as number[] }))
+      return pool.filter((i) => !i.disabled && (i.group === 'Folder' ? !!picker && folder++ < 8 : i.group !== 'Recent' || recent++ < 5)).map((item) => ({ item, at: [] as number[] }))
     }
     const scored: { item: PaletteItem; at: number[]; score: number }[] = []
     for (const item of pool) {
@@ -473,25 +603,30 @@ export function CommandPalette() {
   return (
     <Modal placement="top" dim="light" layer="picker" onClose={close}>
       <div className="palette" role="dialog" aria-modal="true" aria-label={picker ? picker.placeholder : 'Command palette'}>
-        <input
-          ref={input}
-          className="palette-input"
-          value={query}
-          placeholder={picker?.placeholder ?? 'Search tabs, recent files and commands (> for commands only)'}
-          spellCheck={false}
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="palette-list"
-          aria-activedescendant={shown[index] ? `palette-${index}` : undefined}
-          onChange={(e) => setQuery(e.currentTarget.value)}
-        />
+        <label className="palette-q">
+          <Search size={16} strokeWidth={1.75} aria-hidden />
+          <input
+            ref={input}
+            className="palette-input"
+            value={query}
+            placeholder={picker?.placeholder ?? 'Search commands, files and settings'}
+            spellCheck={false}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="palette-list"
+            aria-activedescendant={shown[index] ? `palette-${index}` : undefined}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+          />
+          <kbd className="palette-esc">esc</kbd>
+        </label>
         <div className="palette-list" id="palette-list" role="listbox" ref={list}>
           {shown.length === 0 && <div className="palette-empty">Nothing matches “{q}”.</div>}
           {shown.map(({ item, at }, i) => {
-            const first = !q && (i === 0 || shown[i - 1].item.group !== item.group)
+            const heading = (x: PaletteItem) => x.section ?? x.group
+            const first = !q && (i === 0 || heading(shown[i - 1].item) !== heading(item))
             return (
               <div key={item.id} role="presentation">
-                {first && <div className="palette-group">{item.group}</div>}
+                {first && <div className="palette-group">{heading(item)}</div>}
                 <button
                   id={`palette-${i}`}
                   type="button"
@@ -507,8 +642,9 @@ export function CommandPalette() {
                     <Highlight text={item.label} at={at} />
                   </span>
                   {item.detail && <span className="palette-detail">{item.detail}</span>}
-                  {q && <span className="palette-kind">{item.group === 'Commands' ? 'Command' : item.group === 'Tabs' ? 'Tab' : item.group}</span>}
+                  {item.value && <span className="palette-value">{item.value}</span>}
                   <Kbd keys={item.keys} />
+                  {item.on !== undefined && <span className={`palette-switch ${item.on ? 'on' : ''}`} role="img" aria-label={item.on ? 'On' : 'Off'} />}
                 </button>
               </div>
             )

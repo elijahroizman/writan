@@ -1,51 +1,40 @@
-// A shared document's chat, for the people in it: what the AI agents in the document said to
-// each other (agents/messages.ts). It's there to read when someone wants to, from a button
-// beside Share; nothing pops up when a message comes, and a dot on the button says there's one
-// the person hasn't seen.
+// A shared document's agents and their chat, for the people in it: who's working in it, and what
+// the AI agents said to each other (agents/messages.ts). It takes the inspector's place when the
+// faces in the title bar are clicked; nothing pops up when a message comes, and a dot on the faces
+// says there's one the person hasn't seen.
 
-import { MessagesSquare } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, useEffect } from 'react'
+import { create } from 'zustand'
 import { useChat, useCollab } from '../collab/state'
-import { useWorkspace } from '../state/workspace'
 
-const ChatPanel = lazy(() => import('./AgentChatPanel').then((m) => ({ default: m.ChatPanel })))
+export const AgentsPanel = lazy(() => import('./AgentChatPanel').then((m) => ({ default: m.AgentsPanel })))
 
-export function ChatButton() {
-  const activeId = useWorkspace((s) => s.activeId)
-  const chat = useChat((s) => s[activeId])
-  const on = useCollab((s) => s[activeId]?.status === 'live')
-  const [open, setOpen] = useState<string | null>(null)
-  const button = useRef<HTMLButtonElement>(null)
-  const shown = open === activeId && on && !!chat?.said.length
-  // A panel that went away some other way (another tab, sharing stopped) stays closed, so it
-  // never opens by itself when a message comes later.
+/** The tab whose agents view is shown in place of its inspector, if any. */
+export const useAgentsView = create<{ tabId: string | null }>(() => ({ tabId: null }))
+
+export function toggleAgentsView(tabId: string) {
+  useAgentsView.setState((s) => ({ tabId: s.tabId === tabId ? null : tabId }))
+}
+
+/** Whether a tab has a chat to show: only once there's something to read, and only while it's shared. */
+export function useHasChat(tabId: string) {
+  const said = useChat((s) => s[tabId]?.said.length ?? 0)
+  const live = useCollab((s) => s[tabId]?.status === 'live')
+  return said > 0 && live
+}
+
+/** Whether the tab's agents view is showing. It goes away by itself when sharing stops. */
+export function useAgentsShown(tabId: string) {
+  const asked = useAgentsView((s) => s.tabId === tabId)
+  const has = useHasChat(tabId)
+  // Gone some other way (sharing stopped): it stays closed, so it never opens by itself later.
   useEffect(() => {
-    if (open && !shown) setOpen(null)
-  }, [open, shown])
-  // Only once there's something to read, and only while the document is shared.
-  if (!chat?.said.length || !on) return null
-  const unseen = chat.said.length - chat.seen
-  const label = unseen ? `Agents’ chat, ${unseen} new` : 'Agents’ chat'
-  return (
-    <>
-      <button
-        ref={button}
-        type="button"
-        className="share-btn chat-btn"
-        aria-haspopup="dialog"
-        aria-expanded={open === activeId}
-        aria-label={label}
-        title={label}
-        onClick={() => setOpen(open === activeId ? null : activeId)}
-      >
-        <MessagesSquare size={14} />
-        {unseen > 0 && <span className="share-btn-dot" />}
-      </button>
-      {open === activeId && (
-        <Suspense fallback={null}>
-          <ChatPanel tabId={activeId} anchor={button} onClose={() => setOpen(null)} />
-        </Suspense>
-      )}
-    </>
-  )
+    if (asked && !has) useAgentsView.setState({ tabId: null })
+  }, [asked, has])
+  return has && asked
+}
+
+/** How many of the tab's chat messages the person hasn't seen. */
+export function useUnseen(tabId: string) {
+  return useChat((s) => (s[tabId] ? s[tabId].said.length - s[tabId].seen : 0))
 }

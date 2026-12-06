@@ -10,8 +10,13 @@ try {
   await page.waitForTimeout(300)
 
   const home = page.getByRole('tab', { name: 'Home' })
-  const homeTitle = home.locator('.tab-title')
-  check('Home is not cut off', await homeTitle.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().width > 20))
+  // Home is the Writan mark.
+  const homeLogo = home.locator('.logo')
+  check('Home is not cut off', await homeLogo.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const tab = el.closest('.tab').getBoundingClientRect()
+    return r.width >= 16 && r.left >= tab.left && r.right <= tab.right
+  }))
   const titles = await page.locator('.tab:not(.tab-home) .tab-title').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))
   check('document tabs keep readable titles', titles.every((w) => w > 60), JSON.stringify(titles.map(Math.round)))
 

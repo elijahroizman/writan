@@ -1,7 +1,9 @@
 import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
 import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Hint, IconButton, Section, TextField } from '../../components/ui'
+import { Button, IconButton, Section, TextField } from '../../components/ui'
+import { Count } from '../blocks'
 import { withKeys } from '../../state/shortcuts'
 import type { Anchor, Note, Thread } from './commentXml'
 import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
@@ -571,13 +573,15 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 }
 
 /** The inspector's Comments section: add one on the selected text, and every thread in the document. */
-export function CommentsSection({ store, editor, canAdd }: { store: CommentStore; editor: Editor | null; canAdd: boolean }) {
+export function CommentsSection({ store, editor, canAdd, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; children?: ReactNode }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
   return (
     <Section
-      title={open ? `Comments · ${open}` : 'Comments'}
+      title="Comments"
       actions={
+        <span className="block-head-end">
+        <Count n={open} />
         <IconButton
           label={withKeys('Add comment', 'docx.comment')}
           size="sm"
@@ -587,6 +591,7 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
         >
           <MessageSquarePlus size={14} />
         </IconButton>
+        </span>
       }
     >
       {store.draft && (
@@ -610,7 +615,7 @@ export function CommentsSection({ store, editor, canAdd }: { store: CommentStore
       {store.threads.map((t) => (
         <ThreadCard key={t.id} store={store} editor={editor} thread={t} />
       ))}
-      {!store.draft && !store.threads.length && <Hint tone="faint" as="p">Select text, then add a comment.</Hint>}
+      {children}
     </Section>
   )
 }

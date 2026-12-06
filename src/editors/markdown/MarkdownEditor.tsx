@@ -4,10 +4,12 @@ import { openSearchPanel } from '@codemirror/search'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import { Copy, Printer } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
-import { FindBar, InspectorHeader, Workbench } from '../../components/Workbench'
-import { Button, Section } from '../../components/ui'
+import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
+import { Section } from '../../components/ui'
+import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import type { ViewMode } from '../../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../../components/ViewSwitch'
 import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
@@ -304,6 +306,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           savedText.current = viewRef.current?.state.doc.toString() ?? initial
         },
         viewMode: (next) => setMode((m) => nextView(m, next)),
+        preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
           else setFindOpen(true)
@@ -331,39 +334,42 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   const headings = rendered.headings
 
-  const outline =
-    headings.length === 0 ? (
-      <div className="empty-hint">Headings will appear here as an outline.</div>
-    ) : (
-      <nav className="list" aria-label="Outline">
-        {headings.map((h, i) => (
-          <button
-            key={i}
-            type="button"
-            className={`list-item outline-item ${activeSlug === h.slug ? 'active' : ''}`}
-            style={{ paddingLeft: 8 + (h.level - rendered.minHeadingLevel) * 14 }}
-            onClick={() => goToHeading(h)}
-          >
-            <span className="label" style={{ fontWeight: h.level <= 2 ? 550 : 400 }}>
-              {h.text || 'Untitled'}
-            </span>
-          </button>
-        ))}
-      </nav>
-    )
+  const outline = (
+    <Section title="Outline">
+      {headings.length === 0 ? (
+        <p className="ed-empty">No headings</p>
+      ) : (
+        <nav className="list ed-list" aria-label="Outline">
+          {headings.map((h, i) => (
+            <button
+              key={i}
+              type="button"
+              className={`list-item outline-item ${activeSlug === h.slug ? 'active' : ''}`}
+              style={{ paddingLeft: 8 + (h.level - rendered.minHeadingLevel) * 14 }}
+              onClick={() => goToHeading(h)}
+            >
+              <span className="label">{h.text || 'Untitled'}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+    </Section>
+  )
 
   const inspector = (
-    <>
-      <InspectorHeader kind="md">Markdown</InspectorHeader>
-      <Section title="Export">
-        <Button block onClick={() => void useWorkspace.getState().save(tab.id, { saveAs: true })}>
-          Save a copy…
-        </Button>
-        <Button block onClick={() => void runPrint(tab.id)}>
-          Print or save as PDF…
-        </Button>
-      </Section>
-    </>
+    <InspectorBlocks
+      kind="md"
+      blocks={{
+        export: (
+          <Section title="Export">
+            <ActGrid columns={1}>
+              <Act icon={<Copy size={15} />} label="Save a copy…" onClick={() => void useWorkspace.getState().save(tab.id, { saveAs: true })} />
+              <Act icon={<Printer size={15} />} label="Print or save as PDF…" onClick={() => void runPrint(tab.id)} />
+            </ActGrid>
+          </Section>
+        ),
+      }}
+    />
   )
 
   return (
@@ -383,9 +389,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         count={findState?.count ?? null}
         current={findState?.current ?? null}
       />
-      <div className="canvas-bar">
+      <CanvasBar>
         <ViewSwitch mode={mode} setMode={setMode} />
-      </div>
+      </CanvasBar>
     </Workbench>
   )
 }

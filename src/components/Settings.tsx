@@ -1,19 +1,21 @@
 import './settings.css'
-import { ArrowLeft, Copy, Download, FolderOpen, Keyboard, MoreHorizontal, Monitor, Moon, Palette, Pencil, Plus, RotateCcw, Save, Search, Settings2, Share, Sparkles, Sun, Trash2, X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Monitor, Moon, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Sun, Trash2, X } from 'lucide-react'
+import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
+import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
 import type { CliStatus } from '../lib/platform'
 import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
 import type { Appearance, ThemeDef } from '../lib/themes'
 import { orbBackground, themeFile } from '../lib/themes'
+import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
 import { enabledKinds, usePlugins } from '../state/plugins'
-import type { SettingsPage } from '../state/settings'
-import { PREVIEW_DELAYS, RECENT_DAYS, useSettings } from '../state/settings'
+import type { SettingsPage, SidebarKind } from '../state/settings'
+import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, useSettings } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { useSetup } from '../state/setup'
@@ -29,7 +31,7 @@ import { AddTheme } from './AddTheme'
 import { AiPage } from './AiSettings'
 import { disablePlugin, PluginRow } from './PluginList'
 import type { MenuEntry } from './ui'
-import { Button, Checkbox, ChoiceTiles, DocBadge, IconButton, LinkButton, Logo, Modal, PopoverMenu, Segmented, SettingsRow, Spinner, Switch, TextField } from './ui'
+import { Button, Checkbox, ChoiceTiles, IconButton, KindIcon, LinkButton, Logo, Modal, PillTabs, PopoverMenu, Segmented, SettingsRow, SettingsSection, Spinner, Switch, TextField } from './ui'
 
 const LicensesPage = lazy(() => import('./Licenses'))
 
@@ -40,22 +42,78 @@ const DELAYS = [
   { value: '30', label: '30 sec' },
 ]
 
-const PAGES: { id: SettingsPage; label: string; icon: ReactNode }[] = [
-  { id: 'general', label: 'General', icon: <Settings2 size={15} strokeWidth={1.75} /> },
-  { id: 'autosave', label: 'Autosave', icon: <Save size={15} strokeWidth={1.75} /> },
-  { id: 'appearance', label: 'Appearance', icon: <Palette size={15} strokeWidth={1.75} /> },
-  { id: 'ai', label: 'AI', icon: <Sparkles size={15} strokeWidth={1.75} /> },
-  { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: <Keyboard size={15} strokeWidth={1.75} /> },
+interface PageDef {
+  id: SettingsPage
+  label: string
+  icon: ReactNode
+  /** The heading it sits under in the list; the first pages have none. */
+  group?: string
+  /** What else the search finds it by: the settings on it. */
+  keywords: string
+}
+
+const ic = { size: 15, strokeWidth: 1.75 }
+
+const PAGES: PageDef[] = [
+  { id: 'general', label: 'General', icon: <SlidersHorizontal {...ic} />, keywords: 'recent files folders default apps open with command line terminal welcome tour usage data analytics privacy' },
+  { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock' },
+  { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard {...ic} />, keywords: 'keys keyboard shortcuts' },
+  { id: 'autosave', group: 'Documents', label: 'Autosave', icon: <Save {...ic} />, keywords: 'save automatically delay' },
+  { id: 'history', group: 'Documents', label: 'Version history', icon: <History {...ic} />, keywords: 'versions copies space delete restore' },
+  { id: 'sidebars', group: 'Documents', label: 'Sidebars', icon: <PanelRight {...ic} />, keywords: 'inspector blocks sections panels order hide show customise customize' },
+  { id: 'ocr', group: 'Documents', label: 'Scanned PDFs', icon: <ScanText {...ic} />, keywords: 'ocr text recognition languages scans pdf' },
+  { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex skill address messages' },
+  { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex images formats' },
+  { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
+  { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
 
 /** Set while a shortcut is being recorded, so esc cancels that instead of closing Settings. */
 let recording = false
+
+/** Each page's defaults: whether it's on them now, and putting them back. */
+function useRestore(page: SettingsPage): { changed: boolean; restore: () => void } | null {
+  const s = useSettings()
+  const mode = useWorkspace((w) => w.themeMode)
+  const light = useAppearance((a) => a.light)
+  const dark = useAppearance((a) => a.dark)
+  const custom = useShortcuts((k) => k.custom)
+  const d = DEFAULT_SETTINGS
+  switch (page) {
+    case 'general':
+      return { changed: s.recentDays !== d.recentDays, restore: () => s.setRecentDays(d.recentDays) }
+    case 'appearance':
+      return {
+        changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID,
+        restore: () => {
+          useWorkspace.getState().setThemeMode('system')
+          s.setAppIcon(d.appIcon)
+          useAppearance.getState().use(DEFAULT_THEME_ID)
+        },
+      }
+    case 'shortcuts':
+      return { changed: Object.keys(custom).length > 0, restore: () => useShortcuts.getState().resetAll() }
+    case 'autosave':
+      return { changed: JSON.stringify(s.autosave) !== JSON.stringify(d.autosave), restore: () => s.setAutosave(d.autosave) }
+    case 'history':
+      return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
+    case 'sidebars':
+      return { changed: JSON.stringify(s.sidebars) !== JSON.stringify(d.sidebars), restore: () => s.resetSidebars() }
+    case 'plugins':
+      return { changed: s.previewDelay !== d.previewDelay, restore: () => s.setPreviewDelay(d.previewDelay) }
+    default:
+      return null
+  }
+}
 
 export default function SettingsPanel() {
   const setOpen = useSettings((s) => s.setOpen)
   const page = useSettings((s) => s.page)
   const setPage = useSettings((s) => s.setPage)
   const dialog = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const restore = useRestore(page)
 
   useEffect(() => {
     dialog.current?.focus()
@@ -68,54 +126,118 @@ export default function SettingsPanel() {
         e.stopPropagation()
         setOpen(false)
       }
+      // “/” searches the settings, unless someone is typing.
+      if (e.key === '/' && !recording && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null
+        if (target?.closest('input, textarea, select, [contenteditable="true"], .add-theme, [data-theme-editor]')) return
+        e.preventDefault()
+        search.current?.focus()
+      }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [setOpen])
 
+  const q = query.trim().toLowerCase()
+  const shown = PAGES.filter((p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q))
+  const current = page === 'licenses' ? PAGES.find((p) => p.id === 'about')! : PAGES.find((p) => p.id === page)!
+  let lastGroup: string | undefined
+
   return (
     <Modal placement="center" dim="normal" layer="sheet" onClose={() => setOpen(false)}>
       <div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabIndex={-1} ref={dialog}>
         <nav className="settings-nav" aria-label="Settings sections">
-          <h2 id="settings-title">Settings</h2>
-          {PAGES.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={`settings-nav-item ${page === p.id || (page === 'licenses' && p.id === 'general') ? 'on' : ''}`}
-              aria-current={page === p.id}
-              onClick={() => setPage(p.id)}
-            >
-              {p.icon}
-              {p.label}
-            </button>
-          ))}
+          <h2 id="settings-title" className="visually-hidden">
+            Settings
+          </h2>
+          <label className="settings-search">
+            <Search size={13} strokeWidth={1.75} />
+            <input
+              ref={search}
+              value={query}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && shown[0]) setPage(shown[0].id)
+                if (e.key === 'Escape' && query) {
+                  e.stopPropagation()
+                  e.nativeEvent.stopImmediatePropagation()
+                  setQuery('')
+                }
+              }}
+            />
+            {!query && <kbd>/</kbd>}
+          </label>
+          {shown.map((p) => {
+            const head = p.group !== lastGroup ? p.group : undefined
+            lastGroup = p.group
+            return (
+              <div key={p.id} className="settings-nav-entry">
+                {head && <div className="settings-nav-group">{head}</div>}
+                <button type="button" className={`settings-nav-item ${current.id === p.id ? 'on' : ''}`} aria-current={current.id === p.id} onClick={() => setPage(p.id)}>
+                  {p.icon}
+                  {p.label}
+                </button>
+              </div>
+            )
+          })}
+          {!shown.length && <p className="settings-nav-none">No settings match.</p>}
         </nav>
         <div className="settings-page">
           <header className="settings-page-header">
-            {page === 'licenses' ? (
-              <button type="button" className="settings-back" onClick={() => setPage('general')}>
-                <ArrowLeft size={15} />
-                <h3>Open-source licenses</h3>
-              </button>
-            ) : (
-              <h3>{PAGES.find((p) => p.id === page)!.label}</h3>
+            <span className="settings-crumbs">
+              <Settings2 size={13} strokeWidth={1.75} />
+              <span>Settings</span>
+              <ChevronRight size={13} className="settings-crumb-sep" />
+              {page === 'licenses' ? (
+                <>
+                  <button type="button" className="settings-crumb-link" onClick={() => setPage('about')}>
+                    About
+                  </button>
+                  <ChevronRight size={13} className="settings-crumb-sep" />
+                  <h3>Open-source licenses</h3>
+                </>
+              ) : (
+                <h3>{current.label}</h3>
+              )}
+            </span>
+            {restore && (
+              <IconButton
+                label="Restore defaults"
+                disabled={!restore.changed}
+                onClick={() =>
+                  void confirmDialog(`${current.label} goes back to how it was when Writan was new.`, { title: `Restore the defaults for ${current.label}?`, okLabel: 'Restore' }).then(
+                    (ok) => ok && restore.restore(),
+                  )
+                }
+              >
+                <RotateCcw size={15} />
+              </IconButton>
             )}
             <IconButton label="Close (Esc)" onClick={() => setOpen(false)}>
               <X size={16} />
             </IconButton>
           </header>
           <div className="settings-scroll" key={page}>
-            {page === 'general' && <GeneralPage />}
-            {page === 'autosave' && <AutosavePage />}
-            {page === 'appearance' && <AppearancePage />}
-            {page === 'ai' && <AiPage />}
-            {page === 'shortcuts' && <ShortcutsPage />}
-            {page === 'licenses' && (
-              <Suspense fallback={<Spinner />}>
-                <LicensesPage />
-              </Suspense>
-            )}
+            <div className="settings-column">
+              {page === 'general' && <GeneralPage />}
+              {page === 'appearance' && <AppearancePage />}
+              {page === 'shortcuts' && <ShortcutsPage />}
+              {page === 'autosave' && <AutosavePage />}
+              {page === 'history' && <HistoryPage />}
+              {page === 'sidebars' && <SidebarsPage />}
+              {page === 'ocr' && <OfflineOcr />}
+              {page === 'ai' && <AiPage />}
+              {page === 'plugins' && <PluginsPage />}
+              {page === 'updates' && <UpdatesPage />}
+              {page === 'about' && <AboutPage />}
+              {page === 'licenses' && (
+                <Suspense fallback={<Spinner />}>
+                  <LicensesPage />
+                </Suspense>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -123,35 +245,32 @@ export default function SettingsPanel() {
   )
 }
 
+/** A file type's gray icon, in Settings' lists of file types. */
+export function KindTile({ kind }: { kind: string }) {
+  return (
+    <span className="kind-tile" aria-hidden>
+      <KindIcon kind={kind} size={15} />
+    </span>
+  )
+}
+
 function GeneralPage() {
   const setOpen = useSettings((s) => s.setOpen)
-  const setPage = useSettings((s) => s.setPage)
   return (
     <>
-      <DefaultAppsRow />
+      <SettingsSection title="Files">
+        <RecentFilesRows />
+        <CommandLineRow />
+      </SettingsSection>
 
-      <OptionalPlugins />
+      <DefaultAppsSection />
 
-      <OfflineOcr />
-
-      <RecentFilesRow />
-
-      <CommandLineRow />
-
-      <UpdatesRow />
-
-      <UsageDataRow />
-
-      <SettingsRow
-        label="Welcome tour"
-        hint={`The screens from the first launch: sharing, AI agents, extras${canSetDefaults ? ', default apps' : ''} and updates.`}
-      >
-        <Button onClick={() => (setOpen(false), useSetup.getState().show())}>Show the tour again</Button>
-      </SettingsRow>
-
-      <SettingsRow label="Open-source licenses" hint="Writan is built on open-source engines, including PDFium, CodeMirror and the Carlito, Caladea and Liberation fonts.">
-        <Button onClick={() => setPage('licenses')}>View licenses</Button>
-      </SettingsRow>
+      <SettingsSection title="Help">
+        <SettingsRow label="Welcome tour" hint="Show the first-run screen again.">
+          <Button onClick={() => (setOpen(false), useSetup.getState().show())}>Show the tour again</Button>
+        </SettingsRow>
+        <UsageDataRow />
+      </SettingsSection>
     </>
   )
 }
@@ -167,7 +286,7 @@ function UsageDataRow() {
       label="Help make Writan better"
       hint={
         <>
-          Sends anonymous usage data, like which file types and features get used and how fast documents open. It never includes your documents, their names or anything in them.{' '}
+          Send anonymous usage data. Never your documents or their names.{' '}
           <LinkButton onClick={() => void openExternal(PRIVACY_URL)}>What Writan collects</LinkButton>
         </>
       }
@@ -206,15 +325,17 @@ function OfflineOcr() {
   }
 
   return (
-    <section data-testid="settings-ocr-packs" aria-label="Text in scanned PDFs">
-      <SettingsRow
-        label="Text in scanned PDFs"
-        hint="Writan reads the text of scanned pages on this device, so you can find, select and copy it. Choose the languages your scans are in. English is built in; other languages download once when chosen."
-        column
-      >
-        {totalBytes > 0 && <span className="muted">{formatOcrBytes(totalBytes)} of languages downloaded.</span>}
-      </SettingsRow>
-      {errors.inventory && <p role="alert">{errors.inventory}</p>}
+    <SettingsSection
+      title="Languages"
+      hint={`Writan reads the text of scanned pages on this device. English is built in; others download once.${totalBytes > 0 ? ` ${formatOcrBytes(totalBytes)} downloaded.` : ''}`}
+      data-testid="settings-ocr-packs"
+      aria-label="Text in scanned PDFs"
+    >
+      {errors.inventory && (
+        <p className="settings-row settings-hint error" role="alert">
+          {errors.inventory}
+        </p>
+      )}
       {OCR_PACK_CATALOG.map((pack) => {
         const selected = selectedLangs.includes(pack.code)
         const cached = installed.find((entry) => entry.code === pack.code)
@@ -223,18 +344,34 @@ function OfflineOcr() {
         return (
           <SettingsRow
             key={pack.code}
-            label={<Checkbox checked={selected} disabled={selected && selectedLangs.length === 1} label={pack.name}
-              onChange={(on) => {
-                setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))
-                // A chosen language is downloaded right away, so scans can use it offline.
-                if (on && action === 'download') void updatePack(pack.code, 'download')
-              }} />}
+            label={
+              <Checkbox
+                checked={selected}
+                disabled={selected && selectedLangs.length === 1}
+                label={pack.name}
+                onChange={(on) => {
+                  setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))
+                  // A chosen language is downloaded right away, so scans can use it offline.
+                  if (on && action === 'download') void updatePack(pack.code, 'download')
+                }}
+              />
+            }
             hint={
               <>
                 <bdi>{pack.nativeName}</bdi>
-                {cached?.builtIn ? ' · Built in' : <> · {formatOcrBytes(pack.size)}{cached?.sha256Verified && ' · Downloaded'}</>}
-                {download && <><br /><progress aria-label={`Downloading ${pack.name}`} value={download.received} max={download.total} /> {formatOcrBytes(download.received)} downloaded</>}
-                {errors[pack.code] && <><br /><span role="alert">{errors[pack.code]}</span></>}
+                {cached?.builtIn ? ', built in' : <>, {formatOcrBytes(pack.size)}{cached?.sha256Verified && ', downloaded'}</>}
+                {download && (
+                  <>
+                    <br />
+                    <progress aria-label={`Downloading ${pack.name}`} value={download.received} max={download.total} /> {formatOcrBytes(download.received)} downloaded
+                  </>
+                )}
+                {errors[pack.code] && (
+                  <>
+                    <br />
+                    <span role="alert">{errors[pack.code]}</span>
+                  </>
+                )}
               </>
             }
           >
@@ -246,33 +383,53 @@ function OfflineOcr() {
           </SettingsRow>
         )
       })}
-    </section>
+    </SettingsSection>
   )
 }
 
 /** Which releases this copy updates to (src/state/updateChannel.ts). */
-function UpdatesRow() {
+function UpdatesPage() {
   const channel = useUpdateChannel()
   const onNightly = isNightlyVersion(__APP_VERSION__)
   return (
-    <SettingsRow
-      label="Updates"
-      hint={
-        <>
-          Stable gets tested releases. Nightly gets new features as soon as they land, and a nightly may break things.
-          {channel === 'stable' && onNightly && ' This copy is a nightly, so it moves to stable at the next stable release newer than it.'}
-        </>
-      }
-    >
-      <Segmented
-        value={channel}
-        options={[
-          { value: 'stable', label: 'Stable' },
-          { value: 'nightly', label: 'Nightly' },
-        ]}
-        onChange={setUpdateChannel}
-      />
-    </SettingsRow>
+    <SettingsSection title="Updates">
+      <SettingsRow
+        label="Channel"
+        hint={
+          <>
+            Stable gets tested releases. Nightly gets new features first, and may break things.
+            {channel === 'stable' && onNightly && ' This nightly moves to the next stable release newer than it.'}
+          </>
+        }
+      >
+        <Segmented
+          value={channel}
+          options={[
+            { value: 'stable', label: 'Stable' },
+            { value: 'nightly', label: 'Nightly' },
+          ]}
+          onChange={setUpdateChannel}
+        />
+      </SettingsRow>
+      <SettingsRow label="Version" hint={`Writan ${__APP_VERSION__}`} />
+    </SettingsSection>
+  )
+}
+
+function AboutPage() {
+  const setPage = useSettings((s) => s.setPage)
+  return (
+    <SettingsSection title="Writan">
+      <SettingsRow label="Version" hint={__APP_VERSION__}>
+        <Logo size={28} />
+      </SettingsRow>
+      <SettingsRow label="Privacy" hint="What Writan sends, and what it never does.">
+        <Button onClick={() => void openExternal(PRIVACY_URL)}>Read</Button>
+      </SettingsRow>
+      <SettingsRow label="Open-source licenses" hint="PDFium, CodeMirror, the Carlito, Caladea and Liberation fonts, and more.">
+        <Button onClick={() => setPage('licenses')}>View licenses</Button>
+      </SettingsRow>
+    </SettingsSection>
   )
 }
 
@@ -299,11 +456,17 @@ function CommandLineRow() {
     <SettingsRow
       label="Command line"
       hint={
-        status.taken
-          ? `Something else is already at ${status.path}, so Writan can’t put its command there.`
-          : status.supported
-            ? `Open files and folders from Terminal: writan . opens the folder you’re in, writan notes.md a file. ${status.installed ? `Installed at ${status.path}.` : 'Installing asks for your password.'}`
-            : 'Open files and folders from a terminal: writan . opens the folder you’re in, writan notes.md a file.'
+        status.taken ? (
+          `Something else is already at ${status.path}.`
+        ) : status.installed ? (
+          <>
+            <code>writan .</code> opens the folder you’re in. Installed at {status.path}.
+          </>
+        ) : (
+          <>
+            Open files and folders from a terminal with <code>writan</code>.{status.supported && ' Asks for your password.'}
+          </>
+        )
       }
     >
       {status.supported && !status.taken && (
@@ -315,31 +478,32 @@ function CommandLineRow() {
   )
 }
 
-/** Home's Recent list: how long things stay, which file types get a tab, and clearing it. */
-function RecentFilesRow() {
+/** Home's Recent list: how long things stay, and clearing it. */
+function RecentFilesRows() {
   const recentDays = useSettings((s) => s.recentDays)
   const setRecentDays = useSettings((s) => s.setRecentDays)
   const files = useWorkspace((s) => s.recents.length)
   const folders = useFolder((s) => s.recent.length)
   const count = files + folders
   return (
-    <SettingsRow column bare label="Recent files and folders" hint="Home lists the files and folders you open, newest first.">
-      <div className="settings-inline">
-        <span className="settings-hint">Keep them in Recent for</span>
+    <>
+      <SettingsRow label="Keep recent files" hint="How long Home lists a file or folder after you last open it.">
         <Segmented value={String(recentDays)} options={RECENT_DAYS.map((d) => ({ value: String(d), label: d === 1 ? '1 day' : `${d} days` }))} onChange={(v) => setRecentDays(Number(v))} />
-      </div>
-      <div className="settings-inline">
+      </SettingsRow>
+      <SettingsRow
+        label="Recent list"
+        hint={count ? `${count === 1 ? (files ? '1 file' : '1 folder') : `${count} ${folders ? 'files and folders' : 'files'}`} on Home. Clearing leaves the files where they are.` : 'Nothing on Home yet.'}
+      >
         <Button disabled={!count} onClick={() => useWorkspace.getState().clearRecents()}>
           Clear file history
         </Button>
-        <span className="settings-hint">{count ? `Forgets the ${count === 1 ? (files ? 'file' : 'folder') : `${count} ${folders ? 'files and folders' : 'files'}`} on Home. The files themselves stay where they are.` : 'There’s nothing in the history.'}</span>
-      </div>
-    </SettingsRow>
+      </SettingsRow>
+    </>
   )
 }
 
 /** Which file types open in Writan, and a button for each that doesn't. */
-function DefaultAppsRow() {
+function DefaultAppsSection() {
   const plugins = usePlugins((s) => s.enabled)
   const kinds = enabledKinds(plugins)
   const [status, setStatus] = useState<Record<string, boolean | null>>({})
@@ -411,31 +575,42 @@ function DefaultAppsRow() {
   const hasUnknown = !loading && kinds.some((k) => status[k.id] == null)
   const detectionFailed = !loading && (error !== null || hasUnknown)
   return (
-    <SettingsRow
-      column
-      bare
-      label="Default apps"
-      hint={isMac ? 'Double-clicking these files in Finder opens them in Writan.' : isLinux ? 'Double-clicking these files in your file manager opens them in Writan.' : 'Windows asks you to confirm each one in Settings › Default apps.'}
+    <SettingsSection
+      title="Default apps"
+      hint={isMac ? 'Files you double-click in Finder open in Writan.' : isLinux ? 'Files you double-click in your file manager open in Writan.' : 'Windows asks you to confirm each one in its Settings.'}
+      actions={
+        isWindows && detectionFailed ? (
+          <Button disabled={busy} onClick={() => void openWindowsSettings()}>
+            Open Windows Default Apps
+          </Button>
+        ) : (
+          missing.length > 1 && (
+            <Button disabled={busy} onClick={() => void set(missing)}>
+              Make Writan the default for all
+            </Button>
+          )
+        )
+      }
     >
       {loading && (
-        <p className="settings-hint" role="status">
+        <p className="settings-row settings-hint" role="status">
           Checking default apps…
         </p>
       )}
       {!loading && error && (
-        <p className="settings-hint error" role="alert">
+        <p className="settings-row settings-hint error" role="alert">
           Couldn’t check current default apps ({error}).{isWindows ? ' You can still open Windows Default Apps to choose Writan.' : ''}
         </p>
       )}
       {!loading && !error && hasUnknown && (
-        <p className="settings-hint" role="status">
+        <p className="settings-row settings-hint" role="status">
           Couldn’t detect the current default app for {kinds.every((k) => status[k.id] == null) ? 'these' : 'some'} file types.{isWindows ? ' You can still open Windows Default Apps to choose Writan.' : ''}
         </p>
       )}
       <div className="default-apps">
         {kinds.map((k) => (
           <div key={k.id} className="default-app">
-            <DocBadge kind={k.id} size={22} />
+            <KindTile kind={k.id} />
             <span className="default-app-name">
               {k.label} <span className="faint">{k.extensions.map((e) => `.${e}`).join(' ')}</span>
             </span>
@@ -449,22 +624,15 @@ function DefaultAppsRow() {
           </div>
         ))}
       </div>
-      {isWindows && detectionFailed ? (
-        <div className="settings-inline">
-          <Button disabled={busy} onClick={() => void openWindowsSettings()}>
-            Open Windows Default Apps
-          </Button>
-        </div>
-      ) : (
-        missing.length > 1 && (
-          <div>
-            <Button disabled={busy} onClick={() => void set(missing)}>
-              Make Writan the default for all
-            </Button>
-          </div>
-        )
-      )}
-    </SettingsRow>
+    </SettingsSection>
+  )
+}
+
+function PluginsPage() {
+  return (
+    <SettingsSection title="Plugins" hint="Off until you turn them on. Some download once.">
+      <OptionalPlugins />
+    </SettingsSection>
   )
 }
 
@@ -550,12 +718,8 @@ function AutosavePage() {
   const plugins = usePlugins((s) => s.enabled)
 
   return (
-    <>
-      <p className="settings-intro">
-        A file that already lives somewhere is saved there a few seconds after you stop editing. A new document stays unsaved until you save it with {shortcut('⌘S')}.
-      </p>
-
-      <SettingsRow label="Save automatically" hint={`Turn this off and every file waits for ${shortcut('Save')}.`}>
+    <SettingsSection title="Autosave">
+      <SettingsRow label="Save automatically" hint={`Files that already have a place save a few seconds after you stop editing. New ones wait for ${shortcut('⌘S')}.`}>
         <Switch label="Autosave" checked={autosave.enabled} onChange={(enabled) => setAutosave({ enabled })} />
       </SettingsRow>
 
@@ -567,24 +731,17 @@ function AutosavePage() {
         <SettingsRow column bare label="Autosave these files" hint={`Files you untick wait for ${shortcut('Save')}.`}>
           <div className="kind-checks">
             {enabledKinds(plugins).map((k) => (
-              <Checkbox
-                key={k.id}
-                checked={autosave.kinds[k.id] !== false}
-                onChange={(on) => setAutosave({ kinds: { ...autosave.kinds, [k.id]: on } })}
-                label={k.short}
-              />
+              <Checkbox key={k.id} checked={autosave.kinds[k.id] !== false} onChange={(on) => setAutosave({ kinds: { ...autosave.kinds, [k.id]: on } })} label={k.short} />
             ))}
           </div>
         </SettingsRow>
       </fieldset>
-
-      <HistoryRows />
-    </>
+    </SettingsSection>
   )
 }
 
 /** Version history: on or off, and how much room it takes. */
-function HistoryRows() {
+function HistoryPage() {
   const history = useSettings((s) => s.history)
   const setHistory = useSettings((s) => s.setHistory)
   const [usage, setUsage] = useState<number | null>(null)
@@ -604,11 +761,8 @@ function HistoryRows() {
     }
   }
   return (
-    <>
-      <SettingsRow
-        label="Version history"
-        hint="Keep a copy each time a file is saved, so you can compare with or go back to an earlier version (right-click a tab, then Version history). Every save from the last hour is kept, then fewer as they get older. Copies stay on this computer."
-      >
+    <SettingsSection title="Version history">
+      <SettingsRow label="Keep versions" hint="A copy each time a file is saved, kept on this computer. Older ones thin out over time.">
         <Switch label="Version history" checked={history} onChange={setHistory} />
       </SettingsRow>
       <SettingsRow label="Space used" hint={usage === null ? '…' : usage === 0 ? 'Nothing yet.' : `${formatVersionSize(usage)} for every file’s versions.`}>
@@ -616,6 +770,180 @@ function HistoryRows() {
           Delete all versions
         </Button>
       </SettingsRow>
+    </SettingsSection>
+  )
+}
+
+function initialSidebarKind(): SidebarKind {
+  const ws = useWorkspace.getState()
+  const active = ws.tabs.find((t) => t.id === ws.activeId)?.kind
+  if (active === 'csv') return 'xlsx'
+  if (active && (SIDEBAR_KINDS as readonly string[]).includes(active)) return active as SidebarKind
+  return 'docx'
+}
+
+/** Per document type: reorder and show or hide the inspector's blocks. */
+function SidebarsPage() {
+  const [kind, setKind] = useState<SidebarKind>(initialSidebarKind)
+  const config = useSettings((s) => s.sidebars[kind])
+  const setSidebar = useSettings((s) => s.setSidebar)
+  const resetSidebar = useSettings((s) => s.resetSidebar)
+  const [dragging, setDragging] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const orderRef = useRef(config.order)
+  orderRef.current = config.order
+  const hiddenRef = useRef(config.hidden)
+  hiddenRef.current = config.hidden
+  const dragCleanup = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => dragCleanup.current?.(), [])
+
+  const defs = INSPECTOR_BLOCKS[kind]
+  const byId = new Map(defs.map((d) => [d.id, d]))
+  const hidden = new Set(config.hidden)
+  const canReorder = config.order.length > 1
+  const kindDefault = DEFAULT_SETTINGS.sidebars[kind]
+  const kindChanged =
+    config.hidden.length !== kindDefault.hidden.length ||
+    config.order.some((id, i) => id !== kindDefault.order[i]) ||
+    config.hidden.some((id, i) => id !== kindDefault.hidden[i])
+
+  const move = (id: string, to: number) => {
+    const cur = orderRef.current
+    const from = cur.indexOf(id)
+    const clamped = Math.max(0, Math.min(cur.length - 1, to))
+    if (from === -1 || from === clamped) return
+    const next = [...cur]
+    next.splice(from, 1)
+    next.splice(clamped, 0, id)
+    orderRef.current = next
+    setSidebar(kind, { order: next, hidden: hiddenRef.current })
+  }
+
+  const toggle = (id: string, on: boolean) => {
+    const next = on ? config.hidden.filter((h) => h !== id) : [...config.hidden, id]
+    setSidebar(kind, { order: config.order, hidden: next })
+  }
+
+  const startDrag = (id: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!canReorder || e.button !== 0) return
+    e.preventDefault()
+    dragCleanup.current?.()
+    const handle = e.currentTarget
+    const pointerId = e.pointerId
+    try {
+      handle.setPointerCapture(pointerId)
+    } catch {}
+    setDragging(id)
+    const onMove = (ev: PointerEvent) => {
+      const list = listRef.current
+      if (!list) return
+      const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-block-row]'))
+      const curIdx = orderRef.current.indexOf(id)
+      if (curIdx === -1 || rows.length !== orderRef.current.length) return
+      let target = curIdx
+      while (target > 0) {
+        const r = rows[target - 1].getBoundingClientRect()
+        if (ev.clientY < r.top + r.height / 2) target--
+        else break
+      }
+      while (target < rows.length - 1) {
+        const r = rows[target + 1].getBoundingClientRect()
+        if (ev.clientY > r.top + r.height / 2) target++
+        else break
+      }
+      if (target !== curIdx) move(id, target)
+    }
+    const end = () => {
+      setDragging(null)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      try {
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId)
+      } catch {}
+      dragCleanup.current = null
+    }
+    dragCleanup.current = end
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+
+  const onHandleKey = (id: string, index: number, e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!canReorder) return
+    let to: number | null = null
+    if (e.key === 'ArrowUp') to = index - 1
+    else if (e.key === 'ArrowDown') to = index + 1
+    else if (e.key === 'Home') to = 0
+    else if (e.key === 'End') to = config.order.length - 1
+    if (to === null) return
+    e.preventDefault()
+    const clamped = Math.max(0, Math.min(config.order.length - 1, to))
+    if (clamped === index) return
+    const handle = e.currentTarget
+    move(id, clamped)
+    requestAnimationFrame(() => handle.focus())
+  }
+
+  return (
+    <>
+      <div className="sidebar-kinds">
+        <PillTabs
+          label="Document type"
+          value={kind}
+          onChange={(next) => {
+            dragCleanup.current?.()
+            setKind(next)
+          }}
+          options={SIDEBAR_KINDS.map((k) => ({
+            value: k,
+            label: (
+              <>
+                <KindIcon kind={k} size={14} />
+                <span>{KINDS[k]?.prose ?? k}</span>
+              </>
+            ),
+          }))}
+        />
+        <Button variant="quiet" disabled={!kindChanged} onClick={() => resetSidebar(kind)}>
+          Reset to default
+        </Button>
+      </div>
+      <SettingsSection title="Inspector" hint="Drag to reorder, or hide blocks you don’t use.">
+        <div className="sidebar-blocks-list" ref={listRef}>
+          {config.order.map((id, index) => {
+            const def = byId.get(id)
+            if (!def) return null
+            const shown = !hidden.has(id)
+            return (
+              <div
+                key={id}
+                data-block-row={id}
+                className={`sidebar-block-row ${shown ? '' : 'off'} ${dragging === id ? 'dragging' : ''}`}
+              >
+                <button
+                  type="button"
+                  className="sidebar-drag"
+                  disabled={!canReorder}
+                  aria-label={`Reorder ${def.label}`}
+                  aria-roledescription="reorder handle"
+                  title={canReorder ? 'Drag or press Up/Down to reorder' : undefined}
+                  onPointerDown={(e) => startDrag(id, e)}
+                  onKeyDown={(e) => onHandleKey(id, index, e)}
+                >
+                  <GripVertical size={14} />
+                </button>
+                <span className="sidebar-block-label">
+                  <span className="sidebar-block-name">{def.label}</span>
+                  {def.when && <span className="sidebar-block-ctx">{def.when}</span>}
+                </span>
+                <Switch checked={shown} onChange={(on) => toggle(id, on)} label={`Show ${def.label}`} />
+              </div>
+            )
+          })}
+        </div>
+      </SettingsSection>
     </>
   )
 }
@@ -638,48 +966,47 @@ function AppearancePage() {
 
   return (
     <>
-      <SettingsRow
-        label="Light and dark"
-        hint={shortcut(keysFor('toggle-theme') ? `System follows your computer. Switch between light and dark any time with ${keysFor('toggle-theme')}.` : 'System follows your computer.')}
-      >
-        <Segmented
-          value={mode}
-          onChange={setThemeMode}
-          options={[
-            { value: 'system', label: 'System', icon: <Monitor size={14} /> },
-            { value: 'light', label: 'Light', icon: <Sun size={14} /> },
-            { value: 'dark', label: 'Dark', icon: <Moon size={14} /> },
-          ]}
-        />
-      </SettingsRow>
+      <SettingsSection title="Appearance">
+        <SettingsRow label="Light and dark" hint={shortcut(keysFor('toggle-theme') ? `System follows your computer. ${keysFor('toggle-theme')} switches.` : 'System follows your computer.')}>
+          <Segmented
+            value={mode}
+            onChange={setThemeMode}
+            options={[
+              { value: 'system', label: 'System', icon: <Monitor size={14} /> },
+              { value: 'light', label: 'Light', icon: <Sun size={14} /> },
+              { value: 'dark', label: 'Dark', icon: <Moon size={14} /> },
+            ]}
+          />
+        </SettingsRow>
 
-      <SettingsRow
-        label="App icon"
-        column
-        hint={!isTauri ? 'Changes the icon in the desktop app. The browser icon stays the same.' : isMac ? 'Changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed.' : 'Changes the window and taskbar icon while the app is open.'}
-      >
-        <ChoiceTiles
-          label="App icon"
-          value={appIcon}
-          onChange={setAppIcon}
-          options={[
-            { value: 'dark', label: 'Dark', icon: <Logo variant="dark" size={48} /> },
-            { value: 'blue', label: 'Blue', icon: <Logo variant="blue" size={48} /> },
-            { value: 'light', label: 'Light', icon: <Logo variant="light" size={48} /> },
-          ]}
-        />
-      </SettingsRow>
+        <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'The Dock icon while Writan is open.' : 'The window and taskbar icon while Writan is open.'}>
+          <ChoiceTiles
+            label="App icon"
+            value={appIcon}
+            onChange={setAppIcon}
+            options={[
+              { value: 'dark', label: 'Dark', icon: <Logo variant="dark" size={32} /> },
+              { value: 'blue', label: 'Blue', icon: <Logo variant="blue" size={32} /> },
+              { value: 'light', label: 'Light', icon: <Logo variant="light" size={32} /> },
+            ]}
+          />
+        </SettingsRow>
+      </SettingsSection>
 
-      <section className="theme-section">
-        <div className="theme-section-header">
-          <h4>Themes</h4>
-          <Button onClick={() => setAdding(true)}>
-            <Download size={14} /> Add theme
-          </Button>
-          <Button title="Starts as a copy of the theme you’re using" onClick={() => useThemeEditor.getState().open(copyOf(current), false)}>
-            <Plus size={14} /> Create theme
-          </Button>
-        </div>
+      <SettingsSection
+        title="Themes"
+        className="theme-section"
+        actions={
+          <>
+            <Button variant="quiet" onClick={() => setAdding(true)}>
+              <Download size={14} /> Add theme
+            </Button>
+            <Button variant="quiet" title="Starts as a copy of the theme you’re using" onClick={() => useThemeEditor.getState().open(copyOf(current), false)}>
+              <Plus size={14} /> Create theme
+            </Button>
+          </>
+        }
+      >
         {adding && <AddTheme onClose={() => setAdding(false)} />}
         <div className="theme-grid">
           {themes.map((t) => (
@@ -725,7 +1052,7 @@ function AppearancePage() {
             label="Themes folder"
             hint={
               <>
-                Themes saved here show up above as you save them, and agents with Writan’s MCP server publish their themes here. A picture beside a theme, like <code>dusk.jpg</code> beside <code>dusk.json</code>, becomes its background.
+                Themes saved here show up as you save them. A picture beside a theme, like <code>dusk.jpg</code> beside <code>dusk.json</code>, becomes its background.
               </>
             }
           >
@@ -734,7 +1061,7 @@ function AppearancePage() {
             </Button>
           </SettingsRow>
         )}
-      </section>
+      </SettingsSection>
     </>
   )
 }
@@ -814,27 +1141,21 @@ function Orb({ theme, mode, selected, onSelect }: { theme: ThemeDef; mode: Appea
 /** Every shortcut, grouped; click one and press new keys to change it. */
 function ShortcutsPage() {
   const custom = useShortcuts((s) => s.custom)
-  const resetAll = useShortcuts((s) => s.resetAll)
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [note, setNote] = useState<{ id: string; text: string } | null>(null)
   const q = query.trim().toLowerCase()
   const shown = SHORTCUTS.filter((s) => !q || s.label.toLowerCase().includes(q) || s.group.toLowerCase().includes(q) || shortcut(keysFor(s.id, custom)).toLowerCase().includes(q))
   const groups = [...new Set(shown.map((s) => s.group))]
-  const changed = Object.keys(custom).length > 0
 
   return (
     <>
-      <p className="settings-intro">Click a shortcut and press the keys you want instead. Press {isMac ? '⌫' : 'Backspace'} to remove one, or Esc to leave it as it was.</p>
       <div className="shortcut-tools">
         <TextField className="shortcut-search" icon={<Search size={13} className="faint" />} value={query} placeholder="Search shortcuts" onChange={(e) => setQuery(e.currentTarget.value)} />
-        <Button disabled={!changed} onClick={() => (resetAll(), setNote(null))}>
-          <RotateCcw size={13} /> Reset all
-        </Button>
+        <span className="settings-hint">Click one and press new keys. {isMac ? '⌫' : 'Backspace'} removes it.</span>
       </div>
       {groups.map((group) => (
-        <section key={group} className="shortcut-group">
-          <h4>{group}</h4>
+        <SettingsSection key={group} title={group} className="shortcut-group">
           {shown
             .filter((s) => s.group === group)
             .map((s) => (
@@ -852,7 +1173,7 @@ function ShortcutsPage() {
                 onNote={(text) => setNote(text ? { id: s.id, text } : null)}
               />
             ))}
-        </section>
+        </SettingsSection>
       ))}
       {!groups.length && <p className="settings-hint">No shortcuts match “{query}”.</p>}
     </>
@@ -923,7 +1244,7 @@ function ShortcutRow({
     <div className="shortcut-row">
       <span className="shortcut-label">
         {def.label}
-        {def.fixed && <span className="settings-hint"> · can’t be changed</span>}
+        {def.fixed && <span className="settings-hint"> (fixed)</span>}
         {note && <span className="shortcut-note">{note}</span>}
         {editing && hint && <span className="shortcut-note">{hint}</span>}
       </span>

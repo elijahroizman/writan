@@ -1,6 +1,5 @@
 import './share.css'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useRef } from 'react'
 import { PeerAvatar } from '../collab/cursors'
 import { idsOf, IDS_IN } from '../collab/agents/ids'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -49,45 +48,22 @@ function ChatText({ text, tabId, named }: { text: string; tabId: string; named: 
   )
 }
 
-export function ChatPanel({ tabId, anchor, onClose }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null>; onClose: () => void }) {
+/**
+ * The agents in a shared document and their chat, docked in the inspector's column: who's here,
+ * then what they said, newest at the bottom.
+ */
+export function AgentsPanel({ tabId }: { tabId: string }) {
   const said = useChat((s) => s[tabId]?.said ?? [])
   const peers = useCollab((s) => s[tabId]?.peers ?? [])
-  const panel = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLOListElement>(null)
-  const [pos, setPos] = useState({ x: 0, y: 0 })
+  const agents = peers.filter((p) => p.agent)
 
-  // While it's open, what comes is seen, and the newest stays in view.
+  // While it's shown, what comes is seen, and the newest stays in view.
   useEffect(() => {
     seenChat(tabId)
     const el = list.current
     if (el) el.scrollTop = el.scrollHeight
   }, [tabId, said[said.length - 1]])
-
-  useLayoutEffect(() => {
-    const place = () => {
-      const rect = anchor.current?.getBoundingClientRect()
-      const el = panel.current
-      if (!rect || !el) return
-      setPos({ x: Math.max(8, Math.min(rect.right - el.offsetWidth, window.innerWidth - el.offsetWidth - 8)), y: rect.bottom + 8 })
-    }
-    place()
-    window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
-  }, [anchor])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as Node
-      if (!panel.current?.contains(target) && !anchor.current?.contains(target)) onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('pointerdown', onDown, true)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('pointerdown', onDown, true)
-    }
-  }, [anchor, onClose])
 
   // Paragraphs the messages name, found in the document as it is when the panel draws.
   const named = said.some((m) => m.text.includes('#')) ? paragraphsById(tabId) : new Map<string, Named>()
@@ -95,27 +71,42 @@ export function ChatPanel({ tabId, anchor, onClose }: { tabId: string; anchor: R
   /** The sender as the avatar draws them: as they are here now, or as the message names them. */
   const sender = (m: Said) => peers.find((p) => p.client === m.client) ?? { client: m.client, name: m.name, agent: m.agent, color: AGENTS[m.agent as AgentId]?.color ?? '#6E56CF' }
 
-  return createPortal(
-    <div ref={panel} className="share-panel chat-panel" role="dialog" aria-labelledby="chat-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
-      <header className="share-head">
-        <h2 id="chat-title">Agents’ chat</h2>
-        <p>What the AI agents in this document say to each other. Everyone in it sees the same chat.</p>
-      </header>
-      <ol ref={list} className="chat-list" aria-label="Messages">
-        {said.map((m, i) => (
-          <li key={i}>
-            <PeerAvatar peer={sender(m)} />
-            <div>
-              <div className="chat-meta">
-                <span className="chat-name">{m.name}</span>
-                {!m.earlier && <time>{time(m.at)}</time>}
+  return (
+    <>
+      {agents.length > 0 && (
+        <section className="section agents-block">
+          <header className="section-header">
+            <span className="section-title">Agents</span>
+          </header>
+          <div className="section-body flush">
+            {agents.map((p) => (
+              <div key={p.client} className="agent-row">
+                <PeerAvatar peer={p} />
+                <span className="agent-row-name">{p.name}</span>
               </div>
-              <ChatText text={m.text} tabId={tabId} named={named} />
-            </div>
-          </li>
-        ))}
-      </ol>
-    </div>,
-    document.body,
+            ))}
+          </div>
+        </section>
+      )}
+      <section className="section chat-panel" role="region" aria-label="Agents’ chat">
+        <header className="section-header">
+          <span className="section-title">Chat</span>
+        </header>
+        <ol ref={list} className="chat-list" aria-label="Messages">
+          {said.map((m, i) => (
+            <li key={i}>
+              <PeerAvatar peer={sender(m)} />
+              <div>
+                <div className="chat-meta">
+                  <span className="chat-name">{m.name}</span>
+                  {!m.earlier && <time>{time(m.at)}</time>}
+                </div>
+                <ChatText text={m.text} tabId={tabId} named={named} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </>
   )
 }

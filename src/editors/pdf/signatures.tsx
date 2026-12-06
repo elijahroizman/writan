@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { Button, Modal, Segmented } from '../../components/ui'
 import * as platform from '../../lib/platform'
+import { Act, ActGrid } from '../blocks'
 import { clearTextSelection } from './viewer/layers'
 
 /**
@@ -377,48 +378,38 @@ export function SignPanel({ onNew }: { onNew(kind: SavedSignature['kind']): void
   const { choose, remove } = useSignatures.getState()
   const isOn = (c: SignChoice) => choice?.type === c.type && (c.type !== 'saved' || (choice.type === 'saved' && choice.id === c.id))
 
-  const group = (kind: SavedSignature['kind'], title: string) => (
-    <div className="sign-group">
-      <div className="sign-group-title faint">{title}</div>
-      <div className="sign-list">
-        {list
-          .filter((s) => s.kind === kind)
-          .map((s) => (
-            <div key={s.id} className={`sign-item ${isOn({ type: 'saved', id: s.id }) ? 'on' : ''}`}>
-              <button type="button" className="sign-pick" title="Click a page to place it" onClick={() => choose({ type: 'saved', id: s.id })}>
-                <img src={s.png} alt={title} draggable={false} />
-              </button>
-              <button type="button" className="sign-remove" aria-label={`Forget this ${kind}`} title="Forget" onClick={() => remove(s.id)}>
-                <X size={11} />
-              </button>
-            </div>
-          ))}
-        <button type="button" className="sign-item sign-new" onClick={() => onNew(kind)}>
-          <Plus size={14} />
-          <span>{kind === 'initials' ? 'Add initials' : 'Add signature'}</span>
-        </button>
-      </div>
-    </div>
+  const items = (kind: SavedSignature['kind'], title: string) => (
+    <>
+      {list
+        .filter((s) => s.kind === kind)
+        .map((s) => (
+          <div key={s.id} className={`sign-item ${isOn({ type: 'saved', id: s.id }) ? 'on' : ''}`}>
+            <button type="button" className="sign-pick" title="Click a page to place it" onClick={() => choose({ type: 'saved', id: s.id })}>
+              <img src={s.png} alt={title} draggable={false} />
+            </button>
+            <button type="button" className="sign-remove" aria-label={`Forget this ${kind}`} title="Forget" onClick={() => remove(s.id)}>
+              <X size={11} />
+            </button>
+          </div>
+        ))}
+      <button type="button" className="sign-item sign-new" onClick={() => onNew(kind)}>
+        <Plus size={14} />
+        <span>{kind === 'initials' ? 'Add initials' : 'Add signature'}</span>
+      </button>
+    </>
   )
 
   return (
     <>
-      {group('signature', 'Signatures')}
-      {group('initials', 'Initials')}
-      <div className="sign-group">
-        <div className="sign-group-title faint">Marks</div>
-        <div className="sign-marks">
-          <Button className={isOn({ type: 'date' }) ? 'on' : ''} onClick={() => choose({ type: 'date' })}>
-            <Calendar size={14} /> Date
-          </Button>
-          <Button className={isOn({ type: 'check' }) ? 'on' : ''} title="A check mark" onClick={() => choose({ type: 'check' })}>
-            <Check size={14} /> Check
-          </Button>
-          <Button className={isOn({ type: 'cross' }) ? 'on' : ''} title="A cross" onClick={() => choose({ type: 'cross' })}>
-            <X size={14} /> Cross
-          </Button>
-        </div>
+      <div className="sign-list">
+        {items('signature', 'Signature')}
+        {items('initials', 'Initials')}
       </div>
+      <ActGrid columns={3}>
+        <Act icon={<Calendar size={15} />} label="Date" active={isOn({ type: 'date' })} onClick={() => choose({ type: 'date' })} />
+        <Act icon={<Check size={15} />} label="Check" title="A check mark" active={isOn({ type: 'check' })} onClick={() => choose({ type: 'check' })} />
+        <Act icon={<X size={15} />} label="Cross" title="A cross" active={isOn({ type: 'cross' })} onClick={() => choose({ type: 'cross' })} />
+      </ActGrid>
     </>
   )
 }

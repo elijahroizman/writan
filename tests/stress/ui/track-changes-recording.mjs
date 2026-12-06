@@ -48,7 +48,7 @@ const gap = await page.evaluate(() => {
 check('a deletion and the insertion after it touch', Math.abs(gap) < 1.5, gap.toFixed(2))
 
 // ── The inspector
-check('the section counts the changes', /Track changes · 6/.test(await section.textContent()))
+check('the section counts the changes', (await section.locator('.block-count').textContent()) === '6')
 const dots = await page.locator('.revision-dot').evaluateAll((els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundColor))])
 check('the list shows each author in their color', dots.length === 2 && dots.includes(bob) && dots.includes(ann), JSON.stringify(dots))
 await shot(page, join(TMP, 'track-changes-page.png'), '.docx-page')

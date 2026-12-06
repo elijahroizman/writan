@@ -104,17 +104,6 @@ cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.icns,icon.ico,icon.png}
 
 After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants in `src-tauri/icons/variants/*.png`.
 
-## The onboarding's pictures
-
-`src/components/tour/*.webp` are light/dark screenshots of `scripts/tour/` samples. `collab` and `agents` need the standalone relay with MCP on; `extras` needs local `pdflatex` and `npm run plugins`. After a visible change, serve a test build and run `scripts/tour-shots.mjs` (needs `npx playwright install chromium` once):
-
-```sh
-VITE_TEST_HOOKS=1 npm run build && npx vite preview --port 1420
-(cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp tour-token --bridge tour-key)
-node scripts/tour-shots.mjs http://localhost:1420/                # every picture
-node scripts/tour-shots.mjs http://localhost:1420/ collab agents  # just some
-```
-
 ## Windows installer hooks
 
 On Linux with `makensis`, run `python3 scripts/check-windows-hooks.py` to compile-check `src-tauri/windows/hooks.nsh` (checks hook syntax/includes only, not a real Windows upgrade).

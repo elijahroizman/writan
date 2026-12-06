@@ -1,4 +1,4 @@
-// Settings › AI. For now: letting AI agents into open documents through Writan's MCP server,
+// Settings › AI agents. For now: letting AI agents into open documents through Writan's MCP server,
 // and setting that up in the agent someone uses. Later AI settings go on this page too.
 
 import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
@@ -8,7 +8,7 @@ import { useAgentsStatus } from '../collab/agents/status'
 import SKILL from '../collab/agents/SKILL.md?raw'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
-import { Button, Spinner, Switch } from './ui'
+import { Button, SettingsSection, Spinner, Switch } from './ui'
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false)
@@ -25,6 +25,11 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
   )
 }
 
+/** An MCP address with most of its secret hidden, for showing on screen. */
+function masked(url: string) {
+  return url.replace(/(\/mcp\/)([^/?#]{4})[^/?#]*/, '$1$2••••••')
+}
+
 export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
@@ -36,71 +41,81 @@ export function AiPage() {
   const changed = () => setChanges((n) => n + 1)
   return (
     <>
-      <p className="settings-intro">
-        AI agents such as Claude Code and Codex can join the Word documents, presentations and workbooks you have open, shared or not, and edit them with you. Everyone in the document sees each agent’s name and logo at its cursor, like a person’s. People you share with see it as yours.
-      </p>
       {on && status.local && (
-        <section className="plugin-group">
-          <h4>Set up an agent on this computer</h4>
-          <p className="settings-hint plugin-group-hint">
-            Adds Writan’s MCP server to the agent, so it can join, and Writan’s skill, which tells it how to work alongside people. Start a new session in the agent afterwards.
-          </p>
+        <SettingsSection title="Agents" hint="Adds Writan’s MCP server and skill to the agent. Start a new session in it afterwards.">
           {AGENT_IDS.map((id) => (
             <AgentRow key={id} id={id} url={`${status.local}?agent=${id}`} changes={changes} onChange={changed} />
           ))}
           <div className="plugin-row">
             <span className="agent-logo generic" aria-hidden>
-              <Bot size={18} />
+              <Bot size={16} />
             </span>
             <span className="plugin-text">
               <span className="settings-label">Another AI</span>
               <span className="settings-hint">
-                Give it Writan’s address as a remote MCP server (Streamable HTTP). If it reads skills, add Writan’s as <code>writan/SKILL.md</code>.
+                Add the address as a remote MCP server, and the skill as <code>writan/SKILL.md</code>.
               </span>
             </span>
             <span className="settings-inline">
-              <CopyButton text={status.local} label="Copy address" />
               <CopyButton text={SKILL} label="Copy skill" />
             </span>
           </div>
-        </section>
+        </SettingsSection>
       )}
-      <section className="plugin-group">
-        <h4>Agents</h4>
+      <SettingsSection title="Permissions">
         <div className="plugin-row">
           <span className="plugin-text">
             <span className="settings-label">Let agents into your documents</span>
-            <span className="settings-hint">
-              Agents connect to Writan through an address with a secret in it, from this computer or another on your network. They can only work on documents you have open, while Writan is open.
-            </span>
+            <span className="settings-hint">Agents such as Claude Code and Codex join the documents you have open, while Writan is open.</span>
+            {agents && status.state === 'error' && <span className="settings-hint error">{status.message}</span>}
           </span>
-          {agents && status.state === 'starting' ? <Spinner size={16} /> : <Switch label="Let agents into your documents" checked={agents} onChange={setAgents} />}
+          <span className="plugin-control">
+            {agents && status.state === 'starting' ? <Spinner size={16} /> : <Switch label="Let agents into your documents" checked={agents} onChange={setAgents} />}
+          </span>
         </div>
-        {agents && status.state === 'error' && <p className="settings-hint error">{status.message}</p>}
-        {on && (
-          <div className="settings-inline">
-            <Button
-              onClick={() =>
-                void confirmDialog('Agents set up with the current address won’t be able to connect until you set them up again.', { title: 'Make a new address?', okLabel: 'New Address' }).then(
-                  (ok) => ok && newAddress(),
-                )
-              }
-            >
-              <RefreshCw size={14} /> New address
-            </Button>
-            <span className="settings-hint">Anyone with the address can edit the documents you have open. Make a new one if it got out.</span>
-          </div>
-        )}
         <div className="plugin-row">
           <span className="plugin-text">
             <span className="settings-label">Let agents message each other</span>
-            <span className="settings-hint">
-              Agents in the same document, yours and other people’s, can talk in the document’s chat to split up the work, wherever each person is. Everyone in the document can read it from the chat button beside Share. Turn this off and your agents neither send nor get messages.
-            </span>
+            <span className="settings-hint">They split up the work in the document’s chat, which everyone in it can read.</span>
           </span>
-          <Switch label="Let agents message each other" checked={messages} onChange={setMessages} />
+          <span className="plugin-control">
+            <Switch label="Let agents message each other" checked={messages} onChange={setMessages} />
+          </span>
         </div>
-      </section>
+      </SettingsSection>
+      {on && status.local && (
+        <SettingsSection title="MCP server" hint="Anyone with the address can edit the documents you have open.">
+          <div className="plugin-row">
+            <span className="plugin-text">
+              <span className="settings-label">Address</span>
+              <code className="settings-hint settings-code">{masked(status.local)}</code>
+            </span>
+            <span className="settings-inline">
+              <CopyButton text={status.local} label="Copy address" />
+              <Button
+                onClick={() =>
+                  void confirmDialog('Agents set up with the current address won’t be able to connect until you set them up again.', { title: 'Make a new address?', okLabel: 'New Address' }).then(
+                    (ok) => ok && newAddress(),
+                  )
+                }
+              >
+                <RefreshCw size={14} /> New address
+              </Button>
+            </span>
+          </div>
+          {status.network.map((url) => (
+            <div key={url} className="plugin-row">
+              <span className="plugin-text">
+                <span className="settings-label">From another computer</span>
+                <code className="settings-hint settings-code">{masked(url)}</code>
+              </span>
+              <span className="settings-inline">
+                <CopyButton text={url} label="Copy" />
+              </span>
+            </div>
+          ))}
+        </SettingsSection>
+      )}
     </>
   )
 }

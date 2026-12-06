@@ -257,9 +257,9 @@ export function Outline({ store, onNavigate }: { store: DocStore; onNavigate: (i
   }, [store])
 
   if (items === null) return null
-  if (items.length === 0) return <div className="empty-hint">This PDF doesn’t have an outline.</div>
+  if (items.length === 0) return <p className="ed-empty">No outline</p>
   return (
-    <nav className="list" aria-label="Outline">
+    <nav className="list ed-list" aria-label="Outline">
       {items.map((item, i) => (
         <OutlineRow key={i} item={item} depth={0} onNavigate={onNavigate} />
       ))}

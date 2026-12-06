@@ -27,6 +27,7 @@ import {
   Italic,
   Link,
   List,
+  Palette,
   ListOrdered,
   Minus,
   MoveDown,
@@ -52,11 +53,11 @@ import {
 import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
-import { InspectorHeader } from '../../components/Workbench'
+import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TableSizePicker, TextField, ToolButton } from '../../components/ui'
+import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TableSizePicker, TextField } from '../../components/ui'
 import { selectorEqual } from '../../engine/selector'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
@@ -139,94 +140,110 @@ export function Inspector({
 
   return (
     <>
-      <InspectorHeader kind="pptx">Presentation</InspectorHeader>
-
-      <InsertSection
-        engine={engine}
-        onInsertImage={onInsertImage}
-        onInsertTable={onInsertTable}
-        onInsertVideo={onInsertVideo}
-        onNewSlide={onNewSlide}
-        onOpenExcelModal={onOpenExcelModal}
-        onOpenMathModal={onOpenMathModal}
+      <InspectorBlocks
+        kind="pptx"
+        blocks={{
+          insert: (
+            <InsertSection
+              engine={engine}
+              onInsertImage={onInsertImage}
+              onInsertTable={onInsertTable}
+              onInsertVideo={onInsertVideo}
+              onNewSlide={onNewSlide}
+              onOpenExcelModal={onOpenExcelModal}
+              onOpenMathModal={onOpenMathModal}
+            />
+          ),
+          equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
+          table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} /> : null,
+          text:
+            count > 1 ? (
+              <GroupTextSection deck={deck} />
+            ) : el ? (
+              el.type === 'group' ? (
+                <GroupTextSection deck={deck} />
+              ) : !el.mathTag && hasText(el) ? (
+                <TextSection engine={engine} textStyle={el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />
+              ) : null
+            ) : null,
+          fill:
+            count > 1 ? (
+              <GroupFillSection deck={deck} />
+            ) : el && !el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') ? (
+              <FillSection engine={engine} shapeStyle={el.shapeStyle} />
+            ) : null,
+          object:
+            count > 1 ? (
+              <MultiObjectsSection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
+            ) : el ? (
+              <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} />
+            ) : null,
+          link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
+          slide:
+            count === 0 && !el ? (
+              selectedSlides.length > 1 ? (
+                <Section title="Slides" actions={<Count n={selectedSlides.length} />}>
+                  <Tools>
+                    <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: selectedSlides })}>
+                      <Copy size={15} />
+                    </IconButton>
+                    <IconButton label="Hide or show in slideshow" onClick={() => engine.run({ cmd: 'toggleHidden', indexes: selectedSlides })}>
+                      <EyeOff size={15} />
+                    </IconButton>
+                    <IconButton label="Delete" onClick={() => onDeleteSlides(selectedSlides)}>
+                      <Trash2 size={15} />
+                    </IconButton>
+                  </Tools>
+                </Section>
+              ) : slide ? (
+                <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
+                  {engine.layouts.length > 1 && (
+                    <SelectField
+                      value={slide.layout ?? null}
+                      options={engine.layouts.map((l) => ({ value: l.path, label: l.name }))}
+                      onChange={(path) => engine.run({ cmd: 'applyLayout', layout: path })}
+                    />
+                  )}
+                  <Tools>
+                    <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: [activeIndex] })}>
+                      <Copy size={15} />
+                    </IconButton>
+                    <IconButton label="Move up" disabled={activeIndex === 0} onClick={() => engine.run({ cmd: 'moveSlide', from: activeIndex, to: activeIndex - 1 })}>
+                      <ArrowUpToLine size={15} />
+                    </IconButton>
+                    <IconButton label="Move down" disabled={activeIndex >= slides.length - 1} onClick={() => engine.run({ cmd: 'moveSlide', from: activeIndex, to: activeIndex + 1 })}>
+                      <ArrowDownToLine size={15} />
+                    </IconButton>
+                    <IconButton label={slide.hidden ? 'Show slide in slideshow' : 'Hide slide in slideshow'} active={!!slide.hidden} onClick={() => engine.run({ cmd: 'toggleHidden', indexes: [activeIndex] })}>
+                      <EyeOff size={15} />
+                    </IconButton>
+                    <IconButton label="Delete" onClick={() => onDeleteSlides([activeIndex])}>
+                      <Trash2 size={15} />
+                    </IconButton>
+                  </Tools>
+                </Section>
+              ) : null
+            ) : null,
+          transition:
+            count === 0 && !el ? (
+              selectedSlides.length > 1 ? (
+                <TransitionSection deck={deck} indexes={selectedSlides} />
+              ) : slide ? (
+                <TransitionSection deck={deck} indexes={[activeIndex]} />
+              ) : null
+            ) : null,
+          design: <DesignSection engine={engine} tabId={tabId} />,
+          'linked-excel': (
+            <LinkedExcelInspectorSection
+              excelLinks={excelLinks}
+              activeTag={el?.linkTag}
+              onOpenExcelModal={onOpenExcelModal}
+              onOpenExcelSource={onOpenExcelSource}
+            />
+          ),
+          present: <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />,
+        }}
       />
-
-      <DesignSection engine={engine} tabId={tabId} />
-
-      <LinkedExcelInspectorSection
-        excelLinks={excelLinks}
-        activeTag={el?.linkTag}
-        onOpenExcelModal={onOpenExcelModal}
-        onOpenExcelSource={onOpenExcelSource}
-      />
-
-      {count > 1 ? (
-        <MultiSelection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
-      ) : el ? (
-        <>
-          <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} />
-          {isTable(el) && <TableSection deck={deck} el={el} />}
-          {el.type === 'group' && <GroupTextSection deck={deck} />}
-          {!el.mathTag && hasText(el) && <TextSection engine={engine} textStyle={el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />}
-          {!el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') && <FillSection engine={engine} shapeStyle={el.shapeStyle} />}
-          <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} />
-          <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} />
-        </>
-      ) : selectedSlides.length > 1 ? (
-        <>
-          <Section title={`${selectedSlides.length} slides`}>
-            <div className="grid-2">
-              <Button onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: selectedSlides })}>
-                <Copy size={14} /> Duplicate
-              </Button>
-              <Button variant="danger" onClick={() => onDeleteSlides(selectedSlides)}>
-                <Trash2 size={14} /> Delete
-              </Button>
-            </div>
-            <Button block onClick={() => engine.run({ cmd: 'toggleHidden', indexes: selectedSlides })}>
-              <EyeOff size={14} /> Hide or show in slideshow
-            </Button>
-            <Hint tone="faint" as="p">Shift-click picks a run of slides; {platform.isMac ? '⌘' : 'Ctrl'}-click adds or removes one.</Hint>
-          </Section>
-          <TransitionSection deck={deck} indexes={selectedSlides} />
-        </>
-      ) : (
-        slide && (
-          <>
-          <Section title={`Slide ${activeIndex + 1} of ${slides.length}`}>
-            {engine.layouts.length > 1 && (
-              <SelectField
-                label="Layout"
-                value={slide.layout ?? null}
-                options={engine.layouts.map((l) => ({ value: l.path, label: l.name }))}
-                onChange={(path) => engine.run({ cmd: 'applyLayout', layout: path })}
-              />
-            )}
-            <div className="grid-2">
-              <Button onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: [activeIndex] })}>
-                <Copy size={14} /> Duplicate
-              </Button>
-              <Button variant="danger" onClick={() => onDeleteSlides([activeIndex])}>
-                <Trash2 size={14} /> Delete
-              </Button>
-              <Button disabled={activeIndex === 0} onClick={() => engine.run({ cmd: 'moveSlide', from: activeIndex, to: activeIndex - 1 })}>
-                <ArrowUpToLine size={14} /> Move up
-              </Button>
-              <Button disabled={activeIndex >= slides.length - 1} onClick={() => engine.run({ cmd: 'moveSlide', from: activeIndex, to: activeIndex + 1 })}>
-                <ArrowDownToLine size={14} /> Move down
-              </Button>
-            </div>
-            <Button block onClick={() => engine.run({ cmd: 'toggleHidden', indexes: [activeIndex] })}>
-              <EyeOff size={14} /> {slide.hidden ? 'Show slide in slideshow' : 'Hide slide in slideshow'}
-            </Button>
-            <Hint tone="faint" as="p">Drag across the slide or shift-click to select several objects. Double-click text to edit it.</Hint>
-          </Section>
-          <TransitionSection deck={deck} indexes={[activeIndex]} />
-          </>
-        )
-      )}
-
-      <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />
     </>
   )
 }
@@ -254,32 +271,35 @@ const InsertSection = memo(function InsertSection({
   return (
     <>
       <Section title="Insert">
-        <div className="insert-grid">
-          <ToolButton icon={<Type size={15} />} label="Text" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
-          <ToolButton
+        <ActGrid>
+          <Act icon={<Type size={15} />} label="Text box" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
+          <Act
             icon={<Shapes size={15} />}
             label="Shape"
+            aria-haspopup="menu"
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
               setShapeMenu({ x: r.left, y: r.bottom + 4 })
             }}
           />
-          <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
-          <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
-          <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-          <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
-          <ToolButton
+          <Act icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
+          <Act icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
+          <Act icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+          <Act icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+          <Act icon={<Sigma size={15} />} label="Equation" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+          <Act
             icon={<Plus size={15} />}
             label="Slide"
+            title="New slide"
+            aria-haspopup="menu"
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect()
               onNewSlide({ x: r.left, y: r.bottom + 4 })
             }}
           />
-        </div>
+        </ActGrid>
         {tableOpen && (
           <TableSizePicker
             max={{ rows: 12, cols: 10 }}
@@ -323,21 +343,23 @@ const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: S
   const shared = useCollab((s) => Boolean(s[tabId]))
   return (
     <Section title="Design">
-      <Button
-        block
-        aria-haspopup="menu"
-        aria-expanded={!!themeMenu}
-        disabled={shared}
-        title={shared ? 'Themes can’t be changed while sharing' : undefined}
-        onMouseEnter={() => engine.preloadThemes()}
-        onClick={(e) => {
-          engine.preloadThemes()
-          const r = e.currentTarget.getBoundingClientRect()
-          setThemeMenu({ x: r.right, y: r.bottom + 4, opener: e.currentTarget })
-        }}
-      >
-        Theme <ChevronDown size={14} />
-      </Button>
+      <ActGrid columns={1}>
+        <Act
+          icon={<Palette size={15} />}
+          label="Theme"
+          end={<ChevronDown size={14} className="act-end" />}
+          aria-haspopup="menu"
+          aria-expanded={!!themeMenu}
+          disabled={shared}
+          title={shared ? 'Themes can’t be changed while sharing' : undefined}
+          onMouseEnter={() => engine.preloadThemes()}
+          onClick={(e) => {
+            engine.preloadThemes()
+            const r = e.currentTarget.getBoundingClientRect()
+            setThemeMenu({ x: r.right, y: r.bottom + 4, opener: e.currentTarget })
+          }}
+        />
+      </ActGrid>
       {themeMenu && (
         <PopoverMenu
           anchor={{ ...themeMenu, align: 'end' }}
@@ -357,7 +379,7 @@ const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: S
           onClose={() => setThemeMenu(null)}
         />
       )}
-      {themeError && <p role="alert">Couldn’t apply the theme.</p>}
+      {themeError && <p role="alert" className="ed-empty">Couldn’t apply the theme.</p>}
     </Section>
   )
 })
@@ -388,12 +410,10 @@ const LinkedExcelInspectorSection = memo(function LinkedExcelInspectorSection({
 const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { hasSlides: boolean; onPresent: (fromStart: boolean) => void }) {
   return (
     <Section title="Present">
-      <Button variant="primary" block disabled={!hasSlides} onClick={() => onPresent(false)}>
-        <Play size={14} /> Play from this slide
-      </Button>
-      <Button block disabled={!hasSlides} onClick={() => onPresent(true)}>
-        Play from start
-      </Button>
+      <ActGrid columns={1}>
+        <Act icon={<Play size={15} />} label="Play from this slide" disabled={!hasSlides} onClick={() => onPresent(false)} />
+        <Act icon={<Play size={15} />} label="Play from start" disabled={!hasSlides} onClick={() => onPresent(true)} />
+      </ActGrid>
     </Section>
   )
 })
@@ -453,7 +473,7 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
   const style = (patch: TextStyle) => engine.run({ cmd: 'tableTextStyle', patch })
 
   return (
-    <Section title={`Table · ${data.rows} × ${data.columns}`}>
+    <Section title="Table" actions={<span className="block-count">{`${data.rows} × ${data.columns}`}</span>}>
       <div className="table-looks">
         {looks.map((l) => (
           <button
@@ -483,9 +503,9 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
         <Stepper label="Rows" value={data.rows} min={1} max={50} onChange={(n) => op('rows', n)} />
         <Stepper label="Columns" value={data.columns} min={1} max={20} onChange={(n) => op('cols', n)} />
       </div>
-      <div className="docx-font-row">
+      <div className="ed-font-row">
         <SelectField value={first?.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => style({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
+        <NumberField label={<span className="sr-label">Font size</span>} value={first?.fontSize ?? null} precision={1} min={4} max={200} onCommit={(v) => style({ fontSize: v })} />
       </div>
       <Segmented
         value={first?.align === 'center' || first?.align === 'right' ? first.align : 'left'}
@@ -496,7 +516,6 @@ function TableSection({ deck, el }: { deck: Deck; el: Element }) {
           { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
         ]}
       />
-      <Hint tone="faint" as="p">Double-click a cell to type in it. Drag the frame to resize the table.</Hint>
     </Section>
   )
 }
@@ -524,11 +543,11 @@ const TextSection = memo(
     const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
     return (
       <Section title="Text">
-        <div className="docx-font-row">
+        <div className="ed-font-row">
           <SelectField value={style.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-          <NumberField label={<span className="faint">pt</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+          <NumberField label={<span className="sr-label">Font size</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
         </div>
-        <div className="toggle-row">
+        <div className="block-tools">
           <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
             <Bold size={15} />
           </IconButton>
@@ -560,7 +579,6 @@ const TextSection = memo(
         />
         <ColorField value={normalizeHex(style.color)} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
         <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
-        <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>
       </Section>
     )
   },
@@ -615,7 +633,7 @@ function ArrangeSection({
         <NumberField label="W" value={el.width} min={1} onCommit={(width) => update({ width })} />
         <NumberField label="H" value={el.height} min={1} onCommit={(height) => update({ height })} />
         <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
-        <div className="toggle-row">
+        <div className="block-tools">
           <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
             <FlipHorizontal2 size={15} />
           </IconButton>
@@ -624,25 +642,13 @@ function ArrangeSection({
           </IconButton>
         </div>
       </div>
-      {(el.type === 'image') && (
-        <Button block disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()}>
-          <Crop size={14} /> Crop
-        </Button>
-      )}
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
-      {el.type === 'group' && (
-        <Button block onClick={() => engine.run({ cmd: 'ungroup' })} title={platform.shortcut(withKeys('Ungroup', 'pptx.ungroup'))}>
-          <Ungroup size={14} /> Ungroup
-        </Button>
-      )}
-      <div className="grid-2">
-        <Button onClick={() => engine.run({ cmd: 'duplicate' })} title={platform.shortcut(withKeys('Duplicate', 'pptx.duplicate'))}>
-          <Copy size={14} /> Duplicate
-        </Button>
-        <Button variant="danger" onClick={() => engine.run({ cmd: 'delete' })}>
-          <Trash2 size={14} /> Delete
-        </Button>
-      </div>
+      <ActGrid>
+        {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
+        {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={platform.shortcut(withKeys('Ungroup', 'pptx.ungroup'))} />}
+        <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={platform.shortcut(withKeys('Duplicate', 'pptx.duplicate'))} />
+        <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />
+      </ActGrid>
     </Section>
   )
 }
@@ -650,19 +656,16 @@ function ArrangeSection({
 /** Stacking order for the selected objects, as PowerPoint's Arrange menu. */
 function LayerButtons({ onArrange, canArrange }: { onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
   const layer = (how: Restack, short: string, label: string, icon: ReactNode) => (
-    <Button className="layer-btn" disabled={!canArrange(how)} title={platform.shortcut(withKeys(label, `pptx.${how}`))} aria-label={label} onClick={() => onArrange(how)}>
-      {icon} {short}
-    </Button>
+    <Act icon={icon} label={short} disabled={!canArrange(how)} title={platform.shortcut(withKeys(label, `pptx.${how}`))} aria-label={label} onClick={() => onArrange(how)} />
   )
   return (
     <>
-      <span className="field-caption">Arrange</span>
-      <div className="grid-2">
-        {layer('front', 'To front', 'Bring to front', <BringToFront size={14} />)}
-        {layer('back', 'To back', 'Send to back', <SendToBack size={14} />)}
-        {layer('forward', 'Forward', 'Bring forward', <MoveUp size={14} />)}
-        {layer('backward', 'Backward', 'Send backward', <MoveDown size={14} />)}
-      </div>
+      <ActGrid>
+        {layer('front', 'To front', 'Bring to front', <BringToFront size={15} />)}
+        {layer('back', 'To back', 'Send to back', <SendToBack size={15} />)}
+        {layer('forward', 'Forward', 'Bring forward', <MoveUp size={15} />)}
+        {layer('backward', 'Backward', 'Send backward', <MoveDown size={15} />)}
+      </ActGrid>
     </>
   )
 }
@@ -687,16 +690,14 @@ const LinkSection = memo(function LinkSection({ engine, elId, url, onPlayVideo }
         }}
         onClear={() => engine.run({ cmd: 'link', id: Number(elId), url: null })}
       />
-      <Hint tone="faint" as="p">Clicking this object during a slideshow opens the link. Video links play in the slide; double-click one to play it here.</Hint>
     </Section>
   )
 })
 
-function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; count: number; onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
+function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Deck; count: number; onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
   const { engine } = deck
   return (
-    <>
-    <Section title={`${count} objects`}>
+    <Section title="Objects" actions={<Count n={count} />}>
       <div className="grid-2">
         <Button disabled={count < 2} onClick={() => engine.run({ cmd: 'group' })} title={platform.shortcut(withKeys('Group', 'pptx.group'))}>
           <Group size={14} /> Group
@@ -705,7 +706,7 @@ function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; co
           <Trash2 size={14} /> Delete
         </Button>
       </div>
-      <div className="toggle-row">
+      <div className="block-tools">
         <IconButton label="Align left" onClick={() => engine.run({ cmd: 'align', how: 'left' })}>
           <AlignStartVertical size={15} />
         </IconButton>
@@ -735,9 +736,6 @@ function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; co
       </div>
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
     </Section>
-    <GroupTextSection deck={deck} />
-    <GroupFillSection deck={deck} />
-    </>
   )
 }
 
@@ -758,12 +756,12 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   const color = normalizeHex(shared('color') as string | undefined)
   const align = shared('align')
   return (
-    <Section title={texts.length === 1 ? 'Text' : `Text · ${texts.length} boxes`}>
-      <div className="docx-font-row">
+    <Section title="Text" actions={texts.length > 1 ? <Count n={texts.length} /> : undefined}>
+      <div className="ed-font-row">
         <SelectField value={(shared('fontFamily') as string | undefined) ?? null} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={(shared('fontSize') as number | undefined) ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+        <NumberField label={<span className="sr-label">Font size</span>} value={(shared('fontSize') as number | undefined) ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
       </div>
-      <div className="toggle-row">
+      <div className="block-tools">
         <IconButton label={withKeys('Bold', 'text.bold')} active={all('bold')} onClick={() => set({ bold: !all('bold') })}>
           <Bold size={15} />
         </IconButton>
@@ -857,7 +855,8 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
               <span />
             )}
             <NumberField
-              label={<span className="faint">sec</span>}
+              label={<span className="sr-label">Duration</span>}
+              suffix="s"
               value={(current?.durationMs ?? 700) / 1000}
               precision={2}
               step={0.1}
@@ -876,22 +875,22 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
           </button>
         </>
       )}
-      <Button block disabled={slides.length < 2} onClick={() => set(() => current, slides.map((_, i) => i))}>
-        Use on every slide
-      </Button>
+      <ActGrid columns={1}>
+        <Act icon={<Copy size={15} />} label="Use on every slide" disabled={slides.length < 2} onClick={() => set(() => current, slides.map((_, i) => i))} />
+      </ActGrid>
     </Section>
   )
 }
 
 function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
   return (
-    <div className="swatches one-line">
+    <div className="color-dots" role="group" aria-label="Colors">
       {SWATCHES.map((c) => (
         <button
           key={c}
           type="button"
           aria-label={`#${c}`}
-          className={`swatch ${value === c ? 'on' : ''}`}
+          className={`color-dot ${value === c ? 'on' : ''}`}
           style={{ background: `#${c}` }}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(c)}

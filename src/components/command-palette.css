@@ -10,17 +10,33 @@
   overflow: hidden;
 }
 
-.palette-input {
+.palette-q {
   flex: none;
-  height: 46px;
-  padding: 0 16px;
-  border: 0;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 16px;
   border-bottom: 1px solid var(--line);
+  color: var(--fg-faint);
+}
+
+.palette-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   outline: none;
+}
+
+.palette-esc {
+  color: var(--fg-faint);
+  font: 12px var(--font-ui);
 }
 
 .palette-input::placeholder {
@@ -35,12 +51,16 @@
 }
 
 .palette-group {
-  padding: 8px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
+  height: 28px;
+  display: flex;
+  align-items: flex-end;
+  padding: 0 10px 5px;
+  font-size: 12px;
   color: var(--fg-faint);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+}
+
+[role='presentation']:not(:first-child) > .palette-group {
+  margin-top: 4px;
 }
 
 .palette-item {
@@ -51,7 +71,7 @@
   min-height: 32px;
   padding: 5px 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--fg);
   text-align: left;
@@ -59,7 +79,11 @@
 }
 
 .palette-item.on {
-  background: var(--accent-soft);
+  background: var(--selected);
+}
+
+.palette-item.on .palette-icon {
+  color: var(--fg);
 }
 
 .palette-item.disabled {
@@ -79,7 +103,7 @@
   flex: none;
   place-items: center;
   width: 16px;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
 .palette-label {
@@ -91,8 +115,8 @@
 }
 
 .palette-label b {
-  color: var(--accent);
-  font-weight: 600;
+  color: var(--fg);
+  font-weight: 500;
 }
 
 .palette-detail {
@@ -105,19 +129,62 @@
   white-space: nowrap;
 }
 
-.palette-kind {
-  margin-left: auto;
-  color: var(--fg-faint);
-  font-size: 11px;
-}
-
 .palette-item .kbd {
   flex: none;
   margin-left: auto;
 }
 
-.palette-kind + .kbd {
-  margin-left: 8px;
+.palette-item .kbd {
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.palette-value + .kbd {
+  margin-left: 10px;
+}
+
+.palette-value {
+  margin-left: auto;
+  color: var(--fg-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* A setting's switch, as in Settings but a little smaller. */
+.palette-switch {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 14px;
+  margin-left: auto;
+  border-radius: 99px;
+  background: var(--selected);
+}
+
+.kbd + .palette-switch,
+.palette-value + .palette-switch {
+  margin-left: 10px;
+}
+
+.palette-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  transition: left 0.12s;
+}
+
+.palette-switch.on {
+  background: var(--accent);
+}
+
+.palette-switch.on::after {
+  left: 12px;
+  background: #fff;
 }
 
 .palette-empty {

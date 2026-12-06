@@ -6,11 +6,14 @@
   --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter Variable', 'Inter', 'Segoe UI', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
 
-  --titlebar-h: 44px;
-  --left-w: 248px;
-  --right-w: 276px;
-  --radius: 8px;
-  --radius-sm: 6px;
+  --titlebar-h: 42px;
+  --left-w: 236px;
+  --right-w: 272px;
+  --radius: 10px;
+  --radius-sm: 7px;
+  /* Round 3 redesign: the rounded panel under the tabs, and the soft blocks the sidebars are made of. */
+  --radius-panel: 14px;
+  --row: 30px;
 
   --kind-docx: #4f8cff;
   --kind-xlsx: #2fa36b;
@@ -29,46 +32,52 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --chrome: #151515;
-  --panel: #1b1b1b;
-  --canvas: #0f0f0f;
-  --raised: #222222;
-  --line: #2a2a2a;
-  --line-soft: #222222;
-  --field: #252525;
-  --field-hover: #2c2c2c;
-  --hover: rgba(255, 255, 255, 0.06);
-  --press: rgba(255, 255, 255, 0.1);
-  --tab-active: #242424;
-  --fg: #ededed;
-  --fg-muted: #a3a3a3;
-  --fg-faint: #7c7c7c;
-  --accent-soft: rgba(79, 140, 255, 0.18);
+  --chrome: #000000;
+  --panel: #111112;
+  --canvas: #111112;
+  --raised: #1c1c1f;
+  --line: rgba(255, 255, 255, 0.065);
+  --line-soft: rgba(255, 255, 255, 0.045);
+  --field: #202023;
+  --field-hover: #26262a;
+  --hover: rgba(255, 255, 255, 0.045);
+  --press: rgba(255, 255, 255, 0.075);
+  --tab-active: #111112;
+  --block: #18181a;
+  --selected: rgba(255, 255, 255, 0.075);
+  --fg: #ededee;
+  --fg-muted: #9a9aa0;
+  --fg-faint: #75757c;
+  --accent-soft: rgba(79, 140, 255, 0.14);
   --menu-danger: #ff6b6f;
   --home-hint: var(--fg-muted);
   /* A lighter shade of the theme's accent, so a focus ring keeps 4.5:1 on the menu's focus fill. */
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #fff);
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --page-shadow: 0 1px 3px rgba(0, 0, 0, 0.5), 0 8px 28px rgba(0, 0, 0, 0.35);
+  /* The accent as an icon or text on its soft fill: lighter in the dark, so it reads. */
+  --accent-ink: color-mix(in srgb, var(--accent) 68%, #fff);
+  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 18px 48px rgba(0, 0, 0, 0.7);
+  --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
   --chrome: #ececec;
-  --panel: #f8f8f8;
-  --canvas: #e6e6e6;
+  --panel: #f7f7f7;
+  --canvas: #f7f7f7;
   --raised: #ffffff;
-  --line: #dadada;
-  --line-soft: #e6e6e6;
-  --field: #ececec;
-  --field-hover: #e3e3e3;
-  --hover: rgba(0, 0, 0, 0.05);
-  --press: rgba(0, 0, 0, 0.09);
-  --tab-active: #ffffff;
-  --fg: #1d1d1f;
-  --fg-muted: #6b6b70;
-  --fg-faint: #8b8b90;
-  --accent-soft: rgba(79, 140, 255, 0.14);
+  --line: rgba(0, 0, 0, 0.07);
+  --line-soft: rgba(0, 0, 0, 0.045);
+  --field: #f1f1f2;
+  --field-hover: #e9e9eb;
+  --hover: rgba(0, 0, 0, 0.04);
+  --press: rgba(0, 0, 0, 0.065);
+  --tab-active: #f7f7f7;
+  --block: #ffffff;
+  --selected: rgba(0, 0, 0, 0.065);
+  --fg: #18181a;
+  --fg-muted: #66666d;
+  --fg-faint: #8b8b91;
+  --accent-soft: rgba(47, 111, 236, 0.1);
   --menu-danger: #c4282d;
   /* Home's Open… hint sits on the bare canvas, where --fg-muted is a little too light. Mixed from
      the theme's own colours, so it keeps a tinted theme's tone. */
@@ -76,8 +85,9 @@
   /* --accent is under 3:1 as a focus ring on the canvas and on light fills. A darker shade of it
      clears 4:1 in every built-in theme and keeps the theme's hue. */
   --focus-strong: color-mix(in srgb, var(--accent) 75%, #000);
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
-  --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 6px 22px rgba(0, 0, 0, 0.1);
+  --accent-ink: color-mix(in srgb, var(--accent) 70%, #000);
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 18px 48px rgba(0, 0, 0, 0.14);
+  --page-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(0, 0, 0, 0.07);
 }
 
 /* ───────────────────────── Base ───────────────────────── */
@@ -162,28 +172,34 @@ button {
 
 /* ───────────────────────── Title bar & tabs ───────────────────────── */
 
+/* Black, with the tabs sitting on its bottom edge: the tab in front joins the rounded panel below. */
 .titlebar {
   height: var(--titlebar-h);
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 2px;
-  padding: 0 8px 0 10px;
+  padding: 0 10px 0 22px;
   background: var(--chrome);
-  border-bottom: 1px solid var(--line);
+}
+
+/* Buttons sit in the middle of the bar; the tabs stand on its bottom edge. */
+.titlebar > :not(.tabs) {
+  align-self: center;
 }
 
 .titlebar.mac {
   /* Room for the traffic lights. */
-  padding-left: 84px;
+  padding-left: 72px;
 }
 
 .titlebar.mac.fullscreen {
-  padding-left: 10px;
+  padding-left: 22px;
 }
 
 .titlebar.linux {
   padding-right: 4px;
+  padding-left: 8px;
 }
 
 .linux-menubar {
@@ -302,11 +318,14 @@ button {
 
 .tabs {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
+  align-self: stretch;
   gap: 2px;
   min-width: 0;
   flex: 0 1 auto;
   overflow: hidden;
+  /* Room for the curve at the foot of the Home tab. */
+  padding-left: 10px;
 }
 
 .tab {
@@ -314,48 +333,69 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 8px 0 10px;
+  height: 34px;
+  padding: 0 8px 2px 12px;
   min-width: 0;
   max-width: 220px;
   flex: 0 1 auto;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  color: var(--fg-muted);
+  border: 0;
+  border-radius: 10px 10px 0 0;
+  color: var(--fg-faint);
   background: transparent;
   white-space: nowrap;
-  transition: background 0.12s, color 0.12s;
+  transition: color 0.12s;
 }
 
 .tab:hover {
-  background: var(--hover);
+  color: var(--fg-muted);
+}
+
+/* The tab in front is cut from the panel's color, with curves where it meets the panel. */
+.tab.active {
+  background: var(--panel);
   color: var(--fg);
 }
 
-.tab.active {
-  background: var(--tab-active);
-  border-color: var(--line);
-  color: var(--fg);
+.tab.active::before,
+.tab.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+.tab.active::before {
+  left: -10px;
+  background: radial-gradient(circle at 0 0, transparent 9.5px, var(--panel) 10px);
+}
+
+.tab.active::after {
+  right: -10px;
+  background: radial-gradient(circle at 100% 0, transparent 9.5px, var(--panel) 10px);
 }
 
 .tab.dragging {
   opacity: 0.85;
   z-index: 2;
-  box-shadow: var(--shadow-pop);
 }
 
+/* Home: the Writan mark, first in the row. */
 .tab-home {
   flex: none;
-  padding: 0 10px;
+  padding: 0 11px 2px;
 }
 
 /* Tabs keep their width and scroll when they don't all fit. */
 .tabs-scroll {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 2px;
   min-width: 0;
   align-self: stretch;
+  /* Room for the curves at the foot of the first and last tab. */
+  padding: 0 10px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -393,7 +433,7 @@ button {
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--fg-faint);
   padding: 0;
@@ -407,15 +447,16 @@ button {
 }
 
 .tab-close:hover {
-  background: var(--press);
+  background: var(--hover);
   color: var(--fg);
 }
 
+/* Unsaved: a small blue dot where the close button is, until the pointer comes. */
 .tab-close .dirty-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--fg-muted);
+  background: var(--accent);
 }
 
 .tab.dirty .tab-close:hover .dirty-dot,
@@ -431,14 +472,37 @@ button {
   display: block;
 }
 
-.titlebar-spacer {
+.titlebar > .titlebar-spacer {
   flex: 1;
   align-self: stretch;
   min-width: 24px;
 }
 
-.new-tab-btn {
+.new-tab-btn.icon-btn {
   flex: none;
+  color: var(--fg-faint);
+}
+
+/* The right end: save state, faces, Share, then the sidebar and inspector toggles. */
+.titlebar-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-toggles {
+  display: flex;
+  gap: 2px;
+  margin-left: 6px;
+}
+
+.tb-toggle.icon-btn {
+  color: var(--fg-faint);
+}
+
+.tb-toggle.icon-btn.on {
+  color: var(--fg);
 }
 
 .update-btn {
@@ -446,14 +510,13 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 2px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
 .update-btn:hover {
@@ -463,7 +526,7 @@ button {
 
 .update-btn.ready {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .update-btn.ready:hover {
@@ -617,9 +680,8 @@ button {
   gap: 5px;
   height: 24px;
   padding: 0 8px;
-  margin-right: 4px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg-faint);
   font-size: 12px;
@@ -669,9 +731,11 @@ button.autosave-chip:active {
   background: var(--press);
 }
 
-.icon-btn.active {
+/* Selected or on: the accent's soft fill under an accent icon. */
+.icon-btn.active,
+.icon-btn.active:hover:not(:disabled) {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .icon-btn:disabled {
@@ -688,14 +752,14 @@ button.autosave-chip:active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line);
+  border: 0;
   background: var(--field);
   color: var(--fg);
-  font-weight: 500;
+  font-weight: 400;
   white-space: nowrap;
 }
 
@@ -711,20 +775,26 @@ button.autosave-chip:active {
   width: 100%;
 }
 
+/* The one action a view leads to. */
 .btn.primary {
   background: var(--accent);
-  border-color: transparent;
   color: var(--accent-fg);
+  font-weight: 500;
 }
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent);
-  filter: brightness(0.92);
+  filter: brightness(1.08);
 }
 
 .btn.quiet {
-  border-color: transparent;
   background: transparent;
+  color: var(--fg-muted);
+}
+
+.btn.quiet:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
 }
 
 .btn.danger {
@@ -733,9 +803,8 @@ button.autosave-chip:active {
 
 .kbd {
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--fg-faint);
-  letter-spacing: 0.04em;
 }
 
 .segmented {
@@ -766,9 +835,8 @@ button.autosave-chip:active {
 }
 
 .segmented button.on {
-  background: var(--tab-active);
-  color: var(--fg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 .segmented button:disabled {
@@ -778,9 +846,9 @@ button.autosave-chip:active {
 .field {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   background: var(--field);
   border: 1px solid transparent;
@@ -816,12 +884,16 @@ button.autosave-chip:active {
   -webkit-user-select: text;
 }
 
+.field input::placeholder {
+  color: var(--fg-faint);
+}
+
 .field select {
   appearance: none;
   -webkit-appearance: none;
-  /* Reach under the chevron (14px + the 6px gap) so clicking the arrow opens the list. */
-  margin-right: -20px;
-  padding-right: 20px;
+  /* Reach under the chevron (14px + the 8px gap) so clicking the arrow opens the list. */
+  margin-right: -22px;
+  padding-right: 22px;
   cursor: default;
 }
 
@@ -880,16 +952,17 @@ select optgroup {
 }
 
 .swatch {
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
+  flex: none;
   border-radius: 50%;
-  border: 2px solid transparent;
+  border: 0;
   padding: 0;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.3);
 }
 
 .swatch.on {
-  border-color: var(--fg);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px var(--accent);
 }
 
 .color-input {
@@ -948,7 +1021,8 @@ select optgroup {
   display: grid;
   place-items: center;
   border-radius: 24%;
-  color: #fff;
+  background: var(--selected);
+  color: var(--fg-muted);
 }
 
 kbd.kbd {
@@ -1025,106 +1099,6 @@ kbd.kbd {
   background: var(--panel);
 }
 
-.action-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-  text-align: left;
-  transition: border-color 0.12s, background 0.12s, transform 0.12s;
-}
-
-.action-card:hover {
-  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
-  background: var(--raised);
-}
-
-.action-card:active {
-  transform: scale(0.99);
-}
-
-.action-card-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  background: var(--field);
-  color: var(--fg);
-  flex: none;
-}
-
-.action-card-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.action-card-text strong {
-  font-weight: 600;
-  font-size: 13.5px;
-}
-
-.action-card-text .muted {
-  font-size: 12px;
-}
-
-.action-card .kbd {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-}
-
-.action-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--fg);
-  text-align: left;
-  transition: background 0.12s;
-}
-
-.action-row:hover {
-  background: var(--raised);
-}
-
-.action-row:active {
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-}
-
-.action-row .doc-icon {
-  flex: none;
-  border-radius: 8px;
-}
-
-.action-row-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.action-row-text strong {
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.action-row-text .muted {
-  overflow: hidden;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pill-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1196,7 +1170,7 @@ kbd.kbd {
   }
 }
 
-/* ───────────────────────── Workbench (sidebar · canvas · inspector) ───────────────────────── */
+/* ───────────────────────── Workbench (sidebar, document, inspector) ───────────────────────── */
 
 .workbench {
   flex: 1;
@@ -1205,23 +1179,23 @@ kbd.kbd {
   min-height: 0;
 }
 
+/* The sidebar and the inspector: padded columns of soft blocks on the panel. */
 .pane {
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--panel);
   position: relative;
 }
 
 .pane.left {
   width: var(--left-w);
-  border-right: 1px solid var(--line);
+  padding: 8px 0 8px 8px;
 }
 
 .pane.right {
   width: var(--right-w);
-  border-left: 1px solid var(--line);
+  padding: 8px 8px 8px 0;
 }
 
 .sidebar-resizer {
@@ -1234,11 +1208,11 @@ kbd.kbd {
 }
 
 .pane.left .sidebar-resizer {
-  right: -3px;
+  right: -4px;
 }
 
 .pane.right .sidebar-resizer {
-  left: -3px;
+  left: -4px;
 }
 
 .sidebar-resizer:hover,
@@ -1246,31 +1220,27 @@ kbd.kbd {
   background: linear-gradient(90deg, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px);
 }
 
+/* A quiet name row at the top of a column (the pictures' sidebar). */
 .sidebar-header {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 52px;
-  padding: 0 10px 0 16px;
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  height: 30px;
+  padding: 0 4px 0 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
 }
 
 .sidebar-header .doc-icon {
-  flex: none;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 5px;
-  display: grid;
-  place-items: center;
-  color: #fff;
 }
 
 .sidebar-header .title {
   flex: 1;
   min-width: 0;
-  font-weight: 600;
-  font-size: 13.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1280,17 +1250,29 @@ kbd.kbd {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-/* Room under the inspector's last field, so it never sits on the window's edge. */
-.pane.right .sidebar-scroll {
-  padding-bottom: 24px;
+.sidebar-scroll > * {
+  flex-shrink: 0;
+}
+
+/* A sidebar's list that isn't in a Section still sits in a block. */
+.pane > .sidebar-scroll > .list,
+.pane > .sidebar-scroll > .empty-hint {
+  border-radius: var(--radius);
+  background: var(--block);
+}
+
+.pane > .sidebar-scroll > .list {
+  padding: 6px;
 }
 
 .sidebar-footer {
   flex: none;
-  padding: 10px 16px;
-  border-top: 1px solid var(--line);
+  padding: 8px 8px 0;
   color: var(--fg-faint);
   font-size: 12px;
   display: flex;
@@ -1298,27 +1280,25 @@ kbd.kbd {
   gap: 8px;
 }
 
+/* A soft block in a sidebar or the inspector, with a quiet gray head (ui.tsx Section). */
 .section {
-  border-bottom: 1px solid var(--line);
-  padding: 4px 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--block);
 }
 
-.section:last-child {
-  border-bottom: 0;
-}
-
-/* Section titles are a step below the inspector's own title ("Document", "Workbook"), so the
-   panel reads as one heading over labelled groups rather than a stack of equal headings. */
 .section-header {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 36px;
-  padding: 0 10px 0 16px;
-  color: var(--fg-muted);
+  height: 26px;
+  padding: 0 2px 0 6px;
+  color: var(--fg-faint);
   font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-weight: 400;
 }
 
 .section-header .section-title {
@@ -1333,12 +1313,17 @@ kbd.kbd {
   padding: 0;
   color: inherit;
   font: inherit;
-  letter-spacing: inherit;
   text-align: left;
 }
 
+.section-header .icon-btn {
+  min-width: 24px;
+  height: 24px;
+  color: var(--fg-faint);
+}
+
 button.section-title:hover {
-  color: var(--fg);
+  color: var(--fg-muted);
 }
 
 .section-chevron {
@@ -1351,19 +1336,15 @@ button.section-title:hover {
   transform: rotate(-90deg);
 }
 
-.section.collapsed {
-  padding-bottom: 0;
-}
-
 .section-body {
-  padding: 0 16px;
+  padding: 0 0 2px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .section-body.flush {
-  padding: 0 8px;
+  padding: 0;
 }
 
 /* Label and value on one row, as in the PDF's Document section. */
@@ -1373,6 +1354,7 @@ button.section-title:hover {
   column-gap: 12px;
   row-gap: 6px;
   margin: 0;
+  padding: 0 6px 4px;
   font-size: 12px;
 }
 
@@ -1398,6 +1380,7 @@ button.section-title:hover {
   overflow-wrap: anywhere;
 }
 
+/* The document's column: the document, then its docked footer row. */
 .canvas {
   flex: 1;
   min-width: 0;
@@ -1408,36 +1391,81 @@ button.section-title:hover {
   flex-direction: column;
 }
 
-/* Floating pill at the bottom of the canvas (zoom, page, view mode). */
+.canvas-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Under the document: counts on the left, position and zoom on the right. Nothing floats over the page. */
+.panel-foot {
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 8px 0 16px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.panel-foot-status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.panel-foot-end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* An editor's controls in the footer (CanvasBar in Workbench.tsx). */
 .canvas-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 16px;
-  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-  z-index: 20;
   white-space: nowrap;
+}
+
+.canvas-bar .icon-btn {
+  color: var(--fg-faint);
+}
+
+.canvas-bar .icon-btn.active {
+  color: var(--accent-ink);
 }
 
 .canvas-bar .sep {
   width: 1px;
-  height: 18px;
+  height: 14px;
   background: var(--line);
-  margin: 0 4px;
+  margin: 0 6px;
 }
 
 .canvas-bar .readout {
-  min-width: 52px;
+  min-width: 40px;
   text-align: center;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--fg-muted);
   padding: 0 4px;
+}
+
+.canvas-bar .segmented {
+  padding: 1px;
+}
+
+.canvas-bar .segmented button {
+  height: 22px;
 }
 
 .canvas-bar button.readout.circular {
@@ -1453,12 +1481,58 @@ button.section-title:hover {
   border: 0;
   background: transparent;
   outline: none;
-  width: 52px;
+  width: 40px;
   user-select: text;
   -webkit-user-select: text;
 }
 
-/* Floating search box at the top right of the canvas. */
+/* A plugin's editor without a sidebar has no footer: its controls float at the bottom. */
+.canvas-bar.floating {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  z-index: 20;
+}
+
+/* Split view: each side's name over its document; the focused side's is lit. */
+.split-head {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 14px;
+  color: var(--fg-muted);
+}
+
+.split-head > svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.split-head-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.split-head .icon-btn {
+  color: var(--fg-faint);
+}
+
+.view[data-focused='true'] .split-head {
+  background: var(--block);
+  color: var(--fg);
+}
+
+/* Floating search box at the top right of the document. */
 .find-bar {
   position: absolute;
   top: 12px;
@@ -1468,7 +1542,7 @@ button.section-title:hover {
   flex-direction: column;
   gap: 2px;
   padding: 4px 4px 4px 6px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
 }
@@ -1511,6 +1585,7 @@ button.section-title:hover {
 
 .find-bar .count {
   color: var(--fg-faint);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   min-width: 48px;
   text-align: right;
@@ -1545,7 +1620,7 @@ button.section-title:hover {
 }
 
 .list-item.active {
-  background: var(--accent-soft);
+  background: var(--selected);
   color: var(--fg);
 }
 
@@ -1572,62 +1647,63 @@ button.section-title:hover {
   padding: 10px 12px 6px;
 }
 
-/* Inspector tool grid */
-.tool-grid {
+/* Insert and tool grids: rows of an icon and a short name, two to a row. */
+.tool-grid,
+.insert-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
 }
 
-/* Insert and annotate tiles: outlined rather than filled, so a grid of six doesn't outweigh the
-   fields around it. The fill arrives on hover, as with the other quiet controls. */
 .tool-btn {
   display: flex;
-  text-align: center;
-  line-height: 1.15;
-  padding: 0 4px;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 54px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  gap: 9px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg-muted);
-  font-size: 12px;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
 }
 
 .tool-btn > svg {
-  color: var(--fg);
+  flex: none;
+  color: var(--fg-faint);
 }
 
-/* The selected tool (.on, below) keeps its accent border and fill under the pointer. */
+.tool-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tool-btn:not(.on):hover:not(:disabled) {
   color: var(--fg);
   background: var(--hover);
-  border-color: color-mix(in srgb, var(--fg) 18%, transparent);
 }
 
 .tool-btn:not(.on):active:not(:disabled) {
   background: var(--press);
 }
 
-.tool-btn.on {
-  border-color: var(--accent);
+/* The selected tool. */
+.tool-btn.on,
+.tool-btn.on > svg {
   background: var(--accent-soft);
-  color: var(--fg);
+  color: var(--accent-ink);
+}
+
+.tool-btn.on > svg {
+  background: none;
 }
 
 .tool-btn:disabled {
   opacity: 0.4;
-}
-
-.insert-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
 }
 
 /* Insert-table size picker */
@@ -1677,9 +1753,6 @@ button.section-title:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--field);
 }
 
 .toggle-row .icon-btn {
@@ -1713,7 +1786,7 @@ button.section-title:hover {
   z-index: 101;
   min-width: 220px;
   padding: 5px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   max-height: calc(100vh - 16px);
@@ -1724,19 +1797,25 @@ button.section-title:hover {
 .menu-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
 }
 
+.menu-item svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
 /* --danger is a fill colour; as menu text it falls under 4.5:1 once an item has the focus fill.
    --menu-danger (set per theme above) clears 4.8:1 on the menu with or without it. */
-.menu-item.danger {
+.menu-item.danger,
+.menu-item.danger svg {
   color: var(--menu-danger);
 }
 
@@ -1752,24 +1831,19 @@ button.section-title:hover {
   color: var(--fg-muted);
 }
 
+/* Under the pointer: the neutral selected fill. Blue is kept for what's selected or on. */
 .menu-item:not(:disabled):not(:focus-visible):hover {
-  background: var(--accent);
-  color: #fff;
+  background: var(--selected);
 }
 
 .menu-item:not(:disabled):not(:focus-visible):hover .kbd,
 .menu-item:not(:disabled):not(:focus-visible):hover svg {
-  color: #fff;
+  color: var(--fg-muted);
 }
 
-/* Red can't sit on the accent, so a destructive item hovers with the neutral fill and stays red. */
-.menu-item.danger:not(:disabled):not(:focus-visible):hover {
-  background: var(--hover);
-  color: var(--menu-danger);
-}
-
+.menu-item.danger:not(:disabled):not(:focus-visible):hover,
 .menu-item.danger:not(:disabled):not(:focus-visible):hover svg {
-  color: inherit;
+  color: var(--menu-danger);
 }
 
 .menu-item:disabled {
@@ -1883,282 +1957,73 @@ button.section-title:hover {
   }
 }
 
-/* ───────────────────────── Canvas toggles & inspector header ───────────────────────── */
+/* ───────────────────────── Agents view (AgentChatPanel.tsx) ───────────────────────── */
 
-.canvas-toggles {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  z-index: 15;
-  display: flex;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.canvas-toggles .icon-btn {
-  pointer-events: auto;
-  background: var(--raised);
-  box-shadow: var(--shadow-pop);
-}
-
-.inspector-header .title {
-  font-weight: 600;
+/* The agents in a shared document and their chat, docked in the inspector's column. */
+.agent-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-/* ───────────────────────── Home ───────────────────────── */
-
-.home {
-  position: relative;
-  flex: 1;
-  overflow: auto;
-  background: var(--canvas);
-}
-
-.home-inner {
-  position: relative;
-  max-width: 920px;
-  margin: 0 auto;
-  padding: 56px 40px 64px;
-}
-
-.home-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 28px;
-}
-
-.home-header-actions {
-  display: flex;
-  gap: 2px;
-}
-
-.home-header-actions .icon-btn {
-  min-width: 32px;
-  height: 32px;
-  color: var(--fg);
-}
-
-.home-header h1 {
-  margin: 0;
-  display: flex;
-}
-
-.home-header p {
-  margin: 0;
-  font-size: 14px;
-}
-
-/* Open on the left; the file types you can make, as a list in one panel, on the right. */
-.home-actions {
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) minmax(0, 2.4fr);
-  gap: 12px;
-  margin-bottom: 40px;
-}
-
-/* Open… is also where files can be dropped, so it reads as a drop zone: dashed, with its icon,
-   name, hint and shortcut stacked in the middle. It lights up while files are dragged over. */
-.home-open {
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 20px 18px;
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--fg) 32%, transparent);
-  background: transparent;
-  text-align: center;
-}
-
-/* Hover stays neutral; the accent is kept for files actually being dragged over. */
-.home-open:hover {
-  border-color: color-mix(in srgb, var(--fg) 48%, transparent);
-  background: var(--hover);
-}
-
-.home-open.drop {
-  border-style: solid;
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-
-.home-open .action-card-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.home-open .action-card-text {
-  align-items: center;
-  gap: 3px;
-}
-
-.home-open .action-card-text strong {
-  font-size: 14px;
-}
-
-/* Out of a card and on the canvas: --home-hint keeps 4.5:1 and --focus-strong 3:1 there and on
-   the hover fill. */
-.home-open .action-card-text .muted {
-  color: var(--home-hint);
-}
-
-.home-open:focus-visible {
-  outline-color: var(--focus-strong);
-}
-
-.home-open .kbd {
-  position: static;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--raised);
-  color: var(--fg-muted);
-}
-
-.home-new {
-  padding: 10px 10px 8px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--panel);
-}
-
-.home-new h2 {
-  margin: 4px 8px 8px;
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.home-new-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 2px 6px;
-}
-
-@media (max-width: 760px) {
-  .home-actions {
-    grid-template-columns: 1fr;
-  }
-}
-
-.home-recents-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-
-.home-recents h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-/* Dividers mix from the text colour: the light theme's --line-soft matches its canvas exactly,
-   which hid them. */
-.recent-list {
-  --recent-line: color-mix(in srgb, var(--fg) 9%, transparent);
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-top: 1px solid var(--recent-line);
-}
-
-/* Each item is a grid of the row button and its More button, so More has its own column and can
-   never cover the time, however narrow Home gets. The hover fill sits behind both. */
-.recent-item {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 28px;
-  align-items: center;
-  column-gap: 12px;
-  padding-right: 8px;
-  border-bottom: 1px solid var(--recent-line);
-}
-
-.recent-item::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 6px;
   border-radius: var(--radius-sm);
 }
 
-.recent-item:hover::before {
-  background: var(--hover);
-}
-
-/* The name gives way before the time: it truncates rather than pushing the row wider than Home. */
-.recent-row {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1.2fr) minmax(0, 1.5fr) 100px;
-  align-items: center;
-  gap: 12px;
+.agent-row-name {
   min-width: 0;
-  height: 42px;
-  padding: 0 0 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.recent-icon {
-  display: grid;
-  place-items: center;
+.pane .agent-row .share-avatar,
+.pane .chat-list .share-avatar {
+  width: 22px;
+  height: 22px;
+  box-shadow: none;
 }
 
-.recent-name {
+.pane > .sidebar-scroll > .chat-panel {
+  flex-shrink: 1;
+  min-height: 120px;
+}
+
+.pane .chat-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 4px 6px 8px;
+  gap: 12px;
+}
+
+.pane .chat-name {
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.recent-path {
-  color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-  text-align: left;
+.pane .chat-meta {
+  font-size: 13px;
+  gap: 7px;
 }
 
-.recent-time {
-  color: var(--fg-muted);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.pane .chat-meta time {
+  color: var(--fg-faint);
+  font-size: 12px;
 }
 
-.recent-more.icon-btn {
-  justify-self: center;
-  min-width: 26px;
-  height: 26px;
-  padding: 0;
+.pane .chat-text {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 18px;
   color: var(--fg-muted);
 }
 
-.recent-item:hover .recent-more,
-.recent-item:focus-within .recent-more {
+.pane .chat-para {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--selected);
   color: var(--fg);
-}
-
-.recent-more.icon-btn:focus-visible {
-  outline-color: var(--focus-strong);
-}
-
-.recent-more.icon-btn:hover,
-.recent-more.icon-btn[aria-expanded='true'] {
-  background: var(--press);
-  color: var(--fg);
+  font-size: 12px;
 }
 
 /* ───────────────────────── Switch & checkbox ───────────────────────── */
@@ -2166,12 +2031,12 @@ button.section-title:hover {
 .switch {
   position: relative;
   flex: none;
-  width: 34px;
-  height: 20px;
+  width: 28px;
+  height: 16px;
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--press);
+  background: var(--selected);
   transition: background 0.15s;
 }
 
@@ -2187,16 +2052,16 @@ button.section-title:hover {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transition: transform 0.15s;
+  background: var(--fg-muted);
+  transition: transform 0.15s, background 0.15s;
 }
 
 .switch.on .switch-knob {
-  transform: translateX(14px);
+  transform: translateX(12px);
+  background: #fff;
 }
 
 .check {
@@ -2300,7 +2165,7 @@ button.section-title:hover {
 .dialog-icon {
   flex: none;
   margin-top: 1px;
-  color: var(--accent);
+  color: var(--fg-muted);
 }
 
 .dialog-warning .dialog-icon {
@@ -2320,16 +2185,16 @@ button.section-title:hover {
 
 .dialog-text h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
 .dialog-text p {
   margin: 0;
   color: var(--fg-muted);
-  line-height: 1.45;
+  line-height: 18px;
   white-space: pre-line;
   overflow-wrap: anywhere;
   user-select: text;
@@ -2374,17 +2239,18 @@ button.section-title:hover {
 }
 
 .app[data-focus] .pane,
-.app[data-focus] .canvas-toggles {
+.app[data-focus] .split-head {
   display: none;
 }
 
-.app[data-focus] .canvas-bar {
+/* The footer row stays out of sight until the pointer goes there. */
+.app[data-focus] .panel-foot {
   opacity: 0;
   transition: opacity 0.25s;
 }
 
-.app[data-focus] .canvas-bar:hover,
-.app[data-focus] .canvas-bar:focus-within {
+.app[data-focus] .panel-foot:hover,
+.app[data-focus] .panel-foot:focus-within {
   opacity: 1;
 }
 
@@ -2475,14 +2341,28 @@ button.section-title:hover {
   background: var(--line);
 }
 
-/* Open folder: a file tree beside the tabs (⇧⌘O, ⇧⌘E) */
+/* The rounded panel under the tabs, holding the open folder, the sidebar, the document and the inspector. */
 .app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 0 8px 8px;
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  overflow: hidden;
+  position: relative;
+}
+
+/* Open folder: a file tree beside the document (⇧⌘O, ⇧⌘E) */
+.app-main {
   flex: 1;
   min-height: 0;
   display: flex;
 }
 
-.app-body > .views {
+.app-body > .views,
+.app-main > .views {
   flex: 1;
   min-width: 0;
 }
@@ -2498,27 +2378,8 @@ button.section-title:hover {
 
 /* Half a window is too narrow for both side panels: the sidebar goes, and only the focused pane keeps its inspector. */
 .views[data-split] > .view[data-pane] .pane.left,
-.views[data-split] > .view[data-focused='false'] .pane.right,
-.views[data-split] > .view[data-focused='false'] .canvas-toggles {
+.views[data-split] > .view[data-focused='false'] .pane.right {
   display: none;
-}
-
-.views[data-split] > .view[data-pane]::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 30;
-  height: 2px;
-  background: var(--accent);
-  opacity: 0;
-  transition: opacity 0.15s;
-  pointer-events: none;
-}
-
-.views[data-split] > .view[data-focused='true']::after {
-  opacity: 1;
 }
 
 .split-divider {
@@ -2548,9 +2409,9 @@ button.section-title:hover {
   background: var(--accent);
 }
 
+/* The other tab in split view. */
 .tab.beside {
-  background: color-mix(in srgb, var(--tab-active) 55%, transparent);
-  border-color: var(--line-soft);
+  color: var(--fg-muted);
 }
 
 /* Focus mode hides the open folder's sidebar too. */
@@ -2560,29 +2421,24 @@ button.section-title:hover {
 
 /* ───────────────────────── Sharing (components/Share.tsx) ───────────────────────── */
 
+/* The title bar's Share button: text. */
 .share-btn {
   flex: none;
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  height: 24px;
-  margin-right: 4px;
-  padding: 0 4px;
+  height: 28px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-}
-
-.share-btn:hover {
+  border-radius: var(--radius-sm);
   background: var(--hover);
   color: var(--fg);
 }
 
-.share-btn.live {
-  color: var(--accent);
+.share-btn:hover,
+.share-btn[aria-expanded='true'] {
+  background: var(--selected);
 }
 
 .share-btn-dot {
@@ -2592,8 +2448,31 @@ button.section-title:hover {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--success);
+  background: var(--accent);
   box-shadow: 0 0 0 2px var(--chrome);
+}
+
+/* Who's in the document, each in a circle. On a soft pill while the agents view is open. */
+.share-faces {
+  flex: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.share-faces:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.share-faces.on {
+  background: var(--selected);
 }
 
 .share-stack {
@@ -2601,7 +2480,7 @@ button.section-title:hover {
 }
 
 .share-stack .share-avatar + .share-avatar {
-  margin-left: -6px;
+  margin-left: -4px;
 }
 
 .share-avatar {
@@ -2609,13 +2488,13 @@ button.section-title:hover {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   box-shadow: 0 0 0 2px var(--chrome);
   color: #fff;
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -2648,17 +2527,28 @@ button.section-title:hover {
   color: var(--accent);
 }
 
-/* An agent's picture: its logo on white, ringed in its color (collab/cursors.tsx). */
+/* An agent's picture: its logo on white in a circle, ringed in its color (collab/cursors.tsx).
+   The logo fits inside the circle. */
 .share-avatar.agent {
+  overflow: hidden;
   background: #fff;
-  box-shadow: 0 0 0 1.5px var(--peer), 0 0 0 3px var(--chrome);
+  box-shadow: inset 0 0 0 1.5px var(--peer), 0 0 0 2px var(--chrome);
   color: #111;
 }
 
 .share-avatar.agent img {
-  width: 72%;
-  height: 72%;
+  width: 62%;
+  height: 62%;
   object-fit: contain;
+}
+
+/* Lists drop the ring that parts faces in the title bar; an agent keeps the one in its color,
+   so its white circle shows on a white panel. */
+.share-people .share-avatar.agent,
+.share-ask .share-avatar.agent,
+.chat-list .share-avatar.agent,
+.agent-row .share-avatar.agent {
+  box-shadow: inset 0 0 0 1.5px var(--peer);
 }
 
 /* Someone joined or left a shared document (collab/Arrivals.tsx): top right, under the share

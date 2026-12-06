@@ -1,10 +1,11 @@
-import { Users } from 'lucide-react'
+import { MessagesSquare, Users } from 'lucide-react'
 import { lazy, useEffect, useRef } from 'react'
 import type { PeerAvatar as PeerAvatarType } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/state'
 import { isTauri } from '../lib/platform'
 import { useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
+import { toggleAgentsView, useAgentsShown, useHasChat, useUnseen } from './AgentChat'
 import { LazyBoundary } from './LazyBoundary'
 
 const SharePanel = lazy(() => import('./Share').then((m) => ({ default: m.SharePanel })))
@@ -29,6 +30,7 @@ export function canShare(tabId: string) {
   return !!tab && (SHAREABLE.has(tab.kind) || !!useCollab.getState()[tabId])
 }
 
+/** The title bar's Share button: a text button that opens the Share panel. */
 export function ShareButton() {
   const activeId = useWorkspace((s) => s.activeId)
   const kind = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId)?.kind)
@@ -45,7 +47,6 @@ export function ShareButton() {
   const peers = on ? state.peers : []
   const label = live ? (state.role === 'host' ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document') : isTauri ? 'Share' : 'Share on your network'
   const waiting = live ? (state.waiting?.length ?? 0) : 0
-  const Avatar = loadedAvatar ?? LazyPeerAvatar
   return (
     <>
       <button
@@ -58,17 +59,7 @@ export function ShareButton() {
         title={label}
         onClick={() => useSharePanel.setState({ tabId: openFor === activeId ? null : activeId })}
       >
-        {peers.length ? (
-          <LazyBoundary fallback={<Users size={14} />}>
-            <span className="share-stack">
-              {peers.slice(0, 3).map((p) => (
-                <Avatar key={p.client} peer={p} />
-              ))}
-            </span>
-          </LazyBoundary>
-        ) : (
-          <Users size={14} />
-        )}
+        Share
         {live && (!peers.length || waiting > 0) && <span className="share-btn-dot" />}
       </button>
       {openFor === activeId && (
@@ -77,5 +68,46 @@ export function ShareButton() {
         </LazyBoundary>
       )}
     </>
+  )
+}
+
+/**
+ * Who's in the document in front, each in a circle. Once the agents have
+ * said something, the faces open the agents view in the inspector's place (with a dot for
+ * what's new); before that they open the Share panel, which lists everyone.
+ */
+export function ShareFaces() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const state = useCollab((s) => s[activeId])
+  const hasChat = useHasChat(activeId)
+  const unseen = useUnseen(activeId)
+  const shown = useAgentsShown(activeId)
+  const on = state?.status === 'live' || state?.status === 'connecting'
+  const peers = on ? state.peers : []
+  if (!peers.length && !hasChat) return null
+  const Avatar = loadedAvatar ?? LazyPeerAvatar
+  const label = hasChat ? (unseen ? `Agents’ chat, ${unseen} new` : 'Agents’ chat') : peers.map((p) => p.name).join(', ')
+  return (
+    <button
+      type="button"
+      className={`share-faces ${shown ? 'on' : ''}`}
+      aria-label={label}
+      aria-pressed={hasChat ? shown : undefined}
+      title={label}
+      onClick={() => (hasChat ? toggleAgentsView(activeId) : useSharePanel.setState({ tabId: activeId }))}
+    >
+      {peers.length ? (
+        <LazyBoundary fallback={<Users size={14} />}>
+          <span className="share-stack">
+            {peers.slice(0, 3).map((p) => (
+              <Avatar key={p.client} peer={p} />
+            ))}
+          </span>
+        </LazyBoundary>
+      ) : (
+        <MessagesSquare size={15} />
+      )}
+      {hasChat && unseen > 0 && <span className="share-btn-dot" />}
+    </button>
   )
 }
