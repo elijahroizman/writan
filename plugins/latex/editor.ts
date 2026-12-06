@@ -5,6 +5,7 @@
 
 import { HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
+import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { PdfView, PluginEditor, PluginEditorContext, TexStatus } from '../../src/plugins/api'
 import { encode, mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
@@ -71,10 +72,11 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   }
   const tex = context.tex
   let destroyed = false
+  let docVersion = 0
   let pdf: Uint8Array | null = null
   let compiling = false
   /** Text waiting to compile once the running compile finishes. */
-  let queued: string | null = null
+  let queued: { text: string; version: number } | null = null
   /** Typing happened in source-only view, where nothing compiles; compile when the PDF shows. */
   let stale = false
   let lastCompiled: string | null = null
@@ -93,7 +95,16 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     language: StreamLanguage.define(stex),
     highlight,
     lineNumbers: true,
-    extensions: latexAutocomplete(),
+    extensions: [
+      latexAutocomplete(),
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged) return
+        docVersion++
+        // Drop any stale queued source and cancel any superseded in-flight compile immediately.
+        queued = null
+        if (compiling) tex?.cancel?.()
+      }),
+    ],
     placeholder: '\\documentclass{article} …',
     delay: () => (context.previewDelay?.() ?? 3) * 1000,
     onIdle: (text) => {
@@ -124,11 +135,18 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     return magic && ENGINES.some((e) => e.id === magic) ? magic : guessEngine(text)
   }
 
+  const isCancelledCompile = (err: unknown) => {
+    if (err instanceof Error && err.name === 'AbortError') return true
+    const msg = err instanceof Error ? err.message : String(err)
+    return msg === 'TEX_CANCELLED' || msg.includes('TEX_CANCELLED')
+  }
+
   async function compile(text: string, force = false) {
     if (destroyed) return
     if (!force && text === lastCompiled) return
     if (compiling) {
-      queued = text
+      queued = { text, version: docVersion }
+      tex?.cancel?.()
       return
     }
     if (!tex) {
@@ -138,10 +156,12 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     compiling = true
     stale = false
     failures = []
+    const versionAtStart = docVersion
     updateStatus()
     try {
       // TeX may have been installed since (from Settings, or outside Writan).
       if (force || !texStatus?.installed) texStatus = await tex.status()
+      if (destroyed || docVersion !== versionAtStart) return
       if (!texStatus.installed) {
         setEmpty(pdf ? null : 'LaTeX needs TeX to make the PDF. Install it from the sidebar.')
         return
@@ -152,7 +172,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         return
       }
       const result = await tex.compile(text, { engine })
-      if (destroyed) return
+      if (destroyed || docVersion !== versionAtStart) return
       lastCompiled = text
       compiledAt = Date.now()
       problems = parseLog(result.log, result.file)
@@ -167,7 +187,9 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       }
       if (!result.pdf && !problems.some((p) => p.severity === 'error')) failures.push({ severity: 'error', message: 'TeX didn’t make a PDF, and its log doesn’t say why.' })
     } catch (err) {
-      failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
+      if (!isCancelledCompile(err)) {
+        failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
+      }
     } finally {
       compiling = false
       renderProblems()
@@ -175,7 +197,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       if (queued !== null && !destroyed) {
         const next = queued
         queued = null
-        void compile(next)
+        if (next.version === docVersion) void compile(next.text)
       }
     }
   }
@@ -227,10 +249,15 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     if (!context.saveFile) saveButton.hidden = true
   }
 
+  let lastEngineSig = ''
   /** The engine menu: Automatic, or one written into the document as `% !TEX program`. */
   function refreshEngineMenu(text: string) {
     const magic = magicEngine(text)
     const auto = guessEngine(text)
+    const selected = magic && ENGINES.some((e) => e.id === magic) ? magic : ''
+    const sig = `${auto}:${selected}`
+    if (sig === lastEngineSig) return
+    lastEngineSig = sig
     const options = [{ id: '', label: `Automatic (${engineLabel(auto)})` }, ...ENGINES]
     engineSelect.replaceChildren(
       ...options.map((o) => {
@@ -239,7 +266,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         return option
       }),
     )
-    engineSelect.value = magic && ENGINES.some((e) => e.id === magic) ? magic : ''
+    engineSelect.value = selected
   }
 
   function setEngine(id: string) {
@@ -296,11 +323,20 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   }
 
   let outlineTimer = 0
-  function refreshOutline(text: string) {
+  let lastOutlineDoc: unknown = null
+  let lastOutlineSig = ''
+  function refreshOutline(text?: string) {
     window.clearTimeout(outlineTimer)
-    refreshEngineMenu(text)
+    const doc = kit.source.state.doc
+    if (text === undefined && doc === lastOutlineDoc) return
+    lastOutlineDoc = doc
+    const source = text ?? kit.text()
+    refreshEngineMenu(source)
     if (!outlineBody) return
-    const headings = outline(text)
+    const headings = outline(source)
+    const sig = headings.map((h) => `${h.level}:${h.line}:${h.title}`).join('\n')
+    if (sig === lastOutlineSig && outlineBody.childElementCount > 0) return
+    lastOutlineSig = sig
     if (!headings.length) {
       outlineBody.replaceChildren(sidebarHint('Sections will appear here as an outline.'))
       return
@@ -309,10 +345,11 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     outlineBody.replaceChildren(...headings.map((h) => sidebarItem(h.title, { indent: h.level - top, onClick: () => kit.goToLine(h.line) })))
   }
 
-  // The outline follows typing sooner than the PDF does.
+  // The outline follows typing sooner than the PDF does, skipping scans when the document didn't change.
   kit.source.dom.addEventListener('keyup', () => {
+    if (kit.source.state.doc === lastOutlineDoc) return
     window.clearTimeout(outlineTimer)
-    outlineTimer = window.setTimeout(() => refreshOutline(kit.text()), 400)
+    outlineTimer = window.setTimeout(() => refreshOutline(), 400)
   })
 
   refreshOutline(kit.text())
@@ -331,6 +368,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     zoom: (direction) => pdfView?.zoom(direction),
     destroy() {
       destroyed = true
+      tex?.cancel?.()
       window.clearTimeout(outlineTimer)
       pdfView?.destroy()
       kit.destroy()

@@ -262,6 +262,7 @@ pub fn run() {
             ocr::ocr_read_pack,
             tex::tex_status,
             tex::tex_compile,
+            tex::tex_cancel,
             tex::tex_forget,
             tex::tex_install,
             tex::tex_uninstall_method,

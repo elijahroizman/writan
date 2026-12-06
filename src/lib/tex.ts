@@ -126,39 +126,97 @@ export const INSTALL_CHOICES: { variant: InstallVariant; name: string; size: str
         ]
       : []
 
-/** Compiles one at a time per tab; asking again while one runs replaces the waiting request. */
+function cancelledError() {
+  const err = new Error('TeX compile cancelled')
+  err.name = 'AbortError'
+  return err
+}
+
+let nextGlobalReqId = 0
+
+/** Compiles one at a time per tab; asking again while one runs cancels it and replaces any waiting request. */
 export function texService(tabId: string, folder: () => string | null, job: () => string): TexService {
-  let running: Promise<unknown> = Promise.resolve()
+  interface QueuedCompile {
+    id: number
+    source: string
+    engine: string
+    resolve: (result: TexResult) => void
+    reject: (err: unknown) => void
+  }
+  let activeReqId = 0
+  let pending: QueuedCompile | null = null
   // Compiles run after each pause in typing: count the first one per document.
   let counted = false
+
+  const cancelNative = (requestId: number) => {
+    if (requestId > 0 && isTauri && !texTestHook()) void invoke('tex_cancel', { key: tabId, requestId }).catch(() => {})
+  }
+
+  const runOne = async (req: QueuedCompile) => {
+    activeReqId = req.id
+    try {
+      const hook = texTestHook()
+      if (hook) {
+        req.resolve(await hook.compile(req.source, { engine: req.engine }))
+        return
+      }
+      const reply = await invoke<ArrayBuffer>('tex_compile', {
+        key: tabId,
+        source: req.source,
+        dir: folder(),
+        engine: req.engine,
+        job: job(),
+        requestId: req.id,
+      })
+      const bytes = new Uint8Array(reply)
+      const data = new DataView(reply)
+      const pdfLength = data.getUint32(0, true)
+      const fileLength = data.getUint32(4 + pdfLength, true)
+      const text = new TextDecoder()
+      req.resolve({
+        pdf: pdfLength ? bytes.slice(4, 4 + pdfLength) : null,
+        file: text.decode(bytes.subarray(8 + pdfLength, 8 + pdfLength + fileLength)),
+        log: text.decode(bytes.subarray(8 + pdfLength + fileLength)),
+      })
+    } catch (err) {
+      req.reject(err)
+    } finally {
+      if (activeReqId === req.id) activeReqId = 0
+      const next = pending
+      pending = null
+      if (next) void runOne(next)
+    }
+  }
+
   return {
     status: () => refreshTex(),
     install: async () => {
       const status = await refreshTex()
       return status.installed ? status : offerTexInstall()
     },
+    cancel: () => {
+      if (pending) {
+        pending.reject(cancelledError())
+        pending = null
+      }
+      if (activeReqId > 0) cancelNative(activeReqId)
+    },
     compile: (source, { engine }) => {
       if (!counted) {
         counted = true
         track('feature_used', { feature: 'latex_compile', kind: 'latex' })
       }
-      const next = running.then(async (): Promise<TexResult> => {
-        const hook = texTestHook()
-        if (hook) return hook.compile(source, { engine })
-        const reply = await invoke<ArrayBuffer>('tex_compile', { key: tabId, source, dir: folder(), engine, job: job() })
-        const bytes = new Uint8Array(reply)
-        const data = new DataView(reply)
-        const pdfLength = data.getUint32(0, true)
-        const fileLength = data.getUint32(4 + pdfLength, true)
-        const text = new TextDecoder()
-        return {
-          pdf: pdfLength ? bytes.slice(4, 4 + pdfLength) : null,
-          file: text.decode(bytes.subarray(8 + pdfLength, 8 + pdfLength + fileLength)),
-          log: text.decode(bytes.subarray(8 + pdfLength + fileLength)),
+      return new Promise<TexResult>((resolve, reject) => {
+        const req: QueuedCompile = { id: ++nextGlobalReqId, source, engine, resolve, reject }
+        if (activeReqId === 0) {
+          void runOne(req)
+          return
         }
+        // Supersede any earlier waiting compile and immediately cancel the specific in-flight native request.
+        if (pending) pending.reject(cancelledError())
+        pending = req
+        cancelNative(activeReqId)
       })
-      running = next.catch(() => {})
-      return next
     },
   }
 }

@@ -5,7 +5,7 @@
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { acceptCompletion, autocompletion, snippet, startCompletion } from '@codemirror/autocomplete'
 import { Prec } from '@codemirror/state'
-import type { Extension } from '@codemirror/state'
+import type { Extension, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { keymap } from '@codemirror/view'
 import type { LatexCommand, LatexEnvironment } from './commands'
@@ -63,16 +63,70 @@ function environmentOption(e: LatexEnvironment, closing: boolean, indent: string
 const COMMAND_OPTIONS = LATEX_COMMANDS.map(commandOption)
 const KNOWN = new Set(LATEX_COMMANDS.map((c) => c.name))
 
-/** Commands the document defines itself (\newcommand, \def, \DeclareMathOperator). */
-function ownCommands(text: string): Completion[] {
+interface DocSymbols {
+  labels?: Completion[]
+  cites?: Completion[]
+  ownCommands?: Completion[]
+}
+
+/** Cached document-wide completion symbols keyed by CodeMirror's immutable Text tree. */
+const docSymbolsCache = new WeakMap<Text, DocSymbols>()
+
+function symbolsFor(doc: Text): DocSymbols {
+  let cached = docSymbolsCache.get(doc)
+  if (!cached) {
+    cached = {}
+    docSymbolsCache.set(doc, cached)
+  }
+  return cached
+}
+
+/** Commands the document defines itself (\newcommand, \def, \DeclareMathOperator), cached per doc revision. */
+function ownCommandsFor(doc: Text): Completion[] {
+  const cache = symbolsFor(doc)
+  if (cache.ownCommands) return cache.ownCommands
   const out = new Map<string, Completion>()
+  const text = doc.toString()
   const re = /\\(?:(?:re)?newcommand\*?|providecommand\*?|DeclareMathOperator\*?|def|let)\s*\{?\s*(\\[a-zA-Z@]+)/g
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const name = m[1]
     if (KNOWN.has(name) || out.has(name)) continue
     out.set(name, { label: name })
   }
-  return [...out.values()]
+  cache.ownCommands = [...out.values()]
+  return cache.ownCommands
+}
+
+function labelsFor(doc: Text): Completion[] {
+  const cache = symbolsFor(doc)
+  if (cache.labels) return cache.labels
+  const names = new Set<string>()
+  const re = /\\label\{([^}]+)\}/g
+  const iter = doc.iterLines()
+  while (!iter.next().done) {
+    const line = iter.value
+    if (!line.includes('\\label')) continue
+    re.lastIndex = 0
+    for (let m = re.exec(line); m; m = re.exec(line)) names.add(m[1])
+  }
+  cache.labels = [...names].map((n) => ({ label: n }))
+  return cache.labels
+}
+
+function citesFor(doc: Text): Completion[] {
+  const cache = symbolsFor(doc)
+  if (cache.cites) return cache.cites
+  const keys = new Set<string>()
+  const re = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g
+  const iter = doc.iterLines()
+  while (!iter.next().done) {
+    const line = iter.value
+    if (!line.includes('\\bibitem')) continue
+    re.lastIndex = 0
+    for (let m = re.exec(line); m; m = re.exec(line)) keys.add(m[1])
+  }
+  cache.cites = [...keys].map((k) => ({ label: k }))
+  return cache.cites
 }
 
 const LABEL_COMMANDS = /\\(?:ref|eqref|pageref|autoref|nameref|cref|Cref|vref)\{([^}\s]*)$/
@@ -94,20 +148,17 @@ function latexCompletions(context: CompletionContext): CompletionResult | null {
     }
   }
 
-  const text = context.state.doc.toString()
   const label = LABEL_COMMANDS.exec(before)
   if (label) {
-    const names = new Set<string>()
-    for (const m of text.matchAll(/\\label\{([^}]+)\}/g)) names.add(m[1])
-    if (!names.size) return null
-    return { from: context.pos - label[1].length, options: [...names].map((n) => ({ label: n })), validFor: /^[^}\s]*$/ }
+    const options = labelsFor(context.state.doc)
+    if (!options.length) return null
+    return { from: context.pos - label[1].length, options, validFor: /^[^}\s]*$/ }
   }
   const cite = CITE_COMMANDS.exec(before)
   if (cite) {
-    const keys = new Set<string>()
-    for (const m of text.matchAll(/\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g)) keys.add(m[1])
-    if (!keys.size) return null
-    return { from: context.pos - cite[1].length, options: [...keys].map((k) => ({ label: k })), validFor: /^[^,}\s]*$/ }
+    const options = citesFor(context.state.doc)
+    if (!options.length) return null
+    return { from: context.pos - cite[1].length, options, validFor: /^[^,}\s]*$/ }
   }
 
   const word = /\\[a-zA-Z@]*\*?$/.exec(before)
@@ -115,7 +166,8 @@ function latexCompletions(context: CompletionContext): CompletionResult | null {
   const from = context.pos - word[0].length
   // `\\` is a line break, not the start of a command.
   if (/(^|[^\\])(\\\\)+$/.test(before.slice(0, word.index + 1))) return null
-  return { from, options: [...COMMAND_OPTIONS, ...ownCommands(text)], validFor: /^\\[a-zA-Z@]*\*?$/ }
+  const own = ownCommandsFor(context.state.doc)
+  return { from, options: own.length ? [...COMMAND_OPTIONS, ...own] : COMMAND_OPTIONS, validFor: /^\\[a-zA-Z@]*\*?$/ }
 }
 
 /** Suggestions as you type, Tab or Enter to pick one, styled like Writan's other lists. */
