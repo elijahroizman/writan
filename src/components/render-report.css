@@ -14,7 +14,7 @@
   align-items: flex-start;
 }
 .render-report-head svg {
-  color: var(--accent);
+  color: var(--fg-muted);
   flex: none;
   margin-top: 2px;
 }
@@ -61,7 +61,7 @@
   display: block;
   margin-top: 10px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .render-report-note {
   box-sizing: border-box;

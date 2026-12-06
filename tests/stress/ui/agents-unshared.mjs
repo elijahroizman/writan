@@ -79,7 +79,7 @@ try {
   const s1 = await share(a.page)
   check('it’s open to this computer’s agents only', s1?.role === 'host' && s1.private === true && s1.status === 'live' && !s1.code && !s1.invite, JSON.stringify(s1))
   check('the tab isn’t marked shared', (await a.page.locator('.tab-shared').count()) === 0)
-  await a.page.waitForFunction(() => document.querySelector('.share-btn .share-avatar.agent img'))
+  await a.page.waitForFunction(() => document.querySelector('.share-faces .share-avatar.agent img'))
   check('the title bar shows the agent’s logo', true)
   check('the share button still says Share', (await a.page.locator('.share-btn').getAttribute('aria-label')) === 'Share on your network')
   const dirty = await a.page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId))

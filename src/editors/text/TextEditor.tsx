@@ -4,7 +4,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
-import { UndoRedoButtons, Workbench } from '../../components/Workbench'
+import { CanvasBar, UndoRedoButtons, Workbench } from '../../components/Workbench'
 import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
 import { TextFile } from '../../lib/textcodec'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -63,6 +63,7 @@ export default function TextEditor({ tab, active }: EditorProps) {
         markSaved: () => {
           savedText.current = currentText(viewRef.current)
         },
+        preview: async () => (await import('../../lib/previews/draw')).textPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => viewRef.current && openSearchPanel(viewRef.current),
         replace: () => viewRef.current && focusReplace(viewRef.current),
         print: async () => {
@@ -89,13 +90,13 @@ export default function TextEditor({ tab, active }: EditorProps) {
   return (
     <Workbench tab={tab}>
       <div className="txt-editor" ref={host} />
-      <div className="canvas-bar">
+      <CanvasBar>
         <UndoRedoButtons keepFocus onUndo={() => run(undo)} onRedo={() => run(redo)} />
         <span className="sep" />
         <span className="readout">
           Line {cursor.line}, column {cursor.col}
         </span>
-      </div>
+      </CanvasBar>
     </Workbench>
   )
 }

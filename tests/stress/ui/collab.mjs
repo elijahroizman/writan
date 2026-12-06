@@ -66,8 +66,8 @@ try {
   await joinFrom(b.page, invite, 'Bo')
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Second line.'))
   check('the guest opens what the host had typed', (await bodyText(b.page)).includes('Hello from Ada.'))
-  await a.page.waitForFunction(() => document.querySelector('.share-btn .share-avatar'))
-  check('the host sees the guest arrive', (await a.page.locator('.share-btn .share-avatar').count()) === 1)
+  await a.page.waitForFunction(() => document.querySelector('.share-faces .share-avatar'))
+  check('the host sees the guest arrive', (await a.page.locator('.share-faces .share-avatar').count()) === 1)
 
   // The guest types at the end of the second paragraph; the host at the end of the first.
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })

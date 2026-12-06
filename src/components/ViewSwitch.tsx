@@ -26,9 +26,9 @@ export function ViewSwitch({ mode, setMode, labels = DEFAULT_VIEW_LABELS }: { mo
       value={mode}
       onChange={setMode}
       options={[
-        { value: 'read', icon: <BookOpen size={14} />, title: withKeys(labels.read, 'view-read') },
-        { value: 'split', icon: <Columns2 size={14} />, title: withKeys(labels.split, 'view-split') },
-        { value: 'write', icon: <SquarePen size={14} />, title: withKeys(labels.write, 'view-write') },
+        { value: 'read', icon: <BookOpen size={13} />, label: labels.read, title: withKeys(labels.read, 'view-read') },
+        { value: 'split', icon: <Columns2 size={13} />, label: labels.split, title: withKeys(labels.split, 'view-split') },
+        { value: 'write', icon: <SquarePen size={13} />, label: labels.write, title: withKeys(labels.write, 'view-write') },
       ]}
     />
   )

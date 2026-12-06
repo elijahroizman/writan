@@ -28,9 +28,10 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
-import { FindBar, InspectorHeader, Workbench, formatZoom } from '../../components/Workbench'
+import { CanvasBar, FindBar, formatZoom, Workbench } from '../../components/Workbench'
+import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, TextField, ToolButton } from '../../components/ui'
+import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { usePdfToWord } from '../../state/pdfToWord'
@@ -1170,6 +1171,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const s = storeRef.current
           if (s) await printPdf(s)
         },
+        preview: async () => {
+          const s = storeRef.current
+          return s ? (await import('../../lib/previews/draw')).pdfPreview(s) : null
+        },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [tab.id, tab.bytes],
@@ -1271,12 +1276,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const numPages = pages.length
-  const currentTool = TOOLS.find((t) => t.id === tool)!
   const currentPage = pages[page]
   const hist = history.current
 
   const left = (
-    <>
+    <div className="ed-side-block">
       <div className="sidebar-tabs">
         <Segmented
           value={sideTab}
@@ -1307,167 +1311,182 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             }}
           />
         ))}
-    </>
+    </div>
   )
 
   const right = (
-    <>
-      <InspectorHeader kind="pdf">PDF</InspectorHeader>
-      <Section title="Edit text">
-        <Button
-          block
-          variant="primary"
-          disabled={!store || !!wordJob}
-          title="Open an editable Word copy of this PDF, with its text, pictures and tables"
-          onClick={() => void usePdfToWord.getState().start(tab.id)}
-        >
-          <FilePen size={14} /> {wordJob ? 'Converting…' : 'Edit as Word document'}
-        </Button>
-        {wordJob ? (
-          <p className="tool-hint faint" role="status">
-            {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
-          </p>
-        ) : (
-          <p className="tool-hint faint">Opens a copy in a new tab. The PDF stays as it is, and the copy may not look exactly like it.</p>
-        )}
-      </Section>
-      <Section title="Annotate">
-        <div className="tool-grid">
-          {TOOLS.map((t) => (
-            <ToolButton key={t.id} icon={t.icon} label={t.label} active={tool === t.id} title={t.hint} onClick={() => selectTool(t.id)} disabled={!store} />
-          ))}
-        </div>
-        <p className="tool-hint faint">{currentTool.hint}.</p>
-        {tool === 'highlight' && (
-          <div className="swatches">
-            {HIGHLIGHT_COLORS.map((c) => (
-              <button key={c} type="button" aria-label={`Highlight color ${c}`} className={`swatch ${highlightColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setHighlightColor(c)} />
-            ))}
-          </div>
-        )}
-        {tool === 'sign' && <SignPanel onNew={setPad} />}
-        {(tool === 'draw' || tool === 'text') && (
-          <>
-            <div className="swatches">
-              {INK_COLORS.map((c) => (
-                <button key={c} type="button" aria-label={`Color ${c}`} className={`swatch ${inkColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setInkColor(c)} />
+    <InspectorBlocks
+      kind="pdf"
+      blocks={{
+        annotate: (
+          <Section title="Annotate">
+            <Tools label="Annotation tools">
+              {TOOLS.filter((t) => t.id !== 'sign').map((t) => (
+                <IconButton key={t.id} label={t.label} active={tool === t.id} onClick={() => selectTool(t.id)} disabled={!store}>
+                  {t.icon}
+                </IconButton>
               ))}
-            </div>
-            {tool === 'draw' ? (
-              <label className="slider-row">
-                <span className="muted">Thickness</span>
-                <input type="range" min={1} max={20} value={inkThickness} onChange={(e) => setInkThickness(Number(e.currentTarget.value))} />
-                <span className="value">{inkThickness}</span>
-              </label>
-            ) : (
-              <label className="slider-row">
-                <span className="muted">Size</span>
-                <input type="range" min={6} max={72} value={fontSize} onChange={(e) => setFontSize(Number(e.currentTarget.value))} />
-                <span className="value">{fontSize}</span>
-              </label>
+            </Tools>
+            {tool === 'highlight' && (
+              <div className="color-dots" role="group" aria-label="Highlight color">
+                {HIGHLIGHT_COLORS.map((c) => (
+                  <button key={c} type="button" aria-label={`Highlight color ${c}`} className={`color-dot ${highlightColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setHighlightColor(c)} />
+                ))}
+              </div>
             )}
-          </>
-        )}
-      </Section>
-      {hasForm && (
-        <Section title="Form">
-          {formStats && (
-            <p className="form-progress">
-              <span className="form-progress-bar">
-                <span style={{ width: `${formStats.total ? (formStats.filled / formStats.total) * 100 : 0}%` }} />
-              </span>
-              <span className="muted">
-                {formStats.filled} of {formStats.total} filled
-              </span>
-            </p>
-          )}
-          <div className="grid-2">
-            <Button disabled={!store} onClick={() => void nextEmptyField()}>
-              <StepForward size={14} /> Next empty
-            </Button>
-            <Button className="pdf-inspector-toggle" aria-pressed={showFields} onClick={() => setShowFields(!showFields)}>
-              <SquareDashed size={14} /> Show fields
-            </Button>
-          </div>
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
-        </Section>
-      )}
-      <Section title={numPages ? `Page ${page + 1} of ${numPages}` : 'Page'}>
-        <div className="grid-2">
-          <Button disabled={!store} title="Turn the page a quarter turn counterclockwise" onClick={() => rotatePage(page, -1)}>
-            <RotateCcw size={14} /> Rotate left
-          </Button>
-          <Button disabled={!store} title="Turn the page a quarter turn clockwise" onClick={() => rotatePage(page, 1)}>
-            <RotateCw size={14} /> Rotate right
-          </Button>
-          <Button disabled={!store || page <= 0} onClick={() => movePage(page, page - 1)}>
-            <ArrowUpToLine size={14} /> Move up
-          </Button>
-          <Button disabled={!store || page >= numPages - 1} onClick={() => movePage(page, page + 1)}>
-            <ArrowDownToLine size={14} /> Move down
-          </Button>
-          <Button disabled={!store} onClick={() => duplicatePage(page)}>
-            <Copy size={14} /> Duplicate
-          </Button>
-          <Button variant="danger" disabled={!store || numPages <= 1} onClick={() => deletePage(page)}>
-            <Trash2 size={14} /> Delete
-          </Button>
-        </div>
-        <Button block disabled={!store} onClick={() => void insertFromFile(page)}>
-          <FilePlus2 size={14} /> Insert pages from file…
-        </Button>
-        <Button block disabled={!store} onClick={() => void extract([page])}>
-          <FileOutput size={14} /> Extract page as PDF…
-        </Button>
-        {!hasForm && (
-          <Button block disabled={!store} onClick={() => void saveFlattened()} title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed">
-            <Stamp size={14} /> Save flattened copy…
-          </Button>
-        )}
-      </Section>
-      <Section title="Document" collapsible>
-        <dl className="stats">
-          {meta.title && (
-            <>
-              <dt>Title</dt>
-              <dd className="ellipsis" title={meta.title}>
-                {meta.title}
-              </dd>
-            </>
-          )}
-          {meta.author && (
-            <>
-              <dt>Author</dt>
-              <dd className="ellipsis">{meta.author}</dd>
-            </>
-          )}
-          <dt>Pages</dt>
-          <dd>{numPages}</dd>
-          {currentPage && (
-            <>
-              <dt>Page size</dt>
-              <dd>{pageSizeName(currentPage.width, currentPage.height)}</dd>
-            </>
-          )}
-          <dt>File size</dt>
-          <dd>{formatBytes(tab.bytes?.byteLength ?? 0)}</dd>
-          {meta.version && (
-            <>
-              <dt>PDF version</dt>
-              <dd>{meta.version}</dd>
-            </>
-          )}
-          {meta.producer && (
-            <>
-              <dt>Created with</dt>
-              <dd className="wrap">{meta.producer}</dd>
-            </>
-          )}
-        </dl>
-      </Section>
-    </>
+            {(tool === 'draw' || tool === 'text') && (
+              <>
+                <div className="color-dots" role="group" aria-label="Color">
+                  {INK_COLORS.map((c) => (
+                    <button key={c} type="button" aria-label={`Color ${c}`} className={`color-dot ${inkColor === c ? 'on' : ''}`} style={{ background: c }} onClick={() => setInkColor(c)} />
+                  ))}
+                </div>
+                {tool === 'draw' ? (
+                  <label className="slider-row">
+                    <span>Thickness</span>
+                    <input type="range" min={1} max={20} value={inkThickness} onChange={(e) => setInkThickness(Number(e.currentTarget.value))} />
+                    <span className="value">{inkThickness}</span>
+                  </label>
+                ) : (
+                  <label className="slider-row">
+                    <span>Size</span>
+                    <input type="range" min={6} max={72} value={fontSize} onChange={(e) => setFontSize(Number(e.currentTarget.value))} />
+                    <span className="value">{fontSize}</span>
+                  </label>
+                )}
+              </>
+            )}
+          </Section>
+        ),
+        sign: (
+          <Section
+            title="Sign"
+            actions={
+              <IconButton label="Sign" size="sm" active={tool === 'sign'} disabled={!store} onClick={() => selectTool(tool === 'sign' ? 'select' : 'sign')}>
+                <Signature size={14} />
+              </IconButton>
+            }
+          >
+            <div
+              className="pdf-sign"
+              onClickCapture={() => {
+                // Picking a signature or mark puts it on the next page clicked.
+                if (store && tool !== 'sign') selectTool('sign')
+              }}
+            >
+              <SignPanel onNew={setPad} />
+            </div>
+          </Section>
+        ),
+        form: hasForm && (
+          <Section title="Form" actions={formStats && <span className="block-count">{formStats.filled} of {formStats.total} filled</span>}>
+            <ActGrid columns={1}>
+              <Act icon={<StepForward size={15} />} label="Next empty" disabled={!store} onClick={() => void nextEmptyField()} />
+              <div className="act">
+                <SquareDashed size={15} />
+                <span className="act-label">Show fields</span>
+                <Switch label="Show fields" checked={showFields} onChange={setShowFields} />
+              </div>
+              <Act icon={<Stamp size={15} />} label="Save flattened copy…" disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed" />
+            </ActGrid>
+          </Section>
+        ),
+        page: (
+          <Section title={numPages ? `Page ${page + 1}` : 'Page'}>
+            <Tools>
+              <IconButton label="Rotate left" disabled={!store} onClick={() => rotatePage(page, -1)}>
+                <RotateCcw size={15} />
+              </IconButton>
+              <IconButton label="Rotate right" disabled={!store} onClick={() => rotatePage(page, 1)}>
+                <RotateCw size={15} />
+              </IconButton>
+              <IconButton label="Move up" disabled={!store || page <= 0} onClick={() => movePage(page, page - 1)}>
+                <ArrowUpToLine size={15} />
+              </IconButton>
+              <IconButton label="Move down" disabled={!store || page >= numPages - 1} onClick={() => movePage(page, page + 1)}>
+                <ArrowDownToLine size={15} />
+              </IconButton>
+            </Tools>
+            <ActGrid>
+              <Act icon={<Copy size={15} />} label="Duplicate" disabled={!store} onClick={() => duplicatePage(page)} />
+              <Act icon={<FilePlus2 size={15} />} label="Insert" title="Insert pages from file…" disabled={!store} onClick={() => void insertFromFile(page)} />
+              <Act icon={<FileOutput size={15} />} label="Extract" title="Extract page as PDF…" disabled={!store} onClick={() => void extract([page])} />
+              <Act icon={<Trash2 size={15} />} label="Delete" disabled={!store || numPages <= 1} onClick={() => deletePage(page)} />
+              {!hasForm && (
+                <Act
+                  className="wide"
+                  icon={<Stamp size={15} />}
+                  label="Save flattened copy…"
+                  disabled={!store}
+                  onClick={() => void saveFlattened()}
+                  title="A copy whose annotations, signatures and marks are part of the page, so they can’t be changed"
+                />
+              )}
+            </ActGrid>
+          </Section>
+        ),
+        edit: (
+          <Section title="Edit">
+            <ActGrid columns={1}>
+              <Act
+                icon={<FilePen size={15} />}
+                label={wordJob ? 'Converting…' : 'Edit as Word document'}
+                disabled={!store || !!wordJob}
+                title="Opens an editable Word copy in a new tab. The PDF stays as it is."
+                onClick={() => void usePdfToWord.getState().start(tab.id)}
+              />
+            </ActGrid>
+            {wordJob && (
+              <p className="ed-empty" role="status">
+                {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
+              </p>
+            )}
+          </Section>
+        ),
+        document: (
+          <Section title="Document" collapsible>
+            <dl className="stats">
+              {meta.title && (
+                <>
+                  <dt>Title</dt>
+                  <dd className="ellipsis" title={meta.title}>
+                    {meta.title}
+                  </dd>
+                </>
+              )}
+              {meta.author && (
+                <>
+                  <dt>Author</dt>
+                  <dd className="ellipsis">{meta.author}</dd>
+                </>
+              )}
+              <dt>Pages</dt>
+              <dd>{numPages}</dd>
+              {currentPage && (
+                <>
+                  <dt>Page size</dt>
+                  <dd>{pageSizeName(currentPage.width, currentPage.height)}</dd>
+                </>
+              )}
+              <dt>File size</dt>
+              <dd>{formatBytes(tab.bytes?.byteLength ?? 0)}</dd>
+              {meta.version && (
+                <>
+                  <dt>PDF version</dt>
+                  <dd>{meta.version}</dd>
+                </>
+              )}
+              {meta.producer && (
+                <>
+                  <dt>Created with</dt>
+                  <dd className="wrap">{meta.producer}</dd>
+                </>
+              )}
+            </dl>
+          </Section>
+        ),
+      }}
+    />
   )
 
   return (
@@ -1506,7 +1525,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         placeholder="Find in PDF"
       />
       {store && (
-        <div className="canvas-bar">
+        <CanvasBar>
           <IconButton label="Undo (⌘Z)" size="sm" disabled={!hist.canUndo || busy} onClick={() => void undo()}>
             <Undo2 size={14} />
           </IconButton>
@@ -1548,7 +1567,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <IconButton label="Fit page" size="sm" onClick={() => viewer.current?.setZoom('page-fit')}>
             <Scaling size={14} />
           </IconButton>
-        </div>
+        </CanvasBar>
       )}
       {menu && <PopoverMenu anchor={menu} items={pageMenu(menu.index)} onClose={() => setMenu(null)} />}
       {pad && <SignaturePad kind={pad} onClose={padClosed} />}

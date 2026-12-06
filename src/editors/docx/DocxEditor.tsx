@@ -10,8 +10,9 @@ import {
   Bold,
   Crop,
   FileSpreadsheet,
-  FileStack,
+  Grid2x2,
   Hash,
+  Highlighter,
   Image as ImageIcon,
   IndentDecrease,
   IndentIncrease,
@@ -25,7 +26,10 @@ import {
   PilcrowLeft,
   PilcrowRight,
   RemoveFormatting,
+  SeparatorHorizontal,
   Sigma,
+  Square,
+  SquareDashed,
   Strikethrough,
   Subscript,
   Superscript,
@@ -38,8 +42,9 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
-import { Button, ColorField, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker, ToolButton } from '../../components/ui'
+import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
+import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
+import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '../blocks'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
@@ -81,7 +86,7 @@ import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
-import { TrackedChangesSection, trackAuthor } from './TrackedChanges'
+import { TrackedChanges, trackAuthor } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -233,6 +238,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           comments.markSaved()
           commentsChanged.current = false
         },
+        preview: async () => {
+          const ed = editorRef.current
+          return ed ? (await import('../../lib/previews/draw')).wordPreview(ed) : null
+        },
         find: () => setFindOpen('find'),
         replace: () => setFindOpen('replace'),
         zoom: (dir) => {
@@ -366,13 +375,13 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   )
 
   const words = useWordCount(editor)
-  const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter(Boolean).join(' · ')
+  const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter((f): f is string => !!f)
 
   return (
     <Workbench
       tab={tab}
       left={<Outline />}
-      leftFooter={footer ? <span>{footer}</span> : undefined}
+      leftFooter={footer.length ? footer.map((f) => <span key={f}>{f}</span>) : undefined}
       right={
         <Inspector
           tab={tab}
@@ -455,12 +464,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onReplace={(text) => search.replaceCurrent(text)}
         onReplaceAll={(text) => search.replaceAll(text)}
       />
-      <div className="canvas-bar">
+      <CanvasBar>
         <UndoRedo />
         <span className="sep" />
         <PageReadout total={totalPages} />
         <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
-      </div>
+      </CanvasBar>
     </Workbench>
   )
 }
@@ -526,23 +535,26 @@ function useWordCount(editor: WordEngine | null) {
 
 function Outline() {
   const outline = useDocumentOutline()
-  if (outline.isEmpty) return <div className="empty-hint">Headings in the document appear here. Use the Heading styles in the inspector to add them.</div>
   return (
-    <nav className="list" aria-label="Outline">
-      {outline.items.map(({ heading, depth }) => (
-        <button
-          key={heading.blockId}
-          type="button"
-          className={`list-item outline-item ${outline.selectedBlockId === heading.blockId ? 'active' : ''}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          onClick={() => outline.goTo(heading.blockId)}
-        >
-          <span className="label" style={{ fontWeight: depth === 0 ? 550 : 400 }}>
-            {heading.text || 'Untitled heading'}
-          </span>
-        </button>
-      ))}
-    </nav>
+    <Section title="Outline">
+      {outline.isEmpty ? (
+        <p className="ed-empty">No headings</p>
+      ) : (
+        <nav className="list ed-list" aria-label="Outline">
+          {outline.items.map(({ heading, depth }) => (
+            <button
+              key={heading.blockId}
+              type="button"
+              className={`list-item outline-item ${outline.selectedBlockId === heading.blockId ? 'active' : ''}`}
+              style={{ paddingLeft: 8 + depth * 14 }}
+              onClick={() => outline.goTo(heading.blockId)}
+            >
+              <span className="label">{heading.text || 'Untitled heading'}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+    </Section>
   )
 }
 
@@ -606,6 +618,7 @@ function Inspector({
   const pageBreak = useEditorCommand('insert.pageBreak')
   const editor = useDocxEditor()
   const [tableOpen, setTableOpen] = useState(false)
+  const [highlightOpen, setHighlightOpen] = useState(false)
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
   const mathTag = useEditorState((s) => s.mathTag)
@@ -625,191 +638,216 @@ function Inspector({
   }, [style.options])
 
   return (
-    <>
-      <InspectorHeader kind="docx">Document</InspectorHeader>
-      <Section title="Text">
-        <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
-        <div className="docx-font-row">
-          <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
-          <NumberField
-            label={<span className="faint">pt</span>}
-            // The editor speaks half-points (Word's unit); show points.
-            value={size.value != null ? Number(size.value) / 2 : null}
-            precision={1}
-            step={1}
-            min={1}
-            max={400}
-            disabled={!size.isEnabled}
-            onCommit={(v) => size.execute(Math.round(v * 2))}
-          />
-        </div>
-        <div className="toggle-row">
-          <CommandButton slot="text.bold" label="Bold (⌘B)">
-            <Bold size={15} />
-          </CommandButton>
-          <CommandButton slot="text.italic" label="Italic (⌘I)">
-            <Italic size={15} />
-          </CommandButton>
-          <CommandButton slot="text.underline" label="Underline (⌘U)">
-            <Underline size={15} />
-          </CommandButton>
-          <CommandButton slot="text.strike" label="Strikethrough">
-            <Strikethrough size={15} />
-          </CommandButton>
-          <CommandButton slot="script.super" label="Superscript">
-            <Superscript size={15} />
-          </CommandButton>
-          <CommandButton slot="script.sub" label="Subscript">
-            <Subscript size={15} />
-          </CommandButton>
-          <CommandButton slot="format.clear" label="Clear formatting">
-            <RemoveFormatting size={15} />
-          </CommandButton>
-        </div>
-        <div className="docx-color-row">
-          <ColorField value={color.value} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Color" />
-          <div className="swatches highlight-swatches" role="group" aria-label="Highlight">
-            {HIGHLIGHTS.map((h) => (
-              <button
-                key={h.value}
-                type="button"
-                aria-label={`${h.name} highlight`}
-                aria-pressed={highlight.value === h.value}
-                title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
-                className={`swatch ${highlight.value === h.value ? 'on' : ''}`}
-                style={{ background: h.color }}
-                disabled={!highlight.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+    <InspectorBlocks
+      kind="docx"
+      blocks={{
+        text: (
+          <Section title="Text">
+            <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
+            <div className="ed-font-row">
+              <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
+              <NumberField
+                label={<span className="sr-label">Font size</span>}
+                // The editor speaks half-points (Word's unit); show points.
+                value={size.value != null ? Number(size.value) / 2 : null}
+                precision={1}
+                step={1}
+                min={1}
+                max={400}
+                disabled={!size.isEnabled}
+                onCommit={(v) => size.execute(Math.round(v * 2))}
               />
-            ))}
-          </div>
-        </div>
-      </Section>
-
-      <Section title="Paragraph">
-        <Segmented
-          value={alignment}
-          onChange={(v) => alignCommands[v].execute()}
-          options={[
-            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-            { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-          ]}
-        />
-        <div className="toggle-row">
-          <CommandButton slot="list.bullet" label="Bulleted list">
-            <List size={15} />
-          </CommandButton>
-          <CommandButton slot="list.numbered" label="Numbered list">
-            <ListOrdered size={15} />
-          </CommandButton>
-          <CommandButton slot="list.outdent" label="Decrease indent">
-            <IndentDecrease size={15} />
-          </CommandButton>
-          <CommandButton slot="list.indent" label="Increase indent">
-            <IndentIncrease size={15} />
-          </CommandButton>
-          <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
-            <PilcrowRight size={15} />
-          </CommandButton>
-          <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
-            <PilcrowLeft size={15} />
-          </CommandButton>
-        </div>
-        <SelectField
-          label="Line spacing"
-          value={spacing.value != null ? String(spacing.value) : null}
-          options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
-          onChange={(v) => spacing.execute(Number(v))}
-          disabled={!spacing.isEnabled}
-          // Nothing set on the paragraph itself: it spaces lines as its style says.
-          placeholder="From style"
-        />
-      </Section>
-
-      <Section title="Insert">
-        <div className="insert-grid">
-          <ToolButton icon={<Table size={15} />} label="Table" onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
-          <ImageInsertTrigger className="tool-btn">
-            <ImageIcon size={15} />
-            <span>Image</span>
-          </ImageInsertTrigger>
-          <LinkButton />
-          <ToolButton icon={<FileStack size={15} />} label="Break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
-          <ToolButton
-            icon={<PanelTop size={15} />}
-            label="Header"
-            title={shortcut(withKeys('Header on this page', 'docx.header'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onHeaderFooter('header')}
-          />
-          <ToolButton
-            icon={<PanelBottom size={15} />}
-            label="Footer"
-            title={shortcut(withKeys('Footer on this page', 'docx.footer'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onHeaderFooter('footer')}
-          />
-          <ToolButton
-            icon={<FileSpreadsheet size={15} />}
-            label="Excel"
-            title="Link a live range or chart from an open Excel workbook"
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onOpenExcelModal}
-          />
-          <ToolButton
-            icon={<Sigma size={15} />}
-            label="Math"
-            title={shortcut(withKeys('Insert LaTeX math', 'docx.math'))}
-            disabled={!editor}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onOpenMathModal}
-          />
-        </div>
-        {tableOpen && (
-          <TableSizePicker
-            onPick={(rows, cols) => {
-              setTableOpen(false)
-              editor?.run({ cmd: 'insertTable', rows, cols })
-              editor?.focus()
-            }}
-          />
-        )}
-      </Section>
-
-      {headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />}
-
-      <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />
-
-      <ImageSection onCrop={onCrop} />
-
-      <CommentsSection store={comments} editor={host} canAdd={hasSelection} />
-
-      <TrackedChangesSection />
-
-      <TableSection />
-
-      <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!editor?.state.linkTag}>
-        <LinkedExcelSection
-          controller={excelLinks}
-          activeTag={editor?.state.linkTag}
-          onOpenInsert={onOpenExcelModal}
-          onOpenSource={onOpenExcelSource}
-        />
-      </Section>
-
-      <PageSection />
-      <Section title="File" collapsible defaultOpen={false}>
-        <p className="faint" style={{ margin: 0, fontSize: 12 }}>
-          {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
-        </p>
-      </Section>
-    </>
+            </div>
+            <Tools>
+              <CommandButton slot="text.bold" label="Bold (⌘B)">
+                <Bold size={15} />
+              </CommandButton>
+              <CommandButton slot="text.italic" label="Italic (⌘I)">
+                <Italic size={15} />
+              </CommandButton>
+              <CommandButton slot="text.underline" label="Underline (⌘U)">
+                <Underline size={15} />
+              </CommandButton>
+              <CommandButton slot="text.strike" label="Strikethrough">
+                <Strikethrough size={15} />
+              </CommandButton>
+              <CommandButton slot="script.super" label="Superscript">
+                <Superscript size={15} />
+              </CommandButton>
+              <CommandButton slot="script.sub" label="Subscript">
+                <Subscript size={15} />
+              </CommandButton>
+              <CommandButton slot="format.clear" label="Clear formatting">
+                <RemoveFormatting size={15} />
+              </CommandButton>
+            </Tools>
+            <ColorDots value={color.value} colors={TEXT_COLORS} onChange={(hex) => color.execute(hex)} disabled={!color.isEnabled} label="Text color">
+              <IconButton
+                label="Highlight"
+                size="sm"
+                active={highlightOpen || (!!highlight.value && highlight.value !== 'none')}
+                aria-expanded={highlightOpen}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setHighlightOpen(!highlightOpen)}
+              >
+                <Highlighter size={14} />
+              </IconButton>
+            </ColorDots>
+            {highlightOpen && (
+              <div className="color-dots highlight-dots" role="group" aria-label="Highlight">
+                {HIGHLIGHTS.map((h) => (
+                  <button
+                    key={h.value}
+                    type="button"
+                    aria-label={`${h.name} highlight`}
+                    aria-pressed={highlight.value === h.value}
+                    title={highlight.value === h.value ? `${h.name} highlight (click to remove)` : `${h.name} highlight`}
+                    className={`color-dot ${highlight.value === h.value ? 'on' : ''}`}
+                    style={{ background: h.color }}
+                    disabled={!highlight.isEnabled}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => highlight.execute(highlight.value === h.value ? 'none' : h.value)}
+                  />
+                ))}
+              </div>
+            )}
+          </Section>
+        ),
+        paragraph: (
+          <Section title="Paragraph">
+            <Tools label="Alignment">
+              {(
+                [
+                  ['left', 'Align left', <AlignLeft size={15} key="l" />],
+                  ['center', 'Center', <AlignCenter size={15} key="c" />],
+                  ['right', 'Align right', <AlignRight size={15} key="r" />],
+                  ['justify', 'Justify', <AlignJustify size={15} key="j" />],
+                ] as const
+              ).map(([value, label, icon]) => (
+                <IconButton
+                  key={value}
+                  label={label}
+                  active={alignment === value}
+                  disabled={!alignCommands[value].isEnabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => alignCommands[value].execute()}
+                >
+                  {icon}
+                </IconButton>
+              ))}
+              <CommandButton slot="direction.ltr" label="Left-to-right paragraph">
+                <PilcrowRight size={15} />
+              </CommandButton>
+              <CommandButton slot="direction.rtl" label="Right-to-left paragraph">
+                <PilcrowLeft size={15} />
+              </CommandButton>
+            </Tools>
+            <Tools>
+              <CommandButton slot="list.bullet" label="Bulleted list">
+                <List size={15} />
+              </CommandButton>
+              <CommandButton slot="list.numbered" label="Numbered list">
+                <ListOrdered size={15} />
+              </CommandButton>
+              <CommandButton slot="list.outdent" label="Decrease indent">
+                <IndentDecrease size={15} />
+              </CommandButton>
+              <CommandButton slot="list.indent" label="Increase indent">
+                <IndentIncrease size={15} />
+              </CommandButton>
+            </Tools>
+            <SelectField
+              label="Line spacing"
+              value={spacing.value != null ? String(spacing.value) : null}
+              options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
+              onChange={(v) => spacing.execute(Number(v))}
+              disabled={!spacing.isEnabled}
+              // Nothing set on the paragraph itself: it spaces lines as its style says.
+              placeholder="From style"
+            />
+          </Section>
+        ),
+        insert: (
+          <Section title="Insert">
+            <ActGrid>
+              <Act icon={<Table size={15} />} label="Table" active={tableOpen} onClick={() => setTableOpen(!tableOpen)} aria-expanded={tableOpen} />
+              <ImageInsertTrigger className="act">
+                <ImageIcon size={15} />
+                <span className="act-label">Image</span>
+              </ImageInsertTrigger>
+              <LinkButton />
+              <Act
+                icon={<Sigma size={15} />}
+                label="Equation"
+                title={shortcut(withKeys('Insert LaTeX math', 'docx.math'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenMathModal}
+              />
+              <Act
+                icon={<PanelTop size={15} />}
+                label="Header"
+                title={shortcut(withKeys('Header on this page', 'docx.header'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onHeaderFooter('header')}
+              />
+              <Act
+                icon={<PanelBottom size={15} />}
+                label="Footer"
+                title={shortcut(withKeys('Footer on this page', 'docx.footer'))}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onHeaderFooter('footer')}
+              />
+              <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
+              <Act
+                icon={<FileSpreadsheet size={15} />}
+                label="Excel"
+                title="Link a live range or chart from an open Excel workbook"
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={onOpenExcelModal}
+              />
+            </ActGrid>
+            {tableOpen && (
+              <TableSizePicker
+                onPick={(rows, cols) => {
+                  setTableOpen(false)
+                  editor?.run({ cmd: 'insertTable', rows, cols })
+                  editor?.focus()
+                }}
+              />
+            )}
+          </Section>
+        ),
+        'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,
+        equation: <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />,
+        image: <ImageSection onCrop={onCrop} />,
+        table: <TableSection />,
+        comments: (
+          <CommentsSection store={comments} editor={host} canAdd={hasSelection}>
+            <TrackedChanges />
+          </CommentsSection>
+        ),
+        'linked-excel': (
+          <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!editor?.state.linkTag}>
+            <LinkedExcelSection
+              controller={excelLinks}
+              activeTag={editor?.state.linkTag}
+              onOpenInsert={onOpenExcelModal}
+              onOpenSource={onOpenExcelSource}
+            />
+          </Section>
+        ),
+        page: <PageSection />,
+        file: (
+          <Section title="File" collapsible defaultOpen={false}>
+            <p className="ed-empty">{tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>
+          </Section>
+        ),
+      }}
+    />
   )
 }
 
@@ -821,7 +859,7 @@ function LinkButton() {
   const hasSelection = useHasSelectedText()
   const enabled = hasSelection && !!editor
   return (
-    <ToolButton
+    <Act
       icon={<Link size={15} />}
       label="Link"
       disabled={!enabled}
@@ -958,7 +996,6 @@ function HeaderFooterSection({ position }: { position: 'header' | 'footer' }) {
         )}
         {button('Done', { cmd: 'exitHeaderFooter' }, 'primary')}
       </div>
-      <p className="faint hint">It repeats on every page. Press Escape to go back to the text.</p>
     </Section>
   )
 }
@@ -1017,7 +1054,6 @@ function ImageSection({ onCrop }: { onCrop: () => void }) {
       <Button variant="danger" block onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'delete', word: false })}>
         <Trash2 size={14} /> Delete
       </Button>
-      <p className="faint hint">Drag a corner of the image to resize it.</p>
     </Section>
   )
 }
@@ -1039,48 +1075,38 @@ function TableSection() {
     </IconButton>
   )
   return (
-    <Section title={`Table · ${table.rows} × ${table.columns}`}>
-      <span className="field-caption">Rows</span>
-      <div className="toggle-row">
+    <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
+      <Tools label="Rows">
         {button('insertRowAbove', 'Insert row above', <ArrowUpToLine size={15} />)}
         {button('insertRowBelow', 'Insert row below', <ArrowDownToLine size={15} />)}
         {button('deleteRow', 'Delete row', <Minus size={15} />)}
-      </div>
-      <span className="field-caption">Columns</span>
-      <div className="toggle-row">
+      </Tools>
+      <Tools label="Columns">
         {button('insertColumnLeft', 'Insert column left', <ArrowLeftToLine size={15} />)}
         {button('insertColumnRight', 'Insert column right', <ArrowRightToLine size={15} />)}
         {button('deleteColumn', 'Delete column', <Minus size={15} />)}
-      </div>
-      <span className="field-caption">Shading and borders (selected cells)</span>
-      <div className="swatches">
+      </Tools>
+      <div className="color-dots" role="group" aria-label="Cell shading">
         {CELL_FILLS.map((c) => (
           <button
             key={c}
             type="button"
             aria-label={`Shade #${c}`}
-            className="swatch"
+            className="color-dot"
             style={{ background: `#${c}` }}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => run('fill', c === 'FFFFFF' ? null : c)}
           />
         ))}
       </div>
-      <div className="grid-3">
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersAll')}>
-          All
-        </Button>
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersOutside')}>
-          Outside
-        </Button>
-        <Button onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersNone')}>
-          None
-        </Button>
-      </div>
-      <Button variant="danger" block onMouseDown={(e) => e.preventDefault()} onClick={() => run('delete')}>
-        <Trash2 size={14} /> Delete table
-      </Button>
-      <p className="faint hint">Drag a column edge in the table to resize it.</p>
+      <ActGrid columns={3}>
+        <Act icon={<Grid2x2 size={15} />} label="All" title="All borders" onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersAll')} />
+        <Act icon={<Square size={15} />} label="Outside" title="Outside borders" onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersOutside')} />
+        <Act icon={<SquareDashed size={15} />} label="None" title="No borders" onMouseDown={(e) => e.preventDefault()} onClick={() => run('bordersNone')} />
+      </ActGrid>
+      <ActGrid columns={1}>
+        <Act icon={<Trash2 size={15} />} label="Delete table" onMouseDown={(e) => e.preventDefault()} onClick={() => run('delete')} />
+      </ActGrid>
     </Section>
   )
 }
@@ -1130,7 +1156,7 @@ function PageSection() {
           ]}
         />
       </div>
-      <span className="field-caption">Margins (inches)</span>
+      <span className="field-caption">Margins, inches</span>
       <div className="grid-2">
         <NumberField label="T" value={inches(m.top)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginTopTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />
         <NumberField label="B" value={inches(m.bottom)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginBottomTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />

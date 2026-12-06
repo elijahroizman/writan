@@ -172,3 +172,145 @@ import { launch, start, tabs, check, done } from './harness.mjs'
 
   await done(browser, logs)
 }
+
+// ── 3: Customise sidebars (hide, pointer drag & keyboard reorder, survive reload, restore defaults)
+{
+  const { browser, page, logs } = await launch()
+  await start(page)
+
+  const openDocx = async () => {
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))
+    await page.waitForSelector('.view[data-active=true] .docx-viewport .docx-page')
+    await page.waitForSelector('.view[data-active=true] .pane.right .section-title')
+  }
+  const inspectorTitles = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll('.view[data-active=true] .pane.right .section .section-title')).map((el) => el.textContent?.trim() ?? ''),
+    )
+
+  await openDocx()
+  const initialTitles = await inspectorTitles()
+  check(
+    'Word inspector starts with default order and all non-contextual blocks shown',
+    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'File']),
+    JSON.stringify(initialTitles),
+  )
+
+  // Open Settings -> Sidebars.
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings')
+  await page.locator('.settings-nav-item', { hasText: 'Sidebars' }).click()
+  await page.waitForSelector('.sidebar-blocks-list')
+
+  // Active Word document pre-selects the Word tab.
+  const wordTabSelected = await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Word' }).getAttribute('aria-selected')
+  check('Sidebars page opens on active document kind (Word)', wordTabSelected === 'true', String(wordTabSelected))
+
+  // Plain-word conditions replace "Contextual".
+  const ctxTexts = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.sidebar-block-ctx')).map((el) => el.textContent?.trim() ?? ''),
+  )
+  check(
+    'Sidebars rows show plain-word conditions instead of "Contextual"',
+    !ctxTexts.includes('Contextual') &&
+      ctxTexts.includes('In a header or footer') &&
+      ctxTexts.includes('With an image selected') &&
+      ctxTexts.includes('In a table'),
+    JSON.stringify(ctxTexts),
+  )
+
+  const shownIds = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll('.sidebar-block-row:not(.off)')).map((el) => el.getAttribute('data-block-row')),
+    )
+  const resetKindBtn = page.getByRole('button', { name: 'Reset to default' })
+  check('Reset to default is disabled when Word is at defaults', await resetKindBtn.isDisabled())
+
+  // Hide Paragraph via its switch.
+  await page.getByRole('switch', { name: 'Show Paragraph' }).click()
+
+  // Pointer drag Insert above Text.
+  const insertHandle = page.getByRole('button', { name: 'Reorder Insert' })
+  const textRow = page.locator('[data-block-row="text"]')
+  const fromBox = await insertHandle.boundingBox()
+  const toBox = await textRow.boundingBox()
+  await page.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + fromBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + 4, { steps: 10 })
+  await page.mouse.up()
+
+  // Keyboard reorder: move Page up one slot (above Linked Excel).
+  const pageHandle = page.getByRole('button', { name: 'Reorder Page' })
+  await pageHandle.focus()
+  await page.keyboard.press('ArrowUp')
+
+  const livePreview = await shownIds()
+  check(
+    'Sidebars list reflects hidden and reordered blocks live',
+    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'table', 'comments', 'page', 'linked-excel', 'file']),
+    JSON.stringify(livePreview),
+  )
+  check('Reset to default is enabled after changing Word', !(await resetKindBtn.isDisabled()))
+
+  // Close Settings and check the Word inspector.
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.settings', { state: 'detached' })
+
+  const updatedTitles = await inspectorTitles()
+  check(
+    'Word inspector hides Paragraph and applies reordered blocks',
+    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'File']),
+    JSON.stringify(updatedTitles),
+  )
+
+  // Reload the page and verify persistence.
+  await page.reload()
+  await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
+  await openDocx()
+  const reloadedTitles = await inspectorTitles()
+  check(
+    'sidebar customisation survives reload',
+    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'File']),
+    JSON.stringify(reloadedTitles),
+  )
+
+  // Reset to default resets only the selected document type, leaving other kinds customised.
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings')
+  await page.locator('.settings-nav-item', { hasText: 'Sidebars' }).click()
+  await page.waitForSelector('.sidebar-blocks-list')
+
+  await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Excel' }).click()
+  await page.getByRole('switch', { name: 'Show Cells' }).click()
+  await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Word' }).click()
+  await page.getByRole('button', { name: 'Reset to default' }).click()
+
+  const resetWordPreview = await shownIds()
+  check(
+    'Reset to default restores Word order and visibility',
+    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'insert', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel', 'page', 'file']),
+    JSON.stringify(resetWordPreview),
+  )
+  check('Reset to default disables after resetting Word', await page.getByRole('button', { name: 'Reset to default' }).isDisabled())
+
+  // Excel keeps its change and the header Restore defaults stays enabled until the whole page is restored.
+  await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Excel' }).click()
+  const excelCellsChecked = await page.getByRole('switch', { name: 'Show Cells' }).getAttribute('aria-checked')
+  check('Reset to default on Word leaves Excel untouched', excelCellsChecked === 'false', String(excelCellsChecked))
+
+  await page.getByRole('button', { name: 'Restore defaults' }).click()
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  const excelCellsRestored = await page.getByRole('switch', { name: 'Show Cells' }).getAttribute('aria-checked')
+  check('header Restore defaults restores all document kinds', excelCellsRestored === 'true', String(excelCellsRestored))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.settings', { state: 'detached' })
+
+  const restoredTitles = await inspectorTitles()
+  check(
+    'Restore defaults on Sidebars restores original order and visibility',
+    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'File']),
+    JSON.stringify(restoredTitles),
+  )
+
+  await done(browser, logs)
+}

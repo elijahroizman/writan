@@ -504,3 +504,124 @@ test('script, file and data links are refused', () => {
   for (const url of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'file:///etc/passwd', 'data:text/html,<b>', ' https://x', 'vbscript:x', '\u0000https://x'])
     assert.equal(isWebLink(url), false, url)
 })
+
+// ── lib/themeRuntime.ts: every theme stays readable
+//
+// The fixtures in themes/ are real VS Code themes, trimmed to the colors Writan reads.
+
+const { themeVars, PRESET_THEMES: PRESETS, DEFAULT_THEME_ID: DEFAULT_THEME, ROLE_KEYS: ROLE_NAMES } = await load('lib/themeRuntime.ts')
+const { parseThemeFile } = await load('lib/themes.ts')
+const { readFileSync: readText, readdirSync: listDir } = await import('node:fs')
+
+const appCss = readText(new URL('styles/app.css', src), 'utf8')
+const cssBlock = (selector) => Object.fromEntries([...appCss.slice(appCss.indexOf(selector)).split('}')[0].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]))
+const APP_VARS = { dark: { ...cssBlock(':root {'), ...cssBlock(":root[data-theme='dark']") }, light: { ...cssBlock(':root {'), ...cssBlock(":root[data-theme='light']") } }
+
+/** A CSS color as [r, g, b, a], following var() and color-mix(in srgb) the way the browser does. */
+function cssColor(value, vars) {
+  const v = value.trim()
+  let m
+  if ((m = /^var\((--[\w-]+)(?:,\s*(.+))?\)$/.exec(v))) return cssColor(vars[m[1]] ?? m[2], vars)
+  if ((m = /^#([0-9a-f]{3})$/i.exec(v))) return cssColor(`#${[...m[1]].map((c) => c + c).join('')}`, vars)
+  if ((m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(v))) {
+    const n = parseInt(m[1], 16)
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255, m[2] ? parseInt(m[2], 16) / 255 : 1]
+  }
+  if ((m = /^rgba?\(([^)]+)\)$/.exec(v))) {
+    const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number)
+    return [p[0], p[1], p[2], p[3] ?? 1]
+  }
+  if ((m = /^color-mix\(in srgb,\s*(.+?)\s+([\d.]+)%,\s*(.+)\)$/.exec(v))) {
+    const [a, b, t] = [cssColor(m[1], vars), cssColor(m[3], vars), Number(m[2]) / 100]
+    return a.map((x, i) => x * t + b[i] * (1 - t))
+  }
+  throw new Error(`unexpected color ${v}`)
+}
+const onTop = (c, below) => [0, 1, 2].map((i) => c[i] * c[3] + below[i] * (1 - c[3])).concat(1)
+const lum = (c) => {
+  const [r, g, b] = c.slice(0, 3).map((v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05)
+
+/** Fails unless text, the accent and the surfaces of one appearance meet the rules in themeRuntime.ts. */
+function assertReadable(vars, what) {
+  const get = (name, below) => onTop(cssColor(`var(${name})`, vars), below)
+  const chrome = get('--chrome', [0, 0, 0])
+  const panel = get('--panel', chrome)
+  const block = get('--block', panel)
+  const accent = get('--accent', panel)
+  const surfaces = {
+    panel, block, chrome,
+    canvas: get('--canvas', panel), tab: get('--tab-active', panel),
+    raised: get('--raised', panel), field: get('--field', block), fieldHover: get('--field-hover', block),
+    selected: get('--selected', block), softOnPanel: get('--accent-soft', panel), softOnBlock: get('--accent-soft', block),
+  }
+  const at = (text, keys, min) => {
+    for (const k of keys) {
+      const r = ratio(get(text, surfaces[k]), surfaces[k])
+      assert.ok(r >= min - 0.01, `${what}: ${text} on ${k} is ${r.toFixed(2)}:1, under ${min}:1`)
+    }
+  }
+  at('--fg', ['panel', 'block', 'canvas', 'tab'], 7)
+  at('--fg', Object.keys(surfaces), 4.5)
+  at('--fg-muted', Object.keys(surfaces), 4.5)
+  at('--fg-faint', ['panel', 'block', 'canvas', 'field', 'raised'], 3)
+  at('--accent-ink', ['panel', 'block', 'softOnPanel', 'softOnBlock'], 4.5)
+  for (const k of ['panel', 'block']) assert.ok(ratio(accent, surfaces[k]) >= 2.99, `${what}: the accent on ${k} is ${ratio(accent, surfaces[k]).toFixed(2)}:1`)
+  assert.ok(ratio(get('--accent-fg', accent), accent) >= 3, `${what}: text on the accent is ${ratio(get('--accent-fg', accent), accent).toFixed(2)}:1`)
+  // The round 3 layering: the title bar under the panel, blocks over it.
+  assert.ok(lum(chrome) < lum(panel) && ratio(chrome, panel) >= 1.05, `${what}: the title bar doesn't sit under the panel`)
+  assert.ok(lum(block) > lum(panel) && ratio(block, panel) >= 1.05, `${what}: blocks don't stand off the panel`)
+}
+
+const fixtures = listDir(new URL('themes/', import.meta.url)).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readText(new URL(`themes/${f}`, import.meta.url), 'utf8')))
+
+test('Writan’s own colors meet the contrast rules', () => {
+  for (const mode of ['dark', 'light']) assertReadable(APP_VARS[mode], `app.css ${mode}`)
+})
+
+test('built-in themes meet the contrast rules in both appearances', () => {
+  for (const theme of PRESETS) for (const mode of ['dark', 'light']) assertReadable({ ...APP_VARS[mode], ...themeVars(theme, mode) }, `${theme.name} ${mode}`)
+})
+
+test('popular VS Code themes come in readable, in both appearances', () => {
+  assert.ok(fixtures.length >= 14)
+  for (const data of fixtures) {
+    const theme = { ...parseThemeFile(data), id: 'imported' }
+    for (const mode of ['dark', 'light']) assertReadable({ ...APP_VARS[mode], ...themeVars(theme, mode) }, `${data.name} ${mode}`)
+  }
+})
+
+test('an imported theme keeps its colors where they read, and its hue where they don’t', () => {
+  const tokyo = fixtures.find((f) => f.name === 'Tokyo Night')
+  const vars = themeVars({ ...parseThemeFile(tokyo), id: 'imported' }, 'dark')
+  assert.equal(vars['--panel'], tokyo.colors['editor.background'])
+  assert.equal(vars['--fg'], tokyo.colors['editor.foreground'])
+  // Its description color is 2.4:1 on its sidebar: lighter now, in the same blue-gray.
+  const hue = (hex) => {
+    const [r, g, b] = cssColor(hex, {}).slice(0, 3).map((v) => v / 255)
+    const max = Math.max(r, g, b)
+    const d = max - Math.min(r, g, b)
+    return (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60
+  }
+  assert.notEqual(vars['--fg-muted'], tokyo.colors.descriptionForeground)
+  assert.ok(Math.abs(hue(vars['--fg-muted']) - hue(tokyo.colors.descriptionForeground)) < 8, vars['--fg-muted'])
+})
+
+const hexColor = map(int(0, 0xffffff), (n) => `#${n.toString(16).padStart(6, '0')}`)
+const anyColor = oneOf(hexColor, map(tuple(int(0, 255), int(0, 255), int(0, 255), float(0, 1, false)), ([r, g, b, a]) => `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`))
+const maybe = (g) => oneOf(constant(undefined), g)
+const roleColors = map(array(tuple(elements(ROLE_NAMES), anyColor), 12), (pairs) => Object.fromEntries(pairs))
+property(
+  'any theme, with any colors set by hand, meets the contrast rules',
+  record({ accent: hexColor, light: hexColor, dark: hexColor, lightOwn: maybe(roleColors), darkOwn: maybe(roleColors) }),
+  ({ accent, light, dark, lightOwn, darkOwn }) => {
+    const theme = { id: 'random', name: 'Random', accent, light, dark, variants: { light: lightOwn ?? {}, dark: darkOwn ?? {} } }
+    for (const mode of ['dark', 'light']) assertReadable({ ...APP_VARS[mode], ...themeVars(theme, mode) }, `${JSON.stringify(theme)} ${mode}`)
+  },
+)
+
+test('Writan’s own theme sets nothing over app.css', () => {
+  for (const mode of ['dark', 'light']) assert.deepEqual(themeVars(PRESETS.find((t) => t.id === DEFAULT_THEME), mode), {})
+})

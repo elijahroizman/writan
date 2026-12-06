@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, LayoutGrid, Minus, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
 import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
@@ -12,11 +12,12 @@ import { keeperOf, useCollab } from '../collab/state'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
-import { ChatButton } from './AgentChat'
-import { canShare, ShareButton } from './ShareButton'
+import { useAgentsView } from './AgentChat'
+import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
 import { warmEditor } from './editorLoader'
-import { IconButton, KindIcon, PopoverMenu } from './ui'
+import { usePanels } from './Workbench'
+import { IconButton, KindIcon, Logo, PopoverMenu } from './ui'
 
 interface TabItemProps {
   id: string
@@ -228,16 +229,21 @@ export function TitleBar() {
     return () => unlisten?.()
   }, [])
 
-  // Tabs that don't fit scroll; the one in front is always in view.
+  // Tabs that don't fit scroll; the one in front is always in view, after it has its final width
+  // (a new tab's name comes a moment after the tab).
+  const activeTitle = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId)?.title)
   useEffect(() => {
-    const box = scrollRef.current
-    const tab = tabRefs.current.get(activeId)
-    if (!box || !tab) return
-    const b = box.getBoundingClientRect()
-    const r = tab.getBoundingClientRect()
-    if (r.left < b.left) box.scrollLeft -= b.left - r.left
-    else if (r.right > b.right) box.scrollLeft += r.right - b.right
-  }, [activeId, tabs.length])
+    const frame = requestAnimationFrame(() => {
+      const box = scrollRef.current
+      const tab = tabRefs.current.get(activeId)
+      if (!box || !tab) return
+      const b = box.getBoundingClientRect()
+      const r = tab.getBoundingClientRect()
+      if (r.left < b.left) box.scrollLeft -= b.left - r.left
+      else if (r.right > b.right) box.scrollLeft += r.right - b.right
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeId, tabs.length, activeTitle])
 
   /** Pointer-driven reordering (HTML5 drag-and-drop is owned by the native file drop handler). */
   const startDrag = useCallback((e: React.PointerEvent, id: string) => {
@@ -293,14 +299,12 @@ export function TitleBar() {
         <div
           role="tab"
           aria-selected={activeId === HOME_TAB_ID}
+          aria-label="Home"
           className={`tab tab-home ${activeId === HOME_TAB_ID ? 'active' : ''}`}
           title={shortcut('Home (⌘1)')}
           onPointerDown={() => activate(HOME_TAB_ID)}
         >
-          <span className="tab-icon">
-            <LayoutGrid size={15} strokeWidth={1.75} />
-          </span>
-          <span className="tab-title">Home</span>
+          <Logo size={18} variant="mark" />
         </div>
         <div
           className="tabs-scroll"
@@ -347,13 +351,16 @@ export function TitleBar() {
           setMenu({ x: r.left, y: r.bottom + 6 })
         }}
       >
-        <Plus size={16} />
+        <Plus size={15} />
       </IconButton>
       <div className="titlebar-spacer" data-tauri-drag-region />
-      <ChatButton />
-      <ShareButton />
-      <AutosaveChip />
-      <UpdateButton />
+      <div className="titlebar-end">
+        <AutosaveChip />
+        <UpdateButton />
+        <ShareFaces />
+        <ShareButton />
+        <PanelToggles />
+      </div>
       {isLinux && isTauri && <LinuxWindowControls />}
       {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={linuxMenuItems()[appMenu.kind]} />}
       {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
@@ -470,6 +477,38 @@ async function openBeside(id: string) {
   }
   ws.activate(id)
   pickSplit(id)
+}
+
+/** The sidebar and inspector toggles for the tab in front, at the title bar's right end. */
+function PanelToggles() {
+  const activeId = useWorkspace((s) => s.activeId)
+  const kind = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId)?.kind)
+  const panels = usePanels((s) => s[activeId])
+  const agents = useAgentsView((s) => s.tabId === activeId)
+  if (!kind || !panels || (!panels.left && !panels.right)) return null
+  const ws = useWorkspace.getState()
+  return (
+    <span className="panel-toggles">
+      <IconButton
+        label={withKeys(panels.leftOpen ? 'Hide sidebar' : 'Show sidebar', 'toggle-left')}
+        className={`tb-toggle ${panels.leftOpen ? 'on' : ''}`}
+        aria-pressed={panels.leftOpen}
+        disabled={!panels.left}
+        onClick={() => ws.toggleLeft(kind, activeId)}
+      >
+        <PanelLeft size={15} />
+      </IconButton>
+      <IconButton
+        label={withKeys(panels.rightOpen ? 'Hide inspector' : 'Show inspector', 'toggle-right')}
+        className={`tb-toggle ${panels.rightOpen ? 'on' : ''}`}
+        aria-pressed={panels.rightOpen}
+        disabled={!panels.right}
+        onClick={() => (agents ? useAgentsView.setState({ tabId: null }) : ws.toggleRight(kind, activeId))}
+      >
+        <PanelRight size={15} />
+      </IconButton>
+    </span>
+  )
 }
 
 /** Where the active tab autosaves to, and how the last autosave went; clickable when saving enables autosave. */

@@ -37,7 +37,7 @@ try {
   }
 
   await run({ cmd: 'setActive', index: 0 })
-  await page.getByRole('button', { name: 'Text', exact: true }).click()
+  await page.getByRole('button', { name: 'Text box', exact: true }).click()
   const box = (await elements()).at(-1).id
   await edit(box, ['Annotation'])
   const image = await page.evaluate(() => {

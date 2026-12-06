@@ -4,7 +4,7 @@ import { launch, start, check, done } from './harness.mjs'
 
 const DIR = '/home/probe/.config/writan/themes'
 const init = (dir) => {
-  const themes = new Map([['dusk', JSON.stringify({ name: 'Dusk', accent: '#ff7744', light: '#fff4ee', dark: '#201410' })]])
+  const themes = new Map([['dusk', JSON.stringify({ name: 'Dusk', accent: '#d9531e', light: '#fff4ee', dark: '#201410' })]])
   const real = window.__TAURI_INTERNALS__.invoke
   window.__themesFolder = { themes, deleted: [], revealed: [] }
   window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
@@ -33,7 +33,7 @@ try {
   await page.waitForSelector('.theme-section')
   const card = page.locator('.theme-card', { has: page.locator('.theme-name', { hasText: 'Dusk' }) })
   await card.waitFor()
-  check('the folder theme is listed and in use', (await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim())) === '#ff7744')
+  check('the folder theme is listed and in use', (await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim())) === '#d9531e')
 
   // The folder button beside the name shows the theme's file.
   const reveal = card.getByRole('button', { name: /From the themes folder/ })

@@ -28,14 +28,23 @@ export type Appearance = 'light' | 'dark'
 
 export const DEFAULT_THEME_ID = 'workspace'
 
+/**
+ * Writan's own, then five of its own in one hue each: the surfaces carry a faint tint of it, layered
+ * like Writan's neutrals, and the accent is the hue at full strength. `settle` works out every
+ * color from the tones and the accent, for light and for dark. Well-known themes come in through
+ * Add theme.
+ */
 export const PRESET_THEMES: ThemeDef[] = [
   { id: DEFAULT_THEME_ID, name: 'Writan', accent: '#4f8cff', light: '#e6e6e6', dark: '#1c1c1c' },
-  { id: 'iris', name: 'Iris', accent: '#6d5ce8', light: '#cfc8f7', dark: '#221d3d' },
-  { id: 'rose', name: 'Rose', accent: '#d6477f', light: '#f5cddd', dark: '#36182a' },
-  { id: 'grove', name: 'Grove', accent: '#2f9a64', light: '#c9e5cf', dark: '#16301f' },
-  { id: 'ocean', name: 'Ocean', accent: '#2f7fc8', light: '#c5dfee', dark: '#112d40' },
-  { id: 'ember', name: 'Ember', accent: '#d9692a', light: '#f3d2bd', dark: '#35200f' },
+  { id: 'clay', name: 'Clay', accent: '#d9572e', light: '#f0e1db', dark: '#281a15' },
+  { id: 'saffron', name: 'Saffron', accent: '#b97a12', light: '#f0e9db', dark: '#282215' },
+  { id: 'fern', name: 'Fern', accent: '#18935f', light: '#ddeee6', dark: '#16271f' },
+  { id: 'tide', name: 'Tide', accent: '#1a8fc4', light: '#dbeaf0', dark: '#152328' },
+  { id: 'lilac', name: 'Lilac', accent: '#8257e5', light: '#e3dbf0', dark: '#1c1528' },
 ]
+
+/** Built-in themes Writan had before these; someone using one moves to Writan's own. */
+export const RETIRED_THEME_IDS = ['iris', 'rose', 'grove', 'ocean', 'ember']
 
 // ── Color roles: the app's CSS custom properties a theme can set
 
@@ -126,93 +135,280 @@ export function hsl(h: number, s: number, l: number) {
   return `#${[f(0), f(8), f(4)].map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`
 }
 
-/** Black or white, whichever reads on `hex`. */
-function textOn(hex: string) {
-  const [r, g, b] = rgb(hex).map((v) => {
-    const c = v / 255
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+// ── Contrast
+//
+// Every theme goes through `settle` below, so a theme can't make text unreadable: imported VS Code
+// themes, the user's own colors and the built-in tones all come out with the same guarantees.
+// Ratios are WCAG 2's: text at least 4.5:1 on everything it sits on (7:1 for body text on the
+// sidebars and blocks), quiet text 3:1, and the accent 3:1 against the surfaces it marks.
+
+type Rgb = [number, number, number]
+
+/** A color's channels (0 to 255) and alpha (0 to 1), or null for one that isn't hex, rgb() or hsl(). */
+export function parseColor(value: string): [number, number, number, number] | null {
+  const v = value.trim().toLowerCase()
+  const hex = /^#([0-9a-f]{3,8})$/.exec(v)
+  if (hex) {
+    let h = hex[1]
+    if (h.length === 3 || h.length === 4) h = [...h].map((c) => c + c).join('')
+    if (h.length !== 6 && h.length !== 8) return null
+    const n = (i: number) => parseInt(h.slice(i, i + 2), 16)
+    return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1]
+  }
+  const fn = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(v)
+  if (!fn) return null
+  const parts = fn[2].split(/[\s,/]+/).filter(Boolean)
+  if (parts.length < 3) return null
+  const num = (p: string, whole: number) => (p.endsWith('%') ? (parseFloat(p) / 100) * whole : parseFloat(p))
+  const alpha = parts[3] === undefined ? 1 : Math.min(1, Math.max(0, num(parts[3], 1)))
+  const channels: number[] = fn[1].startsWith('rgb')
+    ? [0, 1, 2].map((i) => num(parts[i], 255))
+    : rgb(hsl(parseFloat(parts[0]), Math.min(1, num(parts[1], 100) / 100), Math.min(1, num(parts[2], 100) / 100)))
+  if ([...channels, alpha].some((c) => !Number.isFinite(c))) return null
+  return [...(channels.map((c) => Math.min(255, Math.max(0, c))) as Rgb), alpha]
+}
+
+/** `color` as it shows over `below`: a see-through color mixed with what's under it. */
+function over(color: string, below: Rgb): Rgb {
+  const c = parseColor(color)
+  if (!c) return below
+  return [0, 1, 2].map((i) => Math.round(c[i] * c[3] + below[i] * (1 - c[3]))) as Rgb
+}
+
+const hexOf = (c: Rgb) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`
+
+/** WCAG relative luminance. */
+export function luminance(c: Rgb) {
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
   })
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45 ? '#111111' : '#ffffff'
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** WCAG contrast ratio, from 1 to 21. */
+export function contrast(a: Rgb, b: Rgb) {
+  const x = luminance(a)
+  const y = luminance(b)
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05)
+}
+
+/**
+ * The nearest shade of `color`, same hue and saturation, that passes `ok`: lighter when `up`,
+ * darker otherwise. White or black when none does. `floor` stops a darkening at that lightness.
+ */
+function shift(exact: Rgb, ok: (c: Rgb) => boolean, up: boolean, floor = 0): Rgb {
+  // Checked as it will be written, in whole channels.
+  const color = rgb(hexOf(exact))
+  if (ok(color)) return color
+  const [h, s, l] = toHsl(hexOf(color))
+  for (let step = 1; step <= 200; step++) {
+    const next = up ? l + ((1 - l) * step) / 200 : l - ((l - floor) * step) / 200
+    const c = rgb(hsl(h, s, next))
+    if (ok(c)) return c
+  }
+  return rgb(hsl(h, s, up ? 1 : floor))
+}
+
+/** `share` of `hex` over white. */
+const mix = (hex: string, share: number) => hexOf(rgb(hex).map((v) => v * share + 255 * (1 - share)) as Rgb)
+
+/** A shade of `base` that stands `ratio` apart from it. */
+const step = (base: Rgb, ratio: number, up: boolean, floor = 0) => shift(base, (c) => contrast(c, base) >= ratio, up, floor)
+
+const minContrast = (c: Rgb, surfaces: Rgb[]) => Math.min(...surfaces.map((s) => contrast(c, s)))
+
+/** What text needs on each surface: 7:1 for body text where documents and sidebars are, 4.5:1 elsewhere. */
+export const CONTRAST = { fg: 7, fgOnControls: 4.5, fgMuted: 4.5, fgFaint: 3, accent: 3, onAccent: 4.5 } as const
+
+/** Aimed for over the rules, so see-through fills mixed by the browser can't round under them. */
+const MARGIN = 0.04
+
+/** Status colors app.css sets, which a theme's text checks start from. */
+const STATUS = { danger: '#f2555a', success: '#3ecf8e', menuDanger: { dark: '#ff6b6f', light: '#c4282d' } } as const
+
+/**
+ * The Writan logo's four sheets, from the theme's accent (`--logo-left`, `-front`, `-back`,
+ * `-right`). The ratios are the brand's own: its blue gives back the brand's colors.
+ */
+export function logoShades(accent: string) {
+  const [h, s, l0] = toHsl(accent)
+  const l = Math.min(0.72, Math.max(0.5, l0))
+  return {
+    left: hsl(h, s, l + (1 - l) * 0.27),
+    front: hsl(h, s, l),
+    back: hsl(h, s * 0.8, l * 0.878),
+    right: hsl(h, s * 0.69, l * 0.788),
+    // The accent tile's paler sheets.
+    paleRight: mix(hsl(h, s, l), 0.25),
+    paleFront: mix(hsl(h, s, l), 0.07),
+    paleBack: mix(hsl(h, s, l), 0.35),
+  }
 }
 
 // ── What a theme sets
 
-/** The custom properties worked out from a theme's tones, for one appearance. */
-function derivedVars(theme: ThemeDef, mode: Appearance, accentColor: string): Record<string, string> {
-  const [accentR, accentG, accentB] = rgb(accentColor)
-  const accent = {
-    '--accent': accentColor,
-    '--accent-fg': textOn(accentColor),
-    '--accent-soft': `rgba(${accentR}, ${accentG}, ${accentB}, ${mode === 'dark' ? 0.22 : 0.16})`,
+/**
+ * Every custom property a theme sets for one appearance. Starts from the colors the theme sets by
+ * hand (`own`) and works out the rest from its tone; then moves what breaks the rules to the
+ * nearest shade that doesn't, keeping its hue: text and the accent until they read, and surfaces
+ * until they layer like the app's own (title bar darkest in dark, then sidebars, then blocks).
+ */
+function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor: string): Record<string, string> {
+  const dark = mode === 'dark'
+  const [h, s] = toHsl(dark ? theme.dark : theme.light)
+  // Strong enough that the hue reads on every surface, not just the orbs in Settings.
+  // A gray tone stays gray.
+  const tint = s < 0.02 ? 0 : dark ? Math.min(1, s * 1.15 + 0.08) * 0.5 : Math.min(1, s * 1.1 + 0.1) * 0.6
+  const at = (l: number, sat = 1) => rgb(hsl(h, Math.min(1, tint * sat), l))
+  const set = (role: Role) => (isColor(own[role]) ? (own[role] as string).trim() : undefined)
+  const white: Rgb = [255, 255, 255]
+  const black: Rgb = [0, 0, 0]
+  const out: Record<string, string> = {}
+  /** A color set by hand keeps its own spelling unless it had to move. */
+  const put = (name: string, c: Rgb, given?: string) => (out[name] = given && hexOf(over(given, c)) === hexOf(c) && parseColor(given)?.[3] === 1 ? given : hexOf(c))
+
+  // How light each kind of surface may be (as luminance), so that text can always read on all of
+  // them at once. Dark panels stay above black so the title bar can sit under them, and light
+  // ones below white so blocks can sit on them.
+  const bounds = dark ? { panel: [0.0035, 0.045], page: [0, 0.06], control: [0, 0.1] } : { panel: [0.6, 0.93], page: [0.6, 1], control: [0.5, 1] }
+  const within = (c: Rgb, [lo, hi]: number[]) => luminance(c) >= lo && luminance(c) <= hi
+  const clamp = (c: Rgb, [lo, hi]: number[]) => (luminance(c) < lo ? shift(c, (x) => luminance(x) >= lo, true) : shift(c, (x) => luminance(x) <= hi, false))
+
+  // Sidebars, documents and the active tab: one panel.
+  const panelGiven = set('panel') ?? set('canvas')
+  const panel = clamp(panelGiven ? over(panelGiven, dark ? black : white) : at(dark ? 0.085 : 0.965), bounds.panel)
+  put('--panel', panel, panelGiven)
+  // A canvas or active tab set apart from the panel stays apart; one the same as it follows it.
+  for (const [role, name] of [['canvas', '--canvas'], ['tabActive', '--tab-active']] as const) {
+    const given = set(role)
+    if (given && given !== panelGiven) put(name, clamp(over(given, panel), bounds.page), given)
+    else out[name] = out['--panel']
   }
-  // Writan's own keeps app.css's colors, and its accent unless a variant changes it.
-  if (theme.id === DEFAULT_THEME_ID) return accentColor === theme.accent ? {} : accent
-  const [h, s] = toHsl(mode === 'dark' ? theme.dark : theme.light)
-  if (mode === 'dark') {
-    // Strong enough that the hue reads on every surface, not just the orbs in Settings.
-    const tint = Math.min(1, s * 1.15 + 0.08) * 0.62
-    const at = (l: number, extra = 0) => hsl(h, Math.min(1, tint * (1 + extra)), l / 100)
-    return {
-      ...accent,
-      '--chrome': at(9.5),
-      '--panel': at(12),
-      '--canvas': at(7),
-      '--raised': at(15.5),
-      '--line': at(21, -0.1),
-      '--line-soft': at(16, -0.1),
-      '--field': at(17),
-      '--field-hover': at(21),
-      '--tab-active': at(16.5),
-      '--fg': at(94, -0.55),
-      '--fg-muted': at(70, -0.3),
-      '--fg-faint': at(53, -0.2),
-      '--md-paper': at(9.5),
-      '--md-code-bg': at(14),
-      '--txt-paper': at(9.5),
-    }
+  const canvas = over(out['--canvas'], panel)
+  const tab = over(out['--tab-active'], panel)
+
+  const chromeGiven = set('chrome')
+  const chromeOwn = chromeGiven ? over(chromeGiven, black) : null
+  // A tinted title bar keeps some of its hue (the floor) unless that leaves it too close to the panel.
+  const tinted = step(panel, dark ? 1.2 : 1.1, false, dark ? 0.03 : 0)
+  const chrome = chromeOwn && within(chromeOwn, bounds.control) && luminance(chromeOwn) < luminance(panel) && contrast(chromeOwn, panel) >= 1.06 ? chromeOwn : contrast(tinted, panel) >= 1.07 ? tinted : step(panel, 1.1, false)
+  put('--chrome', chrome, chromeGiven)
+
+  const block = step(panel, 1.07, true)
+  put('--block', block)
+
+  const raisedGiven = set('raised')
+  const raisedOwn = raisedGiven ? over(raisedGiven, panel) : null
+  const raised = raisedOwn && within(raisedOwn, bounds.control) && (dark ? luminance(raisedOwn) > luminance(panel) && contrast(raisedOwn, panel) >= 1.04 : luminance(raisedOwn) >= luminance(panel)) ? raisedOwn : dark ? step(panel, 1.12, true) : block
+  put('--raised', raised, raisedGiven)
+
+  const fieldGiven = set('field')
+  const fieldOwn = fieldGiven ? over(fieldGiven, block) : null
+  // A field stands off its block, but not so far that a row of them turns heavy.
+  // Light fields are a grayer shade of the panel, under the block they sit on: a row of them in the
+  // full tint is loud. (Darkening the near-white block itself would turn its trace of hue garish.)
+  const under = (c: Rgb, ratio: number) => {
+    const [ch, cs, cl] = toHsl(hexOf(c))
+    return shift(rgb(hsl(ch, cs * 0.4, cl)), (x) => contrast(x, block) >= ratio, false)
   }
-  const tint = Math.min(1, s * 1.1 + 0.1) * 0.78
-  const at = (l: number, extra = 0) => hsl(h, Math.min(1, tint * (1 + extra)), l / 100)
-  return {
-    ...accent,
-    '--chrome': at(89.5),
-    '--panel': at(95),
-    '--canvas': at(86.5),
-    '--raised': at(99),
-    '--line': at(81, -0.15),
-    '--line-soft': at(87, -0.15),
-    '--field': at(90.5),
-    '--field-hover': at(86.5),
-    '--tab-active': at(98.5),
-    '--fg': at(13, -0.45),
-    '--fg-muted': at(40, -0.35),
-    '--fg-faint': at(55, -0.3),
-    '--md-paper': at(99.5),
-    '--md-code-bg': at(93),
-    '--txt-paper': at(99.5),
+  const field = fieldOwn && within(fieldOwn, bounds.control) && contrast(fieldOwn, block) >= 1.05 && contrast(fieldOwn, block) <= 1.3 ? fieldOwn : dark ? step(block, 1.09, true) : under(panel, 1.09)
+  put('--field', field, fieldGiven)
+  const hoverGiven = set('fieldHover')
+  const hoverOwn = hoverGiven ? over(hoverGiven, block) : null
+  const fieldHover = hoverOwn && within(hoverOwn, bounds.control) && contrast(hoverOwn, field) >= 1.04 ? hoverOwn : step(field, 1.07, luminance(field) >= luminance(block))
+  put('--field-hover', fieldHover, hoverGiven)
+
+  // Lines and hover fills are see-through, so they suit any surface they cross.
+  const veil = dark ? '255, 255, 255' : '0, 0, 0'
+  out['--line'] = set('line') ?? `rgba(${veil}, ${dark ? 0.075 : 0.08})`
+  out['--line-soft'] = set('lineSoft') ?? `rgba(${veil}, 0.05)`
+  out['--hover'] = set('hover') ?? `rgba(${veil}, ${dark ? 0.05 : 0.04})`
+  out['--press'] = set('press') ?? `rgba(${veil}, ${dark ? 0.08 : 0.065})`
+  out['--selected'] = `rgba(${veil}, ${dark ? 0.08 : 0.065})`
+  const scrollbar = set('scrollbar')
+  if (scrollbar) out['--scrollbar'] = scrollbar
+  const selected = over(out['--selected'], block)
+
+  // Text goes away from the panel: lighter on a dark one.
+  const up = luminance(panel) < 0.18
+  // Pages set by hand, kept light or dark enough for this appearance's text.
+  const paper: Rgb[] = []
+  for (const [role, name] of [['mdPaper', '--md-paper'], ['txtPaper', '--txt-paper']] as const) {
+    const given = set(role)
+    if (!given) continue
+    const page = clamp(over(given, panel), bounds.page)
+    put(name, page, given)
+    paper.push(page)
   }
+
+  // The accent marks things on the panel and on blocks, and its soft fill sits under text.
+  const accentGiven = set('accent')
+  const accent = shift(over(accentGiven ?? accentColor, panel), (c) => minContrast(c, [panel, block]) >= MARGIN + CONTRAST.accent, up)
+  put('--accent', accent, accentGiven ?? accentColor)
+  const fgStart = set('fg') ? over(set('fg') as string, panel) : at(up ? 0.93 : 0.11, up ? 0.4 : 0.5)
+  const softGiven = set('accentSoft')
+  const soft = softGiven && within(over(softGiven, panel), bounds.control) && within(over(softGiven, block), bounds.control) && contrast(over(softGiven, panel), fgStart) >= MARGIN + CONTRAST.fgOnControls && contrast(over(softGiven, panel), panel) >= 1.08 ? softGiven : `rgba(${accent.map(Math.round).join(', ')}, ${dark ? 0.16 : 0.12})`
+  out['--accent-soft'] = soft
+  const softs = [over(soft, panel), over(soft, block)]
+
+  // White on the accent, as the app's blue has; dark text where white doesn't read.
+  const accentFgGiven = set('accentFg')
+  const onAccent = (c: Rgb) => contrast(c, accent)
+  const ink = rgb(hsl(toHsl(hexOf(accent))[0], 0.45, 0.1))
+  const accentFg = accentFgGiven && onAccent(over(accentFgGiven, accent)) >= MARGIN + CONTRAST.onAccent ? over(accentFgGiven, accent) : onAccent(white) >= 3 ? white : onAccent(ink) >= MARGIN + CONTRAST.onAccent ? ink : black
+  put('--accent-fg', accentFg, accentFgGiven)
+
+  const strong = [panel, block, canvas, tab, ...paper]
+  const weak = [chrome, raised, field, fieldHover, selected, ...softs]
+  const fg = shift(fgStart, (c) => minContrast(c, strong) >= MARGIN + CONTRAST.fg && minContrast(c, weak) >= MARGIN + CONTRAST.fgOnControls, up)
+  put('--fg', fg, set('fg'))
+  const muted = shift(set('fgMuted') ? over(set('fgMuted') as string, panel) : at(up ? 0.66 : 0.4, 0.35), (c) => minContrast(c, [...strong, ...weak]) >= MARGIN + CONTRAST.fgMuted, up)
+  put('--fg-muted', muted, set('fgMuted'))
+  const faint = shift(set('fgFaint') ? over(set('fgFaint') as string, panel) : at(up ? 0.53 : 0.55, 0.3), (c) => minContrast(c, [panel, block, canvas, field, raised]) >= MARGIN + CONTRAST.fgFaint, up)
+  put('--fg-faint', faint, set('fgFaint'))
+  // The accent as text or an icon on its own soft fill, and on the panel.
+  put('--accent-ink', shift(accent, (c) => minContrast(c, [...softs, panel, block]) >= MARGIN + CONTRAST.fgOnControls, up))
+
+  const focus = set('focusStrong')
+  if (focus) out['--focus-strong'] = focus
+
+  // Status colors read as text on the panel, and in menus.
+  const danger = shift(over(set('danger') ?? STATUS.danger, panel), (c) => minContrast(c, [panel, block]) >= MARGIN + CONTRAST.fgMuted, up)
+  if (set('danger') || hexOf(danger) !== STATUS.danger) put('--danger', danger, set('danger'))
+  const menuDanger = shift(over(set('menuDanger') ?? STATUS.menuDanger[mode], raised), (c) => contrast(c, raised) >= MARGIN + CONTRAST.fgMuted, up)
+  if (set('menuDanger') || hexOf(menuDanger) !== STATUS.menuDanger[mode]) put('--menu-danger', menuDanger, set('menuDanger'))
+  const success = shift(over(set('success') ?? STATUS.success, panel), (c) => minContrast(c, [panel, block]) >= MARGIN + CONTRAST.accent, up)
+  if (set('success') || hexOf(success) !== STATUS.success) put('--success', success, set('success'))
+
+  // Documents: Markdown follows the blocks unless it's set; plain text and code sit like a block.
+  out['--txt-paper'] ??= out['--block']
+  const codeGiven = set('mdCodeBg')
+  const codeBg = codeGiven ? over(codeGiven, block) : dark ? step(block, 1.12, true) : under(panel, 1.06)
+  put('--md-code-bg', codeBg, codeGiven)
+  put('--md-code', shift(set('mdCode') ? over(set('mdCode') as string, codeBg) : fg, (c) => contrast(c, codeBg) >= MARGIN + CONTRAST.fgMuted, luminance(codeBg) < 0.18), set('mdCode'))
+
+  const logo = logoShades(hexOf(accent))
+  if (out['--accent'] !== PRESET_THEMES[0].accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })
+  return out
 }
 
 /** The custom properties a theme sets for one appearance, over app.css's defaults. */
 export function themeVars(theme: ThemeDef, mode: Appearance): Record<string, string> {
   const own = theme.variants?.[mode] ?? {}
-  const accent = own.accent && toHex6(own.accent) ? (toHex6(own.accent) as string) : theme.accent
-  const vars = derivedVars(theme, mode, accent)
-  for (const role of ROLES) {
-    const value = own[role.key]
-    if (isColor(value)) vars[role.css] = value.trim()
-  }
-  return vars
+  // Writan's own keeps app.css's colors, which meet the same rules (tests/properties checks them).
+  if (theme.id === DEFAULT_THEME_ID && !Object.keys(own).length) return {}
+  return settle(theme, mode, own, theme.accent)
 }
 
 /** The theme's look in one appearance, for the orbs in Settings. */
 export function orbBackground(theme: ThemeDef, mode: Appearance) {
   const own = theme.variants?.[mode] ?? {}
-  const tone = (own.canvas && toHex6(own.canvas)) || (mode === 'dark' ? theme.dark : theme.light)
+  const tone = (own.panel && toHex6(own.panel)) || (own.canvas && toHex6(own.canvas)) || (mode === 'dark' ? theme.dark : theme.light)
   const accent = (own.accent && toHex6(own.accent)) || theme.accent
   const [h, s, l] = toHsl(tone)
   const high = hsl(h, Math.min(1, s) * (mode === 'dark' ? 0.6 : 0.45), mode === 'dark' ? Math.min(0.34, l + 0.16) : 0.97)
-  return `radial-gradient(circle at 30% 24%, ${high} 0%, ${tone} 52%, ${accent} 175%)`
+  return `radial-gradient(circle at 30% 24%, ${high} 0%, ${tone} 52%, ${accent} 140%)`
 }
 
 // ── Published themes

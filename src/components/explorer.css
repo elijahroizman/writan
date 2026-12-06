@@ -1,24 +1,62 @@
+/* The open folder's sidebar (Explorer.tsx): one block in a padded column, like a document's sidebar. */
 .explorer {
-  width: var(--explorer-w, 248px);
-  border-right: 1px solid var(--line);
+  width: var(--explorer-w, 236px);
+  padding: 8px 0 8px 8px;
 }
 
 .explorer .sidebar-resizer {
-  right: -3px;
+  right: -4px;
 }
 
-/* Same tile as a document's badge in its sidebar header. */
-.folder-badge {
-  background: #8a8f98;
+.explorer-block {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--block);
+}
+
+.explorer-head {
+  flex: none;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 6px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.explorer-head > svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.explorer-head .title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-head .icon-btn {
+  min-width: 24px;
+  height: 24px;
+  color: var(--fg-faint);
 }
 
 .explorer-filter {
   flex: none;
-  padding: 10px 12px 6px;
+  margin-bottom: 4px;
 }
 
-.explorer-filter input {
-  font-size: 12.5px;
+.explorer-filter .field > svg {
+  flex: none;
+  color: var(--fg-faint);
 }
 
 .explorer-clear {
@@ -32,15 +70,21 @@
 }
 
 .explorer-tree {
-  padding: 2px 8px 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .explorer-row {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   width: 100%;
-  min-height: 28px;
+  min-height: var(--row);
   padding-right: 8px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -61,12 +105,13 @@
 }
 
 .explorer-row.active {
-  background: var(--accent-soft);
+  background: var(--selected);
 }
 
-.explorer-row.dir svg {
+.explorer-row.dir svg,
+.explorer-icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
 .explorer-row.other {
@@ -75,6 +120,7 @@
 }
 
 .explorer-chevron {
+  margin-right: -4px;
   transition: transform 0.12s;
 }
 
@@ -84,12 +130,7 @@
 
 .explorer-icon {
   display: grid;
-  flex: none;
   place-items: center;
-}
-
-.explorer-row.other .explorer-icon {
-  color: var(--fg-faint);
 }
 
 .explorer-name {
@@ -98,23 +139,17 @@
   text-overflow: ellipsis;
 }
 
-.explorer-row.open .explorer-name {
-  font-weight: 500;
-}
-
 .explorer-detail {
   min-width: 0;
   margin-left: auto;
   overflow: hidden;
   color: var(--fg-faint);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
 }
 
 .explorer-empty {
   margin: 0;
-  padding: 10px 8px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  padding: 6px 8px;
+  font-size: 12px;
 }
-

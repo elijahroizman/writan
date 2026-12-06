@@ -5,7 +5,8 @@
   z-index: 101;
   display: flex;
   flex-direction: column;
-  width: min(360px, calc(100vw - 16px));
+  width: min(312px, calc(100vw - 16px));
+  padding: 6px;
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
@@ -13,15 +14,20 @@
 }
 
 .share-head {
-  padding: 14px 16px 6px;
+  padding: 6px 8px 4px;
 }
 
-.share-head h2,
+.share-head h2 {
+  margin: 0;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .share-join h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .share-head p,
@@ -29,89 +35,83 @@
   margin: 4px 0 0;
   color: var(--fg-muted);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 16px;
 }
 
 .share-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 8px 16px 14px;
+  padding: 6px 8px 8px;
 }
 
 /* In a short window, people waiting to join scroll here, and the footer stays in view. */
 .share-panel .share-body {
   min-height: 0;
   overflow-y: auto;
+  gap: 0;
+  padding: 0;
+}
+
+.share-panel .share-body > .field,
+.share-panel .share-body > p {
+  margin: 4px 6px 8px;
 }
 
 .share-join .share-body {
   padding: 0;
 }
 
+/* The code and link; then who's asking and who's here. */
+.share-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+}
+
+.share-sec + .share-sec {
+  border-top: 1px solid var(--line);
+}
+
 .share-note {
   margin: 0;
   color: var(--fg-faint);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* The host's six-digit join code (collab/codes.rs). */
 .share-code {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 8px 8px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--field);
+  gap: 2px;
+  padding: 4px 2px 6px 6px;
 }
 
 .share-code-digits {
+  flex: 1;
   display: inline-flex;
   align-items: center;
   color: var(--fg);
-  font-size: 26px;
-  font-weight: 600;
+  font-size: 28px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.06em;
-  line-height: 1;
-  /* Digits have no descenders: trimmed to their own height, they sit in the middle. */
-  text-box: trim-both cap alphabetic;
+  letter-spacing: 0.04em;
+  line-height: 34px;
   user-select: text;
   -webkit-user-select: text;
 }
 
 .share-code-gap {
   display: inline-block;
-  width: 0.45em;
+  width: 0.35em;
 }
 
-.share-code-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
+.share-code .icon-btn,
+.share-invite .icon-btn {
+  min-width: 26px;
+  height: 26px;
   color: var(--fg-muted);
-}
-
-.share-web {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-
-.share-web > button {
-  flex-shrink: 0;
-}
-
-.share-code-meta .share-link {
-  flex-shrink: 0;
-  font-size: 11.5px;
-  white-space: nowrap;
 }
 
 .share-code-field input {
@@ -122,12 +122,13 @@
 }
 
 .share-invite {
+  height: 30px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding-left: 8px;
+  gap: 8px;
+  padding: 0 2px 0 10px;
   border-radius: var(--radius-sm);
-  background: var(--field);
+  background: var(--hover);
 }
 
 .share-invite-icon {
@@ -138,23 +139,50 @@
 .share-invite input {
   flex: 1;
   min-width: 0;
-  height: 30px;
+  height: 100%;
+  padding: 0;
   border: 0;
   outline: none;
   background: transparent;
-  color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  color: var(--fg-muted);
+  font: inherit;
   text-overflow: ellipsis;
   user-select: text;
   -webkit-user-select: text;
 }
 
+/* Someone asking to join: Deny or Let in. */
+.share-ask {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 4px 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+}
+
+.share-ask .share-avatar {
+  box-shadow: none;
+}
+
+.share-ask-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-ask .btn {
+  padding: 0 10px;
+}
+
 .share-people {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 4px 0 0;
+  gap: 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -162,9 +190,10 @@
 .share-people li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  font-size: 12.5px;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
 }
 
 .share-people .share-avatar {
@@ -245,7 +274,7 @@
 .share-role {
   margin-left: auto;
   color: var(--fg-faint);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .share-empty {
@@ -257,7 +286,8 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 10px 12px;
+  margin-top: 2px;
+  padding: 6px 6px 2px;
   border-top: 1px solid var(--line);
 }
 
@@ -276,6 +306,34 @@
   color: var(--fg);
 }
 
+/* Stop sharing, or Leave: a quiet row across the foot. */
+.share-stop {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+  text-align: left;
+}
+
+.share-stop svg {
+  color: var(--fg-faint);
+}
+
+.share-stop:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.share-panel .share-foot:has(.share-stop) {
+  padding: 4px 0 0;
+}
+
 /* macOS hasn't let Writan reach the local network yet (collab/network.ts). */
 .share-network {
   display: flex;
@@ -292,4 +350,10 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--fg-muted, var(--fg));
+}
+
+/* While the Share popover is open, it lists who's asking to join; the corner's copies of those
+   requests (collab/Arrivals.tsx) would sit on top of it. */
+body:has(.share-panel) .join-request {
+  display: none;
 }
