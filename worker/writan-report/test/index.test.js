@@ -635,3 +635,39 @@ test('cleanup stops when the directory cannot forget deleted files', async () =>
   await assert.rejects(worker.scheduled({}, env, { waitUntil: (p) => p }))
   assert.equal(expiredCalls, 1)
 })
+
+test('caches stored byte total in memory across reserve and forget without per-call SUM scans', () => {
+  const db = new DatabaseSync(':memory:')
+  let sumScans = 0
+  const sql = {
+    exec(query, ...params) {
+      if (/SUM\(bytes\)/i.test(query)) sumScans++
+      const reads = /^(SELECT|EXPLAIN)/.test(query.trimStart().toUpperCase())
+      if (!params.length && !reads) {
+        db.exec(query)
+        return { toArray: () => [] }
+      }
+      const stmt = db.prepare(query)
+      if (reads) return { toArray: () => stmt.all(...params) }
+      stmt.run(...params)
+      return { toArray: () => [] }
+    },
+  }
+  const makeDir = () => new ReportDirectory({ storage: { sql }, blockConcurrencyWhile: (fn) => fn() }, {})
+  const dir = makeDir()
+  const now = Date.now()
+  assert.equal(dir.reserve('1'.repeat(64), 1000, now), true)
+  assert.equal(dir.reserve('2'.repeat(64), 2500, now), true)
+  assert.equal(dir.reserve('3'.repeat(64), 500, now), true)
+  assert.equal(sumScans, 1, 'SUM(bytes) runs only once to initialize the cache')
+  assert.equal(dir.storedTotal(), 4000)
+
+  // Duplicate/missing forget calls do not drift the cached byte counter.
+  dir.forget(['2'.repeat(64), '2'.repeat(64), '9'.repeat(64)])
+  assert.equal(dir.storedTotal(), 1500)
+
+  // A freshly constructed DO instance lazily reloads the exact total from SQLite.
+  const reloaded = makeDir()
+  assert.equal(reloaded.storedTotal(), 1500)
+  assert.equal(sumScans, 2)
+})
