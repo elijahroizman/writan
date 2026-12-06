@@ -48,6 +48,8 @@ getrandom = "0.4"
 httparse = "1"
 # Format-preserving TOML parser/editor for Codex and Grok Build agent configs (agents.rs).
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# OS-native filesystem watcher for the themes folder (0 idle wakeups/sec on macOS/Linux/Windows).
+notify = "8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange"] }
