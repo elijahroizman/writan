@@ -189,6 +189,7 @@ function htmlBlockBalanceDelta(html: string): number {
     let inUnquotedValue = false
     let selfClosing = false
     let closed = false
+    const isAsciiWs = (c: string) => c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r'
     while (j < html.length) {
       const ch = html[j]
       if (quote) {
@@ -198,13 +199,13 @@ function htmlBlockBalanceDelta(html: string): number {
         j++
         break
       } else if (inUnquotedValue) {
-        if (/\s/.test(ch)) inUnquotedValue = false
+        if (isAsciiWs(ch)) inUnquotedValue = false
       } else if (afterEq) {
         if (ch === '"' || ch === "'") {
           quote = ch
           afterEq = false
           selfClosing = false
-        } else if (!/\s/.test(ch)) {
+        } else if (!isAsciiWs(ch)) {
           inUnquotedValue = true
           afterEq = false
           selfClosing = false
@@ -214,7 +215,7 @@ function htmlBlockBalanceDelta(html: string): number {
         selfClosing = false
       } else if (ch === '/') {
         selfClosing = true
-      } else if (!/\s/.test(ch)) {
+      } else if (!isAsciiWs(ch)) {
         selfClosing = false
       }
       j++

@@ -690,10 +690,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           const run = async () => {
             const root = document.getElementById('print-root')!
             root.replaceChildren(article)
-            await waitForImages(root)
+            // Register the new print generation before awaiting images so an earlier afterprint cannot clear this root.
             schedulePrintCleanup(() => {
               for (const url of tempUrls) URL.revokeObjectURL(url)
             })
+            await waitForImages(root)
             window.print()
           }
           const job = printQueue.then(run, run)
