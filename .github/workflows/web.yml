@@ -32,6 +32,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Must match the wasm-bindgen crate's pin (crates/Cargo.toml).
+  WASM_BINDGEN: 0.2.129
+  NODE_VERSION: 24
+
 jobs:
   web:
     name: ${{ inputs.prebuilt && 'Web publish' || 'Web build' }}
@@ -42,15 +47,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - id: toolchain
         if: ${{ !inputs.prebuilt }}
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      # The document engines from release-cache.yml (the same key as build.yml's Linux x64 build),
-      # so only the collaboration client compiles here.
+      # The document engines from ci.yml / release-cache.yml (same key as build.yml's Linux x64
+      # build), and the collaboration client from ci.yml / main, so warm web deploys skip Rust.
       - name: Restore the document engines
         id: engine
         if: ${{ !inputs.prebuilt }}
@@ -60,12 +63,27 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
-      - name: Use the restored document engines
-        if: ${{ !inputs.prebuilt && steps.engine.outputs.cache-hit == 'true' }}
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
-      - uses: swatinem/rust-cache@v2
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - name: Restore the collaboration client
+        id: collab
         if: ${{ !inputs.prebuilt }}
+        uses: actions/cache/restore@v4
+        with:
+          path: src/collab/wasm
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - name: Use the restored WASM builds
+        if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true') }}
+        env:
+          ENGINE: ${{ steps.engine.outputs.cache-hit }}
+          COLLAB: ${{ steps.collab.outputs.cache-hit }}
+        run: |
+          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
+          if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
+      - name: Add wasm32 target
+        if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
+        run: rustup target add wasm32-unknown-unknown
+      - uses: swatinem/rust-cache@v2
+        if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
         with:
           shared-key: web
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -74,11 +92,11 @@ jobs:
             crates/collab-wasm
       # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
       - uses: taiki-e/install-action@v2
-        if: ${{ !inputs.prebuilt }}
+        if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
         with:
-          tool: wasm-bindgen@0.2.129
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - if: ${{ !inputs.prebuilt }}
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
       - name: Nightly version
         if: inputs.version != ''
         env:
@@ -100,6 +118,13 @@ jobs:
           VITE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           VITE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
         run: npm run build:web
+      - name: Save collaboration client cache
+        if: ${{ !inputs.prebuilt && github.ref == 'refs/heads/main' && steps.collab.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: src/collab/wasm
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Keep the build for publishing later
         if: ${{ !inputs.deploy }}
         uses: actions/upload-artifact@v4

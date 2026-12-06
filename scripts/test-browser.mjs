@@ -18,16 +18,16 @@ const jobs = Math.max(1, Number(process.env.BROWSER_TEST_JOBS) || Math.min(6, Ma
 // Longest first (from measured timings), so slow tests never start last and hold up the tail.
 // `--shard=2/3` runs every third of them, starting with the second: CI splits them over jobs.
 const all = [
+  'tests/stress/ui/offline-ocr.mjs',
   'tests/stress/ui/security.mjs',
   'tests/stress/ui/pdf-vector-export.mjs',
-  'tests/stress/ui/nasty.mjs',
   'tests/stress/ui/themes.mjs',
+  'tests/stress/ui/nasty.mjs',
   'tests/stress/ui/update-latest.mjs',
   'tests/stress/ui/analytics.mjs',
   'tests/stress/ui/slides-animations.mjs',
   'tests/stress/ui/version-history.mjs',
   'tests/stress/native/save-conflict.mjs',
-  'tests/stress/ui/offline-ocr.mjs',
   'tests/stress/ui/bundle-loading.mjs',
   'tests/stress/ui/session.mjs',
   'tests/stress/ui/datasafety.mjs',
