@@ -41,7 +41,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # Co-editing over the internet (collab/p2p.rs): QUIC, hole punching, and n0's relays when that fails.
 iroh = "1.5"
 # iroh's runtime, which Tauri's async commands already run on.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time"] }
 # Session ids, invite tokens and host keys for shared documents (collab/).
 getrandom = "0.4"
 # Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.
