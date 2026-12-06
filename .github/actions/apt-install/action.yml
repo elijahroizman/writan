@@ -16,6 +16,9 @@ inputs:
   update:
     description: Run apt-get update first. Off when the command updates by itself.
     default: 'true'
+  no-upgrade:
+    description: Prevent apt-get from upgrading already-installed packages named on the command line (dependencies may still upgrade if required).
+    default: 'false'
   save:
     description: Save new downloads. Off where nothing else could read the cache (tag runs).
     default: 'true'
@@ -26,20 +29,34 @@ runs:
     - name: Keep apt's downloads
       id: setup
       shell: bash
+      env:
+        NO_UPGRADE: ${{ inputs.no-upgrade }}
       run: |
         set -euo pipefail
         . /etc/os-release
         dir="$HOME/.cache/apt-archives"
         mkdir -p "$dir/partial"
         # apt fetches as the _apt user, which can't reach the runner's home directory.
+        # Skip translation indexes, per-file fsync on ephemeral runners, and slow post-update
+        # hooks (command-not-found, appstream, needrestart, man-db) that add 10-15s per run.
         sudo tee /etc/apt/apt.conf.d/90ci-archives > /dev/null <<CONF
         Dir::Cache::Archives "$dir";
         APT::Keep-Downloaded-Packages "true";
         Binary::apt::APT::Keep-Downloaded-Packages "true";
         APT::Sandbox::User "root";
+        Acquire::Languages "none";
+        DPkg::Options:: "--force-unsafe-io";
         CONF
-        # Rebuilding the man page index after every install takes up to a minute, for nothing.
-        sudo rm -f /var/lib/man-db/auto-update
+        if [ "$NO_UPGRADE" = "true" ]; then
+          printf 'APT::Get::Upgrade "false";\n' | sudo tee -a /etc/apt/apt.conf.d/90ci-archives > /dev/null
+        fi
+        # Preserve non-interactive env vars across sudo (including nested sudo in playwright install-deps).
+        printf 'Defaults env_keep += "DEBIAN_FRONTEND NEEDRESTART_SUSPEND"\n' | sudo tee /etc/sudoers.d/90ci-apt > /dev/null
+        sudo chmod 0440 /etc/sudoers.d/90ci-apt
+        sudo rm -f /var/lib/man-db/auto-update \
+          /etc/apt/apt.conf.d/50command-not-found \
+          /etc/apt/apt.conf.d/50appstream \
+          /etc/apt/apt.conf.d/99needrestart
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "prefix=apt-${{ inputs.name }}-${VERSION_CODENAME}-$(dpkg --print-architecture)-" >> "$GITHUB_OUTPUT"
     - name: Restore apt's downloads
@@ -54,9 +71,12 @@ runs:
     - name: Refresh package index
       if: inputs.update == 'true'
       shell: bash
-      run: sudo apt-get update
+      run: sudo apt-get update -qq
     - name: Install
       shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        NEEDRESTART_SUSPEND: "1"
       run: ${{ inputs.run }}
     - name: Tidy apt's downloads
       id: tidy

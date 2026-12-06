@@ -18,18 +18,23 @@ env:
   # In the cache keys of the built engines below, so changing it rebuilds them. It must match
   # the wasm-bindgen crate's pin (crates/Cargo.toml).
   WASM_BINDGEN: 0.2.129
+  NODE_VERSION: 24
 
 jobs:
   changes:
     runs-on: ubuntu-24.04
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
+      collab-wasm: ${{ steps.filter.outputs.collab-wasm }}
       app: ${{ steps.filter.outputs.app }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      web: ${{ steps.filter.outputs.web }}
       packaging: ${{ steps.filter.outputs.packaging }}
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
       properties: ${{ steps.filter.outputs.properties }}
+      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
+      engine-wasm-hit: ${{ steps.engine-lookup.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,13 +46,30 @@ jobs:
         with:
           # Compare locally without pull-requests API permissions.
           token: ''
+          # Positive patterns only: dorny/paths-filter v3 evaluates rules with OR semantics.
           filters: |
             engine:
-              - 'crates/**'
+              - '.cargo/**'
+              - 'crates/Cargo.toml'
+              - 'crates/Cargo.lock'
+              - 'crates/samples.py'
+              - 'crates/.cargo/**'
+              - 'crates/office-*/**'
               - 'src/engine/slides/**'
+              - 'src/engine/fonts/**'
+              - 'src/editors/pptx/Inspector.tsx'
+              - 'tests/stress/samples/**'
+              - 'scripts/engine-samples.mjs'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+            collab-wasm:
+              - '.cargo/**'
+              - 'crates/collab-wasm/**'
+              - 'scripts/check-collab-wasm.mjs'
+              - 'scripts/wasm-tools.mjs'
+              - '.github/workflows/ci.yml'
             app:
+              - '.cargo/**'
               - 'src-tauri/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -77,6 +99,7 @@ jobs:
               - 'plugins/**'
               - 'scripts/**'
               - 'public/**'
+              - 'assets/third-party/**'
               - 'tests/stress/ui/**'
               - 'tests/stress/native/**'
               - 'tests/stress/perf/**'
@@ -86,15 +109,99 @@ jobs:
               - 'package-lock.json'
               - 'tsconfig.json'
               - 'vite.config.ts'
+              - '.cargo/**'
+              - 'crates/Cargo.toml'
+              - 'crates/Cargo.lock'
+              - 'crates/.cargo/**'
+              - 'crates/office-*/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            web:
+              - 'src/**'
+              - 'plugins/**'
+              - 'scripts/**'
+              - 'public/**'
+              - 'assets/third-party/**'
+              - 'index.html'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'tsconfig.json'
+              - 'vite.config.ts'
+              - '.cargo/**'
               - 'crates/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+      # Resolve the stable Rust cache key once and probe whether the release WASM engine cache
+      # already exists. On a hit, `engine-wasm` is skipped and all 4 browser shards + web start
+      # immediately; on a miss, `engine-wasm` builds release WASM once instead of 5 times.
+      - id: toolchain
+        if: github.event_name != 'pull_request' || steps.filter.outputs.frontend == 'true' || steps.filter.outputs.web == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Check document engine cache
+        id: engine-lookup
+        if: github.event_name != 'pull_request' || steps.filter.outputs.frontend == 'true' || steps.filter.outputs.web == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          lookup-only: true
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
-  engine:
-    name: Engine format, lint, test
+  engine-wasm:
+    # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
+    # future runs, and uploads a same-run artifact so the 4 browser shards and web job never rebuild
+    # even if actions/cache fails to save.
+    name: Build document engine WASM
+    needs: changes
+    if: (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.web == 'true') && needs.changes.outputs.engine-wasm-hit != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Document engine cache
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - uses: swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          workspaces: crates
+      - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Build release document engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: node scripts/engine.mjs
+      - name: Share built document engine with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-wasm
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          if-no-files-found: error
+          retention-days: 7
+
+  engine-lint:
+    name: Engine format, lint, and WASM check
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
         working-directory: crates
@@ -109,20 +216,24 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
+          key: engine-lint-debug0
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
       # The core works on bytes only, so the browser version can use it too.
       - run: cargo build -p office-core --target wasm32-unknown-unknown
       # The editors' modules, the conversion worker's and the PDF engine's, in one run so they
       # share their dependencies' builds.
       - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm --target wasm32-unknown-unknown
 
-  engine-samples:
-    name: Real files, and other apps opening ours
+  engine-test:
+    name: Engine tests
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     defaults:
       run:
         working-directory: crates
@@ -131,9 +242,62 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest, mold
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
+          key: engine-test-debug0-mold
+      - run: cargo nextest run --workspace --all-features --no-fail-fast
+      - run: cargo test --workspace --all-features --doc
+      - name: Verify engine-samples covers all ignored tests
+        working-directory: .
+        run: node scripts/engine-samples.mjs --verify-ignored
+
+  collab-wasm:
+    name: Collaboration WASM format and lint
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.collab-wasm == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: crates/collab-wasm
+          key: collab-wasm-debug0
+      - run: node scripts/check-collab-wasm.mjs
+
+  engine-samples:
+    name: Real files, and other apps opening ours
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+          key: engine-samples-opt1-debug0-mold
       - name: LibreOffice packages
         # A real install with the downloads cached, not a cache of the installed files: that only
         # holds the packages missing from the runner image it was made on, so it breaks when the
@@ -142,18 +306,54 @@ jobs:
         with:
           name: libreoffice
           run: sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-calc-nogui
+      - name: Python version
+        id: py
+        run: echo "version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+      - name: Cache Python libraries
+        id: py-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local
+          key: ${{ runner.os }}-engine-samples-pip-${{ steps.py.outputs.version }}-v1
       - name: Python libraries
+        if: steps.py-cache.outputs.cache-hit != 'true'
         run: python3 -m pip install --user --break-system-packages python-docx python-pptx openpyxl
-      - name: Generate samples with headless LibreOffice
+      - name: Generate samples and compile sample tests
         run: |
+          set -euo pipefail
           command -v soffice
           soffice --headless --version
-          python3 samples.py "$RUNNER_TEMP/samples"
+          samples_pid=""
+          compile_pid=""
+          cleanup() {
+            [ -n "$samples_pid" ] && kill "$samples_pid" 2>/dev/null || true
+            [ -n "$compile_pid" ] && kill "$compile_pid" 2>/dev/null || true
+            wait 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          python3 crates/samples.py "$RUNNER_TEMP/samples" &
+          samples_pid=$!
+          node scripts/engine-samples.mjs --compile-only &
+          compile_pid=$!
+          set +e
+          wait "$samples_pid"
+          samples_rc=$?
+          samples_pid=""
+          wait "$compile_pid"
+          compile_rc=$?
+          compile_pid=""
+          set -e
+          trap - EXIT
+          if [ "$samples_rc" -ne 0 ] || [ "$compile_rc" -ne 0 ]; then
+            echo "samples.py exited $samples_rc; engine-samples compile exited $compile_rc" >&2
+            exit 1
+          fi
           for sample in pydocx.docx pypptx.pptx openpyxl.xlsx sample.xlsx; do
             test -s "$RUNNER_TEMP/samples/lo/$sample"
           done
-      # Every test once, the ignored ones (real files, LibreOffice) with the rest: one run, not two.
-      - run: cargo test --workspace --all-features -- --include-ignored
+      # Run only OFFICE_SAMPLES and #[ignore] tests (unit/regular tests already run in engine-test).
+      - name: Run real-file and ignored tests
+        run: node scripts/engine-samples.mjs
         env:
           OFFICE_SAMPLES: ${{ runner.temp }}/samples
 
@@ -163,6 +363,8 @@ jobs:
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     # Windows checkouts use CRLF line endings, which once hid every shape preset in release builds.
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
         working-directory: crates
@@ -171,16 +373,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
-      - run: cargo test -p office-engine
+          key: engine-win-debug0
+      - run: cargo nextest run -p office-engine --no-fail-fast
+      - run: cargo test -p office-engine --doc
 
   app:
     name: App lint and test
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     defaults:
       run:
         working-directory: src-tauri
@@ -196,12 +407,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest, mold
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: app-debug0-mold
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo nextest run --no-fail-fast
+      - run: cargo test --doc
 
   app-native:
     name: App check on macOS and Windows
@@ -212,6 +428,8 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
         working-directory: src-tauri
@@ -225,22 +443,22 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: cargo check --all-targets
+          key: app-native-debug0
       - run: cargo clippy --all-targets -- -D warnings
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
       # original, which once kept shared documents from connecting at all.
       - run: cargo test --lib collab
 
   frontend:
-    # The browser tests in two halves at once, each on its own build. The document engine comes
-    # from the cache when crates/ is unchanged, so only engine changes pay for compiling it.
-    name: Frontend build and browser tests (${{ matrix.shard }}/2)
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true'
+    # The browser tests in four shards at once. The document engine comes from cache (or from the
+    # single `engine-wasm` job on a miss), and licenses come from cache when inputs are unchanged.
+    name: Frontend build and browser tests (${{ matrix.shard }}/4)
+    needs: [changes, engine-wasm]
+    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -248,59 +466,90 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      # Before the caches: its cachekey names the compiler, so a new stable Rust rebuilds the engines.
-      - id: toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Download built document engine
+        id: engine-artifact
+        if: needs.engine-wasm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          targets: wasm32-unknown-unknown
+          name: engine-wasm
+          path: src
       - name: Document engine cache
         id: engine
+        if: steps.engine-artifact.outcome != 'success'
         uses: actions/cache@v4
         with:
           path: |
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
-      - name: Use the cached document engine
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - name: Use the cached or artifact document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
-        if: steps.engine.outputs.cache-hit == 'true'
+        if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
         run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
+        with:
+          targets: wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
-        if: steps.engine.outputs.cache-hit != 'true'
+        if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: crates
       - uses: taiki-e/install-action@v2
-        if: steps.engine.outputs.cache-hit != 'true'
+        if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
-      - run: npm ci
-      - run: VITE_TEST_HOOKS=1 npm run build
+      - name: Licenses cache
+        id: licenses
+        uses: actions/cache@v4
+        with:
+          path: public/licenses.json
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Build frontend
+        env:
+          VITE_TEST_HOOKS: "1"
+          LICENSES_HIT: ${{ steps.licenses.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$LICENSES_HIT" = true ]; then
+            node scripts/engine.mjs && node scripts/typecheck.mjs && npx vite build
+          else
+            npm run build
+          fi
       - name: Playwright version
         id: playwright
         run: |
           version=$(node -p "require('playwright/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
-      # Playwright's system packages (fonts, mostly) through the apt cache, then the browser.
+          key: ${{ runner.os }}-playwright-shell-${{ steps.playwright.outputs.version }}
+      # Playwright's system packages (fonts, mostly) through the apt cache, without upgrading
+      # already-installed packages named on the command line (avoiding a slow ldconfig run).
       - name: Playwright system packages
         uses: ./.github/actions/apt-install
         with:
           name: playwright
           update: 'false'
+          no-upgrade: 'true'
           run: npx playwright install-deps chromium
-      - run: npx playwright install chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --only-shell chromium
       - name: Cache offline OCR language packs
+        if: matrix.shard == 1 || matrix.shard == 4
         uses: actions/cache@v4
         with:
           path: .cache/tessdata
           key: tessdata-fast-87416418657359cb625c412a48b6e1d6d41c29bd-eng-heb-ara-v1
       - name: Fetch verified OCR packs for CI
+        if: matrix.shard == 1 || matrix.shard == 4
         run: |
           mkdir -p .cache/tessdata
           BASE="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd"
@@ -316,12 +565,14 @@ jobs:
           verify_pack eng 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2
           verify_pack heb 11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db
           verify_pack ara e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729
-      - run: npm run test:browser -- --shard=${{ matrix.shard }}/2
+      - run: npm run test:browser -- --shard=${{ matrix.shard }}/4
+        env:
+          BROWSER_TEST_JOBS: "4"
       # The fixed large-document/sheet corpus runs in the same production build. Timing budgets are
       # deliberately loose enough not to flap on a shared runner; the startup byte budget is the
       # tight regression signal for preload/bundle weight.
       - name: Performance corpus
-        if: matrix.shard == 1
+        if: matrix.shard == 3
         run: npm run perf
         env:
           PERF_BUDGET_STARTUP_BYTES: "600000"
@@ -329,7 +580,7 @@ jobs:
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
       - name: Run offline OCR accuracy checks
-        if: matrix.shard == 2
+        if: matrix.shard == 4
         run: |
           npx vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/vite-ocr-preview.log 2>&1 &
           PID=$!
@@ -340,8 +591,8 @@ jobs:
   web:
     # The web build for shared documents' links (docs/internals/web.md), with iroh in wasm.
     name: Web build
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true'
+    needs: [changes, engine-wasm]
+    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -349,48 +600,71 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      # Before the caches: its cachekey names the compiler, so a new stable Rust rebuilds the engines.
-      - id: toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Download built document engine
+        id: engine-artifact
+        if: needs.engine-wasm.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          targets: wasm32-unknown-unknown
+          name: engine-wasm
+          path: src
       - name: Document engine cache
         id: engine
+        if: steps.engine-artifact.outcome != 'success'
         uses: actions/cache@v4
         with:
           path: |
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: ci-engine-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Collaboration client cache
         id: collab
         uses: actions/cache@v4
         with:
           path: src/collab/wasm
-          key: ci-collab-wasm-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-wasm-bindgen-${{ env.WASM_BINDGEN }}-${{ hashFiles('crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs') }}
-      - name: Use the cached builds
-        if: steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+      - name: Use the cached or artifact builds
+        if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
         env:
-          ENGINE: ${{ steps.engine.outputs.cache-hit }}
+          ENGINE: ${{ steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' }}
           COLLAB: ${{ steps.collab.outputs.cache-hit }}
         run: |
           if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: (steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true') || steps.collab.outputs.cache-hit != 'true'
+        with:
+          targets: wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
-        if: steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true'
+        if: (steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true') || steps.collab.outputs.cache-hit != 'true'
         with:
           workspaces: |
             crates
             crates/collab-wasm
       - uses: taiki-e/install-action@v2
-        if: steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true'
+        if: (steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true') || steps.collab.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
-      - run: npm ci
-      - run: npm run build:web
+      - name: Licenses cache
+        id: licenses
+        uses: actions/cache@v4
+        with:
+          path: public/licenses.json
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Build web
+        env:
+          LICENSES_HIT: ${{ steps.licenses.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$LICENSES_HIT" = true ]; then
+            node scripts/engine.mjs --web && npx tsc-rs --noEmit -p . && VITE_WEB=1 npx vite build --outDir dist-web
+          else
+            npm run build:web
+          fi
 
   workers:
     name: Worker tests
@@ -403,7 +677,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
       - run: node --test worker/writan-report/test/index.test.js
 
   packaging:
@@ -439,9 +713,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: node --test tests/properties/frontend.test.mjs
 
   repo:
@@ -453,14 +727,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run test:repo
 
   ci:
     name: ci
-    needs: [changes, repo, engine, engine-samples, engine-windows, app, app-native, frontend, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, engine-windows, collab-wasm, app, app-native, frontend, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:

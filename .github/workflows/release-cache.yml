@@ -14,7 +14,12 @@ on:
   push:
     branches: [main]
     paths:
+      - '.cargo/**'
       - 'crates/**'
+      - '!crates/collab-wasm/**'
+      - 'scripts/engine.mjs'
+      - 'scripts/wasm-tools.mjs'
+      - 'src-tauri/.cargo/**'
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
       - 'package-lock.json'
@@ -27,6 +32,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # Must match the wasm-bindgen crate's pin (crates/Cargo.toml).
+  WASM_BINDGEN: 0.2.129
+  NODE_VERSION: 24
 
 concurrency:
   group: release-cache-${{ github.ref }}
@@ -67,12 +77,12 @@ jobs:
       - id: node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target && format('{0},wasm32-unknown-unknown', matrix.target) || 'wasm32-unknown-unknown' }}
+          targets: ${{ matrix.target }}
       - name: Document engine cache
         id: engine
         uses: actions/cache@v4
@@ -81,7 +91,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Use the cached document engine
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
@@ -93,17 +103,27 @@ jobs:
           workspaces: |
             src-tauri
             crates
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen@0.2.129
-      # Exact hits are never saved again, so when all three hit (a scheduled run with nothing
-      # new) the restores above already kept them alive and a build would change nothing.
-      - name: Check whether a build would save anything
-        id: warm
+      - name: Add wasm32 target
+        if: steps.engine.outputs.cache-hit != 'true'
         shell: bash
-        run: echo "all-hit=${{ steps.node.outputs.cache-hit == 'true' && steps.engine.outputs.cache-hit == 'true' && steps.rust.outputs.cache-hit == 'true' }}" >> "$GITHUB_OUTPUT"
-      - if: steps.warm.outputs.all-hit != 'true'
-        run: npm ci
-      # The same cargo build build.yml's tauri-action runs, without bundling or signing.
-      - if: steps.warm.outputs.all-hit != 'true'
-        run: npm run tauri build -- --no-bundle ${{ matrix.args }}
+        run: rustup target add wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Build document engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: node scripts/engine.mjs
+      # Exact hits are never saved again, so only run npm ci / tauri build when their caches missed.
+      - if: steps.node.outputs.cache-hit != 'true' || steps.rust.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+      # Warm the same Cargo release build build.yml's tauri-action runs, without re-running the
+      # frontend build (beforeBuildCommand) or bundling/signing.
+      - name: Warm Tauri release Cargo cache
+        if: steps.rust.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          [ -f dist/index.html ] || printf '<!doctype html>\n' > dist/index.html
+          npm run tauri build -- --no-bundle --config '{"build":{"beforeBuildCommand":""}}' ${{ matrix.args }}

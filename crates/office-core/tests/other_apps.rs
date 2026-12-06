@@ -9,6 +9,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use office_core::model::{Body, Inline};
 use office_core::{Document, Kind};
@@ -19,18 +20,88 @@ fn scratch() -> PathBuf {
     dir
 }
 
+fn encode_url_segment(bytes: &[u8], out: &mut String) {
+    for &b in bytes {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+}
+
+fn file_url_unix(path: &str) -> String {
+    let mut out = String::from("file://");
+    for (i, part) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        encode_url_segment(part.as_bytes(), &mut out);
+    }
+    out
+}
+
+fn file_url_windows(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    if let Some(rest) = normalized.strip_prefix("//") {
+        // UNC path: \\server\share\dir -> file://server/share/dir
+        let mut out = String::from("file://");
+        for (i, part) in rest.split('/').enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            encode_url_segment(part.as_bytes(), &mut out);
+        }
+        return out;
+    }
+    let mut out = String::from("file:///");
+    for (i, part) in normalized.trim_start_matches('/').split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        if i == 0 && part.len() == 2 && part.as_bytes()[0].is_ascii_alphabetic() && part.as_bytes()[1] == b':' {
+            out.push_str(part);
+        } else {
+            encode_url_segment(part.as_bytes(), &mut out);
+        }
+    }
+    out
+}
+
+fn file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if cfg!(windows) {
+        file_url_windows(&raw)
+    } else {
+        file_url_unix(&raw)
+    }
+}
+
+#[test]
+fn file_url_handles_platform_paths() {
+    assert_eq!(file_url_unix("/tmp/my dir/a\\b/lo"), "file:///tmp/my%20dir/a%5Cb/lo");
+    assert_eq!(file_url_windows(r"C:\Users\Ada Lovelace\Temp\lo"), "file:///C:/Users/Ada%20Lovelace/Temp/lo");
+    assert_eq!(file_url_windows(r"\\fileserver\shared dir\lo"), "file://fileserver/shared%20dir/lo");
+}
+
 /// LibreOffice converts the file to PDF without complaint.
 fn libreoffice_opens(path: &Path) {
-    // One LibreOffice at a time: copies running at once fight over its profile.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let out = path.parent().unwrap().join("pdf");
+    // Give each soffice invocation its own user profile and output directory so tests run
+    // concurrently without fighting over ~/.config/libreoffice or colliding on output PDFs.
+    static PROFILE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let out = path.parent().unwrap().join(format!("pdf-{seq}"));
+    std::fs::create_dir_all(&out).unwrap();
+    let profile = std::env::temp_dir().join(format!("office-core-lo-profile-{}-{seq}", std::process::id()));
+    std::fs::create_dir_all(&profile).unwrap();
+    let user_install = format!("-env:UserInstallation={}", file_url(&profile));
     let status = Command::new("soffice")
-        .args(["--headless", "--convert-to", "pdf", "--outdir"])
+        .arg(&user_install)
+        .args(["--headless", "--norestore", "--nofirststartwizard", "--convert-to", "pdf", "--outdir"])
         .arg(&out)
         .arg(path)
         .output()
         .expect("soffice should be on the PATH");
+    let _ = std::fs::remove_dir_all(&profile);
     let pdf = out.join(path.with_extension("pdf").file_name().unwrap());
     assert!(
         status.status.success() && pdf.exists(),
@@ -39,6 +110,7 @@ fn libreoffice_opens(path: &Path) {
         String::from_utf8_lossy(&status.stderr)
     );
     let bytes = std::fs::read(&pdf).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
     assert!(bytes.starts_with(b"%PDF") && bytes.len() > 500, "{} made an empty PDF", path.display());
 }
 

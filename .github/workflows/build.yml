@@ -37,6 +37,11 @@ on:
         type: string
         default: ''
 
+env:
+  # Must match the wasm-bindgen crate's pin (crates/Cargo.toml).
+  WASM_BINDGEN: 0.2.129
+  NODE_VERSION: 24
+
 jobs:
   build:
     strategy:
@@ -94,13 +99,12 @@ jobs:
           save: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          # wasm32 for the document engine (crates/office-*-wasm), which npm run build compiles.
-          targets: ${{ matrix.target && format('{0},wasm32-unknown-unknown', matrix.target) || 'wasm32-unknown-unknown' }}
+          targets: ${{ matrix.target }}
       # Tag runs can only read caches saved on main, so these two come from the Release cache
       # workflow (release-cache.yml), which builds the same way on main. Saving them here would
       # only store caches no other run can read.
@@ -112,7 +116,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('crates/**', '!crates/target/**', 'scripts/engine.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Use the restored document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
@@ -126,11 +130,16 @@ jobs:
           workspaces: |
             src-tauri
             crates
+      - name: Add wasm32 target
+        if: steps.engine.outputs.cache-hit != 'true'
+        shell: bash
+        run: rustup target add wasm32-unknown-unknown
       # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
       - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
         with:
-          tool: wasm-bindgen@0.2.129
-      - run: npm ci
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - run: npm ci --prefer-offline --no-audit --no-fund
       # After the caches above, so their keys are the ones release-cache.yml saved. Cargo updates
       # the lockfile's own entry for the new version.
       - name: Nightly version
