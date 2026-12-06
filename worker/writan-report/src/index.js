@@ -426,6 +426,7 @@ export class ReportDirectory {
     this.env = env
     this.sql = ctx.storage.sql
     this.queue = Promise.resolve()
+    this.storedBytes = null
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`
         DROP TABLE IF EXISTS reports;
@@ -478,25 +479,45 @@ export class ReportDirectory {
     this.sql.exec('DELETE FROM linear_issues WHERE created_at < ?', now - EXPIRE_AFTER_MS)
   }
 
+  /** Lazily caches total stored bytes in memory so `reserve()` avoids a full-table SUM scan. */
+  storedTotal() {
+    if (this.storedBytes === null) {
+      this.storedBytes = Number(this.sql.exec('SELECT COALESCE(SUM(bytes), 0) AS b FROM files').toArray()[0]?.b || 0)
+    }
+    return this.storedBytes
+  }
+
   /**
    * Books room for one report's files. Every booking counts against the day's 100 for good, even
    * if the upload fails, so failures can't buy extra R2 writes. Stored bytes are only given back
    * once the files are deleted.
    */
   reserve(key, bytes, now = Date.now()) {
-    if (!/^[0-9a-f]{64}$/.test(key) || !(bytes > 0)) return false
+    if (!/^[0-9a-f]{64}$/.test(key) || !Number.isFinite(bytes) || !(bytes > 0)) return false
     const today = Number(this.sql.exec('SELECT COUNT(*) AS c FROM attempts WHERE ts >= ?', now - DAY_MS).toArray()[0]?.c || 0)
     if (today >= MAX_REPORTS_PER_DAY) return false
-    const stored = Number(this.sql.exec('SELECT COALESCE(SUM(bytes), 0) AS b FROM files').toArray()[0]?.b || 0)
+    const stored = this.storedTotal()
     if (stored + bytes > MAX_STORED_BYTES) return false
     this.sql.exec('INSERT INTO attempts (ts) VALUES (?)', now)
     this.sql.exec('INSERT INTO files (key, bytes, created_at) VALUES (?, ?, ?)', key, bytes, now)
+    this.storedBytes = stored + bytes
     return true
   }
 
   /** Called only after the files are deleted from R2. */
   forget(keys) {
-    for (const key of keys) this.sql.exec('DELETE FROM files WHERE key = ?', String(key))
+    for (const rawKey of keys) {
+      const key = String(rawKey)
+      if (this.storedBytes !== null) {
+        const rows = this.sql.exec('SELECT bytes FROM files WHERE key = ?', key).toArray()
+        if (rows.length > 0) {
+          this.sql.exec('DELETE FROM files WHERE key = ?', key)
+          this.storedBytes = Math.max(0, this.storedBytes - Number(rows[0].bytes || 0))
+        }
+      } else {
+        this.sql.exec('DELETE FROM files WHERE key = ?', key)
+      }
+    }
   }
 
   expired(now = Date.now()) {
