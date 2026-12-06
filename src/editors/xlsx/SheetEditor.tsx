@@ -23,11 +23,12 @@ import {
   Underline,
   WrapText,
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, Hint, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { useEngineSelector } from '../../engine/selector'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -126,12 +127,13 @@ export default function SheetEditor({ tab, active }: EditorProps) {
 }
 
 function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
-  // Who's on which sheet, while the workbook is shared.
-  const places = usePlaces(engine)
-  useSyncExternalStore(engine.subscribe, engine.getTick)
-  const st = engine.state
-  const cell = engine.cell
-  const sheet = st.sheet
+  // Parent shell subscribes ONLY to sheet switches and content revisions, NOT cell caret/selection
+  // ticks — moving across cells with arrow keys skips reconciling Book, Workbench, sidebar, and bars.
+  const { sheet } = useEngineSelector(
+    engine,
+    (e) => ({ sheet: e.state.sheet, revision: e.revision }),
+    { sheet: 0, revision: 0 },
+  )
   const markDirty = useWorkspace((s) => s.markDirty)
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
@@ -229,12 +231,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text })
   }
 
-  const range = engine.range
-  const run = <T = unknown,>(cmd: Record<string, unknown> & { cmd: string }) => {
-    flushDraft()
-    return engine.run<T>(cmd)
-  }
-  const format = (patch: Record<string, unknown>) => run({ cmd: 'format', sheet, range, patch })
+  const run = useCallback(
+    <T = unknown,>(cmd: Record<string, unknown> & { cmd: string }) => {
+      flushDraft()
+      return engine.run<T>(cmd)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [engine],
+  )
+  const format = useCallback(
+    (patch: Record<string, unknown>) => run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch }),
+    [engine, run],
+  )
 
   /** Puts what was typed into the focused cell, then moves as Enter or Tab asks. */
   const commit = (text: string, move: 'down' | 'right' | 'up' | 'left' | 'none') => {
@@ -526,272 +534,166 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -(range.r1 - range.r0 + 1) }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
-        ...(st.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
+        ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
         { label: 'Clear', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => run({ cmd: 'clear', sheet, range }) },
       ],
     })
   }
 
-  const left = (
-    <nav className="list" aria-label="Sheets">
-      {engine.sheets.map((s, i) => !s.hidden && (renamingSheet === i ? (
-        <TextField
-          key={`${i}-${s.name}`}
-          aria-label="Sheet name"
-          autoFocus
-          defaultValue={s.name}
-          onFocus={(e) => e.currentTarget.select()}
-          onBlur={(e) => finishSheetRename(i, e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
-            e.preventDefault()
-            e.stopPropagation()
-            restoreSheetFocus.current = i
-            finishSheetRename(i, e.key === 'Enter' ? e.currentTarget.value : undefined)
-          }}
-        />
-      ) : (
-        <button
-          key={`${i}-${s.name}`}
-          type="button"
-          className={`list-item ${i === sheet ? 'active' : ''}`}
-          ref={(el) => {
-            if (el && restoreSheetFocus.current === i) {
-              restoreSheetFocus.current = null
-              el.focus()
-            }
-          }}
-          onClick={() => openSheet(i)}
-          onDoubleClick={() => setRenamingSheet(i)}
-          onContextMenu={(e) => {
-            e.preventDefault()
-            sheetMenu(i, e.clientX, e.clientY)
-          }}
-        >
-          <span className="label">{s.name}</span>
-          <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
-        </button>
-      )))}
-      {!st.csv && (
-        <button type="button" className="list-item add-sheet" onClick={() => run({ cmd: 'addSheet' })}>
-          <Plus size={13} /> <span className="label">Add sheet</span>
-        </button>
-      )}
-    </nav>
+  // Keep stable callback identities for memoized child panes and Grid.
+  const actionsRef = useRef({
+    edit,
+    commit,
+    cellMenu,
+    canPoint,
+    onPoint,
+    editorHooks,
+    chartMenu,
+    chartTypeMenu,
+    openSheet,
+    sheetMenu,
+    finishSheetRename,
+    assistKey,
+    zoomStep,
+    setChart,
+  })
+  actionsRef.current = {
+    edit,
+    commit,
+    cellMenu,
+    canPoint,
+    onPoint,
+    editorHooks,
+    chartMenu,
+    chartTypeMenu,
+    openSheet,
+    sheetMenu,
+    finishSheetRename,
+    assistKey,
+    zoomStep,
+    setChart,
+  }
+  const stableGrid = useMemo(
+    () => ({
+      onEdit: (text: string | null) => actionsRef.current.edit(text),
+      onCommit: (text: string, move: 'down' | 'right' | 'up' | 'left' | 'none') => actionsRef.current.commit(text, move),
+      onContextMenu: (x: number, y: number) => actionsRef.current.cellMenu(x, y),
+      canPoint: () => actionsRef.current.canPoint(),
+      onPoint: (from: [number, number], to: [number, number], how?: 'replace' | 'extend' | 'add') => actionsRef.current.onPoint(from, to, how),
+      editorHooks: {
+        onFocus: (el: HTMLTextAreaElement | HTMLInputElement) => actionsRef.current.editorHooks.onFocus(el),
+        onCaret: (el: HTMLTextAreaElement | HTMLInputElement) => actionsRef.current.editorHooks.onCaret(el),
+        onKeyDown: (e: React.KeyboardEvent) => actionsRef.current.editorHooks.onKeyDown(e),
+      } satisfies EditorHooks,
+      onChartMenu: (index: number, x: number, y: number) => actionsRef.current.chartMenu(index, x, y),
+    }),
+    [],
   )
+  const stableSidebar = useMemo(
+    () => ({
+      onOpenSheet: (i: number) => actionsRef.current.openSheet(i),
+      onSheetMenu: (i: number, x: number, y: number) => actionsRef.current.sheetMenu(i, x, y),
+      onFinishRename: (i: number, name?: string) => actionsRef.current.finishSheetRename(i, name),
+      onStartRename: (i: number) => setRenamingSheet(i),
+      onAddSheet: () => run({ cmd: 'addSheet' }),
+    }),
+    [run],
+  )
+  const stableFormula = useMemo(
+    () => ({
+      onFocus: (el: HTMLInputElement) => actionsRef.current.editorHooks.onFocus(el),
+      onCaret: (el: HTMLInputElement) => actionsRef.current.editorHooks.onCaret(el),
+      onEdit: (text: string | null) => actionsRef.current.edit(text),
+      onCommit: (text: string, move: 'down' | 'right' | 'up' | 'left' | 'none') => actionsRef.current.commit(text, move),
+      assistKey: (e: React.KeyboardEvent) => actionsRef.current.assistKey(e),
+    }),
+    [],
+  )
+  const stableInspector = useMemo(
+    () => ({
+      onFormat: format,
+      onRun: run,
+      onOpenChartTypeMenu: (x: number, y: number) => actionsRef.current.chartTypeMenu(x, y),
+      onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
+    }),
+    [format, run],
+  )
+  const stableZoomStep = useCallback((dir: 'in' | 'out' | 'fit' | 'reset') => actionsRef.current.zoomStep(dir), [])
+  const workbookSource = useMemo(() => ({ tabId: tab.id, name: tab.title, path: tab.path }), [tab.id, tab.title, tab.path])
 
-  const geometry = engine.geometryOf(sheet)
-  const size = range.r1 - range.r0 + 1
-  const width = range.c1 - range.c0 + 1
+  const left = (
+    <SheetSidebar
+      engine={engine}
+      renamingSheet={renamingSheet}
+      restoreSheetFocus={restoreSheetFocus}
+      onOpenSheet={stableSidebar.onOpenSheet}
+      onSheetMenu={stableSidebar.onSheetMenu}
+      onFinishRename={stableSidebar.onFinishRename}
+      onStartRename={stableSidebar.onStartRename}
+      onAddSheet={stableSidebar.onAddSheet}
+    />
+  )
 
   return (
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={<span>{engine.sheets.length === 1 ? '1 sheet' : `${engine.sheets.length} sheets`}</span>}
+      leftFooter={<SheetFooterCount engine={engine} />}
       right={
         chart ? (
           <ChartPanel
             key={`${sheet}-${chartSel}`}
             chart={chart}
             kind={tab.kind}
-            onChange={setChart}
+            onChange={stableInspector.onChartChange}
             onDelete={() => {
               run({ cmd: 'deleteChart', sheet, index: chartSel! })
               setChartSel(null)
             }}
           />
         ) : (
-        <>
-          <InspectorHeader kind={tab.kind}>{st.csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
-          <Section title={size * width > 1 ? `${size * width} cells` : `Cell ${cell?.address ?? ''}`}>
-            <SelectField label="Number format" value={NUMBER_FORMATS.some((f) => f.value === cell?.numberFormat) ? (cell?.numberFormat ?? null) : null} placeholder={cell?.numberFormat || 'Custom'} options={NUMBER_FORMATS} onChange={(v) => format({ numberFormat: v })} />
-          </Section>
-          <Section title="Text">
-            <div className="docx-font-row">
-              <SelectField value={cell?.font ?? 'Calibri'} options={[...new Set([...(cell?.font ? [cell.font] : []), ...FONTS])].map((f) => ({ value: f, label: f }))} onChange={(f) => format({ font: f })} />
-              <NumberField label={<span className="faint">pt</span>} value={cell?.size ?? 11} precision={1} step={1} min={1} max={409} onCommit={(v) => format({ size: v })} />
-            </div>
-            <div className="toggle-row">
-              <IconButton label="Bold (⌘B)" active={!!cell?.bold} onClick={() => format({ bold: !cell?.bold })}>
-                <Bold size={15} />
-              </IconButton>
-              <IconButton label="Italic (⌘I)" active={!!cell?.italic} onClick={() => format({ italic: !cell?.italic })}>
-                <Italic size={15} />
-              </IconButton>
-              <IconButton label="Underline (⌘U)" active={!!cell?.underline} onClick={() => format({ underline: !cell?.underline })}>
-                <Underline size={15} />
-              </IconButton>
-              <IconButton label="Strikethrough" active={!!cell?.strike} onClick={() => format({ strike: !cell?.strike })}>
-                <Strikethrough size={15} />
-              </IconButton>
-              <IconButton label="Wrap text" active={!!cell?.wrap} onClick={() => format({ wrap: !cell?.wrap })}>
-                <WrapText size={15} />
-              </IconButton>
-            </div>
-            <div className="grid-2">
-              <ColorField value={cell?.color ?? null} label="Text" onChange={(hex) => format({ color: hex })} />
-              <ColorField value={cell?.fill ?? null} label="Fill" onChange={(hex) => format({ fill: hex })} />
-            </div>
-            {cell?.fill && (
-              <Button block onClick={() => format({ fill: '' })}>
-                No fill
-              </Button>
-            )}
-          </Section>
-          <Section title="Alignment">
-            <Segmented
-              value={(cell?.align as 'left' | 'center' | 'right' | null) ?? null}
-              onChange={(a) => format({ align: a })}
-              options={[
-                { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-                { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-                { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-              ]}
-            />
-            <Segmented
-              value={(cell?.valign as 'top' | 'center' | null) ?? 'bottom'}
-              onChange={(a) => format({ valign: a })}
-              options={[
-                { value: 'top', label: 'Top' },
-                { value: 'center', label: 'Middle' },
-                { value: 'bottom', label: 'Bottom' },
-              ]}
-            />
-          </Section>
-          <Section title="Chart">
-            <Button block disabled={st.csv} onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              chartTypeMenu(r.left, r.bottom + 4)
-            }}>
-              <ChartColumn size={14} /> Insert chart
-            </Button>
-            <Hint tone="faint" as="p">
-              {st.csv ? 'CSV files hold only cells. Save as an Excel workbook to add charts.' : (chartNote ?? 'Charts the selected cells, or the block of cells around the selected one.')}
-            </Hint>
-          </Section>
-          <Section title="Borders" collapsible defaultOpen={false}>
-            <div className="grid-2">
-              <Button onClick={() => format({ borders: 'all' })}>All</Button>
-              <Button onClick={() => format({ borders: 'outside' })}>Outside</Button>
-              <Button onClick={() => format({ borders: 'bottom' })}>Bottom</Button>
-              <Button onClick={() => format({ borders: 'none' })}>None</Button>
-            </div>
-          </Section>
-          <Section title="Rows and columns">
-            <div className="grid-2">
-              <NumberField label="Rows" value={geometry.info.rows} min={1} max={1048576} onCommit={(rows) => run({ cmd: 'sheetSize', sheet, rows, cols: geometry.info.cols })} />
-              <NumberField label="Columns" value={geometry.info.cols} min={1} max={16384} onCommit={(cols) => run({ cmd: 'sheetSize', sheet, rows: geometry.info.rows, cols })} />
-            </div>
-            <Hint tone="faint" as="p">
-              {st.csv ? 'How many the sheet shows while it’s open. CSV files keep only cells.' : 'How many the sheet has, saved with the file. It never cuts off cells in use.'}
-            </Hint>
-            <span className="field-caption">Rows</span>
-            <div className="toggle-row">
-              <IconButton label="Insert row above" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 })}>
-                <ArrowUpToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert row below" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r1 + 1, n: 1 })}>
-                <ArrowDownToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete rows" onClick={() => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -size })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
-            <span className="field-caption">Columns</span>
-            <div className="toggle-row">
-              <IconButton label="Insert column left" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 })}>
-                <ArrowLeftToLine size={15} />
-              </IconButton>
-              <IconButton label="Insert column right" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c1 + 1, n: 1 })}>
-                <ArrowRightToLine size={15} />
-              </IconButton>
-              <IconButton label="Delete columns" onClick={() => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -width })}>
-                <Minus size={15} />
-              </IconButton>
-            </div>
-            <Button block onClick={() => run({ cmd: 'merge', sheet, range })}>
-              <Merge size={14} /> {cell?.merged ? 'Unmerge cells' : 'Merge cells'}
-            </Button>
-            <Hint tone="faint" as="p">Drag a column or row edge in the headers to resize it.</Hint>
-          </Section>
-          {!st.csv && (
-            <Section title="Sheet" collapsible defaultOpen={false}>
-              <TextField
-                key={`${sheet}-${engine.sheets[sheet]?.name}`}
-                defaultValue={engine.sheets[sheet]?.name ?? ''}
-                aria-label="Sheet name"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
-                }}
-                onBlur={(e) => run({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
-              />
-              <Button variant="danger" block disabled={engine.sheets.length <= 1} onClick={() => run({ cmd: 'deleteSheet', sheet })}>
-                <Trash2 size={14} /> Delete sheet
-              </Button>
-            </Section>
-          )}
-          <Section title="File" collapsible defaultOpen={false}>
-            <p className="faint" style={{ margin: 0, fontSize: 12 }}>
-              {tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
-            </p>
-          </Section>
-        </>
+          <SheetInspector
+            engine={engine}
+            kind={tab.kind}
+            path={tab.path}
+            chartNote={chartNote}
+            onFormat={stableInspector.onFormat}
+            onRun={stableInspector.onRun}
+            onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
+          />
         )
       }
     >
       <div className="sheet-stage">
-        <div className="formula-bar">
-          <span className="formula-address">{cell?.address}</span>
-          <span className="formula-fx">fx</span>
-          <input
-            ref={formulaInput}
-            className="formula-input"
-            data-engine-input=""
-            aria-label="Cell contents"
-            value={editing ?? cell?.input ?? ''}
-            spellCheck={false}
-            onFocus={(e) => editorHooks.onFocus(e.currentTarget)}
-            onSelect={(e) => editorHooks.onCaret(e.currentTarget)}
-            onChange={(e) => edit(e.target.value)}
-            onKeyDown={(e) => {
-              if (assistKey(e)) {
-                e.stopPropagation()
-                return
-              }
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'down')
-              } else if (e.key === 'Escape') {
-                e.preventDefault()
-                edit(null)
-              } else if (e.key === 'Tab') {
-                e.preventDefault()
-                commit(editing ?? cell?.input ?? '', 'right')
-              }
-              e.stopPropagation()
-            }}
-          />
-        </div>
+        <SheetFormulaBar
+          engine={engine}
+          editing={editing}
+          formulaInput={formulaInput}
+          onFocus={stableFormula.onFocus}
+          onCaret={stableFormula.onCaret}
+          onEdit={stableFormula.onEdit}
+          onCommit={stableFormula.onCommit}
+          assistKey={stableFormula.assistKey}
+        />
         <div className="sheet-grid" ref={gridRef}>
           <Grid
             engine={engine}
             zoom={zoom}
             active={active}
             editing={editing}
-            onEdit={edit}
-            onCommit={commit}
-            onContextMenu={cellMenu}
+            onEdit={stableGrid.onEdit}
+            onCommit={stableGrid.onCommit}
+            onContextMenu={stableGrid.onContextMenu}
             editingHere={!draft.current || draft.current.sheet === sheet}
-            canPoint={canPoint}
-            onPoint={onPoint}
+            canPoint={stableGrid.canPoint}
+            onPoint={stableGrid.onPoint}
             refBoxes={refBoxes}
-            editorHooks={editorHooks}
+            editorHooks={stableGrid.editorHooks}
             charts={charts}
             selectedChart={chartSel}
             onSelectChart={setChartSel}
-            onChartMenu={chartMenu}
-            workbookSource={{ tabId: tab.id, name: tab.title, path: tab.path }}
+            onChartMenu={stableGrid.onChartMenu}
+            workbookSource={workbookSource}
           />
         </div>
       </div>
@@ -814,37 +716,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         current={matchIndex}
         placeholder="Find in cells"
       />
-      <div className="canvas-bar">
-        <UndoRedoButtons canUndo={st.canUndo} canRedo={st.canRedo} onUndo={() => run({ cmd: 'undo' })} onRedo={() => run({ cmd: 'redo' })} />
-        <span className="sep" />
-        <span className="readout">{engine.sheets[sheet]?.name}</span>
-        <span className="sep" />
-        {st.circular.length > 0 && (
-          <>
-            <button
-              type="button"
-              className="readout circular"
-              title="A formula refers to its own cell. Click to go to it."
-              onClick={() => {
-                const c = st.circular.find((c) => c.sheet === sheet) ?? st.circular[0]
-                engine.run({ cmd: 'select', sheet: c.sheet, anchor: [c.row, c.col], focus: [c.row, c.col] })
-              }}
-            >
-              Circular reference: {circularName(engine, st.circular.find((c) => c.sheet === sheet) ?? st.circular[0])}
-            </button>
-            <span className="sep" />
-          </>
-        )}
-        <ZoomControls
-          zoom={zoom}
-          canZoomOut={zoom > ZOOM_STEPS[0] + 0.001}
-          canZoomIn={zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
-          onZoomOut={() => zoomStep('out')}
-          onZoomIn={() => zoomStep('in')}
-          onReset={() => zoomStep('fit')}
-          resetLabel="Actual size (⌘0)"
-        />
-      </div>
+      <SheetCanvasBar engine={engine} zoom={zoom} onRun={run} onZoomStep={stableZoomStep} />
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
@@ -859,6 +731,486 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     </Workbench>
   )
 }
+
+const SheetSidebar = memo(function SheetSidebar({
+  engine,
+  renamingSheet,
+  restoreSheetFocus,
+  onOpenSheet,
+  onSheetMenu,
+  onFinishRename,
+  onStartRename,
+  onAddSheet,
+}: {
+  engine: SheetsEngine
+  renamingSheet: number | null
+  restoreSheetFocus: React.MutableRefObject<number | null>
+  onOpenSheet: (i: number) => void
+  onSheetMenu: (i: number, x: number, y: number) => void
+  onFinishRename: (i: number, name?: string) => void
+  onStartRename: (i: number) => void
+  onAddSheet: () => void
+}) {
+  const places = usePlaces(engine)
+  const { sheets, sheet, csv } = useEngineSelector(
+    engine,
+    (e) => ({ sheets: e.sheets, sheet: e.state.sheet, csv: e.state.csv }),
+    { sheets: engine.sheets, sheet: 0, csv: false },
+  )
+  return (
+    <nav className="list" aria-label="Sheets">
+      {sheets.map((s, i) => !s.hidden && (renamingSheet === i ? (
+        <TextField
+          key={`${i}-${s.name}`}
+          aria-label="Sheet name"
+          autoFocus
+          defaultValue={s.name}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => onFinishRename(i, e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
+            e.preventDefault()
+            e.stopPropagation()
+            restoreSheetFocus.current = i
+            onFinishRename(i, e.key === 'Enter' ? e.currentTarget.value : undefined)
+          }}
+        />
+      ) : (
+        <button
+          key={`${i}-${s.name}`}
+          type="button"
+          className={`list-item ${i === sheet ? 'active' : ''}`}
+          ref={(el) => {
+            if (el && restoreSheetFocus.current === i) {
+              restoreSheetFocus.current = null
+              el.focus()
+            }
+          }}
+          onClick={() => onOpenSheet(i)}
+          onDoubleClick={() => onStartRename(i)}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            onSheetMenu(i, e.clientX, e.clientY)
+          }}
+        >
+          <span className="label">{s.name}</span>
+          <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
+        </button>
+      )))}
+      {!csv && (
+        <button type="button" className="list-item add-sheet" onClick={onAddSheet}>
+          <Plus size={13} /> <span className="label">Add sheet</span>
+        </button>
+      )}
+    </nav>
+  )
+})
+
+const SheetFooterCount = memo(function SheetFooterCount({ engine }: { engine: SheetsEngine }) {
+  const count = useEngineSelector(engine, (e) => e.sheets.length, 0)
+  return <span>{count === 1 ? '1 sheet' : `${count} sheets`}</span>
+})
+
+const SheetFormulaBar = memo(function SheetFormulaBar({
+  engine,
+  editing,
+  formulaInput,
+  onFocus,
+  onCaret,
+  onEdit,
+  onCommit,
+  assistKey,
+}: {
+  engine: SheetsEngine
+  editing: string | null
+  formulaInput: React.RefObject<HTMLInputElement | null>
+  onFocus: (el: HTMLInputElement) => void
+  onCaret: (el: HTMLInputElement) => void
+  onEdit: (text: string | null) => void
+  onCommit: (text: string, move: 'down' | 'right' | 'up' | 'left' | 'none') => void
+  assistKey: (e: React.KeyboardEvent) => boolean
+}) {
+  const { address, input } = useEngineSelector(
+    engine,
+    (e) => ({ address: e.cell?.address ?? '', input: e.cell?.input ?? '' }),
+    { address: '', input: '' },
+  )
+  return (
+    <div className="formula-bar">
+      <span className="formula-address">{address}</span>
+      <span className="formula-fx">fx</span>
+      <input
+        ref={formulaInput}
+        className="formula-input"
+        data-engine-input=""
+        aria-label="Cell contents"
+        value={editing ?? input}
+        spellCheck={false}
+        onFocus={(e) => onFocus(e.currentTarget)}
+        onSelect={(e) => onCaret(e.currentTarget)}
+        onChange={(e) => onEdit(e.target.value)}
+        onKeyDown={(e) => {
+          if (assistKey(e)) {
+            e.stopPropagation()
+            return
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            onCommit(editing ?? input, 'down')
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            onEdit(null)
+          } else if (e.key === 'Tab') {
+            e.preventDefault()
+            onCommit(editing ?? input, 'right')
+          }
+          e.stopPropagation()
+        }}
+      />
+    </div>
+  )
+})
+
+const SheetCanvasBar = memo(function SheetCanvasBar({
+  engine,
+  zoom,
+  onRun,
+  onZoomStep,
+}: {
+  engine: SheetsEngine
+  zoom: number
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+  onZoomStep: (dir: 'in' | 'out' | 'fit' | 'reset') => void
+}) {
+  const { canUndo, canRedo, sheetName, circularTarget, circularLabel } = useEngineSelector(
+    engine,
+    (e) => {
+      const st = e.state
+      const c = st.circular.find((x) => x.sheet === st.sheet) ?? st.circular[0] ?? null
+      return {
+        canUndo: st.canUndo,
+        canRedo: st.canRedo,
+        sheetName: e.sheets[st.sheet]?.name ?? '',
+        circularTarget: c ? `${c.sheet}:${c.row}:${c.col}` : '',
+        circularLabel: c ? circularName(e, c) : '',
+      }
+    },
+    { canUndo: false, canRedo: false, sheetName: '', circularTarget: '', circularLabel: '' },
+  )
+  return (
+    <div className="canvas-bar">
+      <UndoRedoButtons canUndo={canUndo} canRedo={canRedo} onUndo={() => onRun({ cmd: 'undo' })} onRedo={() => onRun({ cmd: 'redo' })} />
+      <span className="sep" />
+      <span className="readout">{sheetName}</span>
+      <span className="sep" />
+      {circularTarget && (
+        <>
+          <button
+            type="button"
+            className="readout circular"
+            title="A formula refers to its own cell. Click to go to it."
+            onClick={() => {
+              const st = engine.state
+              const c = st.circular.find((x) => x.sheet === st.sheet) ?? st.circular[0]
+              if (c) engine.run({ cmd: 'select', sheet: c.sheet, anchor: [c.row, c.col], focus: [c.row, c.col] })
+            }}
+          >
+            Circular reference: {circularLabel}
+          </button>
+          <span className="sep" />
+        </>
+      )}
+      <ZoomControls
+        zoom={zoom}
+        canZoomOut={zoom > ZOOM_STEPS[0] + 0.001}
+        canZoomIn={zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
+        onZoomOut={() => onZoomStep('out')}
+        onZoomIn={() => onZoomStep('in')}
+        onReset={() => onZoomStep('fit')}
+        resetLabel="Actual size (⌘0)"
+      />
+    </div>
+  )
+})
+
+const SheetInspector = memo(function SheetInspector({
+  engine,
+  kind,
+  path,
+  chartNote,
+  onFormat,
+  onRun,
+  onOpenChartTypeMenu,
+}: {
+  engine: SheetsEngine
+  kind: string
+  path: string | null
+  chartNote: string | null
+  onFormat: (patch: Record<string, unknown>) => void
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+  onOpenChartTypeMenu: (x: number, y: number) => void
+}) {
+  const csv = useEngineSelector(engine, (e) => e.state.csv, false)
+  return (
+    <>
+      <InspectorHeader kind={kind}>{csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
+      <CellNumberFormatSection engine={engine} onFormat={onFormat} />
+      <CellTextSection engine={engine} onFormat={onFormat} />
+      <CellAlignSection engine={engine} onFormat={onFormat} />
+      <Section title="Chart">
+        <Button
+          block
+          disabled={csv}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            onOpenChartTypeMenu(r.left, r.bottom + 4)
+          }}
+        >
+          <ChartColumn size={14} /> Insert chart
+        </Button>
+        <Hint tone="faint" as="p">
+          {csv ? 'CSV files hold only cells. Save as an Excel workbook to add charts.' : (chartNote ?? 'Charts the selected cells, or the block of cells around the selected one.')}
+        </Hint>
+      </Section>
+      <Section title="Borders" collapsible defaultOpen={false}>
+        <div className="grid-2">
+          <Button onClick={() => onFormat({ borders: 'all' })}>All</Button>
+          <Button onClick={() => onFormat({ borders: 'outside' })}>Outside</Button>
+          <Button onClick={() => onFormat({ borders: 'bottom' })}>Bottom</Button>
+          <Button onClick={() => onFormat({ borders: 'none' })}>None</Button>
+        </div>
+      </Section>
+      <SheetGridSizeSection engine={engine} csv={csv} onRun={onRun} />
+      {!csv && <SheetMetaSection engine={engine} onRun={onRun} />}
+      <Section title="File" collapsible defaultOpen={false}>
+        <p className="faint" style={{ margin: 0, fontSize: 12 }}>
+          {path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
+        </p>
+      </Section>
+    </>
+  )
+})
+
+const CellNumberFormatSection = memo(function CellNumberFormatSection({
+  engine,
+  onFormat,
+}: {
+  engine: SheetsEngine
+  onFormat: (patch: Record<string, unknown>) => void
+}) {
+  const { title, numberFormat } = useEngineSelector(
+    engine,
+    (e) => {
+      const r = e.range
+      const n = (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1)
+      return {
+        title: n > 1 ? `${n} cells` : `Cell ${e.cell?.address ?? ''}`,
+        numberFormat: e.cell?.numberFormat ?? '',
+      }
+    },
+    { title: 'Cell ', numberFormat: '' },
+  )
+  return (
+    <Section title={title}>
+      <SelectField
+        label="Number format"
+        value={NUMBER_FORMATS.some((f) => f.value === numberFormat) ? numberFormat : null}
+        placeholder={numberFormat || 'Custom'}
+        options={NUMBER_FORMATS}
+        onChange={(v) => onFormat({ numberFormat: v })}
+      />
+    </Section>
+  )
+})
+
+const CellTextSection = memo(function CellTextSection({
+  engine,
+  onFormat,
+}: {
+  engine: SheetsEngine
+  onFormat: (patch: Record<string, unknown>) => void
+}) {
+  const t = useEngineSelector(
+    engine,
+    (e) => ({
+      font: e.cell?.font ?? 'Calibri',
+      size: e.cell?.size ?? 11,
+      bold: !!e.cell?.bold,
+      italic: !!e.cell?.italic,
+      underline: !!e.cell?.underline,
+      strike: !!e.cell?.strike,
+      wrap: !!e.cell?.wrap,
+      color: e.cell?.color ?? null,
+      fill: e.cell?.fill ?? null,
+    }),
+    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, wrap: false, color: null as string | null, fill: null as string | null },
+  )
+  const fontOptions = useMemo(
+    () => [...new Set([...(t.font ? [t.font] : []), ...FONTS])].map((f) => ({ value: f, label: f })),
+    [t.font],
+  )
+  return (
+    <Section title="Text">
+      <div className="docx-font-row">
+        <SelectField value={t.font} options={fontOptions} onChange={(f) => onFormat({ font: f })} />
+        <NumberField label={<span className="faint">pt</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
+      </div>
+      <div className="toggle-row">
+        <IconButton label="Bold (⌘B)" active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
+          <Bold size={15} />
+        </IconButton>
+        <IconButton label="Italic (⌘I)" active={t.italic} onClick={() => onFormat({ italic: !t.italic })}>
+          <Italic size={15} />
+        </IconButton>
+        <IconButton label="Underline (⌘U)" active={t.underline} onClick={() => onFormat({ underline: !t.underline })}>
+          <Underline size={15} />
+        </IconButton>
+        <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
+          <Strikethrough size={15} />
+        </IconButton>
+        <IconButton label="Wrap text" active={t.wrap} onClick={() => onFormat({ wrap: !t.wrap })}>
+          <WrapText size={15} />
+        </IconButton>
+      </div>
+      <div className="grid-2">
+        <ColorField value={t.color} label="Text" onChange={(hex) => onFormat({ color: hex })} />
+        <ColorField value={t.fill} label="Fill" onChange={(hex) => onFormat({ fill: hex })} />
+      </div>
+      {t.fill && (
+        <Button block onClick={() => onFormat({ fill: '' })}>
+          No fill
+        </Button>
+      )}
+    </Section>
+  )
+})
+
+const CellAlignSection = memo(function CellAlignSection({
+  engine,
+  onFormat,
+}: {
+  engine: SheetsEngine
+  onFormat: (patch: Record<string, unknown>) => void
+}) {
+  const { align, valign } = useEngineSelector(
+    engine,
+    (e) => ({
+      align: (e.cell?.align as 'left' | 'center' | 'right' | null) ?? null,
+      valign: (e.cell?.valign as 'top' | 'center' | 'bottom' | null) ?? 'bottom',
+    }),
+    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom' },
+  )
+  return (
+    <Section title="Alignment">
+      <Segmented
+        value={align}
+        onChange={(a) => onFormat({ align: a })}
+        options={[
+          { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
+          { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
+          { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
+        ]}
+      />
+      <Segmented
+        value={valign}
+        onChange={(a) => onFormat({ valign: a })}
+        options={[
+          { value: 'top', label: 'Top' },
+          { value: 'center', label: 'Middle' },
+          { value: 'bottom', label: 'Bottom' },
+        ]}
+      />
+    </Section>
+  )
+})
+
+const SheetGridSizeSection = memo(function SheetGridSizeSection({
+  engine,
+  csv,
+  onRun,
+}: {
+  engine: SheetsEngine
+  csv: boolean
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+}) {
+  const { rows, cols, merged } = useEngineSelector(
+    engine,
+    (e) => {
+      const info = e.geometryOf(e.state.sheet).info
+      return { rows: info.rows, cols: info.cols, merged: !!e.cell?.merged }
+    },
+    { rows: 0, cols: 0, merged: false },
+  )
+  return (
+    <Section title="Rows and columns">
+      <div className="grid-2">
+        <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />
+        <NumberField label="Columns" value={cols} min={1} max={16384} onCommit={(nextCols) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: engine.geometryOf(engine.state.sheet).info.rows, cols: nextCols })} />
+      </div>
+      <Hint tone="faint" as="p">
+        {csv ? 'How many the sheet shows while it’s open. CSV files keep only cells.' : 'How many the sheet has, saved with the file. It never cuts off cells in use.'}
+      </Hint>
+      <span className="field-caption">Rows</span>
+      <div className="toggle-row">
+        <IconButton label="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })}>
+          <ArrowUpToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })}>
+          <ArrowDownToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete rows" onClick={() => { const r = engine.range; onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: r.r0, n: -(r.r1 - r.r0 + 1) }) }}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+      <span className="field-caption">Columns</span>
+      <div className="toggle-row">
+        <IconButton label="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })}>
+          <ArrowLeftToLine size={15} />
+        </IconButton>
+        <IconButton label="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })}>
+          <ArrowRightToLine size={15} />
+        </IconButton>
+        <IconButton label="Delete columns" onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }}>
+          <Minus size={15} />
+        </IconButton>
+      </div>
+      <Button block onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })}>
+        <Merge size={14} /> {merged ? 'Unmerge cells' : 'Merge cells'}
+      </Button>
+      <Hint tone="faint" as="p">Drag a column or row edge in the headers to resize it.</Hint>
+    </Section>
+  )
+})
+
+const SheetMetaSection = memo(function SheetMetaSection({
+  engine,
+  onRun,
+}: {
+  engine: SheetsEngine
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+}) {
+  const { sheet, name, count } = useEngineSelector(
+    engine,
+    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.length }),
+    { sheet: 0, name: '', count: 1 },
+  )
+  return (
+    <Section title="Sheet" collapsible defaultOpen={false}>
+      <TextField
+        key={`${sheet}-${name}`}
+        defaultValue={name}
+        aria-label="Sheet name"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') onRun({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })
+        }}
+        onBlur={(e) => onRun({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
+      />
+      <Button variant="danger" block disabled={count <= 1} onClick={() => onRun({ cmd: 'deleteSheet', sheet })}>
+        <Trash2 size={14} /> Delete sheet
+      </Button>
+    </Section>
+  )
+})
 
 /** A cell in a circular reference as Excel's status bar names it: `A1`, or `Sheet2!A1` on another sheet. */
 function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col: number }) {

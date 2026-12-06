@@ -175,6 +175,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   readOnly = false
   revision = 0
   gridRevision = 0
+  mediaVersion = 0
   private geometry = new Map<number, { revision: number; g: Geometry }>()
   private chartCache = new Map<number, { revision: number; charts: ChartView[] }>()
   private pictureCache = new Map<number, { revision: number; pictures: PictureView[] }>()
@@ -182,6 +183,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   private constructor(doc: SheetsDoc, release: () => void) {
     super(doc, release, 'x', {
       defaultMediaType: '',
+      onLateMedia: () => {
+        this.mediaVersion++
+      },
       onFonts: () => this.refresh(),
     })
   }

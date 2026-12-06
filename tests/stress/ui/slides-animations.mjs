@@ -112,6 +112,20 @@ try {
   await page.waitForTimeout(1200)
   s = await shown()
   check('the effect set to follow the clicked one plays after it', same(s.shown, [2, 3, 4, 5]) && !s.animating, JSON.stringify(s))
+  // Reordering the current slide must not replay its completed animation step.
+  await page.evaluate(() => {
+    const e = window.__slides
+    e.run({ cmd: 'addSlide', after: 0, layout: null })
+    e.run({ cmd: 'moveSlide', from: 0, to: 1 })
+  })
+  await page.waitForTimeout(100)
+  s = await shown()
+  check('reordering the current slide does not replay its completed animation step', same(s.shown, [2, 3, 4, 5]) && !s.animating, JSON.stringify(s))
+  await page.evaluate(() => {
+    const e = window.__slides
+    e.run({ cmd: 'moveSlide', from: 1, to: 0 })
+    e.run({ cmd: 'deleteSlides', indexes: [1] })
+  })
   await page.keyboard.press('ArrowRight')
   await page.waitForTimeout(900)
   s = await shown()

@@ -50,13 +50,14 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
 import { InspectorHeader } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
 import { Button, ColorField, Hint, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TableSizePicker, TextField, ToolButton } from '../../components/ui'
+import { selectorEqual } from '../../engine/selector'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -66,7 +67,7 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ShapeLook, TextLook } from '../../engine/slides/engine'
+import type { ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
@@ -130,12 +131,6 @@ export function Inspector({
   onEditMathModal: (id: string) => void
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
-  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
-  const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
-  const [themeError, setThemeError] = useState(false)
-  const shared = useCollab((s) => Boolean(s[tabId]))
-  const [videoOpen, setVideoOpen] = useState(false)
-  const [tableOpen, setTableOpen] = useState(false)
   const el = deck.selectedElement
   const count = deck.selectedIds.length
   const slide = slides[activeIndex]
@@ -146,97 +141,24 @@ export function Inspector({
     <>
       <InspectorHeader kind="pptx">Presentation</InspectorHeader>
 
-      <Section title="Insert">
-        <div className="insert-grid">
-          <ToolButton icon={<Type size={15} />} label="Text" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
-          <ToolButton
-            icon={<Shapes size={15} />}
-            label="Shape"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              setShapeMenu({ x: r.left, y: r.bottom + 4 })
-            }}
-          />
-          <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
-          <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
-          <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-          <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
-          <ToolButton
-            icon={<Plus size={15} />}
-            label="Slide"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              onNewSlide({ x: r.left, y: r.bottom + 4 })
-            }}
-          />
-        </div>
-        {tableOpen && (
-          <TableSizePicker
-            max={{ rows: 12, cols: 10 }}
-            onPick={(rows, cols) => {
-              setTableOpen(false)
-              onInsertTable(rows, cols)
-            }}
-          />
-        )}
-        {videoOpen && (
-          <UrlField
-            placeholder="Paste a YouTube or Vimeo link"
-            submitLabel="Add"
-            autoFocus
-            onSubmit={async (url) => {
-              if (await onInsertVideo(url)) setVideoOpen(false)
-            }}
-          />
-        )}
-      </Section>
+      <InsertSection
+        engine={engine}
+        onInsertImage={onInsertImage}
+        onInsertTable={onInsertTable}
+        onInsertVideo={onInsertVideo}
+        onNewSlide={onNewSlide}
+        onOpenExcelModal={onOpenExcelModal}
+        onOpenMathModal={onOpenMathModal}
+      />
 
-      <Section title="Design">
-        <Button
-          block
-          aria-haspopup="menu"
-          aria-expanded={!!themeMenu}
-          disabled={shared}
-          title={shared ? 'Themes can’t be changed while sharing' : undefined}
-          onMouseEnter={() => engine.preloadThemes()}
-          onClick={(e) => {
-            engine.preloadThemes()
-            const r = e.currentTarget.getBoundingClientRect()
-            setThemeMenu({ x: r.right, y: r.bottom + 4, opener: e.currentTarget })
-          }}
-        >
-          Theme <ChevronDown size={14} />
-        </Button>
-        {themeMenu && (
-          <PopoverMenu
-            anchor={{ ...themeMenu, align: 'end' }}
-            opener={themeMenu.opener}
-            items={engine.themes.map((name) => ({ label: name, onSelect: () => {
-              try {
-                const res = engine.applyTheme(name)
-                if (res instanceof Promise) void res.then(() => setThemeError(false), () => setThemeError(true))
-                else setThemeError(false)
-              } catch {
-                setThemeError(true)
-              }
-            } }))}
-            onClose={() => setThemeMenu(null)}
-          />
-        )}
-        {themeError && <p role="alert">Couldn’t apply the theme.</p>}
-      </Section>
+      <DesignSection engine={engine} tabId={tabId} />
 
-      <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!el?.linkTag}>
-        <LinkedExcelSection
-          controller={excelLinks}
-          activeTag={el?.linkTag}
-          onOpenInsert={onOpenExcelModal}
-          onOpenSource={onOpenExcelSource}
-        />
-      </Section>
+      <LinkedExcelInspectorSection
+        excelLinks={excelLinks}
+        activeTag={el?.linkTag}
+        onOpenExcelModal={onOpenExcelModal}
+        onOpenExcelSource={onOpenExcelSource}
+      />
 
       {count > 1 ? (
         <MultiSelection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
@@ -245,10 +167,10 @@ export function Inspector({
           <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} />
           {isTable(el) && <TableSection deck={deck} el={el} />}
           {el.type === 'group' && <GroupTextSection deck={deck} />}
-          {!el.mathTag && hasText(el) && <TextSection deck={deck} el={el} />}
-          {!el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') && <FillSection deck={deck} el={el} />}
+          {!el.mathTag && hasText(el) && <TextSection engine={engine} textStyle={el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />}
+          {!el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') && <FillSection engine={engine} shapeStyle={el.shapeStyle} />}
           <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} />
-          <LinkSection deck={deck} el={el} onPlayVideo={onPlayVideo} />
+          <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} />
         </>
       ) : selectedSlides.length > 1 ? (
         <>
@@ -304,15 +226,80 @@ export function Inspector({
         )
       )}
 
-      <Section title="Present">
-        <Button variant="primary" block disabled={!slides.length} onClick={() => onPresent(false)}>
-          <Play size={14} /> Play from this slide
-        </Button>
-        <Button block disabled={!slides.length} onClick={() => onPresent(true)}>
-          Play from start
-        </Button>
-      </Section>
+      <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />
+    </>
+  )
+}
 
+const InsertSection = memo(function InsertSection({
+  engine,
+  onInsertImage,
+  onInsertTable,
+  onInsertVideo,
+  onNewSlide,
+  onOpenExcelModal,
+  onOpenMathModal,
+}: {
+  engine: SlidesEngine
+  onInsertImage: () => void
+  onInsertTable: (rows: number, cols: number) => void
+  onInsertVideo: (url: string) => Promise<boolean>
+  onNewSlide: (anchor: { x: number; y: number }) => void
+  onOpenExcelModal: () => void
+  onOpenMathModal: () => void
+}) {
+  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
+  const [videoOpen, setVideoOpen] = useState(false)
+  const [tableOpen, setTableOpen] = useState(false)
+  return (
+    <>
+      <Section title="Insert">
+        <div className="insert-grid">
+          <ToolButton icon={<Type size={15} />} label="Text" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'insertTextBox' })} />
+          <ToolButton
+            icon={<Shapes size={15} />}
+            label="Shape"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              setShapeMenu({ x: r.left, y: r.bottom + 4 })
+            }}
+          />
+          <ToolButton icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
+          <ToolButton icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
+          <ToolButton icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+          <ToolButton icon={<Sigma size={15} />} label="Math" title={platform.shortcut(withKeys('Insert LaTeX math', 'pptx.math'))} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
+          <ToolButton icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+          <ToolButton
+            icon={<Plus size={15} />}
+            label="Slide"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onNewSlide({ x: r.left, y: r.bottom + 4 })
+            }}
+          />
+        </div>
+        {tableOpen && (
+          <TableSizePicker
+            max={{ rows: 12, cols: 10 }}
+            onPick={(rows, cols) => {
+              setTableOpen(false)
+              onInsertTable(rows, cols)
+            }}
+          />
+        )}
+        {videoOpen && (
+          <UrlField
+            placeholder="Paste a YouTube or Vimeo link"
+            submitLabel="Add"
+            autoFocus
+            onSubmit={async (url) => {
+              if (await onInsertVideo(url)) setVideoOpen(false)
+            }}
+          />
+        )}
+      </Section>
       {shapeMenu && (
         <PopoverMenu
           anchor={shapeMenu}
@@ -328,7 +315,88 @@ export function Inspector({
       )}
     </>
   )
-}
+})
+
+const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: SlidesEngine; tabId: string }) {
+  const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
+  const [themeError, setThemeError] = useState(false)
+  const shared = useCollab((s) => Boolean(s[tabId]))
+  return (
+    <Section title="Design">
+      <Button
+        block
+        aria-haspopup="menu"
+        aria-expanded={!!themeMenu}
+        disabled={shared}
+        title={shared ? 'Themes can’t be changed while sharing' : undefined}
+        onMouseEnter={() => engine.preloadThemes()}
+        onClick={(e) => {
+          engine.preloadThemes()
+          const r = e.currentTarget.getBoundingClientRect()
+          setThemeMenu({ x: r.right, y: r.bottom + 4, opener: e.currentTarget })
+        }}
+      >
+        Theme <ChevronDown size={14} />
+      </Button>
+      {themeMenu && (
+        <PopoverMenu
+          anchor={{ ...themeMenu, align: 'end' }}
+          opener={themeMenu.opener}
+          items={engine.themes.map((name) => ({
+            label: name,
+            onSelect: () => {
+              try {
+                const res = engine.applyTheme(name)
+                if (res instanceof Promise) void res.then(() => setThemeError(false), () => setThemeError(true))
+                else setThemeError(false)
+              } catch {
+                setThemeError(true)
+              }
+            },
+          }))}
+          onClose={() => setThemeMenu(null)}
+        />
+      )}
+      {themeError && <p role="alert">Couldn’t apply the theme.</p>}
+    </Section>
+  )
+})
+
+const LinkedExcelInspectorSection = memo(function LinkedExcelInspectorSection({
+  excelLinks,
+  activeTag,
+  onOpenExcelModal,
+  onOpenExcelSource,
+}: {
+  excelLinks: ExcelLinksController
+  activeTag?: string
+  onOpenExcelModal: () => void
+  onOpenExcelSource: (link: ExcelLink) => void
+}) {
+  return (
+    <Section title="Linked Excel" collapsible defaultOpen={excelLinks.links.length > 0 || !!activeTag}>
+      <LinkedExcelSection
+        controller={excelLinks}
+        activeTag={activeTag}
+        onOpenInsert={onOpenExcelModal}
+        onOpenSource={onOpenExcelSource}
+      />
+    </Section>
+  )
+})
+
+const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { hasSlides: boolean; onPresent: (fromStart: boolean) => void }) {
+  return (
+    <Section title="Present">
+      <Button variant="primary" block disabled={!hasSlides} onClick={() => onPresent(false)}>
+        <Play size={14} /> Play from this slide
+      </Button>
+      <Button block disabled={!hasSlides} onClick={() => onPresent(true)}>
+        Play from start
+      </Button>
+    </Section>
+  )
+})
 
 function UrlField({ placeholder, submitLabel, initial = '', autoFocus = false, onSubmit, onClear }: { placeholder: string; submitLabel: string; initial?: string; autoFocus?: boolean; onSubmit: (url: string) => void; onClear?: () => void }) {
   const [value, setValue] = useState(initial)
@@ -448,75 +516,79 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
   )
 }
 
-function TextSection({ deck, el }: { deck: Deck; el: Element & { textStyle?: TextStyle } }) {
-  const { engine } = deck
-  const style: TextStyle = el.textStyle ?? {}
-  const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
-  const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean) as string[]))
-  const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
-  return (
-    <Section title="Text">
-      <div className="docx-font-row">
-        <SelectField value={style.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
-      </div>
-      <div className="toggle-row">
-        <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
-          <Bold size={15} />
-        </IconButton>
-        <IconButton label={withKeys('Italic', 'text.italic')} active={!!style.italic} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ italic: !style.italic })}>
-          <Italic size={15} />
-        </IconButton>
-        <IconButton label={withKeys('Underline', 'text.underline')} active={!!style.underline} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ underline: !style.underline })}>
-          <Underline size={15} />
-        </IconButton>
-        <IconButton label="Strikethrough" active={!!style.strikethrough} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ strikethrough: !style.strikethrough })}>
-          <Strikethrough size={15} />
-        </IconButton>
-        <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
-          <List size={15} />
-        </IconButton>
-        <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
-          <ListOrdered size={15} />
-        </IconButton>
-      </div>
-      <Segmented
-        value={align}
-        onChange={(a) => set({ align: a })}
-        options={[
-          { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-          { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-          { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-          { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-        ]}
-      />
-      <ColorField value={normalizeHex(style.color)} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
-      <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>
-    </Section>
-  )
-}
+const TextSection = memo(
+  function TextSection({ engine, textStyle, themeBody, themeHeading }: { engine: SlidesEngine; textStyle?: TextStyle; themeBody?: string; themeHeading?: string }) {
+    const style: TextStyle = textStyle ?? {}
+    const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
+    const fonts = Array.from(new Set([themeBody, themeHeading, ...FONTS].filter(Boolean) as string[]))
+    const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
+    return (
+      <Section title="Text">
+        <div className="docx-font-row">
+          <SelectField value={style.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
+          <NumberField label={<span className="faint">pt</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+        </div>
+        <div className="toggle-row">
+          <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
+            <Bold size={15} />
+          </IconButton>
+          <IconButton label={withKeys('Italic', 'text.italic')} active={!!style.italic} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ italic: !style.italic })}>
+            <Italic size={15} />
+          </IconButton>
+          <IconButton label={withKeys('Underline', 'text.underline')} active={!!style.underline} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ underline: !style.underline })}>
+            <Underline size={15} />
+          </IconButton>
+          <IconButton label="Strikethrough" active={!!style.strikethrough} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ strikethrough: !style.strikethrough })}>
+            <Strikethrough size={15} />
+          </IconButton>
+          <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
+            <List size={15} />
+          </IconButton>
+          <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
+            <ListOrdered size={15} />
+          </IconButton>
+        </div>
+        <Segmented
+          value={align}
+          onChange={(a) => set({ align: a })}
+          options={[
+            { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
+            { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
+            { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
+            { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
+          ]}
+        />
+        <ColorField value={normalizeHex(style.color)} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
+        <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
+        <Hint tone="faint" as="p">Select words while editing to style just those.</Hint>
+      </Section>
+    )
+  },
+  (a, b) => a.engine === b.engine && a.themeBody === b.themeBody && a.themeHeading === b.themeHeading && selectorEqual(a.textStyle, b.textStyle),
+)
 
-function FillSection({ deck, el }: { deck: Deck; el: Element }) {
-  const { engine } = deck
-  const s: ShapeStyle = el.shapeStyle ?? {}
-  const noFill = s.fillMode === 'none' || (!s.fillColor && s.fillMode !== 'solid')
-  return (
-    <Section title="Fill & line">
-      <div className="docx-color-row">
-        <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
-        <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
-          None
-        </Button>
-      </div>
-      <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
-      <div className="grid-2">
-        <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
-        <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
-      </div>
-    </Section>
-  )
-}
+const FillSection = memo(
+  function FillSection({ engine, shapeStyle }: { engine: SlidesEngine; shapeStyle?: ShapeStyle }) {
+    const s: ShapeStyle = shapeStyle ?? {}
+    const noFill = s.fillMode === 'none' || (!s.fillColor && s.fillMode !== 'solid')
+    return (
+      <Section title="Fill & line">
+        <div className="docx-color-row">
+          <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
+          <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
+            None
+          </Button>
+        </div>
+        <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
+        <div className="grid-2">
+          <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
+          <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
+        </div>
+      </Section>
+    )
+  },
+  (a, b) => a.engine === b.engine && selectorEqual(a.shapeStyle, b.shapeStyle),
+)
 
 function ArrangeSection({
   deck,
@@ -595,31 +667,30 @@ function LayerButtons({ onArrange, canArrange }: { onArrange: (how: Restack) => 
   )
 }
 
-function LinkSection({ deck, el, onPlayVideo }: { deck: Deck; el: Element; onPlayVideo: (id: string) => void }) {
-  const url = el.link?.url
+const LinkSection = memo(function LinkSection({ engine, elId, url, onPlayVideo }: { engine: SlidesEngine; elId: string; url?: string; onPlayVideo: (id: string) => void }) {
   const video = url ? parseVideoLink(url) : null
   return (
     <Section title="Link" collapsible defaultOpen={!!url}>
       {video && video.provider !== 'other' && (
-        <Button onClick={() => onPlayVideo(el.id)}>
+        <Button onClick={() => onPlayVideo(elId)}>
           <Play size={14} /> Play video
         </Button>
       )}
       <UrlField
-        key={el.id}
+        key={elId}
         initial={url ?? ''}
         placeholder="https://"
         submitLabel={url ? 'Update' : 'Add link'}
         onSubmit={(value) => {
           const href = /^[a-z]+:/i.test(value) ? value : `https://${value}`
-          deck.engine.run({ cmd: 'link', id: Number(el.id), url: href })
+          engine.run({ cmd: 'link', id: Number(elId), url: href })
         }}
-        onClear={() => deck.engine.run({ cmd: 'link', id: Number(el.id), url: null })}
+        onClear={() => engine.run({ cmd: 'link', id: Number(elId), url: null })}
       />
       <Hint tone="faint" as="p">Clicking this object during a slideshow opens the link. Video links play in the slide; double-click one to play it here.</Hint>
     </Section>
   )
-}
+})
 
 function MultiSelection({ deck, count, onArrange, canArrange }: { deck: Deck; count: number; onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
   const { engine } = deck

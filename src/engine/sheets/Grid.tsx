@@ -1,12 +1,13 @@
 // The spreadsheet grid: cells drawn by the engine a block at a time as the view scrolls, column
 // letters and row numbers that stay in view, the selection, and typing into cells.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import { isMac } from '../../lib/platform'
+import { useEngineSelector } from '../selector'
 import { ChartSvg } from './Chart'
-import type { ChartView, SheetsEngine } from './engine'
+import type { ChartView, PictureView, SheetsEngine } from './engine'
 import { columnName } from './engine'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import './grid.css'
@@ -57,7 +58,37 @@ export interface EditorHooks {
 type Box = { x: number; y: number; w: number; h: number }
 type ClipboardData = { text: string; spreadsheet: string | null }
 
-export function Grid({
+const MemoChartSvg = memo(ChartSvg)
+
+const GridPictures = memo(function GridPictures({
+  pictures,
+  engine,
+  z,
+}: {
+  pictures: readonly PictureView[]
+  engine: SheetsEngine
+  z: number
+}) {
+  useEngineSelector(engine, (e) => (pictures.length ? e.mediaVersion : 0), 0)
+  if (!pictures.length) return null
+  return (
+    <>
+      {pictures.map((p, i) => {
+        const src = engine.media.url(p.media)
+        const [l, t, r, b] = p.crop ?? [0, 0, 0, 0]
+        const iw = p.w / Math.max(0.01, 1 - l - r)
+        const ih = p.h / Math.max(0.01, 1 - t - b)
+        return (
+          <div key={`pic${i}`} className="sg-picture" role="img" aria-label={p.name ?? 'Picture'} style={{ left: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
+            {src && <img src={src} alt="" draggable={false} style={{ left: -l * iw * z, top: -t * ih * z, width: iw * z, height: ih * z }} />}
+          </div>
+        )
+      })}
+    </>
+  )
+})
+
+export const Grid = memo(function Grid({
   engine,
   zoom,
   active,
@@ -81,7 +112,6 @@ export function Grid({
   const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
   const cellsRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
-  const [, setTick] = useState(0)
   const drawn = useRef<{ key: string } | null>(null)
   const drag = useRef<
     | null
@@ -95,7 +125,20 @@ export function Grid({
   const chartRefs = useRef<(HTMLDivElement | null)[]>([])
   const [resize, setResize] = useState<{ kind: 'col' | 'row'; index: number; size: number } | null>(null)
 
-  useEffect(() => engine.subscribe(() => setTick((t) => t + 1)), [engine])
+  // Subscribe synchronously via useSyncExternalStore so React batches grid and HUD updates
+  // into a single commit instead of firing a second commit through useEffect -> setTick.
+  useEngineSelector(
+    engine,
+    (e) => ({
+      sheet: e.state.sheet,
+      revision: e.revision,
+      gridRevision: e.gridRevision,
+      anchor: e.state.anchor,
+      focus: e.state.focus,
+      validation: e.cell?.validation ?? null,
+    }),
+    null,
+  )
   // Where everyone else is, while the workbook is shared.
   const places = usePlaces(engine)
   useEffect(() => {
@@ -635,17 +678,7 @@ export function Grid({
               } as React.CSSProperties}
             />
           ))}
-          {engine.picturesOf(sheet).map((p, i) => {
-            const src = engine.media.url(p.media)
-            const [l, t, r, b] = p.crop ?? [0, 0, 0, 0]
-            const iw = p.w / Math.max(0.01, 1 - l - r)
-            const ih = p.h / Math.max(0.01, 1 - t - b)
-            return (
-              <div key={`pic${i}`} className="sg-picture" role="img" aria-label={p.name ?? 'Picture'} style={{ left: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
-                {src && <img src={src} alt="" draggable={false} style={{ left: -l * iw * z, top: -t * ih * z, width: iw * z, height: ih * z }} />}
-              </div>
-            )
-          })}
+          <GridPictures pictures={engine.picturesOf(sheet)} engine={engine} z={z} />
           {editing === null && engine.cell?.validation?.prompt && (
             <div className="sg-prompt" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
               {engine.cell.validation.promptTitle && <strong>{engine.cell.validation.promptTitle}</strong>}
@@ -690,7 +723,7 @@ export function Grid({
                 }}
               >
                 <div className="sg-chart-scale" style={{ width: box.w, height: box.h, transform: `scale(${z})` }}>
-                  <ChartSvg chart={c} width={box.w} height={box.h} />
+                  <MemoChartSvg chart={c} width={box.w} height={box.h} />
                 </div>
                 {on &&
                   ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
@@ -737,7 +770,7 @@ export function Grid({
       </div>
     </div>
   )
-}
+})
 
 /** The box typed into on the cell itself. Enter and Tab commit and move; Escape cancels. */
 function CellEditor({

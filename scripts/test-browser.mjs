@@ -62,6 +62,7 @@ const all = [
   'tests/stress/ui/row-header-menu.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
   'tests/stress/ui/word-spelling.mjs',
+  'tests/stress/ui/editor-subscriptions.mjs',
   'tests/stress/ui/updater.mjs',
 ]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)

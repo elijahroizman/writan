@@ -260,23 +260,17 @@ export function NumberField({
   max?: number
 }) {
   const format = (v: number | null) => (v == null || Number.isNaN(v) ? '' : String(Number(v.toFixed(precision))))
-  const [text, setText] = useState(format(value))
-  const focused = useRef(false)
-
-  useEffect(() => {
-    if (!focused.current) setText(format(value))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value])
+  const formatted = format(value)
+  const [draft, setDraft] = useState<string | null>(null)
+  const dirty = useRef(false)
+  const cancelled = useRef(false)
 
   const clamp = (v: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v))
   const commit = (raw: string) => {
-    const parsed = Number(raw.replace(/[^0-9.+-]/g, ''))
-    if (raw.trim() === '' || Number.isNaN(parsed)) {
-      setText(format(value))
-      return
-    }
+    const cleaned = raw.replace(/[^0-9.+-]/g, '')
+    const parsed = Number(cleaned)
+    if (raw.trim() === '' || cleaned === '' || Number.isNaN(parsed)) return
     const next = clamp(parsed)
-    setText(format(next))
     if (next !== value) onCommit(next)
   }
 
@@ -284,30 +278,43 @@ export function NumberField({
     <label className="field">
       <span className="field-label">{label}</span>
       <input
-        value={text}
+        value={draft ?? formatted}
         disabled={disabled}
         inputMode="decimal"
         onFocus={(e) => {
-          focused.current = true
+          dirty.current = false
+          cancelled.current = false
+          setDraft(formatted)
           e.currentTarget.select()
         }}
         onBlur={(e) => {
-          focused.current = false
-          commit(e.currentTarget.value)
+          if (!cancelled.current && dirty.current) commit(e.currentTarget.value)
+          dirty.current = false
+          cancelled.current = false
+          setDraft(null)
         }}
-        onChange={(e) => setText(e.currentTarget.value)}
+        onChange={(e) => {
+          dirty.current = true
+          setDraft(e.currentTarget.value)
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
-            commit(e.currentTarget.value)
+            if (dirty.current) commit(e.currentTarget.value)
+            dirty.current = false
+            cancelled.current = true
+            setDraft(null)
             e.currentTarget.blur()
           } else if (e.key === 'Escape') {
-            setText(format(value))
+            dirty.current = false
+            cancelled.current = true
+            setDraft(null)
             e.currentTarget.blur()
           } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault()
             const delta = (e.key === 'ArrowUp' ? step : -step) * (e.shiftKey ? 10 : 1)
             const next = clamp((value ?? 0) + delta)
-            setText(format(next))
+            dirty.current = false
+            setDraft(format(next))
             onCommit(next)
           }
         }}

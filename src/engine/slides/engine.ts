@@ -193,6 +193,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private themeChoice = 0
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
+  /** Goes up when drawn slide HTML is invalidated without changing slide revisions (late media or font load). */
+  paintVersion = 0
 
   private constructor(
     doc: SlidesDoc,
@@ -226,10 +228,12 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
           this.drawn.clear()
         }
         this.mediaVersion++
+        this.paintVersion++
         for (const f of this.mediaListeners) f()
       },
       onFonts: () => {
         this.drawn.clear()
+        this.paintVersion++
         this.refresh()
       },
     })

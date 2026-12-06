@@ -20,7 +20,7 @@ import {
   Trash2,
   Ungroup,
 } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -29,7 +29,8 @@ import { FindBar, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu } from '../../components/ui'
 import type { PaintItem } from '../../engine/paint'
-import type { Element } from '../../engine/slides/engine'
+import { useEngineSelector } from '../../engine/selector'
+import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { shrinkPicture } from '../../lib/pictures'
@@ -99,11 +100,18 @@ export default function PptxEditor({ tab, active }: EditorProps) {
   return <DeckEditor tab={tab} active={active} engine={engine} />
 }
 
+function computeSelectedSlides(picked: readonly string[], slides: readonly SlideInfo[], activeIndex: number): number[] {
+  const ids = new Set(picked)
+  const out = slides.flatMap((s, i) => (ids.has(s.id) ? [i] : []))
+  return out.includes(activeIndex) ? out : [activeIndex]
+}
+
+function croppable(el: Element | null, count: number) {
+  return !!el && count === 1 && el.type === 'image' && !el.rotation && !el.flipHorizontal && !el.flipVertical
+}
+
 function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngine }) {
-  useSyncExternalStore(engine.subscribe, engine.getTick)
-  const slides = engine.slides
-  const st = engine.state
-  const activeIndex = st.active
+  const hasSlides = useEngineSelector(engine, (e) => e.slides.length > 0, false)
   const markDirty = useWorkspace((s) => s.markDirty)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
@@ -139,14 +147,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Slides picked in the sidebar, by id so they survive moves. The active slide is always picked.
   const [picked, setPicked] = useState<string[]>([])
+  const pickedRef = useRef(picked)
+  pickedRef.current = picked
   const pickAnchor = useRef(0)
-  const selectedSlides = useMemo(() => {
-    const ids = new Set(picked)
-    const out = slides.flatMap((s, i) => (ids.has(s.id) ? [i] : []))
-    return out.includes(activeIndex) ? out : [activeIndex]
-  }, [picked, slides, activeIndex])
+  const currentSelectedSlides = () => computeSelectedSlides(pickedRef.current, engine.slides, engine.state.active)
+  const currentSelectedElement = () => {
+    const ids = engine.state.frames
+    return ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
+  }
   const go = (index: number) => engine.run({ cmd: 'setActive', index })
   const pickSlide = (index: number, mode: PickMode) => {
+    const slides = engine.slides
+    const activeIndex = engine.state.active
+    const selectedSlides = currentSelectedSlides()
     const id = slides[index]?.id
     if (!id) return
     if (mode === 'range') {
@@ -172,9 +185,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     engine.run({ cmd: 'deleteSlides', indexes: [...indexes] })
   }
 
-  const elements = engine.elements
-  const selectedIds = st.frames
-  const selectedElement = selectedIds.length === 1 ? (elements.find((e) => e.id === selectedIds[0]) ?? null) : null
   const [excelModalOpen, setExcelModalOpen] = useState(false)
   const excelTarget = useMemo<LinkedDocumentTarget>(
     () => ({
@@ -219,19 +229,31 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setPlaying({ slide, id, url, embed: video.embedUrl })
     return true
   }
-  const shownVideo =
-    playing && presenting === null && slides[activeIndex]?.id === playing.slide && selectedElement?.id === playing.id && selectedElement.link?.url === playing.url ? playing : null
   useEffect(() => {
-    if (playing && !shownVideo) setPlaying(null)
-  }, [playing, shownVideo])
+    if (!playing) return
+    const check = () => {
+      if (presenting !== null) {
+        setPlaying(null)
+        return
+      }
+      const slideId = engine.slides[engine.state.active]?.id
+      const ids = engine.state.frames
+      const sel = ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
+      if (slideId !== playing.slide || sel?.id !== playing.id || sel.link?.url !== playing.url) {
+        setPlaying(null)
+      }
+    }
+    check()
+    return engine.subscribe(check)
+  }, [engine, playing, presenting])
+  const shownVideo = playing && presenting === null ? playing : null
 
   // ── Cropping the selected picture, on the slide.
   const [crop, setCrop] = useState<{ el: Element; src: string; frame: Rect; image: Rect } | null>(null)
-  const croppable = (el: Element | null, count: number) => !!el && count === 1 && el.type === 'image' && !el.rotation && !el.flipHorizontal && !el.flipVertical
   const startCrop = () => {
-    const el = selectedElement
+    const el = currentSelectedElement()
     const slide = wrapperRef.current?.getBoundingClientRect()
-    if (!el || !slide || !el.media || !croppable(el, selectedIds.length)) return
+    if (!el || !slide || !el.media || !croppable(el, engine.state.frames.length)) return
     const src = engine.media.url(el.media)
     if (!src) return
     const k = pixelScale.current
@@ -263,9 +285,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       h: frame.height / k,
     })
   }
-  const deck: Deck = { engine, slides, activeIndex, elements, selectedSlides, selectedIds, selectedElement }
-  const deckRef = useRef(deck)
-  deckRef.current = deck
 
   // Trackpad pinch / ⌘-scroll zoom with a live preview, committed when the gesture ends.
   usePinchZoom(stageRef, {
@@ -334,9 +353,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Arranging objects
   const arrange = (how: Restack) => {
-    if (deckRef.current.selectedIds.length) engine.run({ cmd: 'restack', how })
+    if (engine.state.frames.length) engine.run({ cmd: 'restack', how })
   }
-  const canArrange = (how: Restack) => st.restack.includes(how)
 
   const insertTable = (rows: number, cols: number) => engine.run({ cmd: 'insertTable', rows, cols })
 
@@ -356,7 +374,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   const newSlideMenu = (anchor: { x: number; y: number }) => {
-    const after = deckRef.current.activeIndex
+    const after = engine.state.active
     const themed = engine.layouts.length > 1 && engine.layouts.some((layout) => layout.path.startsWith('ppt/writan-design/') && !layout.path.startsWith('ppt/writan-design/default/'))
     const items: MenuEntry[] = themed ? [] : NEW_SLIDE_TEMPLATES.map((id) => ({ label: templateLabel(id), onSelect: () => engine.run({ cmd: 'addTemplate', after, template: id }) }))
     if (engine.layouts.length > 1) {
@@ -367,6 +385,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   const slideMenu = (index: number, x: number, y: number) => {
+    const slides = engine.slides
+    const selectedSlides = currentSelectedSlides()
     const group = selectedSlides.includes(index) && selectedSlides.length > 1 ? selectedSlides : null
     if (group) {
       const allHidden = group.every((i) => slides[i]?.hidden)
@@ -485,9 +505,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     setMenu({ x, y, items })
   }
 
-  // Shortcut actions (see state/shortcuts.ts); they read the deck through refs.
+  // Shortcut actions (see state/shortcuts.ts); they read live state from the engine.
   const arrangeKey = (how: Restack) => {
-    if (engine.state.editing || !deckRef.current.selectedIds.length) return false
+    if (engine.state.editing || !engine.state.frames.length) return false
     arrange(how)
   }
   const textKey = (key: 'b' | 'i' | 'u') => {
@@ -553,16 +573,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),
-          'pptx.new-slide': () => engine.run({ cmd: 'addSlide', after: deckRef.current.activeIndex, layout: null }),
-          'pptx.duplicate': () => (deckRef.current.selectedIds.length ? engine.run({ cmd: 'duplicate' }) : engine.run({ cmd: 'duplicateSlides', indexes: [...deckRef.current.selectedSlides] })),
-          'pptx.group': () => deckRef.current.selectedIds.length > 1 && (engine.run({ cmd: 'group' }), true),
-          'pptx.ungroup': () => deckRef.current.selectedElement?.type === 'group' && (engine.run({ cmd: 'ungroup' }), true),
+          'pptx.new-slide': () => engine.run({ cmd: 'addSlide', after: engine.state.active, layout: null }),
+          'pptx.duplicate': () => (engine.state.frames.length ? engine.run({ cmd: 'duplicate' }) : engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() })),
+          'pptx.group': () => engine.state.frames.length > 1 && (engine.run({ cmd: 'group' }), true),
+          'pptx.ungroup': () => currentSelectedElement()?.type === 'group' && (engine.run({ cmd: 'ungroup' }), true),
           'pptx.front': () => arrangeKey('front'),
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
           'pptx.notes': () => setNotesOpen((open) => !open),
-          'pptx.present': () => setPresenting(deckRef.current.activeIndex),
+          'pptx.present': () => setPresenting(engine.state.active),
           'pptx.present-start': () => setPresenting(0),
           'pptx.math': () => openMathModalRef.current(),
         },
@@ -572,10 +592,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [tab.id, markDirty, engine],
   )
 
-  // The strip's handlers stay the same functions across renders and call the latest ones, so
-  // the memoized strip only renders again when the slides or the picked ones change.
-  const stripRef = useRef({ pickSlide, slideMenu, deleteSelected: () => deleteSlides(selectedSlides) })
-  stripRef.current = { pickSlide, slideMenu, deleteSelected: () => deleteSlides(selectedSlides) }
+  // Stable callback bundles so memoized child panes only re-render when their own slice changes.
+  const stripRef = useRef({ pickSlide, slideMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) })
+  stripRef.current = { pickSlide, slideMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) }
   const strip = useMemo(
     () => ({
       onSelect: (index: number, mode: PickMode) => stripRef.current.pickSlide(index, mode),
@@ -585,53 +604,116 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [engine],
   )
-  const left = (
-    <SlideStrip
-      engine={engine}
-      slides={slides}
-      activeIndex={activeIndex}
-      selected={selectedSlides}
-      onSelect={strip.onSelect}
-      onMove={strip.onMove}
-      onMenu={strip.onMenu}
-      onDelete={strip.onDelete}
-    />
+
+  const canvasCbRef = useRef({ objectMenu, openFrame })
+  canvasCbRef.current = { objectMenu, openFrame }
+  const canvasCb = useMemo(
+    () => ({
+      onContextMenu: (x: number, y: number) => canvasCbRef.current.objectMenu(x, y),
+      onOpenFrame: (id: string) => canvasCbRef.current.openFrame(id),
+    }),
+    [],
   )
+  const frameOverlay = useMemo(
+    () => (shownVideo ? { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> } : null),
+    [shownVideo],
+  )
+
+  const inspectorCbRef = useRef({
+    onInsertImage: () => void insertImage(),
+    onInsertTable: insertTable,
+    onInsertVideo: insertVideo,
+    onNewSlide: newSlideMenu,
+    onPresent: (fromStart: boolean) => setPresenting(fromStart ? 0 : engine.state.active),
+    onDeleteSlides: deleteSlides,
+    onArrange: arrange,
+    onCrop: startCrop,
+    onPlayVideo: (id: string) => void playVideo(id),
+    onOpenExcelModal: () => setExcelModalOpen(true),
+    onOpenExcelSource: openExcelSource,
+    onOpenMathModal: () => openMathModal(),
+    onEditMathModal: (id: string) => openMathModal(Number(id)),
+  })
+  inspectorCbRef.current = {
+    onInsertImage: () => void insertImage(),
+    onInsertTable: insertTable,
+    onInsertVideo: insertVideo,
+    onNewSlide: newSlideMenu,
+    onPresent: (fromStart: boolean) => setPresenting(fromStart ? 0 : engine.state.active),
+    onDeleteSlides: deleteSlides,
+    onArrange: arrange,
+    onCrop: startCrop,
+    onPlayVideo: (id: string) => void playVideo(id),
+    onOpenExcelModal: () => setExcelModalOpen(true),
+    onOpenExcelSource: openExcelSource,
+    onOpenMathModal: () => openMathModal(),
+    onEditMathModal: (id: string) => openMathModal(Number(id)),
+  }
+  const inspectorCb = useMemo<DeckInspectorCallbacks>(
+    () => ({
+      onInsertImage: () => inspectorCbRef.current.onInsertImage(),
+      onInsertTable: (r, c) => inspectorCbRef.current.onInsertTable(r, c),
+      onInsertVideo: (url) => inspectorCbRef.current.onInsertVideo(url),
+      onNewSlide: (anchor) => inspectorCbRef.current.onNewSlide(anchor),
+      onPresent: (fromStart) => inspectorCbRef.current.onPresent(fromStart),
+      onDeleteSlides: (indexes) => inspectorCbRef.current.onDeleteSlides(indexes),
+      onArrange: (how) => inspectorCbRef.current.onArrange(how),
+      onCrop: () => inspectorCbRef.current.onCrop(),
+      onPlayVideo: (id) => inspectorCbRef.current.onPlayVideo(id),
+      onOpenExcelModal: () => inspectorCbRef.current.onOpenExcelModal(),
+      onOpenExcelSource: (link) => inspectorCbRef.current.onOpenExcelSource(link),
+      onOpenMathModal: () => inspectorCbRef.current.onOpenMathModal(),
+      onEditMathModal: (id) => inspectorCbRef.current.onEditMathModal(id),
+    }),
+    [],
+  )
+
+  const barCbRef = useRef({
+    go,
+    zoomStep,
+    toggleNotes: () => setNotesOpen((o) => !o),
+    present: (index: number) => setPresenting(index),
+  })
+  barCbRef.current = {
+    go,
+    zoomStep,
+    toggleNotes: () => setNotesOpen((o) => !o),
+    present: (index: number) => setPresenting(index),
+  }
+  const barCb = useMemo<DeckCanvasBarCallbacks>(
+    () => ({
+      go: (index) => barCbRef.current.go(index),
+      zoomStep: (dir) => barCbRef.current.zoomStep(dir),
+      toggleNotes: () => barCbRef.current.toggleNotes(),
+      present: (index) => barCbRef.current.present(index),
+    }),
+    [],
+  )
+
+  const left = <DeckSidebar engine={engine} picked={picked} onSelect={strip.onSelect} onMove={strip.onMove} onMenu={strip.onMenu} onDelete={strip.onDelete} />
 
   return (
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={slides.length ? <span>{slides.length === 1 ? '1 slide' : `${slides.length} slides`}</span> : undefined}
-      right={
-        <Inspector
-          deck={deck}
-          tabId={tab.id}
-          onInsertImage={() => void insertImage()}
-          onInsertTable={insertTable}
-          onInsertVideo={insertVideo}
-          onNewSlide={newSlideMenu}
-          onPresent={(fromStart) => setPresenting(fromStart ? 0 : activeIndex)}
-          onDeleteSlides={deleteSlides}
-          onArrange={arrange}
-          canArrange={canArrange}
-          onCrop={croppable(selectedElement, selectedIds.length) ? startCrop : null}
-          onPlayVideo={(id) => void playVideo(id)}
-          excelLinks={excelLinks}
-          onOpenExcelModal={() => setExcelModalOpen(true)}
-          onOpenExcelSource={openExcelSource}
-          onOpenMathModal={() => openMathModal()}
-          onEditMathModal={(id) => openMathModal(Number(id))}
-        />
-      }
+      leftFooter={hasSlides ? <DeckFooterCount engine={engine} /> : undefined}
+      right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} />}
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
-        <SlideCanvas engine={engine} scale={scale} padding={40} active={active} onContextMenu={objectMenu} viewportRef={viewportRef} wrapperRef={wrapperRef} onPixelScale={onPixelScale}
-          onOpenFrame={openFrame}
-          frameOverlay={shownVideo && { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> }}
+        <SlideCanvas
+          engine={engine}
+          scale={scale}
+          padding={40}
+          active={active}
+          onContextMenu={canvasCb.onContextMenu}
+          viewportRef={viewportRef}
+          wrapperRef={wrapperRef}
+          onPixelScale={onPixelScale}
+          onOpenFrame={canvasCb.onOpenFrame}
+          frameOverlay={frameOverlay}
         />
       </div>
-      {notesOpen && slides[activeIndex] && <NotesPane key={slides[activeIndex].id} slide={slides[activeIndex]} onChange={(text) => engine.run({ cmd: 'notes', index: activeIndex, text })} />}
+      {notesOpen && <DeckNotesPane engine={engine} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -645,37 +727,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         current={matchIndex}
         placeholder="Find in slides"
       />
-      {slides.length > 0 && (
-        <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
-          <UndoRedoButtons canUndo={st.canUndo} canRedo={st.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
-          <span className="sep" />
-          <IconButton label="Previous slide" size="sm" disabled={activeIndex === 0} onClick={() => go(activeIndex - 1)}>
-            <ChevronLeft size={14} />
-          </IconButton>
-          <span className="readout">
-            {activeIndex + 1} / {slides.length}
-          </span>
-          <IconButton label="Next slide" size="sm" disabled={activeIndex >= slides.length - 1} onClick={() => go(activeIndex + 1)}>
-            <ChevronRight size={14} />
-          </IconButton>
-          <span className="sep" />
-          <ZoomControls
-            zoom={scale}
-            canZoomOut={scale > ZOOM_STEPS[0] + 0.001}
-            canZoomIn={scale < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
-            onZoomOut={() => zoomStep('out')}
-            onZoomIn={() => zoomStep('in')}
-            onReset={() => zoomStep('fit')}
-          />
-          <span className="sep" />
-          <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={() => setNotesOpen(!notesOpen)}>
-            <StickyNote size={14} />
-          </IconButton>
-          <IconButton label={withKeys('Present', 'pptx.present')} size="sm" onClick={() => setPresenting(activeIndex)}>
-            <Play size={14} />
-          </IconButton>
-        </div>
-      )}
+      <DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Slides" />
@@ -711,6 +763,188 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     </Workbench>
   )
 }
+
+const DeckSidebar = memo(function DeckSidebar({
+  engine,
+  picked,
+  onSelect,
+  onMove,
+  onMenu,
+  onDelete,
+}: {
+  engine: SlidesEngine
+  picked: readonly string[]
+  onSelect: (index: number, mode: PickMode) => void
+  onMove: (from: number, to: number) => void
+  onMenu: (index: number, x: number, y: number) => void
+  onDelete: () => void
+}) {
+  const snap = useEngineSelector(engine, (e) => ({ slides: e.slides, activeIndex: e.state.active }), null)!
+  const selectedSlides = useMemo(() => computeSelectedSlides(picked, snap.slides, snap.activeIndex), [picked, snap.slides, snap.activeIndex])
+  return <SlideStrip engine={engine} slides={snap.slides} activeIndex={snap.activeIndex} selected={selectedSlides} onSelect={onSelect} onMove={onMove} onMenu={onMenu} onDelete={onDelete} />
+})
+
+const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: SlidesEngine }) {
+  const count = useEngineSelector(engine, (e) => e.slides.length, 0)
+  return <span>{count === 1 ? '1 slide' : `${count} slides`}</span>
+})
+
+const DeckNotesPane = memo(function DeckNotesPane({ engine }: { engine: SlidesEngine }) {
+  const snap = useEngineSelector(
+    engine,
+    (e) => {
+      const s = e.slides[e.state.active]
+      return s ? { activeIndex: e.state.active, id: s.id, notes: s.notes } : null
+    },
+    null,
+  )
+  if (!snap) return null
+  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} />
+})
+
+interface DeckCanvasBarCallbacks {
+  go: (index: number) => void
+  zoomStep: (dir: 'in' | 'out' | 'fit' | 'reset') => void
+  toggleNotes: () => void
+  present: (index: number) => void
+}
+
+const DeckCanvasBar = memo(function DeckCanvasBar({
+  engine,
+  scale,
+  notesOpen,
+  callbacks,
+}: {
+  engine: SlidesEngine
+  scale: number
+  notesOpen: boolean
+  callbacks: DeckCanvasBarCallbacks
+}) {
+  const snap = useEngineSelector(
+    engine,
+    (e) => ({
+      canUndo: e.state.canUndo,
+      canRedo: e.state.canRedo,
+      activeIndex: e.state.active,
+      count: e.slides.length,
+    }),
+    null,
+  )!
+  if (snap.count === 0) return null
+  return (
+    <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
+      <UndoRedoButtons canUndo={snap.canUndo} canRedo={snap.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
+      <span className="sep" />
+      <IconButton label="Previous slide" size="sm" disabled={snap.activeIndex === 0} onClick={() => callbacks.go(snap.activeIndex - 1)}>
+        <ChevronLeft size={14} />
+      </IconButton>
+      <span className="readout">
+        {snap.activeIndex + 1} / {snap.count}
+      </span>
+      <IconButton label="Next slide" size="sm" disabled={snap.activeIndex >= snap.count - 1} onClick={() => callbacks.go(snap.activeIndex + 1)}>
+        <ChevronRight size={14} />
+      </IconButton>
+      <span className="sep" />
+      <ZoomControls
+        zoom={scale}
+        canZoomOut={scale > ZOOM_STEPS[0] + 0.001}
+        canZoomIn={scale < ZOOM_STEPS[ZOOM_STEPS.length - 1] - 0.001}
+        onZoomOut={() => callbacks.zoomStep('out')}
+        onZoomIn={() => callbacks.zoomStep('in')}
+        onReset={() => callbacks.zoomStep('fit')}
+      />
+      <span className="sep" />
+      <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={callbacks.toggleNotes}>
+        <StickyNote size={14} />
+      </IconButton>
+      <IconButton label={withKeys('Present', 'pptx.present')} size="sm" onClick={() => callbacks.present(snap.activeIndex)}>
+        <Play size={14} />
+      </IconButton>
+    </div>
+  )
+})
+
+interface DeckInspectorCallbacks {
+  onInsertImage: () => void
+  onInsertTable: (rows: number, cols: number) => void
+  onInsertVideo: (url: string) => Promise<boolean>
+  onNewSlide: (anchor: { x: number; y: number }) => void
+  onPresent: (fromStart: boolean) => void
+  onDeleteSlides: (indexes: readonly number[]) => void
+  onArrange: (how: Restack) => void
+  onCrop: () => void
+  onPlayVideo: (id: string) => void
+  onOpenExcelModal: () => void
+  onOpenExcelSource: (link: ExcelLink) => void
+  onOpenMathModal: () => void
+  onEditMathModal: (id: string) => void
+}
+
+const DeckInspector = memo(function DeckInspector({
+  engine,
+  tabId,
+  picked,
+  excelLinks,
+  callbacks,
+}: {
+  engine: SlidesEngine
+  tabId: string
+  picked: readonly string[]
+  excelLinks: ReturnType<typeof useExcelLinks>
+  callbacks: DeckInspectorCallbacks
+}) {
+  const snap = useEngineSelector(
+    engine,
+    (e) => {
+      const frames = e.state.frames
+      return {
+        slides: frames.length === 0 ? e.slides : null,
+        hasSlides: e.slides.length > 0,
+        activeIndex: e.state.active,
+        elements: e.elements,
+        selectedIds: frames,
+        restack: e.state.restack,
+        layouts: e.layouts,
+        theme: e.theme,
+      }
+    },
+    null,
+  )!
+  const slides = snap.slides ?? engine.slides
+  const selectedSlides = useMemo(() => computeSelectedSlides(picked, slides, snap.activeIndex), [picked, slides, snap.activeIndex])
+  const selectedElement = snap.selectedIds.length === 1 ? (snap.elements.find((e) => e.id === snap.selectedIds[0]) ?? null) : null
+  const deck: Deck = {
+    engine,
+    slides,
+    activeIndex: snap.activeIndex,
+    elements: snap.elements,
+    selectedSlides,
+    selectedIds: snap.selectedIds,
+    selectedElement,
+  }
+  const canArrange = (how: Restack) => snap.restack.includes(how)
+  return (
+    <Inspector
+      deck={deck}
+      tabId={tabId}
+      onInsertImage={callbacks.onInsertImage}
+      onInsertTable={callbacks.onInsertTable}
+      onInsertVideo={callbacks.onInsertVideo}
+      onNewSlide={callbacks.onNewSlide}
+      onPresent={callbacks.onPresent}
+      onDeleteSlides={callbacks.onDeleteSlides}
+      onArrange={callbacks.onArrange}
+      canArrange={canArrange}
+      onCrop={croppable(selectedElement, snap.selectedIds.length) ? callbacks.onCrop : null}
+      onPlayVideo={callbacks.onPlayVideo}
+      excelLinks={excelLinks}
+      onOpenExcelModal={callbacks.onOpenExcelModal}
+      onOpenExcelSource={callbacks.onOpenExcelSource}
+      onOpenMathModal={callbacks.onOpenMathModal}
+      onEditMathModal={callbacks.onEditMathModal}
+    />
+  )
+})
 
 /** Zoom levels for the buttons and keys, relative to fitting the slide in the window. */
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
