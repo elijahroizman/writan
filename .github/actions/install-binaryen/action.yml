@@ -82,7 +82,7 @@ runs:
         shopt -s nullglob
         cp "$src"/bin/wasm-opt* "$DIR/bin/"
         for dll in "$src"/bin/*.dll; do cp "$dll" "$DIR/bin/"; done
-        for lib in "$src"/lib/libbinaryen.dylib "$src"/lib/libbinaryen.so*; do cp "$lib" "$DIR/lib/"; done
+        for lib in "$src"/lib/libbinaryen*.dylib "$src"/lib/libbinaryen.so*; do cp "$lib" "$DIR/lib/"; done
     - name: Save wasm-opt cache
       if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
       continue-on-error: true
