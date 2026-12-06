@@ -986,7 +986,7 @@ function AppearancePage() {
             onChange={setAppIcon}
             options={[
               { value: 'dark', label: 'Dark', icon: <Logo variant="dark" size={32} /> },
-              { value: 'blue', label: 'Blue', icon: <Logo variant="blue" size={32} /> },
+              { value: 'blue', label: 'Accent', icon: <Logo variant="blue" size={32} /> },
               { value: 'light', label: 'Light', icon: <Logo variant="light" size={32} /> },
             ]}
           />

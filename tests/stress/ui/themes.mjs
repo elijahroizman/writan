@@ -100,6 +100,8 @@ try {
   await page.keyboard.press('Control+Comma')
   await page.getByRole('button', { name: /Appearance/ }).first().click()
   await page.waitForSelector('.theme-section')
+  const iconLabels = await page.locator('.choice-tiles[aria-label="App icon"] .choice-tile-content > span').allTextContents()
+  check('the middle app icon choice is named for the theme accent', iconLabels[1] === 'Accent', iconLabels.join(', '))
   await look()
 
   // A Writan theme file, with CSS that tries to load a file and CSS that doesn't.
