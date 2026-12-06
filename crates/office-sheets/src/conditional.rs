@@ -277,7 +277,7 @@ fn read_scale(el: &Element, kind: &str) -> Option<Scale> {
 
 fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
     let kind = el.attr("type")?.to_string();
-    let attrs = el.attrs.iter().map(|a| (a.local.clone(), a.value.clone())).collect::<HashMap<_, _>>();
+    let attrs = el.attrs.iter().map(|a| (a.local.to_string(), a.value.clone())).collect::<HashMap<_, _>>();
     let dxf = match el.attr("dxfId").and_then(|v| v.parse::<usize>().ok()) {
         Some(i) => crate::excel(doc).and_then(|x| x.styles.dxf(i)).cloned(),
         None => child(el, "dxf").map(read_dxf),

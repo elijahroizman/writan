@@ -139,6 +139,7 @@ pub struct WordView {
     pub(crate) specs: resolve::SpecCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
+    pub(crate) pagination_cache: paginate::PaginationCache,
     pub(crate) labels: HashMap<Path, String>,
     pub(crate) story: StoryId,
     /// The page whose header or footer is being edited.
@@ -452,6 +453,7 @@ impl WordView {
             specs: Default::default(),
             sections: Vec::new(),
             pages: Vec::new(),
+            pagination_cache: paginate::PaginationCache::default(),
             labels: HashMap::new(),
             story: StoryId::Body,
             story_page: 0,
@@ -524,6 +526,8 @@ impl WordView {
         self.revision += 1;
         if story == StoryId::Body {
             self.unrecorded = true;
+        } else {
+            self.pagination_cache.pages.clear();
         }
         match story {
             StoryId::Body => match &mut self.doc.body {
@@ -601,17 +605,65 @@ impl WordView {
                     self.list_memo.get(&key) == self.last_lists.get(idx)
                 })
             }
+            Dirty::Blocks { first, end, .. } if self.flat_body_paras && self.labels.is_empty() && !self.last_lists.is_empty() => {
+                let s = (*first as usize).min(body_now.len());
+                let e = (*end as usize).min(body_now.len());
+                let all_plain = body_now[s..e].iter().all(|b| {
+                    let Block::Paragraph(p) = b else { return false };
+                    let key = list_key(p);
+                    self.list_memo.entry(key).or_insert_with(|| crate::list_of(&self.doc, p)).is_none()
+                });
+                if all_plain {
+                    self.last_lists.resize(body_now.len(), None);
+                    true
+                } else {
+                    false
+                }
+            }
             _ => false,
         };
-        let labels_changed = if skip_labels {
-            false
+        let (labels_changed, labels_changed_outside_dirty) = if skip_labels {
+            (false, false)
         } else if let Some(labels) = body_labels(&self.doc, &mut self.list_memo, &mut self.last_lists, moved) {
             self.flat_body_paras = body_now.iter().all(|b| matches!(b, Block::Paragraph(_)));
+            let both_empty = self.labels.is_empty() && labels.is_empty();
+            let outside_unchanged = both_empty
+                || match &dirty_snapshot {
+                    Dirty::Blocks { first, end, delta } => {
+                        let old_end = (*end as i64 - *delta).max(0) as u32;
+                        let new_ok = labels.iter().all(|(p, lbl)| {
+                            let Some(&top) = p.0.first() else { return false };
+                            if top >= *first && top < *end {
+                                return true;
+                            }
+                            let mut old_p = p.clone();
+                            if top >= *end {
+                                let Ok(mapped) = u32::try_from(top as i64 - *delta) else { return false };
+                                old_p.0[0] = mapped;
+                            }
+                            self.labels.get(&old_p) == Some(lbl)
+                        });
+                        new_ok
+                            && self.labels.iter().all(|(p, lbl)| {
+                                let Some(&top) = p.0.first() else { return false };
+                                if top >= *first && top < old_end {
+                                    return true;
+                                }
+                                let mut new_p = p.clone();
+                                if top >= old_end {
+                                    let Ok(mapped) = u32::try_from(top as i64 + *delta) else { return false };
+                                    new_p.0[0] = mapped;
+                                }
+                                labels.get(&new_p) == Some(lbl)
+                            })
+                    }
+                    _ => false,
+                };
             self.labels = labels;
-            true
+            (!both_empty, !outside_unchanged)
         } else {
             self.flat_body_paras = body_now.iter().all(|b| matches!(b, Block::Paragraph(_)));
-            false
+            (false, false)
         };
         let t_labels = timing::now();
         let body = body_now;
@@ -674,10 +726,13 @@ impl WordView {
             });
         let mut old_flows: Vec<Option<SectionFlow>> =
             if reusable { std::mem::take(&mut self.sections).into_iter().map(Some).collect() } else { Vec::new() };
+        let old_section_meta: Vec<(f64, usize)> =
+            old_flows.iter().map(|f| f.as_ref().map_or((0.0, 0), |s| (s.flow.height, s.flow.blocks.len()))).collect();
         let mut flows = Vec::with_capacity(sections.len());
         // Pages can be kept only when the edit was to body blocks whose breaks all came out the
-        // same. A header, footer or note edit marks nothing in the body, but moves it.
-        let mut same_pagination = reusable && !self.pages.is_empty() && matches!(dirty, Dirty::Blocks { .. });
+        // same. A header, footer or note edit clears `pagination_cache.pages` so it always repaginates.
+        let mut same_pagination =
+            reusable && !self.pages.is_empty() && !self.pagination_cache.pages.is_empty() && matches!(dirty, Dirty::Blocks { .. });
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
@@ -723,7 +778,37 @@ impl WordView {
         self.sections = flows;
         let t_flow = timing::now();
         if !same_pagination {
-            self.pages = paginate::paginate(self, host);
+            let dirty_hint: Option<Vec<paginate::SectionDirty>> = if reusable
+                && !labels_changed_outside_dirty
+                && prefix.is_none()
+                && matches!(dirty, Dirty::Blocks { .. })
+                && old_section_meta.len() == self.sections.len()
+            {
+                let d_lo_body = keep_from.saturating_sub(1);
+                let d_hi_body = keep_end;
+                Some(
+                    self.sections
+                        .iter()
+                        .enumerate()
+                        .map(|(si, sf)| {
+                            let (old_height, old_len) = old_section_meta[si];
+                            let sec_delta = sf.flow.blocks.len() as isize - old_len as isize;
+                            if sec_delta == 0 && (sf.last < d_lo_body || sf.first > d_hi_body) {
+                                paginate::SectionDirty::Clean
+                            } else {
+                                let dirty_lo = d_lo_body.max(sf.first).saturating_sub(sf.first) as usize;
+                                let dirty_hi = d_hi_body.saturating_add(1).min(sf.last.saturating_add(1)).saturating_sub(sf.first) as usize;
+                                paginate::SectionDirty::Partial { dirty_lo, dirty_hi, delta: sec_delta, old_height }
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref());
+            self.pages = pages;
+            self.pagination_cache = cache;
             self.pagination_version += 1;
         }
         let t_pages = timing::now();
@@ -890,6 +975,7 @@ impl WordView {
         self.measure.clear();
         self.cache.clear();
         self.specs.clear();
+        self.pagination_cache.pages.clear();
         self.dirty = Dirty::Full;
         self.stale = true;
     }
