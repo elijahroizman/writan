@@ -30,6 +30,15 @@ Inside details body.
 
 </details>
 
+<details title=folder/>
+<summary>Unquoted Slash Details</summary>
+
+## Collapsed Details Heading
+
+Unquoted slash body.
+
+</details>
+
 <script>window.__mdXssRan = true</script>
 <style>.md-body { color: red; }</style>
 <form action="/evil"><input name="x"></form>
@@ -79,7 +88,7 @@ try {
   })
 
   await open(page, mdPath)
-  await page.waitForSelector('.view[data-active="true"] .md-preview .md-body h2', { timeout: 15000 })
+  await page.waitForSelector('.view[data-active="true"] .md-preview .md-body h1', { timeout: 15000 })
 
   // Switch to split view so source + preview + outline are exercised together.
   await page.locator('.view[data-active="true"] .canvas-bar button[title^="Edit with preview"]').click()
@@ -99,12 +108,14 @@ try {
   const initialCheck = await page.evaluate(() => {
     const body = document.querySelector('.view[data-active="true"] .md-preview .md-body')
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'md')
-    const details = body?.querySelector('details')
+    const details = body?.querySelector('details[title="1 < 2"]')
+    const unquotedDetails = body?.querySelector('details[title="folder/"]')
     const evilImg = body?.querySelector('img[data-writan-src="x"]')
     const activeOutlineAtTop = document.querySelector('.view[data-active="true"] .outline-item.active .label')?.textContent ?? null
     return {
       tabBytesReleased: tab?.bytes === null,
       detailsHasBody: !!details && details.textContent?.includes('Inside details body.'),
+      unquotedDetailsHasBody: !!unquotedDetails && unquotedDetails.textContent?.includes('Unquoted slash body.'),
       activeOutlineAtTop,
       xssRan: !!window.__mdXssRan,
       scriptCount: body?.querySelectorAll('script').length ?? -1,
@@ -116,7 +127,9 @@ try {
   })
   assert.equal(initialCheck.tabBytesReleased, true, 'disk-backed markdown tab should release tab.bytes')
   assert.equal(initialCheck.detailsHasBody, true, 'multi-block <details title="1 < 2"> should keep inner paragraph inside <details>')
+  assert.equal(initialCheck.unquotedDetailsHasBody, true, 'unquoted <details title=folder/> should keep inner body inside <details>')
   assert.notEqual(initialCheck.activeOutlineAtTop, 'Hidden Heading', 'hidden heading must not hijack active outline')
+  assert.notEqual(initialCheck.activeOutlineAtTop, 'Collapsed Details Heading', 'heading inside closed <details> must not become active')
   assert.equal(initialCheck.xssRan, false, 'XSS payload must not execute')
   assert.equal(initialCheck.scriptCount, 0, '<script> must be stripped')
   assert.equal(initialCheck.styleCount, 0, '<style> must be stripped')
@@ -250,7 +263,7 @@ try {
   await page.waitForSelector('.view[data-active="true"] .md-split.mode-write .cm-content', { timeout: 5000 })
   await cm.click()
   await page.keyboard.press('Home')
-  await page.keyboard.type('![Figure 2](./fig2.png)\n\n')
+  await page.keyboard.type('<img alt="Figure 2" src="./fig2.png" loading="lazy">\n\n')
   const printImg = await page.evaluate(async () => {
     const origPrint = window.print
     let snapshot = null

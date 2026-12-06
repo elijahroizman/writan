@@ -183,27 +183,43 @@ function htmlBlockBalanceDelta(html: string): number {
       i = lt + 1
       continue
     }
-    // Scan attributes respecting single/double quotes so `<` or `>` inside attribute values never split a tag.
+    // Scan attributes per HTML5 rules: `<`/`>` in quoted values and `/` in unquoted values never split or self-close a tag.
     let quote: string | null = null
-    let lastNonWs = ''
+    let afterEq = false
+    let inUnquotedValue = false
+    let selfClosing = false
     let closed = false
     while (j < html.length) {
       const ch = html[j]
       if (quote) {
         if (ch === quote) quote = null
-      } else if (ch === '"' || ch === "'") {
-        quote = ch
-        lastNonWs = ch
       } else if (ch === '>') {
         closed = true
         j++
         break
+      } else if (inUnquotedValue) {
+        if (/\s/.test(ch)) inUnquotedValue = false
+      } else if (afterEq) {
+        if (ch === '"' || ch === "'") {
+          quote = ch
+          afterEq = false
+          selfClosing = false
+        } else if (!/\s/.test(ch)) {
+          inUnquotedValue = true
+          afterEq = false
+          selfClosing = false
+        }
+      } else if (ch === '=') {
+        afterEq = true
+        selfClosing = false
+      } else if (ch === '/') {
+        selfClosing = true
       } else if (!/\s/.test(ch)) {
-        lastNonWs = ch
+        selfClosing = false
       }
       j++
     }
-    if (closed && lastNonWs !== '/' && !VOID_TAGS.has(tag)) {
+    if (closed && !selfClosing && !VOID_TAGS.has(tag)) {
       delta++
     }
     i = closed ? j : lt + 1

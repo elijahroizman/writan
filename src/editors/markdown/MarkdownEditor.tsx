@@ -56,6 +56,23 @@ interface ImageCacheEntry {
   modifiedMs?: number
 }
 
+let printQueue: Promise<void> = Promise.resolve()
+
+function isHiddenInLayout(el: HTMLElement): boolean {
+  if (el.offsetParent === null) return true
+  let cur: HTMLElement | null = el
+  while (cur) {
+    const details: HTMLDetailsElement | null = cur.parentElement?.closest('details') ?? null
+    if (!details) break
+    if (!details.open) {
+      const summary = details.querySelector(':scope > summary')
+      if (!summary || !summary.contains(cur)) return true
+    }
+    cur = details
+  }
+  return false
+}
+
 function fnv1a(bytes: Uint8Array): number {
   let h = 2166136261
   for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619)
@@ -136,13 +153,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const previewTop = preview.getBoundingClientRect().top - preview.scrollTop
     const lines: { line: number; top: number }[] = []
     for (const el of article.querySelectorAll<HTMLElement>('[data-line]')) {
-      if (el.offsetParent === null) continue
+      if (isHiddenInLayout(el)) continue
       const n = Number(el.dataset.line)
       if (!Number.isNaN(n)) lines.push({ line: n, top: el.getBoundingClientRect().top - previewTop })
     }
     const headings: { id: string; top: number }[] = []
     for (const h of article.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
-      if (h.offsetParent === null) continue
+      if (isHiddenInLayout(h)) continue
       headings.push({ id: h.id, top: h.getBoundingClientRect().top - previewTop })
     }
     lineOffsetsRef.current = lines
@@ -519,11 +536,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     ro.observe(article)
     preview.addEventListener('scroll', onScroll, { passive: true })
     preview.addEventListener('load', onLayoutChange, true)
+    preview.addEventListener('toggle', onLayoutChange, true)
     updateActiveHeading()
     return () => {
       ro.disconnect()
       preview.removeEventListener('scroll', onScroll)
       preview.removeEventListener('load', onLayoutChange, true)
+      preview.removeEventListener('toggle', onLayoutChange, true)
       cancelAnimationFrame(frame)
     }
   }, [mode, updateActiveHeading])
@@ -556,6 +575,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       view.focus()
     }
   }
+
+  // Recompute retained find query when Find reopens so counts are never stale after an async render.
+  useEffect(() => {
+    if (!findOpen || !findQuery.current || !previewRef.current) return
+    const preview = previewRef.current
+    const needle = findQuery.current.toLowerCase()
+    const haystack = preview.innerText.toLowerCase()
+    let count = 0
+    for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++
+    setFindState({ count, current: count ? currentMatchIndex(preview, needle) : 0 })
+  }, [findOpen])
 
   // ── Find in preview (the source editor uses CodeMirror's own search panel).
   const runFind = (query: string, backwards = false) => {
@@ -607,16 +637,19 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           requestAnimationFrame(() => focusReplace(view))
         },
         print: async () => {
-          const root = document.getElementById('print-root')!
-          // Reuse the live preview when up to date so images already resolved from disk come along.
+          // Prepare each print in a detached article so overlapping requests never overwrite `#print-root`.
           const liveHtml = renderedRevRef.current === file.revision ? articleRef.current?.innerHTML : undefined
           const html = liveHtml ?? renderMarkdown(viewRef.current?.state.doc.toString() ?? initial).html
-          root.innerHTML = `<article class="md-body md-print">${html}</article>`
+          const article = document.createElement('article')
+          article.className = 'md-body md-print'
+          article.innerHTML = html
           const tempUrls: string[] = []
-          if (tabPathRef.current && !tabPathRef.current.startsWith('browser:')) {
-            const dir = platform.dirname(tabPathRef.current)
+          const tabPath = tabPathRef.current
+          if (tabPath && !tabPath.startsWith('browser:')) {
+            const dir = platform.dirname(tabPath)
             const byPath = new Map<string, HTMLImageElement[]>()
-            for (const img of root.querySelectorAll('img')) {
+            for (const img of article.querySelectorAll('img')) {
+              img.loading = 'eager'
               const src = img.getAttribute('src') ?? ''
               if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
               const raw = img.dataset.writanSrc ?? src
@@ -650,12 +683,22 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
                 }
               }),
             )
+          } else {
+            for (const img of article.querySelectorAll('img')) img.loading = 'eager'
           }
-          await waitForImages(root)
-          schedulePrintCleanup(() => {
-            for (const url of tempUrls) URL.revokeObjectURL(url)
-          })
-          window.print()
+
+          const run = async () => {
+            const root = document.getElementById('print-root')!
+            root.replaceChildren(article)
+            await waitForImages(root)
+            schedulePrintCleanup(() => {
+              for (const url of tempUrls) URL.revokeObjectURL(url)
+            })
+            window.print()
+          }
+          const job = printQueue.then(run, run)
+          printQueue = job.catch(() => {})
+          await job
         },
       }),
     [tab.id, mode, file, initial],
@@ -759,8 +802,9 @@ function currentMatchIndex(root: HTMLElement, needle: string) {
 
 function waitForImages(root: HTMLElement) {
   return Promise.all(
-    Array.from(root.querySelectorAll('img')).map(
-      (img) => img.complete || new Promise((r) => ((img.onload = r), (img.onerror = r))),
-    ),
+    Array.from(root.querySelectorAll('img')).map((img) => {
+      img.loading = 'eager'
+      return img.complete || new Promise((r) => ((img.onload = r), (img.onerror = r)))
+    }),
   )
 }
