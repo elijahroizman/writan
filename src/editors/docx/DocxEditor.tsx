@@ -115,6 +115,17 @@ export default function DocxTab({ tab, active }: EditorProps) {
         commentsChanged.current = false
         docChanged.current = false
         comments.load(commentEditor(editor), tab.bytes)
+        let recoveryOk = true
+        if (tab.recoveryOps?.length) {
+          for (const op of tab.recoveryOps) {
+            if (!editor.doc.recoveryApply(op)) {
+              recoveryOk = false
+              break
+            }
+          }
+          editor.refresh()
+        }
+        if (recoveryOk) editor.doc.recoveryStart()
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         const author = trackAuthor()
         if (author) editor.setAuthor(author)
@@ -191,7 +202,17 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         : null,
     [editor],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
+  const linksChangedRef = useRef(false)
+  const commentsVerAtReset = useRef(comments.getEditVersion())
+  const excelLinks = useExcelLinks(
+    excelTarget,
+    tab.bytes,
+    () => {
+      linksChangedRef.current = true
+      markDirty(tab.id, true)
+    },
+    tab.loadId,
+  )
   const excelLinksRef = useRef(excelLinks)
   excelLinksRef.current = excelLinks
   useEffect(() => {
@@ -237,6 +258,20 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           editorRef.current?.run({ cmd: 'markSaved' })
           comments.markSaved()
           commentsChanged.current = false
+          linksChangedRef.current = false
+          commentsVerAtReset.current = comments.getEditVersion()
+          editorRef.current?.doc.recoveryStart()
+        },
+        takeRecoveryDelta: () => {
+          const ed = editorRef.current
+          if (!ed || linksChangedRef.current || comments.getEditVersion() !== commentsVerAtReset.current) return null
+          const delta = ed.doc.recoveryTake()
+          return delta === undefined ? null : delta
+        },
+        resetRecoveryJournal: () => {
+          linksChangedRef.current = false
+          commentsVerAtReset.current = comments.getEditVersion()
+          editorRef.current?.doc.recoveryStart()
         },
         preview: async () => {
           const ed = editorRef.current

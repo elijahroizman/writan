@@ -22,7 +22,8 @@ pub fn read_file(path: String) -> Result<Response, String> {
 struct HistoryJob {
     root: PathBuf,
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
+    size: u64,
     hash: String,
     label: Option<String>,
     disk: Option<crate::history::Stamp>,
@@ -35,8 +36,14 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
             .name("writan-history".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    if let Err(e) = crate::history::record_with_hash(
-                        &job.root, &job.path, &job.bytes, job.hash, job.label, job.disk,
+                    if let Err(e) = crate::history::record_with_hash_opt(
+                        &job.root,
+                        &job.path,
+                        job.bytes.as_deref(),
+                        job.size,
+                        job.hash,
+                        job.label,
+                        job.disk,
                     ) {
                         eprintln!("version history: {e}");
                     }
@@ -114,11 +121,14 @@ pub fn write_file<R: tauri::Runtime>(
     })?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
+        // Skip cloning the full file buffer when the content-addressed object is already stored.
+        let payload = (!crate::history::object_exists(&root, &digest)).then(|| bytes.clone());
         // Bounded FIFO worker keeps saves responsive while capping queued buffers.
         let _ = history_worker().send(HistoryJob {
             root,
             path,
-            bytes: bytes.clone(),
+            bytes: payload,
+            size: bytes.len() as u64,
             hash: digest.clone(),
             label,
             disk,

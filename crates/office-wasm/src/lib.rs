@@ -63,6 +63,28 @@ macro_rules! impl_wasm_doc_common {
                 self.view.collab_pending()
             }
 
+            /// Starts or resets the local crash-recovery op journal at the current document state.
+            #[wasm_bindgen(js_name = recoveryStart)]
+            pub fn recovery_start(&mut self) {
+                self.view.recovery_start();
+            }
+
+            /// Drains pending recovery ops as JSON, `""` if unchanged, or `undefined` if a full snapshot is required.
+            #[wasm_bindgen(js_name = recoveryTake)]
+            pub fn recovery_take(&mut self) -> ::core::option::Option<::std::string::String> {
+                match self.view.recovery_take() {
+                    ::office_engine::collab::JournalTake::Invalidated => ::core::option::Option::None,
+                    ::office_engine::collab::JournalTake::Empty => ::core::option::Option::Some(::std::string::String::new()),
+                    ::office_engine::collab::JournalTake::Delta(v) => ::core::option::Option::Some(v.to_string()),
+                }
+            }
+
+            /// Replays one recovery op delta onto the document during crash recovery.
+            #[wasm_bindgen(js_name = recoveryApply)]
+            pub fn recovery_apply(&mut self, op: &str) -> bool {
+                $crate::__serde_json::from_str(op).is_ok_and(|op| self.view.recovery_apply(&op))
+            }
+
             pub fn save(&mut self) -> ::core::result::Result<::std::vec::Vec<u8>, ::wasm_bindgen::JsError> {
                 self.view.save().map_err($crate::err)
             }

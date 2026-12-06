@@ -145,6 +145,7 @@ pub struct SheetsView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
+    pub(crate) journal: Option<office_engine::collab::Journal<CStep>>,
 }
 
 /// A block of the grid drawn: items in grid pixels.
@@ -255,6 +256,7 @@ impl SheetsView {
             shared_styles: 0,
             others_changed: false,
             replica: None,
+            journal: None,
         }
     }
 

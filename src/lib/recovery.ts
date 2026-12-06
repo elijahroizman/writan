@@ -1,8 +1,11 @@
-// Crash recovery: a moment after each edit, a copy of every unsaved document goes into the
-// webview's IndexedDB, so a crash or a reload of the window doesn't lose it. The next launch puts
-// those documents back as unsaved tabs (see recover() in state/workspace.ts). Quitting normally,
-// where every unsaved tab was saved or discarded, leaves nothing to recover.
+// Crash recovery: a moment after each edit, unsaved changes go into the webview's IndexedDB so a
+// crash or a reload of the window doesn't lose them. Office documents (Word, Slides, Sheets) keep
+// a base snapshot in `writan-recovery` and append tiny op-log deltas to `writan-recovery-wal`
+// without re-serializing multi-MB OOXML archives on the main thread; other editors write full
+// snapshots. Quitting normally, where every unsaved tab was saved or discarded, leaves nothing
+// to recover.
 
+import * as platform from './platform'
 import type { RecoveredDoc } from '../state/workspace'
 import { diskDigest, getEditor, recoveryHooks, useWorkspace } from '../state/workspace'
 
@@ -10,9 +13,33 @@ import { diskDigest, getEditor, recoveryHooks, useWorkspace } from '../state/wor
 const DELAY = 1000
 /** ...and keep typing, at least this often. */
 const MAX_WAIT = 10_000
+/** Compact a tab's WAL back into a base snapshot while idle after this many ops or bytes. */
+const COMPACT_OP_LIMIT = 64
+const COMPACT_BYTE_LIMIT = 512 * 1024
 
 const DB_NAME = 'writan-recovery'
 const STORE = 'docs'
+const WAL_DB_NAME = 'writan-recovery-wal'
+const WAL_STORE = 'ops'
+
+interface WalEntry {
+  docId: string
+  seq: number
+  op: string
+}
+
+interface WalState {
+  seq: number
+  count: number
+  bytes: number
+}
+
+interface StoredMeta {
+  path: string | null
+  title: string
+  base: string | null
+  index: number
+}
 
 let opening: Promise<IDBDatabase> | null = null
 function db(): Promise<IDBDatabase> {
@@ -20,18 +47,58 @@ function db(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, 1)
     req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' })
     req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
+    req.onerror = () => {
+      opening = null
+      reject(req.error)
+    }
   })
   return opening
 }
 
+let openingWal: Promise<IDBDatabase> | null = null
+function walDb(): Promise<IDBDatabase> {
+  openingWal ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(WAL_DB_NAME, 1)
+    req.onupgradeneeded = () => {
+      const store = req.result.createObjectStore(WAL_STORE, { keyPath: ['docId', 'seq'] })
+      store.createIndex('byDoc', 'docId', { unique: false })
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => {
+      openingWal = null
+      reject(req.error)
+    }
+  })
+  return openingWal
+}
+
 async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const tx = (await db()).transaction(STORE, mode, { durability: 'strict' })
+  const tx = (await db()).transaction(STORE, mode, mode === 'readwrite' ? { durability: 'relaxed' } : undefined)
   const req = use(tx.objectStore(STORE))
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve(req ? req.result : undefined)
     tx.onerror = tx.onabort = () => reject(tx.error)
   })
+}
+
+async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
+  const tx = (await walDb()).transaction(WAL_STORE, mode, mode === 'readwrite' ? { durability: 'relaxed' } : undefined)
+  const req = use(tx.objectStore(WAL_STORE))
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(req ? req.result : undefined)
+    tx.onerror = tx.onabort = () => reject(tx.error)
+  })
+}
+
+function walRangeFor(docId: string): IDBKeyRange {
+  return IDBKeyRange.bound([docId, 0], [docId, Number.MAX_SAFE_INTEGER])
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const buf = await crypto.subtle.digest('SHA-256', copy)
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 /** Store operations run one at a time, in the order they were asked for. */
@@ -44,21 +111,49 @@ function enqueue(op: () => Promise<unknown>): Promise<void> {
 
 /** Tabs this run has copied into the store. Entries of other runs are only touched by recover(). */
 const stored = new Set<string>()
-/** What each tab's last copy was of (editor revision, file, title, disk digest), so a backup of
- * the same content to the same place isn't serialized again. Any of them changing (Save As,
- * a save underneath) writes a new copy. */
+/** Tabs with a valid base snapshot in `docs` that can append op-log deltas into `ops`. */
+const walState = new Map<string, WalState>()
+/** Metadata last stored in `docs` for a tab, so Save As / renames update metadata without re-zipping. */
+const storedMeta = new Map<string, StoredMeta>()
+/** What each tab's last copy was of (editor revision, file, title, disk digest). */
 const revisions = new Map<string, string>()
-/** `asRecovered`: copy the tab's recovered bytes instead of asking its editor. */
+/** `asRecovered`: copy the tab's recovered bytes instead of asking its editor (when still intact). */
 const timers = new Map<string, { timer: number; since: number; asRecovered: boolean }>()
+/** Idle compaction handles per tab. */
+const compactTimers = new Map<string, number>()
 let started = false
 /** Set while quitting: the user already chose what happens to every unsaved tab. */
 let paused = false
 const stopped = () => !started || paused
 
+function cancelCompact(tabId: string) {
+  const handle = compactTimers.get(tabId)
+  if (handle === undefined) return
+  if (typeof cancelIdleCallback === 'function') cancelIdleCallback(handle)
+  else window.clearTimeout(handle)
+  compactTimers.delete(tabId)
+}
+
+function scheduleCompact(tabId: string) {
+  if (stopped() || compactTimers.has(tabId)) return
+  const run = () => {
+    compactTimers.delete(tabId)
+    void compact(tabId)
+  }
+  const handle =
+    typeof requestIdleCallback === 'function'
+      ? requestIdleCallback(run, { timeout: 15_000 })
+      : window.setTimeout(run, 5000)
+  compactTimers.set(tabId, handle)
+}
+
 function schedule(tabId: string, wait = DELAY, asRecovered = false) {
   if (stopped()) return
-  const byteSize = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.bytes?.byteLength ?? 0
-  const effectiveWait = byteSize > 2_000_000 ? Math.max(wait, 2500) : wait
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  const editor = getEditor(tabId)
+  // Op-log deltas are <1 ms regardless of document size; only full-snapshot editors need longer backoff.
+  const byteSize = tab?.bytes?.byteLength ?? 0
+  const effectiveWait = !editor?.takeRecoveryDelta && byteSize > 2_000_000 ? Math.max(wait, 2500) : wait
   const now = Date.now()
   const pending = timers.get(tabId)
   if (pending) window.clearTimeout(pending.timer)
@@ -75,27 +170,45 @@ function cancel(tabId: string) {
 
 function forget(tabId: string) {
   cancel(tabId)
+  cancelCompact(tabId)
   revisions.delete(tabId)
+  walState.delete(tabId)
+  storedMeta.delete(tabId)
+  // If the tab became clean (saved or undone back to disk), reset its journal to match disk.
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  if (tab && !tab.dirty) getEditor(tabId)?.resetRecoveryJournal?.()
   if (!stored.delete(tabId)) return
-  void enqueue(() => withStore('readwrite', (s) => s.delete(tabId)))
+  void enqueue(async () => {
+    await withStore('readwrite', (s) => s.delete(tabId))
+    await withWal('readwrite', (s) => s.delete(walRangeFor(tabId)))
+  })
 }
 
-async function store(tabId: string, asRecovered = false) {
-  timers.delete(tabId)
-  if (stopped()) return
-  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (!tab?.dirty) return
-  // Only bypass the editor when recovered tab.bytes are still present (disk-backed tabs release them on mount).
-  const editor = asRecovered && tab.recovered && tab.bytes !== null ? undefined : getEditor(tabId)
-  // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
-  if (editor?.busy?.()) return schedule(tabId)
-  const rev = editor?.getRevision?.()
-  const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, await diskDigest(tabId)])
-  if (copyOf !== null && stored.has(tabId) && revisions.get(tabId) === copyOf) return
+async function updateDocMetadata(tabId: string, meta: StoredMeta) {
+  await enqueue(() =>
+    withStore('readwrite', (s) => {
+      const req = s.get(tabId)
+      req.onsuccess = () => {
+        const existing = req.result as RecoveredDoc | undefined
+        if (!existing) return
+        s.put({ ...existing, path: meta.path, title: meta.title, base: meta.base, index: meta.index, savedAt: Date.now() })
+      }
+    }),
+  )
+}
+
+async function writeFullSnapshot(
+  tabId: string,
+  editor: ReturnType<typeof getEditor>,
+  tabBytes: Uint8Array | null,
+  copyOf: string | null,
+) {
+  const supportsWal = !!editor?.takeRecoveryDelta
+  // Reset journal right before snapshotting so edits during an async getBytes() are captured in the next delta.
+  if (supportsWal) editor.resetRecoveryJournal?.()
   let bytes: Uint8Array | null
   try {
-    // A recovered tab nobody has opened yet has no editor: its bytes are the document.
-    bytes = editor ? await editor.getBytes() : tab.bytes
+    bytes = editor ? await editor.getBytes() : tabBytes
   } catch {
     return schedule(tabId, MAX_WAIT)
   }
@@ -103,20 +216,160 @@ async function store(tabId: string, asRecovered = false) {
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
   if (!bytes || !now?.dirty || stopped()) return
-  const doc: RecoveredDoc = { id: tabId, kind: now.kind, title: now.title, path: now.path, bytes, base, index: tabs.indexOf(now), savedAt: Date.now() }
+  const index = tabs.indexOf(now)
+  const doc: RecoveredDoc = { id: tabId, kind: now.kind, title: now.title, path: now.path, bytes, base, index, savedAt: Date.now() }
   stored.add(tabId)
+  storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
+  if (supportsWal) walState.set(tabId, { seq: 0, count: 0, bytes: 0 })
+  else walState.delete(tabId)
+  cancelCompact(tabId)
   if (copyOf !== null) revisions.set(tabId, copyOf)
-  await enqueue(() => withStore('readwrite', (s) => s.put(doc)))
+  await enqueue(async () => {
+    await withStore('readwrite', (s) => s.put(doc))
+    await withWal('readwrite', (s) => s.delete(walRangeFor(tabId)))
+  })
+}
+
+async function compact(tabId: string) {
+  if (stopped()) return
+  const st = walState.get(tabId)
+  if (!st || st.count === 0) return
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  const editor = getEditor(tabId)
+  if (!tab?.dirty || !editor || editor.busy?.()) return
+  const rev = editor.getRevision?.()
+  const base = await diskDigest(tabId)
+  const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base])
+  await writeFullSnapshot(tabId, editor, tab.bytes, copyOf)
+}
+
+async function store(tabId: string, asRecovered = false) {
+  timers.delete(tabId)
+  if (stopped()) return
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  if (!tab?.dirty) return
+  // Only bypass the editor when raw recovered bytes are still intact (not released and no unapplied WAL ops).
+  const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length
+  const editor = useRawRecovered ? undefined : getEditor(tabId)
+  // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
+  if (editor?.busy?.()) return schedule(tabId)
+  const rev = editor?.getRevision?.()
+  const base = await diskDigest(tabId)
+  const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base])
+  if (copyOf !== null && stored.has(tabId) && revisions.get(tabId) === copyOf) return
+
+  // Fast path A: base snapshot is already stored — append only the tiny op-log delta to WAL.
+  if (editor?.takeRecoveryDelta && walState.has(tabId)) {
+    const delta = editor.takeRecoveryDelta()
+    if (delta !== null) {
+      const { tabs } = useWorkspace.getState()
+      const now = tabs.find((t) => t.id === tabId)
+      if (!now?.dirty || stopped()) return
+      const st = walState.get(tabId)!
+      const index = tabs.indexOf(now)
+      const prevMeta = storedMeta.get(tabId)
+      const nextMeta: StoredMeta = { path: now.path, title: now.title, base, index }
+      const metaChanged =
+        !prevMeta ||
+        prevMeta.path !== nextMeta.path ||
+        prevMeta.title !== nextMeta.title ||
+        prevMeta.base !== nextMeta.base ||
+        prevMeta.index !== nextMeta.index
+      if (delta.length > 0) {
+        const entry: WalEntry = { docId: tabId, seq: ++st.seq, op: delta }
+        st.count++
+        st.bytes += delta.length
+        await enqueue(() => withWal('readwrite', (s) => s.put(entry)))
+      }
+      if (metaChanged) {
+        storedMeta.set(tabId, nextMeta)
+        await updateDocMetadata(tabId, nextMeta)
+      }
+      if (copyOf !== null) revisions.set(tabId, copyOf)
+      if (st.count >= COMPACT_OP_LIMIT || st.bytes >= COMPACT_BYTE_LIMIT) scheduleCompact(tabId)
+      return
+    }
+  }
+
+  // Fast path B: first edit on a disk-backed Office tab — establish the base snapshot by reading
+  // the unmodified file asynchronously from disk (verifying SHA-256) so even Edit 1 never blocks
+  // the main thread with a multi-MB OOXML zip serialization.
+  if (editor?.takeRecoveryDelta && !walState.has(tabId) && tab.path && !tab.path.startsWith('browser:') && !tab.recovered && base) {
+    try {
+      const diskBytes = await platform.readFile(tab.path)
+      const actualDigest = await sha256Hex(diskBytes)
+      const { tabs } = useWorkspace.getState()
+      const now = tabs.find((t) => t.id === tabId)
+      if (!now?.dirty || stopped()) return
+      if (actualDigest === base && now.path === tab.path && getEditor(tabId) === editor) {
+        const delta = editor.takeRecoveryDelta()
+        if (delta !== null) {
+          const index = tabs.indexOf(now)
+          const doc: RecoveredDoc = {
+            id: tabId,
+            kind: now.kind,
+            title: now.title,
+            path: now.path,
+            bytes: diskBytes,
+            base,
+            index,
+            savedAt: Date.now(),
+          }
+          stored.add(tabId)
+          storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
+          const hasDelta = delta.length > 0
+          walState.set(tabId, { seq: hasDelta ? 1 : 0, count: hasDelta ? 1 : 0, bytes: delta.length })
+          const revNow = editor.getRevision?.()
+          if (revNow !== undefined) revisions.set(tabId, JSON.stringify([revNow, now.path, now.title, base]))
+          await enqueue(async () => {
+            await withStore('readwrite', (s) => s.put(doc))
+            await withWal('readwrite', (s) => {
+              s.delete(walRangeFor(tabId))
+              if (hasDelta) s.put({ docId: tabId, seq: 1, op: delta } satisfies WalEntry)
+            })
+          })
+          return
+        }
+      }
+    } catch {
+      // Fall through to full snapshot if disk read or digest fails.
+    }
+  }
+
+  await writeFullSnapshot(tabId, editor, tab.bytes, copyOf)
 }
 
 /** What load() returned, by tab id, for adopt() to re-key. */
 const loaded = new Map<string, RecoveredDoc>()
 
-/** Documents a previous run left unsaved, oldest tab position first. */
+/** Documents a previous run left unsaved, oldest tab position first, with any pending WAL ops attached. */
 async function load(): Promise<RecoveredDoc[]> {
   try {
     const docs = (await withStore<RecoveredDoc[]>('readonly', (s) => s.getAll() as IDBRequest<RecoveredDoc[]>)) ?? []
-    const valid = docs.filter((d) => d && typeof d.id === 'string' && d.bytes instanceof Uint8Array).sort((a, b) => a.index - b.index)
+    const opsByDoc = new Map<string, WalEntry[]>()
+    try {
+      const allOps = (await withWal<WalEntry[]>('readonly', (s) => s.getAll() as IDBRequest<WalEntry[]>)) ?? []
+      for (const entry of allOps) {
+        if (!entry || typeof entry.docId !== 'string' || typeof entry.seq !== 'number' || typeof entry.op !== 'string') continue
+        let list = opsByDoc.get(entry.docId)
+        if (!list) {
+          list = []
+          opsByDoc.set(entry.docId, list)
+        }
+        list.push(entry)
+      }
+    } catch (err) {
+      console.warn('Crash recovery WAL:', err)
+    }
+    const valid = docs
+      .filter((d) => d && typeof d.id === 'string' && d.bytes instanceof Uint8Array)
+      .sort((a, b) => a.index - b.index)
+      .map((d) => {
+        const entries = opsByDoc.get(d.id)
+        if (!entries?.length) return d
+        entries.sort((a, b) => a.seq - b.seq)
+        return { ...d, ops: entries.map((e) => e.op) }
+      })
     for (const doc of valid) loaded.set(doc.id, doc)
     return valid
   } catch (err) {
@@ -126,9 +379,8 @@ async function load(): Promise<RecoveredDoc[]> {
 }
 
 /**
- * recover() reopened these documents in new tabs: move each copy to its new tab id as stored, not
- * from the editor, which may still show the file as it was on disk. One transaction, so a crash
- * mid-way leaves either the old copies or the new ones.
+ * recover() reopened these documents in new tabs: move each copy (and its WAL ops) to its new tab
+ * id as stored, not from the editor, which may still show the file as it was on disk.
  */
 function adopt(pairs: [string, string][]) {
   const { tabs } = useWorkspace.getState()
@@ -137,20 +389,39 @@ function adopt(pairs: [string, string][]) {
     loaded.delete(oldId)
     if (!doc) return []
     stored.add(tabId)
-    // Its file may be gone, so the tab is untitled now: keep the copy's path and title to match.
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
-    return [{ oldId, doc: { ...doc, id: tabId, path: tab ? tab.path : doc.path, title: tab?.title ?? doc.title, index } }]
+    const { ops, ...baseDoc } = doc
+    const nextDoc: RecoveredDoc = { ...baseDoc, id: tabId, path: tab ? tab.path : doc.path, title: tab?.title ?? doc.title, index }
+    storedMeta.set(tabId, { path: nextDoc.path, title: nextDoc.title, base: nextDoc.base, index })
+    if (ops?.length || doc.kind === 'docx' || doc.kind === 'pptx' || doc.kind === 'xlsx') {
+      const list = ops ?? []
+      walState.set(tabId, {
+        seq: list.length,
+        count: list.length,
+        bytes: list.reduce((sum, op) => sum + op.length, 0),
+      })
+    }
+    return [{ oldId, doc: nextDoc, ops: ops ?? [] }]
   })
   if (!moves.length) return
-  void enqueue(() =>
-    withStore('readwrite', (s) => {
+  void enqueue(async () => {
+    await withStore('readwrite', (s) => {
       for (const { oldId, doc } of moves) {
         if (oldId !== doc.id) s.delete(oldId)
         s.put(doc)
       }
-    }),
-  )
+    })
+    await withWal('readwrite', (s) => {
+      for (const { oldId, doc, ops } of moves) {
+        if (oldId !== doc.id) s.delete(walRangeFor(oldId))
+        s.delete(walRangeFor(doc.id))
+        for (let i = 0; i < ops.length; i++) {
+          s.put({ docId: doc.id, seq: i + 1, op: ops[i] } satisfies WalEntry)
+        }
+      }
+    })
+  })
 }
 
 /** Wire crash recovery into the workspace. Returns a function that stops it. */
@@ -163,7 +434,7 @@ export function startRecovery(): () => void {
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return
     const byId = new Map(now.tabs.map((t) => [t.id, t]))
-    for (const id of new Set([...stored, ...timers.keys()])) {
+    for (const id of new Set([...stored, ...timers.keys(), ...walState.keys()])) {
       const tab = byId.get(id)
       if (!tab?.dirty) forget(id)
     }
@@ -177,6 +448,7 @@ export function startRecovery(): () => void {
     stopTabs()
     started = false
     for (const id of [...timers.keys()]) cancel(id)
+    for (const id of [...compactTimers.keys()]) cancelCompact(id)
     recoveryHooks.edited = () => {}
     recoveryHooks.unchanged = () => {}
     recoveryHooks.load = async () => []
@@ -191,9 +463,16 @@ export function startRecovery(): () => void {
 export async function discardRecovery(): Promise<void> {
   paused = true
   for (const id of [...timers.keys()]) cancel(id)
-  const ids = [...stored]
+  for (const id of [...compactTimers.keys()]) cancelCompact(id)
+  const ids = [...new Set([...stored, ...walState.keys()])]
   stored.clear()
-  await enqueue(() => withStore('readwrite', (s) => ids.forEach((id) => s.delete(id))))
+  walState.clear()
+  revisions.clear()
+  storedMeta.clear()
+  await enqueue(async () => {
+    await withStore('readwrite', (s) => ids.forEach((id) => s.delete(id)))
+    await withWal('readwrite', (s) => ids.forEach((id) => s.delete(walRangeFor(id))))
+  })
 }
 
 /** Quitting was cancelled or failed: copy the tabs that are still unsaved again. */

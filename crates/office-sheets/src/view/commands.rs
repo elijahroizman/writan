@@ -271,6 +271,7 @@ impl SheetsView {
                 }
                 self.apply(s, true);
             }
+            self.journal_made(e.steps.iter().rev().map(CStep::inverse));
         }
         self.sel = e.before;
         // Always worked out again: the history keeps cells with the results they had then, which a
@@ -306,6 +307,7 @@ impl SheetsView {
                 }
                 self.apply(s, false);
             }
+            self.journal_made(e.steps.iter().cloned());
         }
         self.sel = e.after;
         // Always worked out again: the history keeps cells with the results they had then, which a

@@ -35,6 +35,7 @@ pub trait Shared {
     type Mark;
 
     fn replica(&mut self) -> &mut Option<Replica<Self::Step>>;
+    fn journal(&mut self) -> &mut Option<Journal<Self::Step>>;
     /// A step as sent: where it applies, the fingerprint of what it replaced, the new content.
     fn send_step(&self, step: &Self::Step) -> Value;
     /// Applies a sent step if what it replaced is still there, moved past `since` in order:
@@ -332,6 +333,95 @@ pub fn replay<V: Shared>(v: &mut V, steps: &[V::Step]) -> Option<Vec<V::Step>> {
         }
     }
     Some(done)
+}
+
+/// Local crash-recovery op journal, independent of live collaboration's [`Replica`].
+/// Records sequential edit steps since the last base snapshot so crash recovery can append tiny
+/// JSON deltas instead of re-serializing the full OOXML package on every edit pause.
+pub struct Journal<S> {
+    outbox: Vec<S>,
+    extra: Vec<Value>,
+    media: HashSet<String>,
+    invalidated: bool,
+}
+
+/// Result of draining a [`Journal`] at a recovery checkpoint.
+pub enum JournalTake {
+    /// Journal is inactive or recorded an un-delta-able edit: caller must take a full snapshot.
+    Invalidated,
+    /// No edits since the last checkpoint.
+    Empty,
+    /// Serialized delta payload `{ steps, media, extra }` to append to the recovery WAL.
+    Delta(Value),
+}
+
+impl<S: Step> Journal<S> {
+    pub fn new(doc: &Document) -> Self {
+        Self { outbox: Vec::new(), extra: Vec::new(), media: doc.media.iter().map(|m| m.id.clone()).collect(), invalidated: false }
+    }
+
+    pub fn made(&mut self, steps: impl IntoIterator<Item = S>) {
+        if self.invalidated {
+            return;
+        }
+        for s in steps {
+            if let Some(last) = self.outbox.last_mut() {
+                if last.absorb(&s) {
+                    continue;
+                }
+            }
+            self.outbox.push(s);
+        }
+    }
+
+    pub fn push_extra(&mut self, extra: Value) {
+        if !self.invalidated {
+            self.extra.push(extra);
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.invalidated = true;
+        self.outbox.clear();
+        self.extra.clear();
+    }
+}
+
+/// Drains pending local recovery steps as a self-contained delta, or reports `Invalidated` if
+/// any step cannot be represented in the op log so the caller falls back to a full snapshot.
+pub fn journal_take<V: Shared>(v: &mut V) -> JournalTake {
+    let Some(mut j) = v.journal().take() else {
+        return JournalTake::Invalidated;
+    };
+    if j.invalidated {
+        *v.journal() = Some(j);
+        return JournalTake::Invalidated;
+    }
+    if j.outbox.is_empty() && j.extra.is_empty() {
+        *v.journal() = Some(j);
+        return JournalTake::Empty;
+    }
+    let raw_steps = std::mem::take(&mut j.outbox);
+    let mut steps = Vec::with_capacity(raw_steps.len());
+    for s in &raw_steps {
+        let sent = v.send_step(s);
+        if sent.is_null() {
+            j.invalidate();
+            *v.journal() = Some(j);
+            return JournalTake::Invalidated;
+        }
+        steps.push(sent);
+    }
+    let media = send_media(v.doc(), &mut j.media);
+    let extra = if j.extra.is_empty() { Value::Null } else { Value::Array(std::mem::take(&mut j.extra)) };
+    *v.journal() = Some(j);
+    JournalTake::Delta(json!({ "steps": steps, "media": media, "extra": extra }))
+}
+
+/// Replays one sequential recovery delta onto `v`, all or none.
+pub fn journal_apply<V: Shared>(v: &mut V, body: &Value) -> bool {
+    let mut media: HashSet<String> = v.doc().media.iter().map(|m| m.id.clone()).collect();
+    apply(v, body, &mut media, None).is_some()
 }
 
 /// A short fingerprint of a value's JSON (FNV-1a), to check two copies hold the same content.

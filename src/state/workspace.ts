@@ -38,6 +38,8 @@ export interface DocTab {
    * the editor is back to what it loaded (undo).
    */
   recovered?: boolean
+  /** Sequential crash-recovery op-log deltas to replay on top of `bytes` when the editor opens. */
+  recoveryOps?: string[]
   /**
    * Pictures opened together (several at once) share an id here. They show as one tab, with a
    * sidebar listing them in the order File › Export as PDF puts them, and each stays its own file.
@@ -125,6 +127,13 @@ export interface EditorHandle {
   preview?(): Promise<HTMLCanvasElement | null>
   /** Editor shortcuts by id (see state/shortcuts.ts). One that can't run right now answers false, and the key goes on to the document. */
   actions?: Record<string, () => boolean | void>
+  /**
+   * Drain pending crash-recovery op-log deltas since the last checkpoint.
+   * Returns `''` when unchanged, a JSON delta string to append to the WAL, or `null` to request a full snapshot.
+   */
+  takeRecoveryDelta?(): string | null
+  /** Start or reset the crash-recovery op-log journal at the current document state. */
+  resetRecoveryJournal?(): void
 }
 
 /** Told of every change made in a tab's document (a picture's thumbnail redraws). */
@@ -328,6 +337,8 @@ export interface RecoveredDoc {
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
+  /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
+  ops?: string[]
 }
 
 /** Crash recovery plugs in here (see lib/recovery.ts); until it does, nothing is kept. */
@@ -830,8 +841,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const tab = get().tabs.find((t) => t.id === id)
       // Keep the JS buffer for unsaved in-memory tabs (no path on disk) so callers that inspect
       // or save them before editing still have the bytes.
-      if (!tab || tab.loadId !== loadId || tab.bytes === null || !tab.path) return
-      set({ tabs: get().tabs.map((t) => (t.id === id && t.loadId === loadId ? { ...t, bytes: null } : t)) })
+      if (!tab || tab.loadId !== loadId) return
+      const dropBytes = tab.bytes !== null && !!tab.path
+      const dropOps = !!tab.recoveryOps?.length
+      if (!dropBytes && !dropOps) return
+      set({
+        tabs: get().tabs.map((t) =>
+          t.id === id && t.loadId === loadId
+            ? { ...t, ...(dropBytes ? { bytes: null } : {}), ...(dropOps ? { recoveryOps: undefined } : {}) }
+            : t,
+        ),
+      })
     },
 
     markDirty: (id, dirty) => {
@@ -1054,7 +1074,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       try {
         // Unsaved edits come along (and the copy starts out unsaved too); otherwise read the file fresh.
         const fromEditor = tab.dirty || !tab.path || tab.path.startsWith('browser:')
-        const bytes = fromEditor ? ((await getEditor(tab.id)?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!)
+        const editor = fromEditor ? getEditor(tab.id) : undefined
+        const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!)
         const base = tab.title.replace(/ \(\d+\)$/, '')
         const copies = get().tabs.filter((t) => t.path === tab.path && t.path !== null).length
         const id = newId()
@@ -1062,7 +1083,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (!fromEditor && bytes) await remember(id, bytes, false)
         else if (disk.has(tab.id)) disk.set(id, disk.get(tab.id)!)
         // A copy of a picture in a group is a tab of its own.
-        addTab({ ...tab, id, title: tab.path ? `${base} (${copies + 1})` : `${base} copy`, bytes, deferred: false, loadId: 0, dirty: tab.dirty, group: undefined })
+        addTab({
+          ...tab,
+          id,
+          title: tab.path ? `${base} (${copies + 1})` : `${base} copy`,
+          bytes,
+          recoveryOps: editor || !fromEditor ? undefined : tab.recoveryOps,
+          deferred: false,
+          loadId: 0,
+          dirty: tab.dirty,
+          group: undefined,
+        })
       } catch (err) {
         await platform.showError(String(err))
       }
@@ -1258,11 +1289,21 @@ async function recover(session: Session) {
     const open = doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
     let tab: DocTab
     if (open) {
-      tab = { ...open, bytes: doc.bytes, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
-      tab = { id: newId(), kind: doc.kind, title: doc.title, path: onDisk ? doc.path : null, bytes: doc.bytes, loadId: 0, dirty: true, recovered: true }
+      tab = {
+        id: newId(),
+        kind: doc.kind,
+        title: doc.title,
+        path: onDisk ? doc.path : null,
+        bytes: doc.bytes,
+        recoveryOps: doc.ops?.length ? doc.ops : undefined,
+        loadId: 0,
+        dirty: true,
+        recovered: true,
+      }
       tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
     }
     // A save then checks the file against what these changes started from, not what it is now.
