@@ -115,17 +115,13 @@ export default function DocxTab({ tab, active }: EditorProps) {
         commentsChanged.current = false
         docChanged.current = false
         comments.load(commentEditor(editor), tab.bytes)
-        let recoveryOk = true
+        editor.doc.recoveryStart()
         if (tab.recoveryOps?.length) {
           for (const op of tab.recoveryOps) {
-            if (!editor.doc.recoveryApply(op)) {
-              recoveryOk = false
-              break
-            }
+            if (!editor.doc.recoveryApply(op)) break
           }
           editor.refresh()
         }
-        if (recoveryOk) editor.doc.recoveryStart()
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         const author = trackAuthor()
         if (author) editor.setAuthor(author)

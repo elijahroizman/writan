@@ -8,6 +8,7 @@ import { launch, start, open, done } from './harness.mjs'
 const DOCX = resolve(import.meta.dirname, '../../../scripts/tour/Library Update.docx')
 const PPTX = resolve(import.meta.dirname, '../../../scripts/tour/Spring Launch.pptx')
 const XLSX = resolve(import.meta.dirname, '../samples/S1-xlsx-html-cells.xlsx')
+const STYLED_XLSX = resolve(import.meta.dirname, '../samples/S2-xlsx-css-font-names.xlsx')
 
 const { browser, page, logs } = await launch({
   init: () => {
@@ -159,6 +160,56 @@ try {
   await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'save clears docs and WAL ops')
   await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+
+  // ── 1b. Styled spreadsheet cell edit + dirty duplicate recovery
+  await open(page, STYLED_XLSX)
+  await page.waitForFunction(() => window.__sheets, null, { timeout: 20_000 })
+  await page.waitForTimeout(150)
+  await instrumentGetBytes()
+  await page.evaluate(() => {
+    window.__sheets.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'STYLED_CELL_UPDATED' })
+  })
+  await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'styled sheet WAL op 1')
+  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'styled sheet edit should use WAL delta')
+
+  // Duplicate the dirty tab, make a second edit in the duplicate, and verify both edits survive reload.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.length === 2, null, { timeout: 10_000 })
+  await page.waitForTimeout(200)
+  await page.evaluate(() => {
+    window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: 'DUP_SECOND_EDIT' })
+  })
+  await waitForIdb((s) => s.docs.length === 2, 'dirty duplicate snapshot stored')
+
+  await page.reload()
+  await page.waitForFunction(() => window.__sheets, null, { timeout: 20_000 })
+  await page.waitForTimeout(400)
+  const dupAfterReload = await page.evaluate(() => {
+    const e = window.__sheets
+    return { a1: JSON.parse(e.doc.cell(0, 0, 0)), a2: JSON.parse(e.doc.cell(0, 1, 0)) }
+  })
+  assert.ok(JSON.stringify(dupAfterReload.a1).includes('STYLED_CELL_UPDATED'), `dirty duplicate must keep inherited styled edit, got ${JSON.stringify(dupAfterReload.a1)}`)
+  assert.ok(JSON.stringify(dupAfterReload.a2).includes('DUP_SECOND_EDIT'), `dirty duplicate must keep post-dup edit, got ${JSON.stringify(dupAfterReload.a2)}`)
+
+  // Switch to the original styled sheet tab and verify its WAL-replayed styled cell edit survived too.
+  await page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    const other = ws.tabs.find((t) => t.id !== ws.activeId)
+    if (other) ws.activate(other.id)
+  })
+  await page.waitForTimeout(400)
+  const origStyledAfterReload = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)))
+  assert.ok(JSON.stringify(origStyledAfterReload).includes('STYLED_CELL_UPDATED'), `styled sheet WAL replay must keep A1 edit, got ${JSON.stringify(origStyledAfterReload)}`)
+
+  // Clean up both tabs cleanly (clear recovered flag so closeTab skips the save prompt)
+  await page.evaluate(async () => {
+    window.__workspace.useWorkspace.setState((s) => ({
+      tabs: s.tabs.map((x) => ({ ...x, dirty: false, recovered: false })),
+    }))
+    const ws = window.__workspace.useWorkspace.getState()
+    for (const t of [...ws.tabs]) await ws.closeTab(t.id)
+  })
+  await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'cleanup clears styled sheet tabs')
 
   // ── 2. Word: edits via op-log WAL, 0 getBytes calls, survives crash reload
   await open(page, DOCX)

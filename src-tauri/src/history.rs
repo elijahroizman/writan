@@ -33,6 +33,42 @@ struct CachedLogHashes {
 static LOG_HASH_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLogHashes>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Reference-counted pins held by queued background `HistoryJob`s that skipped cloning bytes
+/// because the object already existed on disk. Protected by `LOCK` on acquisition and GC.
+static PINNED_HASHES: LazyLock<Mutex<HashMap<String, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// RAII guard preventing `collect_garbage` from removing an object referenced by a queued job.
+pub struct ObjectPin {
+    hash: String,
+}
+
+impl Drop for ObjectPin {
+    fn drop(&mut self) {
+        let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = pins.get_mut(&self.hash) {
+            if *count <= 1 {
+                pins.remove(&self.hash);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+/// Checks under `LOCK` whether `hash` is already stored; if so, pins it against GC until dropped.
+pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !object_exists(root, hash) {
+        return None;
+    }
+    let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+    *pins.entry(hash.to_string()).or_insert(0) += 1;
+    Some(ObjectPin {
+        hash: hash.to_string(),
+    })
+}
+
 /// Magic prefix identifying zstd-compressed objects in `history/objects/`.
 /// Legacy objects without this prefix are read raw; raw payloads starting with this prefix are
 /// always wrapped so round-trips are lossless for every byte sequence.
@@ -183,8 +219,13 @@ fn encode_object(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn decode_object(raw: Vec<u8>) -> std::io::Result<Vec<u8>> {
+fn decode_object(raw: Vec<u8>, expected_hash: &str) -> std::io::Result<Vec<u8>> {
     if raw.starts_with(COMPRESSED_MAGIC) {
+        // Legacy uncompressed objects could theoretically start with COMPRESSED_MAGIC: if the raw
+        // bytes already hash to the expected content-addressed digest, return them untouched.
+        if sha256_hex(&raw) == expected_hash {
+            return Ok(raw);
+        }
         zstd::stream::decode_all(&raw[COMPRESSED_MAGIC.len()..])
     } else {
         Ok(raw)
@@ -195,7 +236,7 @@ pub(crate) fn read_object(root: &Path, hash: &str) -> std::io::Result<Vec<u8>> {
     let path = object_path(root, hash).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
     })?;
-    decode_object(fs::read(path)?)
+    decode_object(fs::read(path)?, hash)
 }
 
 fn read_log(root: &Path, file: &str) -> Log {
@@ -435,8 +476,9 @@ fn collect_garbage(root: &Path, candidates: &[String]) {
     }
     cache.retain(|k, _| !k.starts_with(&logs_dir) || seen_paths.contains(k));
     drop(cache);
+    let pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
     for hash in candidates {
-        if !used.contains(hash) {
+        if !used.contains(hash) && !pins.contains_key(hash) {
             if let Some(path) = object_path(root, hash) {
                 let _ = fs::remove_file(path);
             }
@@ -813,13 +855,23 @@ mod tests {
         let magic_hash = &magic_log.versions[0].hash;
         assert_eq!(read_object(&root, magic_hash).unwrap(), magic_bytes);
 
-        // 4. Legacy uncompressed object on disk reads transparently through read_object.
+        // 4. Legacy uncompressed objects (including one starting with COMPRESSED_MAGIC) read transparently.
         let legacy_bytes = b"legacy uncompressed text payload ".repeat(40);
         let legacy_hash = sha256_hex(&legacy_bytes);
         let legacy_path = object_path(&root, &legacy_hash).unwrap();
         fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
         fs::write(&legacy_path, &legacy_bytes).unwrap();
         assert_eq!(read_object(&root, &legacy_hash).unwrap(), legacy_bytes);
+
+        let legacy_magic_bytes = b"WRHISTZ1legacy-raw-payload".to_vec();
+        let legacy_magic_hash = sha256_hex(&legacy_magic_bytes);
+        let legacy_magic_path = object_path(&root, &legacy_magic_hash).unwrap();
+        fs::create_dir_all(legacy_magic_path.parent().unwrap()).unwrap();
+        fs::write(&legacy_magic_path, &legacy_magic_bytes).unwrap();
+        assert_eq!(
+            read_object(&root, &legacy_magic_hash).unwrap(),
+            legacy_magic_bytes
+        );
 
         // 5. Streaming remember_original on a >64 KB text file compresses and round-trips.
         let big_file = root.join("big.txt");
@@ -863,9 +915,15 @@ mod tests {
         assert!(!object_exists(&root, &only_a_hash));
         assert!(object_exists(&root, &shared_hash));
 
-        // Now delete file_b's versions: shared must be GC'd even with LOG_HASH_CACHE warm.
+        // Pinning keeps an object alive across GC even after the last log drops it.
+        let pin = try_pin_existing_object(&root, &shared_hash).expect("shared object should pin");
         let log_b = read_log(&root, &file_b.to_string_lossy());
         replace_versions(&root, log_b, Vec::new()).unwrap();
+        assert!(object_exists(&root, &shared_hash));
+        drop(pin);
+
+        // Once unpinned, a subsequent GC reclaims it.
+        collect_garbage(&root, std::slice::from_ref(&shared_hash));
         assert!(!object_exists(&root, &shared_hash));
 
         fs::remove_dir_all(&root).unwrap();

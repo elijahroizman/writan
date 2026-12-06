@@ -419,9 +419,18 @@ pub fn journal_take<V: Shared>(v: &mut V) -> JournalTake {
 }
 
 /// Replays one sequential recovery delta onto `v`, all or none.
+/// Keeps an active [`Journal`]'s known-media set in sync and invalidates the journal if replay fails.
 pub fn journal_apply<V: Shared>(v: &mut V, body: &Value) -> bool {
     let mut media: HashSet<String> = v.doc().media.iter().map(|m| m.id.clone()).collect();
-    apply(v, body, &mut media, None).is_some()
+    let ok = apply(v, body, &mut media, None).is_some();
+    if let Some(j) = v.journal().as_mut() {
+        if ok {
+            j.media = media;
+        } else {
+            j.invalidate();
+        }
+    }
+    ok
 }
 
 /// A short fingerprint of a value's JSON (FNV-1a), to check two copies hold the same content.

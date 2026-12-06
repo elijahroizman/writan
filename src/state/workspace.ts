@@ -40,6 +40,8 @@ export interface DocTab {
   recovered?: boolean
   /** Sequential crash-recovery op-log deltas to replay on top of `bytes` when the editor opens. */
   recoveryOps?: string[]
+  /** True when the tab opened from unsaved in-memory bytes (e.g. duplicating a dirty tab) rather than disk. */
+  startsDirty?: boolean
   /**
    * Pictures opened together (several at once) share an id here. They show as one tab, with a
    * sidebar listing them in the order File › Export as PDF puts them, and each stays its own file.
@@ -337,6 +339,8 @@ export interface RecoveredDoc {
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
+  /** Generation token matching this base snapshot to its WAL entries in `writan-recovery-wal`. */
+  walGen?: string
   /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
   ops?: string[]
 }
@@ -950,7 +954,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savePath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savePath, title, dirty, recovered: dirty && t.recovered } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savePath, title, dirty, recovered: dirty && t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
             addRecent(savePath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
@@ -1089,6 +1093,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           title: tab.path ? `${base} (${copies + 1})` : `${base} copy`,
           bytes,
           recoveryOps: editor || !fromEditor ? undefined : tab.recoveryOps,
+          startsDirty: fromEditor && tab.dirty ? true : undefined,
           deferred: false,
           loadId: 0,
           dirty: tab.dirty,

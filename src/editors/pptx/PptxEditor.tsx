@@ -71,17 +71,13 @@ export default function PptxEditor({ tab, active }: EditorProps) {
       .then((e) => {
         if (!live) return e.dispose()
         opened = e
-        let recoveryOk = true
+        e.doc.recoveryStart()
         if (tab.recoveryOps?.length) {
           for (const op of tab.recoveryOps) {
-            if (!e.doc.recoveryApply(op)) {
-              recoveryOk = false
-              break
-            }
+            if (!e.doc.recoveryApply(op)) break
           }
           e.refresh()
         }
-        if (recoveryOk) e.doc.recoveryStart()
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __slides: e })
         setEngine(e)
         documentReady(tab.id)

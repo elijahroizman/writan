@@ -23,6 +23,7 @@ struct HistoryJob {
     root: PathBuf,
     path: PathBuf,
     bytes: Option<Vec<u8>>,
+    _pin: Option<crate::history::ObjectPin>,
     size: u64,
     hash: String,
     label: Option<String>,
@@ -121,13 +122,16 @@ pub fn write_file<R: tauri::Runtime>(
     })?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
-        // Skip cloning the full file buffer when the content-addressed object is already stored.
-        let payload = (!crate::history::object_exists(&root, &digest)).then(|| bytes.clone());
+        // Pin an already-stored object under history's lock so GC cannot delete it while queued,
+        // allowing us to skip cloning the full file buffer safely.
+        let pin = crate::history::try_pin_existing_object(&root, &digest);
+        let payload = pin.is_none().then(|| bytes.clone());
         // Bounded FIFO worker keeps saves responsive while capping queued buffers.
         let _ = history_worker().send(HistoryJob {
             root,
             path,
             bytes: payload,
+            _pin: pin,
             size: bytes.len() as u64,
             hash: digest.clone(),
             label,
