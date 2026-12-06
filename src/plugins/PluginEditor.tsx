@@ -213,7 +213,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     if (!ready) return
     const it = instance.current!
-    return registerEditor(tab.id, {
+    const unregister = registerEditor(tab.id, {
       getBytes: () => it.getBytes(),
       markSaved: it.markSaved && (() => it.markSaved!()),
       find: it.search
@@ -230,7 +230,9 @@ export default function PluginEditor({ tab, active }: EditorProps) {
       actions: it.recognizeText ? { 'ocr-document': () => it.recognizeText!() } : undefined,
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
     })
-  }, [tab.id, ready])
+    useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+    return unregister
+  }, [tab.id, tab.loadId, ready])
 
   const search = (step: 1 | -1 | 0) => {
     const it = instance.current

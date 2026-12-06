@@ -8,36 +8,96 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { DocTab } from '../state/workspace'
 import { ensureTabLoaded, getEditor, onEdited, useWorkspace } from '../state/workspace'
 import { exportImageSet } from '../lib/imageSet'
-import { PICTURE_MIME, pictureFormat } from '../lib/images/formats'
+import { PICTURE_MIME, pictureFormat, rasterDimensions } from '../lib/images/formats'
 import { Button, DocBadge, KindIcon } from './ui'
 import { Resizer } from './Workbench'
 
+/** Matches `.image-set-item` (120px thumb + padding + gap + 1-line title) + 4px list gap. */
+const DEFAULT_ITEM_STRIDE = 158
+const LIST_PAD_TOP = 10
+const LIST_PAD_BOTTOM = 10
+const LIST_GAP = 4
+const OVERSCAN = 4
+
 export function ImageSetSidebar({ group, members, activeId }: { group: string; members: DocTab[]; activeId: string }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<{ id: string; to: number } | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 900 })
+  const [itemStride, setItemStride] = useState(DEFAULT_ITEM_STRIDE)
+
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const sync = () => setViewport({ scrollTop: scroller.scrollTop, height: scroller.clientHeight || 900 })
+    sync()
+    scroller.addEventListener('scroll', sync, { passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    ro?.observe(scroller)
+    return () => {
+      scroller.removeEventListener('scroll', sync)
+      ro?.disconnect()
+    }
+  }, [])
+
+  // Measure actual item stride once the first thumbnail row is mounted.
+  useEffect(() => {
+    const first = listRef.current?.querySelector<HTMLElement>('.image-set-item')
+    if (!first) return
+    const measured = Math.round(first.getBoundingClientRect().height + LIST_GAP)
+    if (measured > 40 && Math.abs(measured - itemStride) >= 1) setItemStride(measured)
+  }, [members.length, itemStride])
+
+  const activeIndex = members.findIndex((t) => t.id === activeId)
 
   // The picture in front stays in view, as when ↑ and ↓ step through them.
   useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [activeId])
+    const scroller = scrollRef.current
+    if (!scroller || activeIndex < 0) return
+    const existing = listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(activeId)}"]`)
+    if (existing) {
+      existing.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    const top = LIST_PAD_TOP + activeIndex * itemStride
+    const bottom = top + itemStride - LIST_GAP
+    if (top < scroller.scrollTop) scroller.scrollTop = top
+    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = Math.max(0, bottom - scroller.clientHeight)
+  }, [activeId, activeIndex, itemStride])
 
   const activate = (id: string) => useWorkspace.getState().activate(id)
 
+  const total = members.length
+  const visibleStart = Math.max(0, Math.floor(Math.max(0, viewport.scrollTop - LIST_PAD_TOP) / itemStride) - OVERSCAN)
+  const visibleEnd = Math.min(total, Math.ceil((viewport.scrollTop + viewport.height - LIST_PAD_TOP) / itemStride) + OVERSCAN)
+  const visibleMembers = members.slice(visibleStart, visibleEnd)
+  const topSpacer = visibleStart * itemStride
+  const bottomSpacer = Math.max(0, (total - visibleEnd) * itemStride)
+
   /** Where a drop at `y` goes: before the picture whose middle is below it. */
   const targetAt = (y: number) => {
-    const items = [...listRef.current!.querySelectorAll<HTMLElement>('.image-set-item')]
-    const i = items.findIndex((el) => {
+    const list = listRef.current!
+    const items = [...list.querySelectorAll<HTMLElement>('.image-set-item')]
+    for (const el of items) {
       const r = el.getBoundingClientRect()
-      return y < r.top + r.height / 2
-    })
-    return i === -1 ? items.length : i
+      if (y < r.top + r.height / 2) {
+        const idx = Number(el.dataset.index)
+        return Number.isFinite(idx) ? idx : 0
+      }
+    }
+    if (items.length) {
+      const lastIdx = Number(items[items.length - 1].dataset.index)
+      if (Number.isFinite(lastIdx)) return Math.min(total, lastIdx + 1)
+    }
+    const relY = y - list.getBoundingClientRect().top - LIST_PAD_TOP
+    return Math.max(0, Math.min(total, Math.floor(relY / itemStride)))
   }
 
   const startDrag = (e: React.PointerEvent, id: string, index: number) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('.image-set-close')) return
     const startY = e.clientY
-    const scroller = listRef.current!.closest('.sidebar-scroll')
+    const scroller = scrollRef.current
     let dragging = false
     let target = index
     let lastY = startY
@@ -86,7 +146,9 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
     const next = members[index + delta]
     if (!next) return
     activate(next.id)
-    listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(next.id)}"]`)?.focus()
+    requestAnimationFrame(() => {
+      listRef.current?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(next.id)}"]`)?.focus()
+    })
   }
 
   return (
@@ -95,51 +157,64 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
         <DocBadge kind="image" />
         <span className="title">{members.length === 1 ? '1 image' : `${members.length} images`}</span>
       </div>
-      <div className="sidebar-scroll">
-        <div className="image-set-list" ref={listRef} role="listbox" aria-label="Images, in PDF order">
-          {members.map((tab, i) => (
-            <div
-              key={tab.id}
-              data-tab={tab.id}
-              role="option"
-              aria-selected={tab.id === activeId}
-              tabIndex={tab.id === activeId ? 0 : -1}
-              title={tab.path && !tab.path.startsWith('browser:') ? tab.path : tab.title}
-              className={[
-                'image-set-item',
-                tab.id === activeId ? 'active' : '',
-                drag?.id === tab.id ? 'dragging' : '',
-                drag && drag.to === i ? 'drop-before' : '',
-                drag && drag.to === members.length && i === members.length - 1 ? 'drop-after' : '',
-              ].join(' ')}
-              onClick={() => activate(tab.id)}
-              onPointerDown={(e) => startDrag(e, tab.id, i)}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') step(i, 1)
-                else if (e.key === 'ArrowUp') step(i, -1)
-                else return
-                e.preventDefault()
-              }}
-            >
-              <Thumb tab={tab} />
-              <span className="image-set-name">
-                {tab.dirty && <span className="image-set-dirty" aria-label="Unsaved changes" />}
-                <span className="image-set-title">{tab.title}</span>
-              </span>
-              <button
-                type="button"
-                className="image-set-close"
-                aria-label={`Close ${tab.title}`}
-                title="Close this image"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void useWorkspace.getState().closeTab(tab.id)
+      <div className="sidebar-scroll" ref={scrollRef}>
+        <div
+          className="image-set-list"
+          ref={listRef}
+          role="listbox"
+          aria-label="Images, in PDF order"
+          style={{
+            paddingTop: LIST_PAD_TOP + topSpacer,
+            paddingBottom: LIST_PAD_BOTTOM + bottomSpacer,
+          }}
+        >
+          {visibleMembers.map((tab, offset) => {
+            const i = visibleStart + offset
+            return (
+              <div
+                key={tab.id}
+                data-tab={tab.id}
+                data-index={i}
+                role="option"
+                aria-selected={tab.id === activeId}
+                tabIndex={tab.id === activeId ? 0 : -1}
+                title={tab.path && !tab.path.startsWith('browser:') ? tab.path : tab.title}
+                className={[
+                  'image-set-item',
+                  tab.id === activeId ? 'active' : '',
+                  drag?.id === tab.id ? 'dragging' : '',
+                  drag && drag.to === i ? 'drop-before' : '',
+                  drag && drag.to === members.length && i === members.length - 1 ? 'drop-after' : '',
+                ].join(' ')}
+                onClick={() => activate(tab.id)}
+                onPointerDown={(e) => startDrag(e, tab.id, i)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') step(i, 1)
+                  else if (e.key === 'ArrowUp') step(i, -1)
+                  else return
+                  e.preventDefault()
                 }}
               >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
+                <Thumb tab={tab} />
+                <span className="image-set-name">
+                  {tab.dirty && <span className="image-set-dirty" aria-label="Unsaved changes" />}
+                  <span className="image-set-title">{tab.title}</span>
+                </span>
+                <button
+                  type="button"
+                  className="image-set-close"
+                  aria-label={`Close ${tab.title}`}
+                  title="Close this image"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void useWorkspace.getState().closeTab(tab.id)
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )
+          })}
         </div>
       </div>
       <div className="sidebar-footer image-set-footer">
@@ -163,24 +238,23 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
 
 /** How long after the last edit a thumbnail redraws: making a picture's bytes re-encodes all of it. */
 const REDRAW_AFTER_EDIT_MS = 700
+const THUMB_MAX_SIZE = 480
 
 /**
- * A small JPEG of a picture the web view can't show itself: HEIC, outside Safari. Null if it
- * can't be read at all.
+ * A small JPEG of a picture the web view can't show itself (HEIC, TIFF, EMF/WMF) or oversized
+ * raster decoded downsampled via `createImageBitmap`. Null if it can't be read at all.
  */
 async function decodedPreview(bytes: Uint8Array, name: string): Promise<string | null> {
   try {
-    const { decodePicture } = await import('../lib/images/decode')
-    const full = await decodePicture(bytes, name)
-    const { width, height } = full
-    const scale = Math.min(1, 480 / Math.max(width, height))
-    const small = document.createElement('canvas')
-    small.width = Math.max(1, Math.round(width * scale))
-    small.height = Math.max(1, Math.round(height * scale))
-    small.getContext('2d')!.drawImage(full, 0, 0, small.width, small.height)
-    full.width = full.height = 0
-    const blob = await new Promise<Blob | null>((resolve) => small.toBlob(resolve, 'image/jpeg', 0.85))
-    return blob && URL.createObjectURL(blob)
+    const { decodePicture, isOpaque } = await import('../lib/images/decode')
+    const small = await decodePicture(bytes, name, { maxSize: THUMB_MAX_SIZE })
+    try {
+      const mime = isOpaque(small) ? 'image/jpeg' : 'image/png'
+      const blob = await new Promise<Blob | null>((resolve) => small.toBlob(resolve, mime, mime === 'image/jpeg' ? 0.85 : undefined))
+      return blob && URL.createObjectURL(blob)
+    } finally {
+      small.width = small.height = 0
+    }
   } catch {
     return null
   }
@@ -193,6 +267,15 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
   const [edits, setEdits] = useState(0)
   /** The bytes `url` shows, and whether a decoded preview of them was already tried. */
   const shown = useRef<{ bytes: Uint8Array; decoded: boolean } | null>(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      shown.current = null
+    }
+  }, [])
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -217,16 +300,32 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
     const editor = getEditor(tab.id)
     void (async () => {
       const bytes = editor ? await editor.getBytes().catch(() => tab.bytes) : tab.bytes
-      if (cancelled || !bytes) return
+      if (cancelled || !mounted.current || !bytes) return
+      const name = tab.path ?? tab.title
+      const format = pictureFormat(bytes, name)
+      const dims = rasterDimensions(bytes, format)
+      if (dims && Math.max(dims.width, dims.height) > THUMB_MAX_SIZE) {
+        const token = { bytes, decoded: true }
+        shown.current = token
+        const preview = await decodedPreview(bytes, name)
+        if (!preview) return
+        if (cancelled || !mounted.current || shown.current !== token) {
+          URL.revokeObjectURL(preview)
+          return
+        }
+        setFailed(false)
+        setUrl(preview)
+        return
+      }
       shown.current = { bytes, decoded: false }
       // With its type, as a web view may not tell a HEIC from its bytes alone.
-      const format = pictureFormat(bytes, tab.path ?? tab.title)
       const next = URL.createObjectURL(new Blob([bytes as BlobPart], format ? { type: PICTURE_MIME[format] } : {}))
       setFailed(false)
       setUrl(next)
     })()
     return () => {
       cancelled = true
+      shown.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id, tab.loadId, tab.deferred, edits])
@@ -241,7 +340,10 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
     now.decoded = true
     void decodedPreview(now.bytes, tab.path ?? tab.title).then((preview) => {
       if (!preview) return
-      if (shown.current !== now) return URL.revokeObjectURL(preview)
+      if (!mounted.current || shown.current !== now) {
+        URL.revokeObjectURL(preview)
+        return
+      }
       setFailed(false)
       setUrl(preview)
     })

@@ -271,7 +271,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   paint(sheet: number, r0: number, r1: number, c0: number, c1: number) {
     const p = JSON.parse(this.doc.paint(sheet, r0, r1, c0, c1)) as { items: PaintItem[]; styles: PaintStyle[] }
     this.styles.add(p.styles)
-    return itemsHtml(p.items, this.styles, this.media.url)
+    return this.media.withPinned(() => itemsHtml(p.items, this.styles, this.media.url))
   }
 
   /** The selection as a range (rows and columns from the top left). */
