@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import * as platform from '../../lib/platform'
 import { track } from '../../state/analytics'
 import { SlideImage } from '../../engine/slides/SlideImage'
+import { useEngineSelector } from '../../engine/selector'
 import { SlideSwap } from './SlideSwap'
 import type { Element, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { parseVideoLink } from './video'
@@ -28,11 +29,26 @@ export function PresentMode({
   startIndex: number
   onExit: (lastIndex: number) => void
 }) {
+  // Follow slide list / drawing changes while presenting (e.g. remote edits or hidden toggles).
+  useEngineSelector(engine, (e) => ({ slidesVersion: e.slidesVersion, paintVersion: e.paintVersion }), null)
+  const slides = engine.slides
   // Hidden slides are skipped, but we report positions in the full deck.
-  const order = useMemo(() => engine.slides.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden), [engine, engine.slides])
-  const [pos, setPos] = useState(() => Math.max(0, order.findIndex(({ i }) => i >= startIndex)))
+  const order = useMemo(() => slides.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden), [slides])
+  // Track the shown slide by ID so reorders keep us on it, with a clamped fallback if it disappears.
+  const [target, setTarget] = useState<{ id: string | null; fallbackPos: number }>(() => {
+    const initial = Math.max(0, order.findIndex(({ i }) => i >= startIndex))
+    return { id: order[initial]?.s.id ?? null, fallbackPos: initial }
+  })
+  const pos = useMemo(() => {
+    if (!order.length) return -1
+    if (target.id !== null) {
+      const byId = order.findIndex(({ s }) => s.id === target.id)
+      if (byId >= 0) return byId
+    }
+    return Math.min(order.length - 1, Math.max(0, target.fallbackPos))
+  }, [order, target])
   // The slide being left, while the next one's transition plays over it.
-  const [swap, setSwap] = useState<{ from: number; run: number }>({ from: -1, run: 0 })
+  const [swap, setSwap] = useState<{ fromId: string | null; run: number }>({ fromId: null, run: 0 })
   const [video, setVideo] = useState<{ embed: string; rect: { left: number; top: number; width: number; height: number } } | null>(null)
   const [box, setBox] = useState({ width: window.innerWidth, height: window.innerHeight })
   // How many of the slide's animation steps have played, and whether the last one plays now.
@@ -49,7 +65,7 @@ export function PresentMode({
 
   // Pre-warm the next slide in idle time so advancing is instant.
   useEffect(() => {
-    const next = order[pos + 1]
+    const next = pos >= 0 ? order[pos + 1] : undefined
     if (!next) return
     const warm = () => {
       engine.html(next.i)
@@ -62,9 +78,29 @@ export function PresentMode({
     return () => window.clearTimeout(id)
   }, [engine, order, pos])
 
-  const current = order[pos]
-  const steps = current?.s.animations ?? NO_STEPS
-  const triggerSteps = current?.s.triggeredAnimations ?? NO_STEPS
+  const current = pos >= 0 ? order[pos] : undefined
+  // Keep fallbackPos current across reorders; if the shown slide disappeared, adopt the visible fallback cleanly.
+  useEffect(() => {
+    const liveId = current?.s.id ?? null
+    const nextFallback = Math.max(0, pos)
+    if (liveId === target.id) {
+      if (nextFallback !== target.fallbackPos) setTarget({ id: liveId, fallbackPos: nextFallback })
+      return
+    }
+    setTarget({ id: liveId, fallbackPos: nextFallback })
+    setVideo(null)
+    setSwap((s) => ({ fromId: null, run: s.run }))
+    setBuild({ done: 0, play: false })
+    setPlayedTriggers(liveId ? (triggerCacheRef.current.get(liveId) ?? []).filter(({ afterDone }) => afterDone <= 0) : [])
+  }, [current?.s.id, target.id, target.fallbackPos, pos])
+  // Stabilize animation arrays across order-only slide list updates so Steps does not replay.
+  const stepsJson = current?.s.animations?.length ? JSON.stringify(current.s.animations) : ''
+  const steps = useMemo<readonly AnimationStep[]>(() => (stepsJson ? (JSON.parse(stepsJson) as AnimationStep[]) : NO_STEPS), [stepsJson])
+  const triggerStepsJson = current?.s.triggeredAnimations?.length ? JSON.stringify(current.s.triggeredAnimations) : ''
+  const triggerSteps = useMemo<readonly AnimationStep[]>(
+    () => (triggerStepsJson ? (JSON.parse(triggerStepsJson) as AnimationStep[]) : NO_STEPS),
+    [triggerStepsJson],
+  )
   const playedTriggerSteps = playedTriggers.map(({ at }) => triggerSteps[at]).filter((step): step is AnimationStep => !!step)
   // Played triggers stay where their click happened in the main build; pending ones still hide
   // their entrance targets without taking clicks of their own.
@@ -85,10 +121,11 @@ export function PresentMode({
   const rememberTriggers = (slide: SlideInfo | undefined, played: { at: number; afterDone: number }[]) => {
     if (slide) triggerCacheRef.current.set(slide.id, played)
   }
-  const finish = useCallback(() => exitRef.current(order[pos]?.i ?? startIndex), [order, pos, startIndex])
+  const finish = useCallback(() => exitRef.current(current?.i ?? Math.min(Math.max(0, slides.length - 1), startIndex)), [current?.i, slides.length, startIndex])
   const go = useCallback(
     (delta: number) => {
       setVideo(null)
+      if (!order.length || pos < 0) return
       if (delta > 0 && build.done < steps.length) return setBuild({ done: build.done + 1, play: true })
       const back = delta < 0 ? stepBack(steps, build.done) : null
       if (back != null) {
@@ -99,23 +136,29 @@ export function PresentMode({
       if (next === pos) return
       rememberTriggers(current?.s, playedTriggers)
       setPlayedTriggers(triggerCacheRef.current.get(order[next].s.id) ?? [])
-      setSwap((s) => ({ from: delta > 0 ? pos : -1, run: s.run + 1 }))
-      setPos(next)
+      setSwap((s) => ({ fromId: delta > 0 ? (current?.s.id ?? null) : null, run: s.run + 1 }))
+      setTarget({ id: order[next].s.id, fallbackPos: next })
       // Going back shows the slide before as it was left.
       setBuild({ done: delta > 0 ? 0 : (order[next].s.animations?.length ?? 0), play: false })
     },
     [order, pos, build.done, steps, current?.s, playedTriggers],
   )
-  const jump = (next: number) => {
-    rememberTriggers(current?.s, playedTriggers)
-    setPlayedTriggers((triggerCacheRef.current.get(order[next].s.id) ?? []).filter(({ afterDone }) => afterDone <= 0))
-    setSwap((s) => ({ from: -1, run: s.run + 1 }))
-    setPos(next)
-    setBuild({ done: 0, play: false })
-  }
+  const jump = useCallback(
+    (next: number) => {
+      if (!order.length) return
+      const clamped = Math.min(order.length - 1, Math.max(0, next))
+      rememberTriggers(current?.s, playedTriggers)
+      setPlayedTriggers((triggerCacheRef.current.get(order[clamped].s.id) ?? []).filter(({ afterDone }) => afterDone <= 0))
+      setSwap((s) => ({ fromId: null, run: s.run + 1 }))
+      setTarget({ id: order[clamped].s.id, fallbackPos: clamped })
+      setBuild({ done: 0, play: false })
+    },
+    [order, current?.s, playedTriggers],
+  )
 
+  const outgoing = swap.fromId && swap.fromId !== current?.s.id ? order.find(({ s }) => s.id === swap.fromId) : undefined
   // The time until what's playing has finished: the step that just played, or the transition.
-  const settling = build.play ? stepDuration(playbackSteps[playbackDone - 1]) : build.done === 0 && swap.from >= 0 ? resolveDuration(current?.s) : 0
+  const settling = build.play ? stepDuration(playbackSteps[playbackDone - 1]) : build.done === 0 && outgoing ? resolveDuration(current?.s) : 0
 
   // Steps set to start with or after the previous one play by themselves.
   useEffect(() => {
@@ -124,10 +167,10 @@ export function PresentMode({
     return () => window.clearTimeout(timer)
   }, [steps, build.done, settling])
 
-  // Advance on its own after the slide's timing, as PowerPoint does.
+    // Advance on its own after the slide's timing, as PowerPoint does.
   const advanceAfter = current?.s.transition?.afterMs
   useEffect(() => {
-    if (advanceAfter == null || video || pos >= order.length - 1 || build.done < steps.length) return
+    if (advanceAfter == null || video || pos < 0 || pos >= order.length - 1 || build.done < steps.length) return
     const timer = window.setTimeout(() => go(1), advanceAfter + settling)
     return () => window.clearTimeout(timer)
   }, [advanceAfter, video, pos, order.length, go, build.done, steps.length, settling])
@@ -168,7 +211,7 @@ export function PresentMode({
     // Capture phase so the editor underneath never sees these keys.
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [go, finish, order.length, video])
+  }, [go, jump, finish, order.length, video])
 
   const scale = Math.min(box.width / engine.width, box.height / engine.height)
   const width = engine.width * scale
@@ -225,9 +268,9 @@ export function PresentMode({
             run={swap.run}
             transition={current.s.transition}
             outgoing={
-              order[swap.from] && (
-                <Steps engine={engine} steps={order[swap.from].s.animations ?? NO_STEPS} done={order[swap.from].s.animations?.length ?? 0} play={false}>
-                  <SlideImage engine={engine} index={order[swap.from].i} revision={order[swap.from].s.revision} width={width} lazy={false} />
+              outgoing && (
+                <Steps engine={engine} steps={outgoing.s.animations ?? NO_STEPS} done={outgoing.s.animations?.length ?? 0} play={false}>
+                  <SlideImage engine={engine} index={outgoing.i} revision={outgoing.s.revision} width={width} lazy={false} />
                 </Steps>
               )
             }
@@ -241,7 +284,7 @@ export function PresentMode({
       )}
       {video && <VideoFrame embed={video.embed} style={video.rect} onClose={() => setVideo(null)} />}
       <div className="present-hud">
-        {pos + 1} / {order.length} · Esc to exit
+        {order.length ? `${pos + 1} / ${order.length}` : '0 / 0'} · Esc to exit
       </div>
     </div>
   )

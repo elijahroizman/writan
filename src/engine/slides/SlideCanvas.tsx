@@ -4,13 +4,14 @@
 // text frame) edits its text, with the caret and selection drawn inside the frame.
 
 import type { ReactNode } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerBox, PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
+import { useEngineSelector } from '../selector'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
@@ -48,12 +49,11 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; frame: string }
 
-export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
+export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [view, setView] = useState({ w: 800, h: 600 })
-  const [, setTick] = useState(0)
   const [drag, setDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)
   dragRef.current = drag
@@ -61,7 +61,27 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
   const [spelling, setSpelling] = useState<SlideSpelling | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
 
-  useEffect(() => engine.subscribe(() => setTick((t) => t + 1)), [engine])
+  const overlayId = frameOverlay?.id ?? null
+  const canvasState = useEngineSelector(
+    engine,
+    (e) => {
+      const s = e.state
+      const slide = e.slides[s.active]
+      const over = overlayId ? (e.elements.find((x) => x.id === overlayId) ?? null) : null
+      return {
+        active: s.active,
+        slideId: slide?.id ?? null,
+        slideRev: slide?.revision ?? 0,
+        paintVersion: e.paintVersion,
+        frames: s.frames,
+        editing: s.editing,
+        boxes: s.boxes,
+        text: s.text,
+        overFrame: over ? { x: over.x, y: over.y, width: over.width, height: over.height, rotation: over.rotation } : null,
+      }
+    },
+    null,
+  )!
   // Where everyone else is, while the presentation is shared.
   const places = usePlaces(engine)
   // Misspelled words get a wavy underline; right-clicking one offers corrections.
@@ -113,7 +133,7 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
   }, [engine])
 
   const st = engine.state
-  const html = engine.html(st.active)
+  const html = engine.html(canvasState.active)
 
   /** A client point in slide pixels. */
   const toSlide = (cx: number, cy: number) => {
@@ -432,9 +452,9 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
   const moveOffset = drag?.kind === 'move' && drag.moved ? { dx: drag.dx, dy: drag.dy } : { dx: 0, dy: 0 }
   const text = st.text
   const caret = text?.caret
-  const overFrame = frameOverlay && engine.elements.find((x) => x.id === frameOverlay.id)
+  const overFrame = frameOverlay && canvasState.overFrame
   // Everyone else on this slide. People who picked the same frame share its outline.
-  const slideRev = engine.slides[st.active]?.revision ?? 0
+  const slideRev = canvasState.slideRev
   const remote = useMemo(
     () => places.map((place) => ({ place, o: engine.remoteOverlay(place.at) })),
     [engine, places, st.active, slideRev],
@@ -492,7 +512,7 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
               )}
             </div>
           ))}
-          {spelling?.slide === engine.slides[st.active]?.id && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
+          {spelling?.slide === canvasState.slideId && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
             <div className="sc-spelling" style={{ ['--sc-px' as string]: 1 / px }}>
               {spelling.boxes.map((b) => (
                 <div key={b.frame} style={{ position: 'absolute', left: b.x, top: b.y, width: b.w, height: b.h, rotate: `${b.rot}deg`, transformOrigin: '50% 50%' }}>
@@ -592,7 +612,7 @@ export function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu
       )}
     </div>
   )
-}
+})
 
 /** ⌘B, ⌘I and ⌘U: turn the style on unless the frame's text already has it. */
 export function toggleText(engine: SlidesEngine, key: 'b' | 'i' | 'u') {
