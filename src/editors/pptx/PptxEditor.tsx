@@ -71,6 +71,13 @@ export default function PptxEditor({ tab, active }: EditorProps) {
       .then((e) => {
         if (!live) return e.dispose()
         opened = e
+        e.doc.recoveryStart()
+        if (tab.recoveryOps?.length) {
+          for (const op of tab.recoveryOps) {
+            if (!e.doc.recoveryApply(op)) break
+          }
+          e.refresh()
+        }
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __slides: e })
         setEngine(e)
         documentReady(tab.id)
@@ -201,7 +208,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [engine],
   )
-  const excelLinks = useExcelLinks(excelTarget, tab.bytes, () => markDirty(tab.id, true), tab.loadId)
+  const linksChangedRef = useRef(false)
+  const excelLinks = useExcelLinks(
+    excelTarget,
+    tab.bytes,
+    () => {
+      linksChangedRef.current = true
+      markDirty(tab.id, true)
+    },
+    tab.loadId,
+  )
   useEffect(() => {
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
   }, [tab.id, tab.loadId])
@@ -565,7 +581,18 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
+          linksChangedRef.current = false
+          engine.doc.recoveryStart()
           markDirty(tab.id, false)
+        },
+        takeRecoveryDelta: () => {
+          if (linksChangedRef.current) return null
+          const delta = engine.doc.recoveryTake()
+          return delta === undefined ? null : delta
+        },
+        resetRecoveryJournal: () => {
+          linksChangedRef.current = false
+          engine.doc.recoveryStart()
         },
         find: () => setFindOpen('find'),
         replace: () => setFindOpen('replace'),

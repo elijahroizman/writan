@@ -22,7 +22,9 @@ pub fn read_file(path: String) -> Result<Response, String> {
 struct HistoryJob {
     root: PathBuf,
     path: PathBuf,
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
+    _pin: Option<crate::history::ObjectPin>,
+    size: u64,
     hash: String,
     label: Option<String>,
     disk: Option<crate::history::Stamp>,
@@ -35,8 +37,14 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
             .name("writan-history".into())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
-                    if let Err(e) = crate::history::record_with_hash(
-                        &job.root, &job.path, &job.bytes, job.hash, job.label, job.disk,
+                    if let Err(e) = crate::history::record_with_hash_opt(
+                        &job.root,
+                        &job.path,
+                        job.bytes.as_deref(),
+                        job.size,
+                        job.hash,
+                        job.label,
+                        job.disk,
                     ) {
                         eprintln!("version history: {e}");
                     }
@@ -114,11 +122,17 @@ pub fn write_file<R: tauri::Runtime>(
     })?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
+        // Pin an already-stored object under history's lock so GC cannot delete it while queued,
+        // allowing us to skip cloning the full file buffer safely.
+        let pin = crate::history::try_pin_existing_object(&root, &digest);
+        let payload = pin.is_none().then(|| bytes.clone());
         // Bounded FIFO worker keeps saves responsive while capping queued buffers.
         let _ = history_worker().send(HistoryJob {
             root,
             path,
-            bytes: bytes.clone(),
+            bytes: payload,
+            _pin: pin,
+            size: bytes.len() as u64,
             hash: digest.clone(),
             label,
             disk,

@@ -42,6 +42,7 @@ impl SlidesView {
     /// Starts sharing: from now on changes are kept to send, and undo goes through the checks.
     pub fn collab_start(&mut self, client: &str) {
         self.replica = Some(Replica::new(client, &self.doc));
+        self.journal = None;
         self.history = Default::default();
     }
 
@@ -65,6 +66,9 @@ impl SlidesView {
             self.others_changed = true;
         }
         if changed {
+            if let Some(j) = &mut self.journal {
+                j.invalidate();
+            }
             self.goal_x = None;
             self.sync_caret();
         }
@@ -75,23 +79,58 @@ impl SlidesView {
         self.replica.as_ref().is_some_and(|r| r.has_pending())
     }
 
-    /// Notes steps made here for sending, when shared.
+    pub fn recovery_start(&mut self) {
+        if self.replica.is_some() {
+            self.journal = None;
+            return;
+        }
+        self.journal = Some(collab::Journal::new(&self.doc));
+    }
+
+    pub fn recovery_take(&mut self) -> collab::JournalTake {
+        collab::journal_take(self)
+    }
+
+    pub fn recovery_apply(&mut self, op: &Value) -> bool {
+        if !collab::journal_apply(self, op) {
+            return false;
+        }
+        self.others_changed = true;
+        self.goal_x = None;
+        self.clamp_sel();
+        self.sync_caret();
+        true
+    }
+
+    /// Notes steps made here for sending, when shared, and for local crash recovery.
     pub(crate) fn shared_made(&mut self, steps: &[SStep]) {
         if let Some(r) = &mut self.replica {
             r.made(steps.iter().cloned());
         }
+        if let Some(j) = &mut self.journal {
+            j.made(steps.iter().cloned());
+        }
     }
 
-    /// Notes a change to the layer's own tables for sending, when shared.
+    pub(crate) fn journal_made(&mut self, steps: impl IntoIterator<Item = SStep>) {
+        if let Some(j) = &mut self.journal {
+            j.made(steps);
+        }
+    }
+
+    /// Notes a change to the layer's own tables for sending, when shared, and for crash recovery.
     pub(crate) fn shared_extra(&mut self, extra: Value) {
+        if let Some(j) = &mut self.journal {
+            j.push_extra(extra.clone());
+        }
         if self.replica.is_some() {
             self.collab_extra.push(extra);
         }
     }
 
-    /// Sends the speaker notes copied slides take with them, when shared (see `take_extra`).
+    /// Sends the speaker notes copied slides take with them, when shared or journaling (see `take_extra`).
     pub(crate) fn share_copied_notes(&mut self, parts: &[Option<String>]) {
-        if self.replica.is_none() {
+        if self.replica.is_none() && self.journal.is_none() {
             return;
         }
         for part in parts.iter().flatten() {
@@ -196,6 +235,10 @@ impl Shared for SlidesView {
 
     fn replica(&mut self) -> &mut Option<Replica<SStep>> {
         &mut self.replica
+    }
+
+    fn journal(&mut self) -> &mut Option<collab::Journal<SStep>> {
+        &mut self.journal
     }
 
     fn doc(&mut self) -> &mut Document {

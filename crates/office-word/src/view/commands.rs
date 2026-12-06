@@ -540,6 +540,11 @@ impl WordView {
                 self.undo_step(step);
                 self.note_step(step, true);
             }
+            if !external.is_empty() {
+                self.journal_invalidate();
+            } else {
+                self.journal_made(steps.iter().map(WStep::inverse));
+            }
         }
         self.external_steps = external;
         self.unrecorded = false;
@@ -568,6 +573,11 @@ impl WordView {
             for step in &steps {
                 self.redo_step(step);
                 self.note_step(step, false);
+            }
+            if !external.is_empty() {
+                self.journal_invalidate();
+            } else {
+                self.journal_made(steps);
             }
         }
         self.external_steps = external;

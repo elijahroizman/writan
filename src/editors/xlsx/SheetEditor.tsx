@@ -102,6 +102,13 @@ export default function SheetEditor({ tab, active }: EditorProps) {
       .then((e) => {
         if (!live) return e.dispose()
         opened = e
+        e.doc.recoveryStart()
+        if (tab.recoveryOps?.length) {
+          for (const op of tab.recoveryOps) {
+            if (!e.doc.recoveryApply(op)) break
+          }
+          e.refresh()
+        }
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __sheets: e })
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         setEngine(e)
@@ -495,7 +502,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         busy: () => draft.current !== null,
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
+          engine.doc.recoveryStart()
           markDirty(tab.id, false)
+        },
+        takeRecoveryDelta: () => {
+          const delta = engine.doc.recoveryTake()
+          return delta === undefined ? null : delta
+        },
+        resetRecoveryJournal: () => {
+          engine.doc.recoveryStart()
         },
         find: () => setFindOpen('find'),
         replace: () => setFindOpen('replace'),

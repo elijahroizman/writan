@@ -34,6 +34,8 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["formatting"] }
 # Exclusive temporary files, removed even when a save fails.
 tempfile = "3"
+# Fast lossless compression for text-heavy version history objects (history.rs).
+zstd = { version = "0.14", default-features = false }
 # Co-editing over the LAN (collab/): a blocking WebSocket server and client, wss:// through native TLS.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 # Co-editing over the internet (collab/p2p.rs): QUIC, hole punching, and n0's relays when that fails.
