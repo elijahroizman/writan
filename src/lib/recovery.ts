@@ -139,6 +139,10 @@ const compactTimers = new Map<string, number>()
 /** Per-tab checkpoint lock so overlapping disk reads or compactions never race on the same tab. */
 const inFlightTabs = new Set<string>()
 const rescheduleAfterFlight = new Map<string, boolean>()
+/** Tabs whose WAL stream failed or aborted and must recover via a full snapshot (never disk-base). */
+const forceFullSnapshot = new Set<string>()
+/** Maps a newly adopted tabId back to its oldId if adoption failed mid-way, so oldId stays authoritative until replaced or forgotten. */
+const unadoptedOldIds = new Map<string, string>()
 let started = false
 /** Set while quitting: the user already chose what happens to every unsaved tab. */
 let paused = false
@@ -190,16 +194,26 @@ function forget(tabId: string) {
   cancel(tabId)
   cancelCompact(tabId)
   rescheduleAfterFlight.delete(tabId)
+  forceFullSnapshot.delete(tabId)
+  const oldId = unadoptedOldIds.get(tabId)
+  unadoptedOldIds.delete(tabId)
   revisions.delete(tabId)
   walState.delete(tabId)
   storedMeta.delete(tabId)
   // If the tab became clean (saved or undone back to disk), reset its journal to match disk.
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (tab && !tab.dirty) getEditor(tabId)?.resetRecoveryJournal?.()
-  if (!stored.delete(tabId)) return
+  const hadStored = stored.delete(tabId)
+  if (!hadStored && !oldId) return
   void enqueue(async () => {
-    await withStore('readwrite', (s) => s.delete(tabId))
-    await withWal('readwrite', (s) => s.delete(walRangeFor(tabId)))
+    await withStore('readwrite', (s) => {
+      if (hadStored) s.delete(tabId)
+      if (oldId && oldId !== tabId) s.delete(oldId)
+    })
+    await withWal('readwrite', (s) => {
+      if (hadStored) s.delete(walRangeFor(tabId))
+      if (oldId && oldId !== tabId) s.delete(walRangeFor(oldId))
+    })
   })
 }
 
@@ -220,9 +234,10 @@ async function writeFullSnapshot(
   tabId: string,
   editor: ReturnType<typeof getEditor>,
   tabBytes: Uint8Array | null,
-  copyOf: string | null,
 ) {
   const supportsWal = !!editor?.takeRecoveryDelta
+  const tabAtStart = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  const revAtSnapshot = editor?.getRevision?.()
   // Reset journal right before snapshotting so edits during an async getBytes() are captured in the next delta.
   if (supportsWal) editor.resetRecoveryJournal?.()
   let bytes: Uint8Array | null
@@ -248,26 +263,38 @@ async function writeFullSnapshot(
     savedAt: Date.now(),
     ...(gen ? { walGen: gen } : {}),
   }
+  const staleOldId = unadoptedOldIds.get(tabId)
   try {
     // Write the new base with its fresh `walGen` first; if a crash interrupts before WAL cleanup,
     // `load()` ignores stale WAL entries from earlier generations.
     await enqueueStrict(async () => {
-      await withStore('readwrite', (s) => s.put(doc))
-      await withWal('readwrite', (s) => s.delete(walRangeFor(tabId)))
+      await withStore('readwrite', (s) => {
+        s.put(doc)
+        if (staleOldId && staleOldId !== tabId) s.delete(staleOldId)
+      })
+      await withWal('readwrite', (s) => {
+        s.delete(walRangeFor(tabId))
+        if (staleOldId && staleOldId !== tabId) s.delete(walRangeFor(staleOldId))
+      })
     })
   } catch {
     walState.delete(tabId)
     revisions.delete(tabId)
+    forceFullSnapshot.add(tabId)
     schedule(tabId, MAX_WAIT)
     return
   }
   if (!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty || stopped()) return
   stored.add(tabId)
+  forceFullSnapshot.delete(tabId)
+  if (staleOldId) unadoptedOldIds.delete(tabId)
   storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: 0, count: 0, bytes: 0 })
   else walState.delete(tabId)
   cancelCompact(tabId)
-  if (copyOf !== null) revisions.set(tabId, copyOf)
+  if (revAtSnapshot !== undefined && tabAtStart) {
+    revisions.set(tabId, JSON.stringify([revAtSnapshot, now.path, now.title, base]))
+  }
 }
 
 async function compact(tabId: string) {
@@ -283,10 +310,7 @@ async function compact(tabId: string) {
   if (!tab?.dirty || !editor || editor.busy?.()) return
   inFlightTabs.add(tabId)
   try {
-    const rev = editor.getRevision?.()
-    const base = await diskDigest(tabId)
-    const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base])
-    await writeFullSnapshot(tabId, editor, tab.bytes, copyOf)
+    await writeFullSnapshot(tabId, editor, tab.bytes)
   } finally {
     inFlightTabs.delete(tabId)
     const again = rescheduleAfterFlight.get(tabId)
@@ -331,7 +355,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   if (copyOf !== null && stored.has(tabId) && revisions.get(tabId) === copyOf) return
 
   // Fast path A: base snapshot is already stored — append only the tiny op-log delta to WAL.
-  if (editor?.takeRecoveryDelta && walState.has(tabId)) {
+  if (editor?.takeRecoveryDelta && walState.has(tabId) && !forceFullSnapshot.has(tabId)) {
+    const revAtDrain = editor.getRevision?.()
     const delta = editor.takeRecoveryDelta()
     if (delta !== null) {
       const { tabs } = useWorkspace.getState()
@@ -361,13 +386,15 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
           storedMeta.set(tabId, nextMeta)
         }
       } catch {
-        // A failed WAL append invalidates the stream so the next retry writes a complete full snapshot.
+        // A failed WAL append already drained the journal: force a full snapshot on retry so
+        // previously committed WAL ops and the failed delta are never overwritten by a disk base.
         walState.delete(tabId)
         revisions.delete(tabId)
+        forceFullSnapshot.add(tabId)
         schedule(tabId, MAX_WAIT)
         return
       }
-      if (copyOf !== null) revisions.set(tabId, copyOf)
+      if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base]))
       if (st.count >= COMPACT_OP_LIMIT || st.bytes >= COMPACT_BYTE_LIMIT) scheduleCompact(tabId)
       return
     }
@@ -379,6 +406,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   if (
     editor?.takeRecoveryDelta &&
     !walState.has(tabId) &&
+    !forceFullSnapshot.has(tabId) &&
     tab.path &&
     !tab.path.startsWith('browser:') &&
     !tab.recovered &&
@@ -392,6 +420,9 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
       const now = tabs.find((t) => t.id === tabId)
       if (!now?.dirty || stopped()) return
       if (actualDigest === base && now.path === tab.path && getEditor(tabId) === editor) {
+        // Capture revision synchronously at the exact point the journal is drained so edits made
+        // while IndexedDB writes are in flight are never marked as already stored.
+        const revAtDrain = editor.getRevision?.()
         const delta = editor.takeRecoveryDelta()
         if (delta !== null) {
           const index = tabs.indexOf(now)
@@ -420,6 +451,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
           } catch {
             walState.delete(tabId)
             revisions.delete(tabId)
+            forceFullSnapshot.add(tabId)
             schedule(tabId, MAX_WAIT)
             return
           }
@@ -427,8 +459,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
           stored.add(tabId)
           storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
           walState.set(tabId, { gen, seq: hasDelta ? 1 : 0, count: hasDelta ? 1 : 0, bytes: delta.length })
-          const revNow = editor.getRevision?.()
-          if (revNow !== undefined) revisions.set(tabId, JSON.stringify([revNow, now.path, now.title, base]))
+          if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base]))
           return
         }
       }
@@ -437,7 +468,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     }
   }
 
-  await writeFullSnapshot(tabId, editor, tab.bytes, copyOf)
+  await writeFullSnapshot(tabId, editor, tab.bytes)
 }
 
 /** What load() returned, by tab id, for adopt() to re-key. */
@@ -490,7 +521,6 @@ function adopt(pairs: [string, string][]) {
     const doc = loaded.get(oldId)
     loaded.delete(oldId)
     if (!doc) return []
-    stored.add(tabId)
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
     const { ops, ...baseDoc } = doc
@@ -503,44 +533,71 @@ function adopt(pairs: [string, string][]) {
       index,
       ...(gen ? { walGen: gen } : {}),
     }
-    storedMeta.set(tabId, { path: nextDoc.path, title: nextDoc.title, base: nextDoc.base, index })
-    if (gen) {
-      const list = ops ?? []
-      walState.set(tabId, {
-        gen,
-        seq: list.length,
-        count: list.length,
-        bytes: list.reduce((sum, op) => sum + op.length, 0),
-      })
-    }
+    inFlightTabs.add(tabId)
     return [{ oldId, doc: nextDoc, gen, ops: ops ?? [] }]
   })
   if (!moves.length) return
-  void enqueue(async () => {
-    // 1. Copy WAL ops under each new tabId first (oldId's docs and ops remain untouched).
-    await withWal('readwrite', (s) => {
+  void (async () => {
+    try {
+      await enqueueStrict(async () => {
+        // 1. Copy WAL ops under each new tabId first (oldId's docs and ops remain untouched).
+        await withWal('readwrite', (s) => {
+          for (const { doc, gen, ops } of moves) {
+            if (!ops.length) continue
+            s.delete(walRangeFor(doc.id))
+            for (let i = 0; i < ops.length; i++) {
+              s.put({ docId: doc.id, seq: i + 1, gen, op: ops[i] } satisfies WalEntry)
+            }
+          }
+        })
+        // 2. Atomically move `docs` rows from oldId to newId.
+        await withStore('readwrite', (s) => {
+          for (const { oldId, doc } of moves) {
+            if (oldId !== doc.id) s.delete(oldId)
+            s.put(doc)
+          }
+        })
+      })
+      // Publish new tab WAL state only after the `docs` move has durably committed.
+      const liveIds = new Set(useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id))
       for (const { doc, gen, ops } of moves) {
-        if (!ops.length) continue
-        s.delete(walRangeFor(doc.id))
-        for (let i = 0; i < ops.length; i++) {
-          s.put({ docId: doc.id, seq: i + 1, gen, op: ops[i] } satisfies WalEntry)
+        if (!liveIds.has(doc.id)) continue
+        stored.add(doc.id)
+        storedMeta.set(doc.id, { path: doc.path, title: doc.title, base: doc.base, index: doc.index })
+        if (gen) {
+          walState.set(doc.id, {
+            gen,
+            seq: ops.length,
+            count: ops.length,
+            bytes: ops.reduce((sum, op) => sum + op.length, 0),
+          })
         }
       }
-    })
-    // 2. Atomically move `docs` rows from oldId to newId.
-    await withStore('readwrite', (s) => {
+      // 3. Clean up oldId WAL rows now that newId is committed.
+      await enqueue(() =>
+        withWal('readwrite', (s) => {
+          for (const { oldId, doc } of moves) {
+            if (oldId !== doc.id) s.delete(walRangeFor(oldId))
+          }
+        }),
+      )
+    } catch {
+      // Keep oldId authoritative on disk until a full snapshot under doc.id replaces it or doc.id is discarded.
       for (const { oldId, doc } of moves) {
-        if (oldId !== doc.id) s.delete(oldId)
-        s.put(doc)
+        if (oldId !== doc.id) unadoptedOldIds.set(doc.id, oldId)
+        forceFullSnapshot.add(doc.id)
       }
-    })
-    // 3. Clean up oldId WAL rows now that newId is committed.
-    await withWal('readwrite', (s) => {
-      for (const { oldId, doc } of moves) {
-        if (oldId !== doc.id) s.delete(walRangeFor(oldId))
+    } finally {
+      for (const { doc } of moves) {
+        inFlightTabs.delete(doc.id)
+        const again = rescheduleAfterFlight.get(doc.id)
+        if (again !== undefined) {
+          rescheduleAfterFlight.delete(doc.id)
+          schedule(doc.id, 0, again)
+        }
       }
-    })
-  })
+    }
+  })()
 }
 
 /** Wire crash recovery into the workspace. Returns a function that stops it. */
@@ -553,7 +610,7 @@ export function startRecovery(): () => void {
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return
     const byId = new Map(now.tabs.map((t) => [t.id, t]))
-    for (const id of new Set([...stored, ...timers.keys(), ...walState.keys()])) {
+    for (const id of new Set([...stored, ...timers.keys(), ...walState.keys(), ...unadoptedOldIds.keys()])) {
       const tab = byId.get(id)
       if (!tab?.dirty) forget(id)
     }
@@ -569,6 +626,8 @@ export function startRecovery(): () => void {
     for (const id of [...timers.keys()]) cancel(id)
     for (const id of [...compactTimers.keys()]) cancelCompact(id)
     rescheduleAfterFlight.clear()
+    forceFullSnapshot.clear()
+    unadoptedOldIds.clear()
     recoveryHooks.edited = () => {}
     recoveryHooks.unchanged = () => {}
     recoveryHooks.load = async () => []
@@ -585,11 +644,13 @@ export async function discardRecovery(): Promise<void> {
   for (const id of [...timers.keys()]) cancel(id)
   for (const id of [...compactTimers.keys()]) cancelCompact(id)
   rescheduleAfterFlight.clear()
-  const ids = [...new Set([...stored, ...walState.keys()])]
+  forceFullSnapshot.clear()
+  const ids = [...new Set([...stored, ...walState.keys(), ...unadoptedOldIds.keys(), ...unadoptedOldIds.values()])]
   stored.clear()
   walState.clear()
   revisions.clear()
   storedMeta.clear()
+  unadoptedOldIds.clear()
   await enqueue(async () => {
     await withStore('readwrite', (s) => ids.forEach((id) => s.delete(id)))
     await withWal('readwrite', (s) => ids.forEach((id) => s.delete(walRangeFor(id))))
