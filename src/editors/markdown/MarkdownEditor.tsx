@@ -1,6 +1,7 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { openSearchPanel } from '@codemirror/search'
+import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
@@ -20,11 +21,13 @@ import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import { codeLanguages } from './languages'
-import type { Heading } from './render'
-import { renderMarkdown } from './render'
+import type { Heading, MarkdownRenderPayload, MountedBlock } from './render'
+import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync } from './render'
 import './markdown.css'
 
 const NEW_NOTE = '# Untitled\n\n'
+/** Small files render synchronously on first mount to avoid a blank frame; larger files use the worker. */
+const SYNC_MOUNT_LIMIT = 20_000
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading1, fontSize: '1.45em', fontWeight: '700' },
@@ -45,42 +48,391 @@ const highlight = HighlightStyle.define([
   { tag: [tags.function(tags.variableName), tags.propertyName], color: '#61afef' },
 ])
 
+interface ImageCacheEntry {
+  url: string
+  len: number
+  hash: number | null
+  size?: number
+  modifiedMs?: number
+}
+
+function fnv1a(bytes: Uint8Array): number {
+  let h = 2166136261
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619)
+  return h
+}
+
+function headingsEqual(
+  a: { headings: Heading[]; minHeadingLevel: number },
+  b: { headings: Heading[]; minHeadingLevel: number },
+): boolean {
+  if (a.minHeadingLevel !== b.minHeadingLevel || a.headings.length !== b.headings.length) return false
+  for (let i = 0; i < a.headings.length; i++) {
+    const x = a.headings[i]
+    const y = b.headings[i]
+    if (x.level !== y.level || x.text !== y.text || x.slug !== y.slug || x.line !== y.line) return false
+  }
+  return true
+}
+
 export default function MarkdownEditor({ tab, active }: EditorProps) {
-  const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.bytes])
+  // Keyed on loadId so releasing tab.bytes from the workspace store never recreates TextFile.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const [previewRev, setPreviewRev] = useState(0)
-  const [mode, setMode] = useState<ViewMode>(initialView(!!tab.bytes))
-  const [rendered, setRendered] = useState(() => renderMarkdown(initial))
+  const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findState, setFindState] = useState<{ count: number; current: number } | null>(null)
-  const savedText = useRef(initial)
+  const savedDoc = useRef<Text | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const sourceHost = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  const articleRef = useRef<HTMLElement>(null)
   const findQuery = useRef('')
   const leftOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.left : s.leftOpen.md))
   const markDirty = useWorkspace((s) => s.markDirty)
   const needsPreview = mode !== 'write' || leftOpen
 
-  // Re-render the preview shortly after typing stops; skip work while hidden in write mode.
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const needsPreviewRef = useRef(needsPreview)
+  needsPreviewRef.current = needsPreview
+  const tabPathRef = useRef(tab.path)
+  tabPathRef.current = tab.path
+
+  // Mounted block list for incremental prefix/suffix DOM patching into <article>.
+  const mountedBlocksRef = useRef<MountedBlock[]>([])
+  const renderedRevRef = useRef(-1)
+  const renderTimerRef = useRef(0)
+  const renderEpochRef = useRef(0)
+  const renderInFlightRef = useRef(false)
+  const queuedRenderRef = useRef(false)
+  const aliveRef = useRef(true)
+
+  // Cached scroll/heading offsets rebuilt lazily after DOM patches, resizes, or image loads.
+  const lineOffsetsRef = useRef<{ line: number; top: number }[]>([])
+  const headingOffsetsRef = useRef<{ id: string; top: number }[]>([])
+  const offsetsDirtyRef = useRef(true)
+
+  // Local image Blob URL cache: avoids re-reading and re-hashing unchanged files on every edit.
+  const imageUrlsRef = useRef(new Map<string, ImageCacheEntry>())
+  const failedImagesRef = useRef(new Set<string>())
+  const imagePathReqRef = useRef(new Map<string, number>())
+  const imageGenerationRef = useRef(0)
+
+  useEffect(() => {
+    useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+  }, [tab.id, tab.loadId])
+
+  const measureOffsets = useCallback(() => {
+    const preview = previewRef.current
+    const article = articleRef.current
+    if (!preview || !article || preview.offsetParent === null) return false
+    const lines: { line: number; top: number }[] = []
+    for (const el of article.querySelectorAll<HTMLElement>('[data-line]')) {
+      const n = Number(el.dataset.line)
+      if (!Number.isNaN(n)) lines.push({ line: n, top: el.offsetTop })
+    }
+    const headings: { id: string; top: number }[] = []
+    for (const h of article.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
+      headings.push({ id: h.id, top: h.offsetTop })
+    }
+    lineOffsetsRef.current = lines
+    headingOffsetsRef.current = headings
+    offsetsDirtyRef.current = false
+    return true
+  }, [])
+
+  const updateActiveHeading = useCallback(() => {
+    const preview = previewRef.current
+    if (!preview || modeRef.current === 'write' || preview.offsetParent === null) return
+    if (offsetsDirtyRef.current && !measureOffsets()) return
+    const headings = headingOffsetsRef.current
+    if (!headings.length) {
+      setActiveSlug((prev) => (prev === null ? prev : null))
+      return
+    }
+    const cutoff = preview.scrollTop + 80
+    let lo = 0
+    let hi = headings.length - 1
+    let idx = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      if (headings[mid].top < cutoff) {
+        idx = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    const next = idx >= 0 ? headings[idx].id : null
+    setActiveSlug((prev) => (prev === next ? prev : next))
+  }, [measureOffsets])
+
+  const syncLocalImages = useCallback((revalidate: boolean) => {
+    const article = articleRef.current
+    const tabPath = tabPathRef.current
+    if (!article || !tabPath || tabPath.startsWith('browser:')) return
+    const dir = platform.dirname(tabPath)
+    const cache = imageUrlsRef.current
+    const failed = failedImagesRef.current
+    if (revalidate) failed.clear()
+    const used = new Set<string>()
+    const byPath = new Map<string, HTMLImageElement[]>()
+
+    for (const img of article.querySelectorAll('img')) {
+      const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
+      if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
+      img.dataset.writanSrc = raw
+      const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
+      // Only pictures: a document mustn't make the app read /dev/zero or a huge file.
+      if (!IMAGE_EXT.test(path)) {
+        img.classList.add('missing')
+        continue
+      }
+      used.add(path)
+      let list = byPath.get(path)
+      if (!list) {
+        list = []
+        byPath.set(path, list)
+      }
+      list.push(img)
+    }
+
+    // Revoke Blob URLs for images removed from the document.
+    for (const [path, entry] of cache) {
+      if (!used.has(path)) {
+        URL.revokeObjectURL(entry.url)
+        cache.delete(path)
+      }
+    }
+    for (const path of [...failed]) {
+      if (!used.has(path)) failed.delete(path)
+    }
+    for (const path of [...imagePathReqRef.current.keys()]) {
+      if (!used.has(path)) imagePathReqRef.current.delete(path)
+    }
+
+    const gen = imageGenerationRef.current
+    for (const [path, imgs] of byPath) {
+      const cached = cache.get(path)
+      if (cached) {
+        for (const img of imgs) {
+          img.classList.remove('missing')
+          if (img.src !== cached.url) img.src = cached.url
+        }
+        if (!revalidate) continue
+      } else if (!revalidate && failed.has(path)) {
+        for (const img of imgs) {
+          img.classList.add('missing')
+          img.removeAttribute('src')
+        }
+        continue
+      }
+
+      const reqId = (imagePathReqRef.current.get(path) ?? 0) + 1
+      imagePathReqRef.current.set(path, reqId)
+
+      const liveMatchingImgs = () => {
+        const curArticle = articleRef.current
+        const curPath = tabPathRef.current
+        if (!curArticle || !curPath || curPath.startsWith('browser:')) return [] as HTMLImageElement[]
+        const curDir = platform.dirname(curPath)
+        const out: HTMLImageElement[] = []
+        for (const el of curArticle.querySelectorAll('img')) {
+          const raw = el.dataset.writanSrc ?? el.getAttribute('src') ?? ''
+          if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
+          const resolved = raw.startsWith('/') ? raw : platform.joinPath(curDir, safeDecodeURI(raw))
+          if (resolved === path) out.push(el)
+        }
+        return out
+      }
+
+      void (async () => {
+        try {
+          const stat = await platform.pathStat(path)
+          if (!aliveRef.current || imageGenerationRef.current !== gen || imagePathReqRef.current.get(path) !== reqId) return
+          if (stat) {
+            if (!stat.exists) throw new Error('missing')
+            const existing = cache.get(path)
+            if (existing && existing.size === stat.size && existing.modifiedMs === stat.modifiedMs) {
+              return
+            }
+          }
+          const bytes = await platform.readFile(path)
+          if (!aliveRef.current || imageGenerationRef.current !== gen || imagePathReqRef.current.get(path) !== reqId) return
+          const existing = cache.get(path)
+          // Skip byte-by-byte hashing when stat already gates revalidation; only hash on non-stat fallback.
+          const h = !stat ? fnv1a(bytes) : null
+          let url = existing?.url
+          const unchanged =
+            !!existing && existing.len === bytes.length && (h !== null && existing.hash !== null ? existing.hash === h : false)
+          if (!unchanged) {
+            if (existing) URL.revokeObjectURL(existing.url)
+            url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
+          }
+          cache.set(path, { url: url!, len: bytes.length, hash: h, size: stat?.size, modifiedMs: stat?.modifiedMs })
+          failed.delete(path)
+          for (const img of liveMatchingImgs()) {
+            img.classList.remove('missing')
+            if (img.src !== url) img.src = url!
+          }
+        } catch {
+          if (!aliveRef.current || imageGenerationRef.current !== gen || imagePathReqRef.current.get(path) !== reqId) return
+          const existing = cache.get(path)
+          if (existing) {
+            URL.revokeObjectURL(existing.url)
+            cache.delete(path)
+          }
+          failed.add(path)
+          for (const img of liveMatchingImgs()) {
+            img.classList.add('missing')
+            img.removeAttribute('src')
+          }
+        }
+      })()
+    }
+  }, [])
+
+  const applyRenderPayload = useCallback(
+    (payload: MarkdownRenderPayload, rev: number) => {
+      const article = articleRef.current
+      if (article) {
+        const result = patchMarkdownArticle(article, mountedBlocksRef.current, payload.blocks)
+        mountedBlocksRef.current = result.mounted
+        renderedRevRef.current = rev
+        offsetsDirtyRef.current = true
+        if (result.contentChanged) syncLocalImages(false)
+      }
+      const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
+      setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
+      updateActiveHeading()
+    },
+    [syncLocalImages, updateActiveHeading],
+  )
+
+  const runWorkerRender = useCallback(() => {
+    if (!aliveRef.current || !needsPreviewRef.current) return
+    if (renderInFlightRef.current) {
+      queuedRenderRef.current = true
+      return
+    }
+    const rev = file.revision
+    const src = viewRef.current?.state.doc.toString() ?? initial
+    const epoch = ++renderEpochRef.current
+    renderInFlightRef.current = true
+    queuedRenderRef.current = false
+    void renderMarkdownAsync(src).then((payload) => {
+      renderInFlightRef.current = false
+      if (!aliveRef.current || epoch !== renderEpochRef.current) return
+      applyRenderPayload(payload, rev)
+      if (queuedRenderRef.current && needsPreviewRef.current) {
+        queuedRenderRef.current = false
+        runWorkerRender()
+      }
+    })
+  }, [applyRenderPayload, file, initial])
+
+  const schedulePreview = useCallback(
+    (delay?: number) => {
+      if (!needsPreviewRef.current) return
+      window.clearTimeout(renderTimerRef.current)
+      const wait = delay ?? (modeRef.current === 'write' ? 600 : 60)
+      if (wait <= 0) {
+        runWorkerRender()
+        return
+      }
+      renderTimerRef.current = window.setTimeout(runWorkerRender, wait)
+    },
+    [runWorkerRender],
+  )
+  const schedulePreviewRef = useRef(schedulePreview)
+  schedulePreviewRef.current = schedulePreview
+
+  // Lifecycle cleanup for timers and cached image Blob URLs.
+  useEffect(() => {
+    aliveRef.current = true
+    const cache = imageUrlsRef.current
+    const failed = failedImagesRef.current
+    return () => {
+      aliveRef.current = false
+      window.clearTimeout(renderTimerRef.current)
+      renderEpochRef.current++
+      for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
+      cache.clear()
+      failed.clear()
+      imagePathReqRef.current.clear()
+    }
+  }, [])
+
+  // Initial render and catch-up when preview/outline becomes visible after hidden edits.
   useEffect(() => {
     if (!needsPreview) return
-    if (previewRev === 0) return
-    const src = viewRef.current?.state.doc.toString() ?? initial
-    const delay = mode === 'write' ? 600 : src.length > 200_000 ? 300 : 60
-    const t = setTimeout(() => setRendered(renderMarkdown(src)), delay)
-    return () => clearTimeout(t)
-  }, [previewRev, mode, needsPreview, initial])
+    if (renderedRevRef.current === file.revision) return
+    if (renderedRevRef.current === -1 && initial.length <= SYNC_MOUNT_LIMIT) {
+      applyRenderPayload(renderMarkdownBlocksSync(initial), file.revision)
+    } else {
+      schedulePreview(0)
+    }
+  }, [needsPreview, file, initial, applyRenderPayload, schedulePreview])
 
-  const onDocChange = useCallback(
-    (doc: EditorView['state']['doc']) => {
-      setPreviewRev((r) => r + 1)
-      const lenDiffers = doc.length !== savedText.current.length
-      markDirty(tab.id, lenDiffers || doc.toString() !== savedText.current)
-    },
-    [markDirty, tab.id],
-  )
+  // Clear cached image URLs when Save As moves the file to a different folder.
+  const prevPathRef = useRef(tab.path)
+  useEffect(() => {
+    if (prevPathRef.current === tab.path) return
+    prevPathRef.current = tab.path
+    imageGenerationRef.current++
+    const cache = imageUrlsRef.current
+    for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
+    cache.clear()
+    failedImagesRef.current.clear()
+    imagePathReqRef.current.clear()
+    syncLocalImages(true)
+  }, [tab.path, syncLocalImages])
+
+  // Revalidate local images cheaply via stat when the user returns to the window.
+  useEffect(() => {
+    if (!active || mode === 'write' || !tab.path || tab.path.startsWith('browser:')) return
+    const onFocus = () => syncLocalImages(true)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [active, mode, tab.path, syncLocalImages])
+
+  /** Keep the preview aligned with the editor in split view (RAF-throttled, O(log N) binary search). */
+  const syncFrame = useRef(0)
+  const syncPreviewToSource = useCallback(() => {
+    if (syncFrame.current) return
+    syncFrame.current = requestAnimationFrame(() => {
+      syncFrame.current = 0
+      const view = viewRef.current
+      const preview = previewRef.current
+      if (!view || !preview || preview.offsetParent === null) return
+      if (offsetsDirtyRef.current && !measureOffsets()) return
+      const lines = lineOffsetsRef.current
+      if (!lines.length) {
+        preview.scrollTop = 0
+        return
+      }
+      const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop)
+      const line = view.state.doc.lineAt(top.from).number - 1
+      let lo = 0
+      let hi = lines.length - 1
+      let idx = -1
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1
+        if (lines[mid].line <= line) {
+          idx = mid
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      preview.scrollTop = idx >= 0 ? Math.max(0, lines[idx].top - 24) : 0
+    })
+  }, [measureOffsets])
+  useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
 
   // CodeMirror lives as long as the tab; it's hidden rather than destroyed in preview mode.
   useEffect(() => {
@@ -96,7 +448,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               file.update(u.changes)
-              onDocChange(u.state.doc)
+              const saved = savedDoc.current
+              const isDirty = saved ? u.state.doc.length !== saved.length || !u.state.doc.eq(saved) : true
+              markDirty(tab.id, isDirty)
+              schedulePreviewRef.current()
             }
           }),
           EditorView.domEventHandlers({
@@ -105,9 +460,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         ],
       }),
     })
+    savedDoc.current = view.state.doc
     viewRef.current = view
     documentReady(tab.id)
-    return () => view.destroy()
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -115,131 +474,38 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     if (active && mode !== 'read') viewRef.current?.focus()
   }, [active, mode])
 
-  /** Keep the preview roughly aligned with the editor in split view (RAF-throttled). */
-  const syncFrame = useRef(0)
-  const syncPreviewToSource = () => {
-    if (syncFrame.current) return
-    syncFrame.current = requestAnimationFrame(() => {
-      syncFrame.current = 0
-      const view = viewRef.current
-      const preview = previewRef.current
-      if (!view || !preview || preview.offsetParent === null) return
-      const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop)
-      const line = view.state.doc.lineAt(top.from).number - 1
-      const blocks = preview.querySelectorAll<HTMLElement>('[data-line]')
-      let target: HTMLElement | undefined
-      for (const block of blocks) {
-        if (Number(block.dataset.line) <= line) target = block
-        else break
-      }
-      preview.scrollTop = target ? target.offsetTop - 24 : 0
-    })
-  }
-  useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
-
-  // Track which heading is on screen to highlight it in the outline.
+  // Track layout changes and scroll position on the preview to keep cached offsets & outline highlight fresh.
   useEffect(() => {
     const preview = previewRef.current
-    if (!preview || mode === 'write') return
+    const article = articleRef.current
+    if (!preview || !article || mode === 'write') return
+    offsetsDirtyRef.current = true
     let frame = 0
-    const update = () => {
-      frame = 0
-      let current: string | null = null
-      for (const h of preview.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
-        if (h.offsetTop - preview.scrollTop < 80) current = h.id
-        else break
-      }
-      setActiveSlug(current)
-    }
     const onScroll = () => {
-      if (!frame) frame = requestAnimationFrame(update)
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          updateActiveHeading()
+        })
+      }
     }
-    update()
+    const onLayoutChange = () => {
+      offsetsDirtyRef.current = true
+      onScroll()
+    }
+    const ro = new ResizeObserver(onLayoutChange)
+    ro.observe(preview)
+    ro.observe(article)
     preview.addEventListener('scroll', onScroll, { passive: true })
+    preview.addEventListener('load', onLayoutChange, true)
+    updateActiveHeading()
     return () => {
+      ro.disconnect()
       preview.removeEventListener('scroll', onScroll)
+      preview.removeEventListener('load', onLayoutChange, true)
       cancelAnimationFrame(frame)
     }
-  }, [mode, rendered])
-
-  // Relative images resolve against the file's folder. Keep existing Blob URLs across preview
-  // re-renders while revalidating file bytes so replaced images update without flickering unchanged ones.
-  const imageUrls = useRef(new Map<string, { url: string; len: number; hash: number }>())
-  useEffect(() => {
-    const cache = imageUrls.current
-    return () => {
-      for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
-      cache.clear()
-    }
-  }, [tab.path])
-
-  useEffect(() => {
-    const preview = previewRef.current
-    if (!preview || !tab.path || tab.path.startsWith('browser:')) return
-    const dir = platform.dirname(tab.path)
-    const cache = imageUrls.current
-    const used = new Set<string>()
-    let live = true
-    const byPath = new Map<string, HTMLImageElement[]>()
-    for (const img of preview.querySelectorAll('img')) {
-      const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
-      if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
-      img.dataset.writanSrc = raw
-      const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
-      // Only pictures: a document mustn't make the app read /dev/zero or a huge file.
-      if (!IMAGE_EXT.test(path)) {
-        img.classList.add('missing')
-        continue
-      }
-      used.add(path)
-      const cached = cache.get(path)
-      if (cached) img.src = cached.url
-      let list = byPath.get(path)
-      if (!list) {
-        list = []
-        byPath.set(path, list)
-      }
-      list.push(img)
-    }
-    for (const [path, imgs] of byPath) {
-      void platform
-        .readFile(path)
-        .then((bytes) => {
-          if (!live) return
-          let h = 2166136261
-          for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619)
-          const existing = cache.get(path)
-          let url = existing?.url
-          if (!existing || existing.len !== bytes.length || existing.hash !== h) {
-            if (existing) URL.revokeObjectURL(existing.url)
-            url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeFor(path) }))
-            cache.set(path, { url, len: bytes.length, hash: h })
-          }
-          for (const img of imgs) {
-            img.classList.remove('missing')
-            if (img.src !== url) img.src = url!
-          }
-        })
-        .catch(() => {
-          if (!live) return
-          const existing = cache.get(path)
-          if (existing) {
-            URL.revokeObjectURL(existing.url)
-            cache.delete(path)
-          }
-          for (const img of imgs) img.classList.add('missing')
-        })
-    }
-    for (const [path, entry] of cache) {
-      if (!used.has(path)) {
-        URL.revokeObjectURL(entry.url)
-        cache.delete(path)
-      }
-    }
-    return () => {
-      live = false
-    }
-  }, [rendered, tab.path])
+  }, [mode, updateActiveHeading])
 
   const onPreviewClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
@@ -303,7 +569,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         getBytes: async () => file.getBytes(),
         getRevision: () => file.revision,
         markSaved: () => {
-          savedText.current = viewRef.current?.state.doc.toString() ?? initial
+          if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
         viewMode: (next) => setMode((m) => nextView(m, next)),
         preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
@@ -321,18 +587,29 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         },
         print: async () => {
           const root = document.getElementById('print-root')!
-          // Reuse the live preview so images already resolved from disk come along.
-          const html = previewRef.current?.querySelector('article')?.innerHTML ?? renderMarkdown(viewRef.current?.state.doc.toString() ?? initial).html
+          // Reuse the live preview when up to date so images already resolved from disk come along.
+          const liveHtml = renderedRevRef.current === file.revision ? articleRef.current?.innerHTML : undefined
+          const html = liveHtml ?? renderMarkdown(viewRef.current?.state.doc.toString() ?? initial).html
           root.innerHTML = `<article class="md-body md-print">${html}</article>`
+          if (!liveHtml && tabPathRef.current && !tabPathRef.current.startsWith('browser:')) {
+            const dir = platform.dirname(tabPathRef.current)
+            for (const img of root.querySelectorAll('img')) {
+              const raw = img.getAttribute('src') ?? ''
+              if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
+              const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
+              const cached = imageUrlsRef.current.get(path)
+              if (cached) img.src = cached.url
+            }
+          }
           await waitForImages(root)
           schedulePrintCleanup()
           window.print()
         },
       }),
-    [tab.id, mode, file],
+    [tab.id, mode, file, initial],
   )
 
-  const headings = rendered.headings
+  const headings = outlineState.headings
 
   const outline = (
     <Section title="Outline">
@@ -345,7 +622,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
               key={i}
               type="button"
               className={`list-item outline-item ${activeSlug === h.slug ? 'active' : ''}`}
-              style={{ paddingLeft: 8 + (h.level - rendered.minHeadingLevel) * 14 }}
+              style={{ paddingLeft: 8 + (h.level - outlineState.minHeadingLevel) * 14 }}
               onClick={() => goToHeading(h)}
             >
               <span className="label">{h.text || 'Untitled'}</span>
@@ -377,7 +654,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       <div className={`md-split mode-${mode}`}>
         <div className="md-source" ref={sourceHost} />
         <div className="md-preview" ref={previewRef} onClick={onPreviewClick}>
-          <article className="md-body" dangerouslySetInnerHTML={{ __html: rendered.html }} />
+          <article className="md-body" ref={articleRef} />
         </div>
       </div>
       <FindBar

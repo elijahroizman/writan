@@ -282,6 +282,14 @@ export async function pathExists(path: string): Promise<boolean> {
   return info.exists
 }
 
+/** Cheap metadata check (size + mtime) on Tauri; returns null in browser-only environments. */
+export async function pathStat(path: string): Promise<{ exists: boolean; size: number; modifiedMs: number } | null> {
+  if (!isTauri) return null
+  const { invoke } = await core()
+  const info = await invoke<{ exists: boolean; isDir: boolean; size: number; modifiedMs: number }>('path_info', { path })
+  return { exists: info.exists && !info.isDir, size: info.size, modifiedMs: info.modifiedMs }
+}
+
 const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
 
 export async function pickFiles(): Promise<OpenedFile[]> {
