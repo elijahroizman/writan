@@ -1,5 +1,6 @@
 import { redo, undo } from '@codemirror/commands'
 import { openSearchPanel } from '@codemirror/search'
+import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -14,13 +15,19 @@ import './text.css'
 
 /** Plain .txt files: a wrapping text editor with nothing else around it. */
 export default function TextEditor({ tab, active }: EditorProps) {
-  const file = useMemo(() => new TextFile(tab.bytes), [tab.bytes])
+  // Keyed on loadId so releasing tab.bytes from the workspace store never recreates TextFile.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const file = useMemo(() => new TextFile(tab.bytes), [tab.loadId])
   const initial = file.text
-  const savedText = useRef(initial)
+  const savedDoc = useRef<Text | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const host = useRef<HTMLDivElement>(null)
   const markDirty = useWorkspace((s) => s.markDirty)
   const [cursor, setCursor] = useState({ line: 1, col: 1 })
+
+  useEffect(() => {
+    useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
+  }, [tab.id, tab.loadId])
 
   useEffect(() => {
     if (!host.current) return
@@ -33,21 +40,28 @@ export default function TextEditor({ tab, active }: EditorProps) {
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               file.update(u.changes)
-              const lenDiffers = u.state.doc.length !== savedText.current.length
-              markDirty(tab.id, lenDiffers || u.state.doc.toString() !== savedText.current)
+              const saved = savedDoc.current
+              const isDirty = saved ? u.state.doc.length !== saved.length || !u.state.doc.eq(saved) : true
+              markDirty(tab.id, isDirty)
             }
             if (u.docChanged || u.selectionSet) {
               const head = u.state.selection.main.head
               const line = u.state.doc.lineAt(head)
-              setCursor({ line: line.number, col: head - line.from + 1 })
+              const nextLine = line.number
+              const nextCol = head - line.from + 1
+              setCursor((prev) => (prev.line === nextLine && prev.col === nextCol ? prev : { line: nextLine, col: nextCol }))
             }
           }),
         ],
       }),
     })
+    savedDoc.current = view.state.doc
     viewRef.current = view
     documentReady(tab.id)
-    return () => view.destroy()
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -61,7 +75,7 @@ export default function TextEditor({ tab, active }: EditorProps) {
         getBytes: async () => file.getBytes(),
         getRevision: () => file.revision,
         markSaved: () => {
-          savedText.current = currentText(viewRef.current)
+          if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
         preview: async () => (await import('../../lib/previews/draw')).textPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => viewRef.current && openSearchPanel(viewRef.current),

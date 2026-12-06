@@ -85,8 +85,8 @@ async function store(tabId: string, asRecovered = false) {
   if (stopped()) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab?.dirty) return
-  // Its editor may be a background tab (a PDF going to sleep): reading it would take the focus.
-  const editor = asRecovered && tab.recovered ? undefined : getEditor(tabId)
+  // Only bypass the editor when recovered tab.bytes are still present (disk-backed tabs release them on mount).
+  const editor = asRecovered && tab.recovered && tab.bytes !== null ? undefined : getEditor(tabId)
   // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
   if (editor?.busy?.()) return schedule(tabId)
   const rev = editor?.getRevision?.()
