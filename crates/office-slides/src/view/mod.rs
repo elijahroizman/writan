@@ -384,6 +384,15 @@ impl SlidesView {
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 
+    /// Draws a slide directly to escaped HTML, bypassing JSON display-list serialization.
+    pub fn paint_html<F>(&mut self, host: &mut dyn Measurer, index: usize, prefix: &str, media: &mut F) -> String
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let p = self.paint(host, index);
+        office_engine::html::render_items_html(&p.items, prefix, &self.styles, &mut self.measure, host, media)
+    }
+
     /// Paint styles the host hasn't had yet.
     pub fn new_styles(&mut self) -> Vec<office_engine::style::PaintStyle> {
         let out = display::styles_since(&self.styles, self.styles_sent);

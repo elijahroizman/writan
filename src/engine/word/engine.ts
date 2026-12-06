@@ -127,6 +127,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private revisionList: { revision: number; list: Revision[] } | null = null
   private progressive = false
   private progressiveTimer: number | null = null
+  private lastPaginationVersion = -1
 
   private constructor(doc: WordDoc, release: () => void) {
     super(doc, release, 'w', {
@@ -193,6 +194,11 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const overlayOnly = cmd.cmd === 'setMarks' || cmd.cmd === 'patchMarks'
     if (!overlayOnly) this.finishProgressive()
+    if (cmd.cmd === 'insertText' && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
+      this.doc.insertText(cmd.text)
+      this.refresh()
+      return null as T
+    }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     let external: string[] = []
     if ((cmd.cmd === 'undo' || cmd.cmd === 'redo') && out === true) external = JSON.parse(this.doc.takeExternalSteps()) as string[]
@@ -250,11 +256,23 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   refresh(force = false, sizesOverride?: string) {
     if (this.disposed) return
     const before = this.revision
-    const sizes = sizesOverride ?? this.doc.layout()
-    const revision = this.doc.revision()
-    if (force || revision !== before) {
-      this.sizes = JSON.parse(sizes)
-      this.revision = force ? Math.max(revision, before + 1) : revision
+    if (sizesOverride !== undefined) {
+      this.sizes = JSON.parse(sizesOverride)
+      this.lastPaginationVersion = -1
+      const revision = this.doc.revision()
+      if (force || revision !== before) {
+        this.revision = force ? Math.max(revision, before + 1) : revision
+      }
+    } else {
+      const pagVer = this.doc.layoutStep()
+      const revision = this.doc.revision()
+      if (force || pagVer !== this.lastPaginationVersion) {
+        this.sizes = JSON.parse(this.doc.pageSizes())
+        this.lastPaginationVersion = pagVer
+      }
+      if (force || revision !== before) {
+        this.revision = force ? Math.max(revision, before + 1) : revision
+      }
     }
     this.overlay = JSON.parse(this.doc.overlay())
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
@@ -293,6 +311,14 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       this.progressiveTimer = null
       this.finishProgressive()
     }, 400)
+  }
+
+  /** Draws a page directly as escaped HTML, with any new styles synced. `null` when unchanged. */
+  paintHtml(page: number, force = true): string | null {
+    const html = this.media.renderPinned((peek, retry) => this.doc.paintHtml(page, force || retry, this.styles.prefix, peek))
+    const newStyles = this.doc.takeNewStyles()
+    if (newStyles) this.styles.add(JSON.parse(newStyles))
+    return html ?? null
   }
 
   /** Draws a page: its items, with new paint styles added to the style sheet. `null` when it's

@@ -13,6 +13,9 @@ const metricsCache = new Map<string, [number, number, number]>()
 // otherwise pays the same canvas measurements again. Keyed by face -> word (no string concat).
 const widthsByFace = new Map<string, { map: Map<string, number>; bytes: number }>()
 const fontInfoCache = new Map<string, { faceKey: string; size: number; scale: number; measureFont: string }>()
+let lastWidthFont = ''
+let lastWidthInfo: { faceKey: string; size: number; scale: number; measureFont: string } | null = null
+let lastWidthBucket: { map: Map<string, number>; bytes: number } | null = null
 let totalCachedWidths = 0
 let totalCachedWidthBytes = 0
 const MAX_WIDTH_CACHE = 50_000
@@ -44,6 +47,9 @@ function faceBucket(faceKey: string) {
 }
 
 function evictWidths(keepFace: string) {
+  lastWidthFont = ''
+  lastWidthInfo = null
+  lastWidthBucket = null
   for (const [faceKey, bucket] of widthsByFace) {
     if (totalCachedWidths <= MAX_WIDTH_CACHE && totalCachedWidthBytes <= MAX_WIDTH_BYTES) break
     if (faceKey === keepFace) continue
@@ -154,8 +160,18 @@ export const host = {
   width(font: string, text: string): number {
     // Text advances scale linearly with size, so cache a word once per face rather than once
     // per face and size. Body, headings, footnotes and captions then share the same entries.
-    const info = fontInfo(font)
-    const bucket = faceBucket(info.faceKey)
+    let info: { faceKey: string; size: number; scale: number; measureFont: string }
+    let bucket: { map: Map<string, number>; bytes: number }
+    if (font === lastWidthFont && lastWidthInfo && lastWidthBucket) {
+      info = lastWidthInfo
+      bucket = lastWidthBucket
+    } else {
+      info = fontInfo(font)
+      bucket = faceBucket(info.faceKey)
+      lastWidthFont = font
+      lastWidthInfo = info
+      lastWidthBucket = bucket
+    }
     const hit = bucket.map.get(text)
     if (hit !== undefined) return info.scale === 1 ? hit : hit * info.scale
     setFont(info.measureFont)
@@ -197,6 +213,9 @@ export const host = {
 export function fontsChanged() {
   metricsCache.clear()
   widthsByFace.clear()
+  lastWidthFont = ''
+  lastWidthInfo = null
+  lastWidthBucket = null
   totalCachedWidths = 0
   totalCachedWidthBytes = 0
   window.clearTimeout(notifyTimer)

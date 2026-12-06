@@ -4,8 +4,6 @@
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
-import type { PaintItem, PaintStyle } from '../paint'
-import { itemsHtml } from '../paint'
 import { BASE_FONTS } from '../preload'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
@@ -212,6 +210,28 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     // A version in the history can be looked around, not changed.
     if (this.readOnly && cmd.cmd !== 'select') return null as T
+    const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff
+    if (cmd.cmd === 'input' && isU32(cmd.sheet) && isU32(cmd.row) && isU32(cmd.col) && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
+      this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text)
+      this.refresh()
+      return null as T
+    }
+    if (
+      cmd.cmd === 'select' &&
+      isU32(cmd.sheet) &&
+      Array.isArray(cmd.anchor) &&
+      Array.isArray(cmd.focus) &&
+      cmd.anchor.length === 2 &&
+      cmd.focus.length === 2 &&
+      isU32(cmd.anchor[0]) &&
+      isU32(cmd.anchor[1]) &&
+      isU32(cmd.focus[0]) &&
+      isU32(cmd.focus[1])
+    ) {
+      this.doc.selectCell(cmd.sheet, cmd.anchor[0], cmd.anchor[1], cmd.focus[0], cmd.focus[1])
+      this.refresh()
+      return null as T
+    }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     this.refresh()
     return out
@@ -269,9 +289,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** A block of cells drawn as HTML, in grid pixels. */
   paint(sheet: number, r0: number, r1: number, c0: number, c1: number) {
-    const p = JSON.parse(this.doc.paint(sheet, r0, r1, c0, c1)) as { items: PaintItem[]; styles: PaintStyle[] }
-    this.styles.add(p.styles)
-    return this.media.withPinned(() => itemsHtml(p.items, this.styles, this.media.url))
+    const html = this.doc.paintHtml(sheet, r0, r1, c0, c1, this.styles.prefix)
+    const newStyles = this.doc.takeNewStyles()
+    if (newStyles) this.styles.add(JSON.parse(newStyles))
+    return html
   }
 
   /** The selection as a range (rows and columns from the top left). */
