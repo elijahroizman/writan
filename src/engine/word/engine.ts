@@ -191,25 +191,21 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
 
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
-    const overlayOnly = cmd.cmd === 'setMarks'
+    const overlayOnly = cmd.cmd === 'setMarks' || cmd.cmd === 'patchMarks'
     if (!overlayOnly) this.finishProgressive()
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     let external: string[] = []
     if ((cmd.cmd === 'undo' || cmd.cmd === 'redo') && out === true) external = JSON.parse(this.doc.takeExternalSteps()) as string[]
-    if (overlayOnly && this.progressive) this.refreshOverlay()
+    if (overlayOnly) this.refreshOverlay()
     else this.refresh()
     if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
     return out
   }
 
-  /** Marks and caret geometry changed while the rest of the document is still being laid out. */
+  /** Marks changed without altering layout, pages, selection, or toolbar state. */
   private refreshOverlay() {
     if (this.disposed) return
     this.overlay = JSON.parse(this.doc.overlay())
-    const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
-    const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
-    state.page = { current: Math.min(page, state.pages - 1) + 1, total: state.pages }
-    this.state = state
     this.notify()
   }
 

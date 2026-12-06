@@ -274,6 +274,7 @@ impl WordView {
         let s = Splice { container, index: index as u32, removed, inserted };
         if story == StoryId::Body {
             self.dirty.note(&s, false);
+            self.spell_dirty.note(&s, false);
         }
         self.unrecorded = false;
         Some(WStep::Text(story, s))

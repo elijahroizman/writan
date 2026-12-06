@@ -2,7 +2,7 @@
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
 use office_engine::pos::{Path, Pos, Selection};
-use office_word::view::{BorderScope, Move, TableOp, Toggle, WordView};
+use office_word::view::{BorderScope, Move, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -199,6 +199,18 @@ enum Cmd {
         set: String,
         marks: Vec<(String, Vec<u32>, u32, u32)>,
     },
+    /// Incrementally updates marks in `set`: removes marks in top-level blocks `from..oldEnd`
+    /// (and any ids in `removeIds`), shifts surviving marks at `>= oldEnd` by `+delta`, and
+    /// appends `marks` (UTF-16 offsets).
+    PatchMarks {
+        set: String,
+        from: u32,
+        old_end: u32,
+        delta: i64,
+        #[serde(default)]
+        remove_ids: Vec<String>,
+        marks: Vec<(String, Vec<u32>, u32, u32)>,
+    },
     /// Accepts (`accept`) or rejects every tracked change; answers how many there were.
     ResolveRevisions {
         accept: bool,
@@ -237,6 +249,31 @@ fn fnv(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100_0000_01b3);
     }
     h
+}
+
+/// Converts UTF-16 `(id, path, start, end)` marks into UTF-8 `Pos` pairs, reusing the last
+/// paragraph's flat text when consecutive marks fall in the same paragraph.
+fn resolve_marks(blocks: &[office_core::model::Block], marks: Vec<(String, Vec<u32>, u32, u32)>) -> Vec<(String, Pos, Pos)> {
+    let mut cached: Option<(Path, String)> = None;
+    let mut out = Vec::with_capacity(marks.len());
+    for (id, raw_path, a, b) in marks {
+        let path = Path(raw_path);
+        let text = if let Some((ref cp, ref ct)) = cached {
+            if *cp == path {
+                ct.as_str()
+            } else {
+                let Some(p) = office_engine::pos::para(blocks, &path) else { continue };
+                cached = Some((path.clone(), office_engine::text::flat(p).text));
+                cached.as_ref().unwrap().1.as_str()
+            }
+        } else {
+            let Some(p) = office_engine::pos::para(blocks, &path) else { continue };
+            cached = Some((path.clone(), office_engine::text::flat(p).text));
+            cached.as_ref().unwrap().1.as_str()
+        };
+        out.push((id, Pos::new(path.clone(), byte_offset(text, a)), Pos::new(path, byte_offset(text, b))));
+    }
+    out
 }
 
 #[wasm_bindgen]
@@ -414,6 +451,57 @@ impl WordDoc {
         json(&out)
     }
 
+    /// Peeks what changed in the body since `ackSpellDelta()` was last called:
+    /// `{ kind: "clean" | "full", blockCount }` or
+    /// `{ kind: "blocks", first, end, oldEnd, delta, blockCount, paragraphs: [[path, text], ...] }`.
+    #[wasm_bindgen(js_name = spellDelta)]
+    pub fn spell_delta(&self) -> String {
+        match self.view.spell_delta() {
+            SpellDelta::Clean { block_count } => json(&serde_json::json!({
+                "kind": "clean",
+                "blockCount": block_count,
+            })),
+            SpellDelta::Full { block_count } => json(&serde_json::json!({
+                "kind": "full",
+                "blockCount": block_count,
+            })),
+            SpellDelta::Blocks { first, end, old_end, delta, block_count } => {
+                let paragraphs = self.view.paragraphs_in_blocks(first, end);
+                json(&serde_json::json!({
+                    "kind": "blocks",
+                    "first": first,
+                    "end": end,
+                    "oldEnd": old_end,
+                    "delta": delta,
+                    "blockCount": block_count,
+                    "paragraphs": paragraphs,
+                }))
+            }
+        }
+    }
+
+    /// Acknowledges that the spellchecker committed its results for the current body state.
+    #[wasm_bindgen(js_name = ackSpellDelta)]
+    pub fn ack_spell_delta(&mut self) {
+        self.view.ack_spell_dirty();
+    }
+
+    /// Body paragraphs inside top-level blocks `from..to` as `[[path, text], ...]`.
+    #[wasm_bindgen(js_name = paragraphsInRange)]
+    pub fn paragraphs_in_range(&self, from: u32, to: u32) -> String {
+        json(&self.view.paragraphs_in_blocks(from, to))
+    }
+
+    /// Top-level body block range `[start, end)` visible on pages `from_page..=to_page` (0-based),
+    /// or `null` if no pages are laid out yet.
+    #[wasm_bindgen(js_name = pageBlockRange)]
+    pub fn page_block_range(&self, from_page: usize, to_page: usize) -> String {
+        match self.view.page_block_range(from_page, to_page) {
+            Some((start, end)) => json(&(start, end)),
+            None => "null".into(),
+        }
+    }
+
     /// The selection: `{ anchor: [path, offset], focus: [path, offset], story }`, offsets in
     /// UTF-16 units of the paragraphs' text.
     pub fn selection(&self) -> String {
@@ -540,7 +628,7 @@ impl WordDoc {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
-        if !matches!(cmd, Cmd::SetMarks { .. }) {
+        if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {
             self.complete_layout();
         }
         let mut m = JsMeasurer(&self.host);
@@ -601,17 +689,12 @@ impl WordDoc {
                 v.set_marks("search", Vec::new());
             }
             Cmd::SetMarks { set, marks } => {
-                let blocks = v.body();
-                let marks = marks
-                    .into_iter()
-                    .filter_map(|(id, path, a, b)| {
-                        let path = Path(path);
-                        let p = office_engine::pos::para(blocks, &path)?;
-                        let flat = office_engine::text::flat(p);
-                        Some((id, Pos::new(path.clone(), byte_offset(&flat.text, a)), Pos::new(path, byte_offset(&flat.text, b))))
-                    })
-                    .collect();
-                v.set_marks(&set, marks);
+                let resolved = resolve_marks(v.body(), marks);
+                v.set_marks(&set, resolved);
+            }
+            Cmd::PatchMarks { set, from, old_end, delta, remove_ids, marks } => {
+                let resolved = resolve_marks(v.body(), marks);
+                v.patch_marks(&set, from, old_end, delta, &remove_ids, resolved);
             }
             Cmd::Find { query, match_case, whole_word } => {
                 self.matches = v.find(&query, match_case, whole_word);

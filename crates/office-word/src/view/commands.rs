@@ -383,6 +383,7 @@ impl WordView {
         if story == StoryId::Body {
             for s in &splices {
                 self.dirty.note(s, false);
+                self.spell_dirty.note(s, false);
             }
             self.unrecorded = false;
         }
@@ -596,7 +597,10 @@ impl WordView {
     /// Notes what an undone or redone step changed in the body.
     pub(crate) fn note_step(&mut self, step: &WStep, undo: bool) {
         match step {
-            WStep::Text(StoryId::Body, s) => self.dirty.note(s, undo),
+            WStep::Text(StoryId::Body, s) => {
+                self.dirty.note(s, undo);
+                self.spell_dirty.note(s, undo);
+            }
             WStep::Text(..) => {}
             WStep::Origin { .. } => self.dirty = super::Dirty::Full,
             WStep::External(_) => {}
