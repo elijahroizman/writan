@@ -379,6 +379,7 @@ jobs:
         working-directory: crates
     steps:
       - name: Exclude workspace and Cargo from Defender scanning
+        working-directory: .
         shell: pwsh
         run: |
           try {
@@ -504,6 +505,7 @@ jobs:
         working-directory: src-tauri
     steps:
       - name: Exclude workspace and Cargo from Defender scanning
+        working-directory: .
         shell: pwsh
         run: |
           try {
@@ -533,6 +535,7 @@ jobs:
         working-directory: src-tauri
     steps:
       - name: Exclude workspace and Cargo from Defender scanning
+        working-directory: .
         shell: pwsh
         run: |
           try {
