@@ -5,7 +5,7 @@ use lopdf::{decode_text_string, Dictionary, Document, IncrementalDocument, Objec
 use pdf_writer::{types::TextRenderingMode, Content, Name, Pdf, Ref};
 
 use crate::flate;
-use crate::fonts::{FontId, FontSpec, Fonts};
+use crate::fonts::{FontId, FontSpec, FontStore, Fonts};
 use crate::model::{OcrPageLayer, PdfInspection};
 use crate::svg_path::Matrix;
 
@@ -512,7 +512,8 @@ fn inject_ocr_text_layer_with<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
         occupied.extend(fonts.iter().map(|(name, _)| name.clone()));
         page_resources.insert(page_id, (resources, fonts));
     }
-    let mut fonts = Fonts::new(blobs);
+    let font_store = FontStore::new(blobs);
+    let mut fonts = Fonts::new(&font_store);
     let names = (0..)
         .map(|i| format!("F_WOCR_{i}"))
         .filter(|name| {

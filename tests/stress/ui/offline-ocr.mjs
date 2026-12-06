@@ -17,9 +17,9 @@ const port = String(Number(process.env.WRITAN_PORT) || 4173)
 const appUrl = `http://127.0.0.1:${port}/`
 const lazyAssets = /(?:tesseract-core|office_pdf_wasm)/i
 const fontPaths = {
-  Latin: 'LiberationSans-Regular.ttf',
-  Hebrew: 'LiberationSans-Regular.ttf',
-  Arabic: 'pdf/NotoSansArabic-Regular.ttf',
+  Latin: 'LiberationSans-Regular.woff2',
+  Hebrew: 'LiberationSans-Regular.woff2',
+  Arabic: 'pdf/NotoSansArabic-Regular.woff2',
 }
 
 export const english = [
@@ -86,7 +86,7 @@ async function startAssets() {
   const server = createServer(async (request, response) => {
     const pathname = new URL(request.url, appUrl).pathname
     const pack = /^\/(packs|corrupt)\/([a-z_]+)\.traineddata$/.exec(pathname)
-    const font = /^\/fonts\/(Latin|Hebrew|Arabic)\.ttf$/.exec(pathname)
+    const font = /^\/fonts\/(Latin|Hebrew|Arabic)\.woff2$/.exec(pathname)
     response.setHeader('Access-Control-Allow-Origin', '*')
     response.setHeader('Cache-Control', 'no-store')
     try {
@@ -106,7 +106,7 @@ async function startAssets() {
         }
       }
       if (font) {
-        response.writeHead(200, { 'Content-Type': 'font/ttf' })
+        response.writeHead(200, { 'Content-Type': 'font/woff2' })
         response.end(await readFile(path.join(root, 'src/engine/fonts', fontPaths[font[1]])))
         return
       }
@@ -187,7 +187,7 @@ export async function withOcrBrowser(run) {
         window.ocrApi = await window.__loadPdfOcrTestApi()
         const style = document.createElement('style')
         style.textContent = ['Latin', 'Hebrew', 'Arabic'].map(font =>
-          `@font-face { font-family: Fixture${font}; src: url("${url}/fonts/${font}.ttf") format("truetype"); }`).join('\n')
+          `@font-face { font-family: Fixture${font}; src: url("${url}/fonts/${font}.woff2") format("woff2"); }`).join('\n')
         document.head.append(style)
       }, assets.url)
       await run({ ...session, assets, requests, startupRequests })

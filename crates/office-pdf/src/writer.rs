@@ -7,7 +7,7 @@ use pdf_writer::{
 };
 
 use crate::color::{Color, Gradient};
-use crate::fonts::{FontSpec, Fonts};
+use crate::fonts::{FontSpec, FontStore, Fonts};
 use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadata};
 use crate::svg_path::{self, Geometry, Matrix};
 use crate::{flate, image_pdf};
@@ -39,7 +39,8 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
 ) -> Result<Vec<u8>, String> {
-    let mut engine = Engine::new(media, fonts);
+    let font_store = FontStore::new(fonts);
+    let mut engine = Engine::new(media, &font_store);
     // Each style's font and colour, read once rather than for every piece of text.
     let specs: Vec<_> = input
         .styles
@@ -109,14 +110,11 @@ pub(crate) struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
-    pub fn new<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
-        media: &'a HashMap<KM, VM>,
-        blobs: &'a HashMap<KF, VF>,
-    ) -> Self {
+    pub fn new<KM: Borrow<str>, VM: AsRef<[u8]>>(media: &'a HashMap<KM, VM>, store: &'a FontStore<'a>) -> Self {
         let mut pdf = Pdf::new();
         pdf.set_version(1, 7);
         let media = media.iter().map(|(k, v)| (k.borrow(), v.as_ref())).collect();
-        let fonts = Fonts::new(blobs);
+        let fonts = Fonts::new(store);
         let font_names = (0..fonts.len()).map(|id| (id, format!("F{id}"))).collect();
         Self { pdf, next: Ref::new(5), pages: Vec::new(), media, images: HashMap::new(), opacities: HashMap::new(), fonts, font_names }
     }

@@ -14,12 +14,12 @@ fn fonts() -> HashMap<String, Vec<u8>> {
         };
     }
     HashMap::from([
-        ("carlito:regular".into(), font!("Carlito-Regular.ttf")),
-        ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.ttf")),
-        ("liberation-sans:regular".into(), font!("LiberationSans-Regular.ttf")),
-        ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.ttf")),
-        ("noto-math:regular".into(), font!("pdf/NotoSansMath-Regular.ttf")),
-        ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.ttf")),
+        ("carlito:regular".into(), font!("Carlito-Regular.woff2")),
+        ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.woff2")),
+        ("liberation-sans:regular".into(), font!("LiberationSans-Regular.woff2")),
+        ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.woff2")),
+        ("noto-math:regular".into(), font!("pdf/NotoSansMath-Regular.woff2")),
+        ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.woff2")),
     ])
 }
 
