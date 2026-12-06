@@ -9,6 +9,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+js-sys.workspace = true
 office-core.workspace = true
 office-engine.workspace = true
 office-sheets.workspace = true

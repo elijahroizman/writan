@@ -1,6 +1,7 @@
 //! One-click document conversion between Office formats, clean LLM-friendly Markdown, and plain text.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use office_core::convert::{plain_text, to_kind};
 use office_core::model::{
@@ -17,20 +18,21 @@ use office_word::view::math;
 use office_word::{ListKind, Words};
 use wasm_bindgen::prelude::*;
 
-use office_wasm::err;
+use office_wasm::{byte_array, err, shared_bytes};
 
 /// Converts a document (`docx`, `pptx`, `ppt`, `xlsx`, `xlsm`, `csv`, `tsv`, `md`, `txt`) into
 /// `target` (`docx`, `pptx`, `xlsx`, `csv`, `md`, `txt`).
 #[wasm_bindgen(js_name = convertDocument)]
-pub fn convert_document(bytes: &[u8], name: &str, target: &str) -> Result<Vec<u8>, JsError> {
-    convert_inner(bytes, name, target).map_err(err)
+pub fn convert_document(bytes: &js_sys::Uint8Array, name: &str, target: &str) -> Result<js_sys::Uint8Array, JsError> {
+    let out = convert_inner_arc(shared_bytes(bytes), name, target).map_err(err)?;
+    Ok(byte_array(&out))
 }
 
 /// Exports a document (`docx`, `pptx`, `ppt`, `xlsx`, `xlsm`, `csv`, `tsv`, `md`, `txt`) as clean
 /// Markdown suitable for feeding to LLMs.
 #[wasm_bindgen(js_name = toMarkdown)]
-pub fn to_markdown(bytes: &[u8], name: &str) -> Result<String, JsError> {
-    to_markdown_inner(bytes, name).map_err(err)
+pub fn to_markdown(bytes: &js_sys::Uint8Array, name: &str) -> Result<String, JsError> {
+    to_markdown_inner_arc(shared_bytes(bytes), name).map_err(err)
 }
 
 fn compiler() -> Compiler {
@@ -41,18 +43,18 @@ fn ext_lower(name: &str) -> String {
     name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
 }
 
-fn open_document(bytes: &[u8], name: &str) -> office_core::Result<Document> {
+fn open_document_arc(bytes: Arc<[u8]>, name: &str) -> office_core::Result<Document> {
     let ext = ext_lower(name);
     if matches!(ext.as_str(), "md" | "markdown") {
-        let text = String::from_utf8_lossy(bytes);
+        let text = String::from_utf8_lossy(&bytes);
         return Ok(markdown_to_word(&text));
     }
     if ext == "txt" {
-        let text = String::from_utf8_lossy(bytes);
+        let text = String::from_utf8_lossy(&bytes);
         return Ok(plain_text_to_word(&text));
     }
     let comp = compiler();
-    let mut doc = comp.read(bytes, Some(name))?;
+    let mut doc = comp.read_arc(bytes, Some(name))?;
     if doc.kind == Kind::Sheets {
         recalculate_missing_formulas(&mut doc);
     }
@@ -106,14 +108,18 @@ fn recalculate_missing_formulas(doc: &mut Document) {
 }
 
 pub fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Result<Vec<u8>> {
+    convert_inner_arc(Arc::from(bytes), name, target)
+}
+
+fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core::Result<Vec<u8>> {
     match target {
-        "md" | "markdown" => Ok(to_markdown_inner(bytes, name)?.into_bytes()),
+        "md" | "markdown" => Ok(to_markdown_inner_arc(bytes, name)?.into_bytes()),
         "txt" => {
             let ext = ext_lower(name);
             if matches!(ext.as_str(), "txt" | "md" | "markdown") {
                 return Ok(bytes.to_vec());
             }
-            let doc = open_document(bytes, name)?;
+            let doc = open_document_arc(bytes, name)?;
             Ok(plain_text(&doc)?.into_bytes())
         }
         "docx" | "pptx" | "xlsx" | "csv" => {
@@ -124,7 +130,7 @@ pub fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Res
                 "csv" => Kind::Csv,
                 _ => unreachable!(),
             };
-            let doc = open_document(bytes, name)?;
+            let doc = open_document_arc(bytes, name)?;
             let converted = if doc.kind == kind { doc } else { to_kind(&doc, kind)? };
             compiler().write(&converted, kind)
         }
@@ -133,14 +139,18 @@ pub fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Res
 }
 
 pub fn to_markdown_inner(bytes: &[u8], name: &str) -> office_core::Result<String> {
+    to_markdown_inner_arc(Arc::from(bytes), name)
+}
+
+fn to_markdown_inner_arc(bytes: Arc<[u8]>, name: &str) -> office_core::Result<String> {
     let ext = ext_lower(name);
     if matches!(ext.as_str(), "md" | "markdown") {
-        return Ok(normalize_markdown(&String::from_utf8_lossy(bytes)));
+        return Ok(normalize_markdown(&String::from_utf8_lossy(&bytes)));
     }
     if ext == "txt" {
-        return Ok(normalize_markdown(&String::from_utf8_lossy(bytes)));
+        return Ok(normalize_markdown(&String::from_utf8_lossy(&bytes)));
     }
-    let doc = open_document(bytes, name)?;
+    let doc = open_document_arc(bytes, name)?;
     document_to_markdown(&doc)
 }
 

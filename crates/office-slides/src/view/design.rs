@@ -87,6 +87,10 @@ impl SlidesView {
     }
 
     pub fn apply_theme_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<bool> {
+        self.apply_theme_arc(name, std::sync::Arc::from(bytes))
+    }
+
+    pub fn apply_theme_arc(&mut self, name: &str, bytes: std::sync::Arc<[u8]>) -> Result<bool> {
         if !self.can_apply_theme() {
             return Ok(false);
         }
@@ -98,7 +102,7 @@ impl SlidesView {
             if !THEME_NAMES.contains(&name) {
                 return Err(Error::Invalid(format!("unknown theme: {name}")));
             }
-            Package::read(bytes)?
+            Package::read_arc(bytes)?
         };
         let before = self.design();
         let mut after = before.clone();

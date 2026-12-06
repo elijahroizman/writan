@@ -15,6 +15,8 @@ use wasm_bindgen::prelude::*;
 
 /// For [`impl_wasm_doc_common!`], which runs in the crates that use it.
 #[doc(hidden)]
+pub use js_sys as __js_sys;
+#[doc(hidden)]
 pub use serde_json as __serde_json;
 
 /// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`
@@ -85,8 +87,9 @@ macro_rules! impl_wasm_doc_common {
                 $crate::__serde_json::from_str(op).is_ok_and(|op| self.view.recovery_apply(&op))
             }
 
-            pub fn save(&mut self) -> ::core::result::Result<::std::vec::Vec<u8>, ::wasm_bindgen::JsError> {
-                self.view.save().map_err($crate::err)
+            pub fn save(&mut self) -> ::core::result::Result<$crate::__js_sys::Uint8Array, ::wasm_bindgen::JsError> {
+                let bytes = self.view.save().map_err($crate::err)?;
+                Ok($crate::byte_array(&bytes))
             }
         }
     };
