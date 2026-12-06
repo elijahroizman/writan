@@ -65,21 +65,27 @@ fn file_class(ext: &str) -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub fn default_apps<R: Runtime>(app: AppHandle<R>, exts: Vec<String>) -> Vec<DefaultStatus> {
-    exts.into_iter()
-        .map(|ext| {
-            let is_default = is_default(&app, &ext);
-            DefaultStatus { ext, is_default }
-        })
-        .collect()
+pub async fn default_apps<R: Runtime>(app: AppHandle<R>, exts: Vec<String>) -> Vec<DefaultStatus> {
+    tauri::async_runtime::spawn_blocking(move || {
+        exts.into_iter()
+            .map(|ext| {
+                let is_default = is_default(&app, &ext);
+                DefaultStatus { ext, is_default }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn set_default_apps<R: Runtime>(
+pub async fn set_default_apps<R: Runtime>(
     app: AppHandle<R>,
     exts: Vec<String>,
 ) -> Result<SetDefaults, String> {
-    set_defaults(&app, &exts)
+    tauri::async_runtime::spawn_blocking(move || set_defaults(&app, &exts))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ── macOS

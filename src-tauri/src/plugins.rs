@@ -53,21 +53,25 @@ fn read_manifest(dir: &Path) -> Option<InstalledPlugin> {
 }
 
 #[tauri::command]
-pub fn installed_plugins<R: Runtime>(app: AppHandle<R>) -> Vec<InstalledPlugin> {
+pub async fn installed_plugins<R: Runtime>(app: AppHandle<R>) -> Vec<InstalledPlugin> {
     let Ok(dir) = plugins_dir(&app) else {
         return Vec::new();
     };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let manifest = read_manifest(&entry.path())?;
-            (valid_id(&name) && manifest.id == name).then_some(manifest)
-        })
-        .collect()
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let manifest = read_manifest(&entry.path())?;
+                (valid_id(&name) && manifest.id == name).then_some(manifest)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -106,17 +110,19 @@ pub async fn install_plugin<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn remove_plugin<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
+pub async fn remove_plugin<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), String> {
     if !valid_id(&id) {
         return Err("Unknown plugin".into());
     }
     let dir = plugins_dir(&app)?.join(&id);
-    match fs::remove_dir_all(&dir) {
+    tauri::async_runtime::spawn_blocking(move || match fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("Couldn't remove the plugin: {e}"))
         }
         _ => Ok(()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The updater's public key from tauri.conf.json: base64 of a minisign public key file.
