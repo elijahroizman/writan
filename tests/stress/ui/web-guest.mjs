@@ -164,8 +164,8 @@ try {
   await b.page.keyboard.type(' Bo after reconnecting.')
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Bo after reconnecting.'))
   check('both ways still edit after reconnecting', (await docText(a.page)) === (await docText(b.page)))
-  await b.page.waitForFunction(() => document.querySelector('.share-btn .share-avatar'))
-  check('the guest sees who’s here', (await b.page.locator('.share-btn .share-avatar').count()) >= 1)
+  await b.page.waitForFunction(() => document.querySelector('.share-faces .share-avatar'))
+  check('the guest sees who’s here', (await b.page.locator('.share-faces .share-avatar').count()) >= 1)
   if (shots) await b.page.screenshot({ path: `${shots}/word.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })
   // Download Writan goes to the releases page.
   const popup = b.context.waitForEvent('page')

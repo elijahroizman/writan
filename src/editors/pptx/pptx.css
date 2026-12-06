@@ -15,7 +15,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 10px 10px 24px 4px;
+  padding: 4px 4px 4px 0;
   outline: none;
 }
 
@@ -56,10 +56,10 @@
 }
 
 .slide-number {
-  width: 18px;
+  width: 16px;
   flex: none;
-  text-align: right;
-  font-size: 11.5px;
+  text-align: center;
+  font-size: 12px;
   color: var(--fg-faint);
   padding-top: 2px;
   font-variant-numeric: tabular-nums;
@@ -67,28 +67,28 @@
 
 .slide-item.active .slide-number {
   color: var(--fg);
-  font-weight: 600;
 }
 
 .slide-thumb {
   flex: 1;
   min-width: 0;
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
   box-shadow: 0 0 0 1px var(--line);
 }
 
+/* The current slide: a blue ring with a gap of the block's color. */
 .slide-item.active .slide-thumb,
 .slide-item.picked .slide-thumb {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px var(--accent);
 }
 
 .slide-item.picked:not(.active) .slide-thumb {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .slide-list:focus-visible .slide-item.active .slide-thumb {
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .slide-transition-mark {
@@ -254,18 +254,33 @@
   backface-visibility: hidden;
 }
 
-/* Speaker notes under the slide. */
+/* Speaker notes under the slide, in a soft block. */
 .notes-pane {
   flex: none;
-  height: var(--notes-h, 120px);
-  border-top: 1px solid var(--line);
-  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  height: var(--notes-h, 132px);
+  margin: 0 16px 8px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--block);
+}
+
+.notes-head {
+  flex: none;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  color: var(--fg-faint);
+  font-size: 12px;
 }
 
 .notes-pane textarea {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  height: 100%;
-  padding: 12px 20px 48px;
+  padding: 2px 6px 6px;
   border: 0;
   outline: none;
   resize: none;
@@ -277,28 +292,10 @@
 }
 
 .notes-pane textarea::placeholder {
-  color: var(--fg-muted);
+  color: var(--fg-faint);
 }
 
-/* Nine colours across the inspector on one line: they share the width rather than wrap. */
-.swatches.one-line {
-  flex-wrap: nowrap;
-  justify-content: space-between;
-  gap: 3px;
-}
 
-.swatches.one-line .swatch {
-  flex: 0 1 22px;
-  min-width: 0;
-  height: auto;
-  aspect-ratio: 1;
-}
-
-.btn.layer-btn {
-  justify-content: flex-start;
-  min-width: 0;
-  padding: 0 10px;
-}
 
 .transition-preview {
   display: block;

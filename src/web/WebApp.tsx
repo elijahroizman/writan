@@ -11,10 +11,9 @@ import '../components/settings.css'
 
 import { Download, FileDown, FileWarning } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { ChatButton } from '../components/AgentChat'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
-import { ShareButton } from '../components/ShareButton'
+import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
@@ -211,7 +210,7 @@ function Joined({ tabId }: { tabId: string }) {
           <span className="web-title-text">{tab.title}</span>
         </span>
         <div className="titlebar-spacer" />
-        {live && <ChatButton />}
+        {live && <ShareFaces />}
         {live && <ShareButton />}
         <Button className="web-report" title="Report a rendering problem with this document" onClick={() => useRenderReport.getState().open(tabId)}>
           <FileWarning size={14} /> <span className="web-label">Looks wrong</span>

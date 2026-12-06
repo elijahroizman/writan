@@ -11,6 +11,130 @@ export interface AutosaveSettings {
   kinds: Record<string, boolean>
 }
 
+export type SidebarKind = 'docx' | 'pptx' | 'xlsx' | 'pdf' | 'md'
+
+export interface InspectorBlockDef {
+  id: string
+  label: string
+  /** Plain-word condition for blocks that only appear when a matching selection or feature is active. */
+  when?: string
+}
+
+export interface SidebarConfig {
+  /** Block ids in display order. */
+  order: string[]
+  /** Block ids hidden from the inspector. */
+  hidden: string[]
+}
+
+export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
+
+export const SIDEBAR_KINDS: readonly SidebarKind[] = ['docx', 'pptx', 'xlsx', 'pdf', 'md']
+
+export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]> = {
+  docx: [
+    { id: 'text', label: 'Text' },
+    { id: 'paragraph', label: 'Paragraph' },
+    { id: 'insert', label: 'Insert' },
+    { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
+    { id: 'equation', label: 'Equation', when: 'With an equation selected' },
+    { id: 'image', label: 'Image', when: 'With an image selected' },
+    { id: 'table', label: 'Table', when: 'In a table' },
+    { id: 'comments', label: 'Comments' },
+    { id: 'linked-excel', label: 'Linked Excel' },
+    { id: 'page', label: 'Page' },
+    { id: 'file', label: 'File' },
+  ],
+  pptx: [
+    { id: 'insert', label: 'Insert' },
+    { id: 'equation', label: 'Equation', when: 'With an equation selected' },
+    { id: 'table', label: 'Table', when: 'With a table selected' },
+    { id: 'text', label: 'Text', when: 'With text selected' },
+    { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },
+    { id: 'object', label: 'Object', when: 'With an object selected' },
+    { id: 'link', label: 'Link', when: 'With one object selected' },
+    { id: 'slide', label: 'Slide', when: 'With nothing selected' },
+    { id: 'transition', label: 'Transition', when: 'With nothing selected' },
+    { id: 'design', label: 'Design' },
+    { id: 'linked-excel', label: 'Linked Excel' },
+    { id: 'present', label: 'Present' },
+  ],
+  xlsx: [
+    { id: 'cells', label: 'Cells' },
+    { id: 'alignment', label: 'Alignment' },
+    { id: 'chart', label: 'Chart' },
+    { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
+    { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
+    { id: 'rows-columns', label: 'Rows and columns' },
+    { id: 'sheet', label: 'Sheet' },
+    { id: 'file', label: 'File' },
+  ],
+  pdf: [
+    { id: 'annotate', label: 'Annotate' },
+    { id: 'sign', label: 'Sign' },
+    { id: 'form', label: 'Form', when: 'When a PDF has a form' },
+    { id: 'page', label: 'Page' },
+    { id: 'edit', label: 'Edit' },
+    { id: 'document', label: 'Document' },
+  ],
+  md: [
+    { id: 'export', label: 'Export' },
+  ],
+}
+
+export function defaultSidebar(kind: SidebarKind): SidebarConfig {
+  return { order: INSPECTOR_BLOCKS[kind].map((b) => b.id), hidden: [] }
+}
+
+export function defaultSidebars(): SidebarsSettings {
+  return {
+    docx: defaultSidebar('docx'),
+    pptx: defaultSidebar('pptx'),
+    xlsx: defaultSidebar('xlsx'),
+    pdf: defaultSidebar('pdf'),
+    md: defaultSidebar('md'),
+  }
+}
+
+export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig {
+  const defaults = INSPECTOR_BLOCKS[kind].map((b) => b.id)
+  if (!isRecord(raw)) return { order: defaults, hidden: [] }
+  const known = new Set(defaults)
+  const seen = new Set<string>()
+  const order: string[] = []
+  if (Array.isArray(raw.order)) {
+    for (const id of raw.order) {
+      if (typeof id === 'string' && known.has(id) && !seen.has(id)) {
+        seen.add(id)
+        order.push(id)
+      }
+    }
+  }
+  for (const id of defaults) {
+    if (!seen.has(id)) order.push(id)
+  }
+  const hiddenSeen = new Set<string>()
+  const hidden: string[] = []
+  if (Array.isArray(raw.hidden)) {
+    for (const id of raw.hidden) {
+      if (typeof id === 'string' && known.has(id) && !hiddenSeen.has(id)) {
+        hiddenSeen.add(id)
+        hidden.push(id)
+      }
+    }
+  }
+  return { order, hidden }
+}
+
+export function validateSidebars(raw: unknown): SidebarsSettings {
+  const out = defaultSidebars()
+  if (!isRecord(raw)) return out
+  for (const kind of SIDEBAR_KINDS) {
+    if (kind in raw) out[kind] = validateSidebar(kind, raw[kind])
+  }
+  return out
+}
+
 export interface Settings {
   appIcon: AppIcon
   autosave: AutosaveSettings
@@ -20,6 +144,8 @@ export interface Settings {
   history: boolean
   /** Days a file or folder stays in Home's Recent list after it was last opened. */
   recentDays: number
+  /** Per document kind: inspector block order and hidden block ids. */
+  sidebars: SidebarsSettings
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -32,6 +158,7 @@ export const DEFAULT_SETTINGS: Settings = {
   previewDelay: 3,
   history: true,
   recentDays: 3,
+  sidebars: defaultSidebars(),
 }
 
 const KEY = 'workspace.settings'
@@ -58,7 +185,8 @@ function load(): Settings {
     const previewDelay = typeof parsed.previewDelay === 'number' && PREVIEW_DELAYS.includes(parsed.previewDelay) ? parsed.previewDelay : DEFAULT_SETTINGS.previewDelay
     const history = typeof parsed.history === 'boolean' ? parsed.history : DEFAULT_SETTINGS.history
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
-    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays }
+    const sidebars = validateSidebars(parsed.sidebars)
+    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars }
     const old = parsed.autosave
     const defaults = DEFAULT_SETTINGS.autosave
     const kinds = { ...defaults.kinds }
@@ -73,13 +201,13 @@ function load(): Settings {
     let enabled = defaults.enabled
     if (typeof old.enabled === 'boolean') enabled = old.enabled
     else if ('root' in old) enabled = typeof old.root === 'string' && old.root.length > 0
-    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays }
+    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays, sidebars }
   } catch {
     return DEFAULT_SETTINGS
   }
 }
 
-export type SettingsPage = 'general' | 'autosave' | 'appearance' | 'ai' | 'shortcuts' | 'licenses'
+export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'plugins' | 'updates' | 'about' | 'licenses'
 
 interface SettingsState extends Settings {
   /** Whether the Settings window is showing. */
@@ -93,11 +221,14 @@ interface SettingsState extends Settings {
   setHistory(on: boolean): void
   setRecentDays(days: number): void
   setAppIcon(icon: AppIcon): void
+  setSidebar(kind: SidebarKind, config: SidebarConfig): void
+  resetSidebar(kind: SidebarKind): void
+  resetSidebars(): void
 }
 
 const persist = () => {
-  const { autosave, appIcon, previewDelay, history, recentDays } = useSettings.getState()
-  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays } satisfies Settings & { version: number }))
+  const { autosave, appIcon, previewDelay, history, recentDays, sidebars } = useSettings.getState()
+  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays, sidebars } satisfies Settings & { version: number }))
 }
 
 export const useSettings = create<SettingsState>((set, get) => ({
@@ -125,6 +256,18 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   setAppIcon: (appIcon) => {
     set({ appIcon })
+    persist()
+  },
+  setSidebar: (kind, config) => {
+    set({ sidebars: { ...get().sidebars, [kind]: validateSidebar(kind, config) } })
+    persist()
+  },
+  resetSidebar: (kind) => {
+    set({ sidebars: { ...get().sidebars, [kind]: defaultSidebar(kind) } })
+    persist()
+  },
+  resetSidebars: () => {
+    set({ sidebars: defaultSidebars() })
     persist()
   },
 }))

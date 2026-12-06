@@ -219,16 +219,14 @@ textarea.form-field {
   cursor: text;
 }
 
-.tool-hint {
-  margin: 0;
-  font-size: 12px;
-}
-
 .slider-row {
   display: grid;
   grid-template-columns: 70px 1fr 28px;
   align-items: center;
   gap: 8px;
+  height: var(--row);
+  padding: 0 8px;
+  color: var(--fg-muted);
 }
 
 .slider-row input {
@@ -247,6 +245,11 @@ textarea.form-field {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 150px;
+}
+
+/* The Pages and Outline switch sits at the top of the sidebar's block. */
+.ed-side-block .sidebar-tabs {
+  padding: 0 0 4px;
 }
 
 /* Thumbnails */
@@ -274,12 +277,11 @@ textarea.form-field {
 }
 
 .thumb.active .thumb-page {
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px var(--accent);
 }
 
 .thumb.active .thumb-label {
   color: var(--fg);
-  font-weight: 600;
 }
 
 .thumb.drop-before::before,
@@ -318,7 +320,7 @@ textarea.form-field {
 }
 
 .thumb-label {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--fg-faint);
   font-variant-numeric: tabular-nums;
 }
@@ -366,56 +368,26 @@ textarea.form-field {
   cursor: copy;
 }
 
-.form-progress {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 10px;
-  font-size: 12px;
-}
-
-.form-progress-bar {
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--field);
-  overflow: hidden;
-}
-
-.form-progress-bar span {
-  display: block;
-  height: 100%;
-  background: var(--success);
-  transition: width 0.3s;
-}
-
-/* Sign tool */
-.sign-group {
-  margin-top: 12px;
-}
-
-.sign-group-title {
-  margin-bottom: 6px;
-  font-size: 11px;
-}
-
+/* Sign block: saved signatures and initials as white tiles, then the marks. */
 .sign-list {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+  gap: 4px;
 }
 
 .sign-item {
   position: relative;
-  height: 52px;
-  border: 1px solid var(--line);
+  height: 48px;
   border-radius: var(--radius-sm);
+  background: var(--hover);
+}
+
+.sign-item:not(.sign-new) {
   background: #fff;
 }
 
 .sign-item.on {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--block), 0 0 0 3.5px var(--accent);
 }
 
 .sign-pick {
@@ -454,36 +426,27 @@ textarea.form-field {
 
 .sign-new {
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  border-style: dashed;
-  background: transparent;
+  gap: 6px;
+  border: 0;
   color: var(--fg-muted);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.sign-new svg {
+  color: var(--fg-faint);
 }
 
 .sign-new:hover {
   color: var(--fg);
-  background: var(--hover);
+  background: var(--selected);
 }
 
-.sign-marks {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.sign-marks .btn {
-  min-width: 0;
-  padding: 0 6px;
-}
-
-.sign-marks .btn.on,
-.pdf-inspector-toggle[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.pdf-sign {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .signature-dialog {
@@ -606,5 +569,5 @@ textarea.form-field {
 
 .signature-note {
   margin: 10px 0 0;
-  font-size: 11px;
+  font-size: 12px;
 }

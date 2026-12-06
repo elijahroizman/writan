@@ -155,7 +155,6 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
         >
           <FileDown size={14} /> {exporting ? 'Exporting…' : 'Export as PDF…'}
         </Button>
-        <span className="image-set-hint">Drag an image to change its place in the PDF.</span>
       </div>
       <Resizer side="left" />
     </aside>

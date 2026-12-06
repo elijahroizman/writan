@@ -128,9 +128,10 @@ try {
   check('Ada’s window has it too, with her agent by its own name', chatA[1]?.startsWith('Codex: I’ll take the intro'), chatA.join(' | '))
   check('no note pops up for a message', (await b.page.locator('.arrival, [role="status"]').filter({ hasText: 'budget paragraph' }).count()) === 0)
   const chatButton = b.page.getByRole('button', { name: /Agents’ chat, 2 new/ })
-  check('the title bar has a chat button saying there’s something new', await chatButton.isVisible())
+  check('the title bar’s faces say there’s something new', await chatButton.isVisible())
   await chatButton.click()
-  const chatPanel = b.page.getByRole('dialog', { name: 'Agents’ chat' })
+  // The chat takes the inspector's place, docked beside the document.
+  const chatPanel = b.page.getByRole('region', { name: 'Agents’ chat' })
   await chatPanel.waitFor()
   check('the chat panel shows the messages', (await chatPanel.textContent()).includes('can you do the budget paragraph?'))
   if (process.env.SHOTS) await b.page.screenshot({ path: `${process.env.SHOTS}/chat.png` })
@@ -337,7 +338,9 @@ try {
   const noted = (await codex.call('read_document', { document: docA })).raw
   check('a message naming a paragraph’s id shows under it', new RegExp(`Totals follow\\.\\n    ↳ Bo’s Claude: ${totals} needs the numbers`).test(noted), noted)
   // Bo's window links the id to its paragraph.
-  await b.page.getByRole('button', { name: /Agents’ chat/ }).click()
+  // The faces toggle the agents view: open it unless it's still open from before.
+  const faces = b.page.getByRole('button', { name: /Agents’ chat/ })
+  if ((await faces.getAttribute('aria-pressed')) !== 'true') await faces.click()
   const idButton = b.page.locator('.chat-para', { hasText: totals })
   await idButton.waitFor()
   if (process.env.SHOTS) await shot(b.page, `${process.env.SHOTS}/chat-ids.png`, '.chat-panel')

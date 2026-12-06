@@ -1,4 +1,4 @@
-// Themes: the built-in ones tint the window, theme files from Writan, T3 Code and VS Code come in,
+// Themes: the built-in ones tint the window and retired ones fall back to Writan's, theme files from Writan, T3 Code and VS Code come in,
 // a theme's CSS can't load files, the editor previews live and Cancel puts things back, Change
 // theme… picks one, and every selector the guide promises theme authors is in the app.
 import { readFileSync } from 'node:fs'
@@ -51,19 +51,31 @@ try {
   }
 
   // Built-in themes carry their hue on the surfaces, in both appearances.
+  const hue = (color) => {
+    const [r, g, b] = color.match(/[\d.]+/g).slice(0, 3).map((v) => Number(v) / 255)
+    const max = Math.max(r, g, b)
+    const d = max - Math.min(r, g, b)
+    return (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60
+  }
+  const HUES = { clay: 15, saffron: 38, fern: 154, tide: 199, lilac: 258 }
   for (const mode of ['light', 'dark']) {
     await page.evaluate((mode) => window.__workspace.useWorkspace.getState().setThemeMode(mode), mode)
-    for (const id of ['iris', 'rose', 'grove', 'ocean', 'ember']) {
+    for (const [id, want] of Object.entries(HUES)) {
       await page.evaluate((id) => {
-        localStorage.setItem('workspace.appearance', JSON.stringify({ light: id, dark: id, custom: [] }))
+        localStorage.setItem('workspace.appearance', JSON.stringify({ v: 2, light: id, dark: id, custom: [] }))
       }, id)
       await page.reload()
       await start(page)
-      const panel = saturation(await surface('--panel'))
-      const chrome = saturation(await surface('--chrome'))
-      check(`${id} tints the ${mode} sidebars and title bar`, panel > 0.2 && chrome > 0.2, `panel ${panel.toFixed(2)}, chrome ${chrome.toFixed(2)}`)
+      const [panel, chrome] = [await surface('--panel'), await surface('--chrome')]
+      const off = Math.abs(((hue(panel) - want + 540) % 360) - 180)
+      check(`${id} tints the ${mode} sidebars and title bar`, saturation(panel) > 0.12 && saturation(chrome) > 0.12 && off < 25, `${panel} ${chrome}`)
     }
   }
+  // Someone using a built-in that's gone moves to Writan's own.
+  await page.evaluate(() => localStorage.setItem('workspace.appearance', JSON.stringify({ light: 'ocean', dark: 'iris', custom: [] })))
+  await page.reload()
+  await start(page)
+  check('a retired built-in theme moves to Writan’s own', saturation(await surface('--panel')) < 0.05, await surface('--panel'))
   await page.evaluate(() => localStorage.setItem('workspace.appearance', JSON.stringify({ light: 'workspace', dark: 'workspace', custom: [] })))
   await page.evaluate(() => window.__workspace.useWorkspace.getState().setThemeMode('dark'))
   await page.reload()
@@ -79,11 +91,11 @@ try {
   await page.keyboard.press('Control+Alt+A')
   await page.waitForSelector('.palette')
   await look()
-  check('Change theme… lists the themes', (await page.locator('.palette-item').allTextContents()).some((t) => t.includes('Grove')))
-  await page.locator('.palette-input').fill('grove')
+  check('Change theme… lists the themes', (await page.locator('.palette-item').allTextContents()).some((t) => t.includes('Fern')))
+  await page.locator('.palette-input').fill('fern')
   await page.keyboard.press('Enter')
   await page.waitForTimeout(200)
-  check('picking a theme uses it for light and dark', (await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')))).dark === 'grove')
+  check('picking a theme uses it for light and dark', (await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')))).dark === 'fern')
 
   await page.keyboard.press('Control+Comma')
   await page.getByRole('button', { name: /Appearance/ }).first().click()
@@ -118,7 +130,8 @@ try {
     "colors": { "editor.background": "#112233", "button.background": "#33aa55", "sideBar.background": "#0a1a2a", },
   }`)
   check('a VS Code theme is added', /Added “Code Probe”/.test(vscode ?? ''), vscode)
-  check('its colors become Writan’s', (await vars('--canvas', '--accent', '--panel')).join() === '#112233,#33aa55,#0a1a2a', (await vars('--canvas', '--accent', '--panel')).join())
+  // The editor's background is the panel documents and sidebars share; the sidebar's own color isn't used.
+  check('its colors become Writan’s', (await vars('--canvas', '--accent', '--panel')).join() === '#112233,#33aa55,#112233', (await vars('--canvas', '--accent', '--panel')).join())
   const t3 = await addFromJson(JSON.stringify({ name: 'T3 Probe', appearance: 'dark', canvas: '#1a1b26', accent: '#7aa2f7', colors: { text: '#c0caf5' } }))
   check('a T3 Code theme is added', /Added “T3 Probe”/.test(t3 ?? ''), t3)
   check('its text color comes along', (await vars('--fg'))[0] === '#c0caf5', (await vars('--fg'))[0])

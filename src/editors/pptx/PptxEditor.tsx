@@ -25,9 +25,9 @@ import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { FindBar, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
+import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { CenterState, IconButton, PopoverMenu } from '../../components/ui'
+import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
 import type { PaintItem } from '../../engine/paint'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
@@ -562,6 +562,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       registerEditor(tab.id, {
         getRevision: () => engine.slidesVersion,
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
+        preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
           markDirty(tab.id, false)
@@ -690,7 +691,25 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [],
   )
 
-  const left = <DeckSidebar engine={engine} picked={picked} onSelect={strip.onSelect} onMove={strip.onMove} onMenu={strip.onMenu} onDelete={strip.onDelete} />
+  const left = (
+    <Section
+      title="Slides"
+      actions={
+        <IconButton
+          label="New slide"
+          size="sm"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            inspectorCb.onNewSlide({ x: r.left, y: r.bottom + 4 })
+          }}
+        >
+          <Plus size={14} />
+        </IconButton>
+      }
+    >
+      <DeckSidebar engine={engine} picked={picked} onSelect={strip.onSelect} onMove={strip.onMove} onMenu={strip.onMenu} onDelete={strip.onDelete} />
+    </Section>
+  )
 
   return (
     <Workbench
@@ -832,7 +851,7 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
   )!
   if (snap.count === 0) return null
   return (
-    <div className="canvas-bar" style={notesOpen ? { bottom: 'calc(var(--notes-h, 120px) + 12px)' } : undefined}>
+    <CanvasBar>
       <UndoRedoButtons canUndo={snap.canUndo} canRedo={snap.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
       <span className="sep" />
       <IconButton label="Previous slide" size="sm" disabled={snap.activeIndex === 0} onClick={() => callbacks.go(snap.activeIndex - 1)}>
@@ -860,7 +879,7 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
       <IconButton label={withKeys('Present', 'pptx.present')} size="sm" onClick={() => callbacks.present(snap.activeIndex)}>
         <Play size={14} />
       </IconButton>
-    </div>
+    </CanvasBar>
   )
 })
 

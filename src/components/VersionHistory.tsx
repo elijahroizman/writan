@@ -1,5 +1,5 @@
 import './version-history.css'
-import { ArchiveRestore, ChevronLeft, ChevronRight, MoreHorizontal, Pencil, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, MoreHorizontal, Pencil, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KINDS } from '../lib/kinds'
 import type { FileVersion } from '../lib/platform'
@@ -22,9 +22,7 @@ function dayName(time: number, short = false) {
   if (sameDay(d, today)) return 'Today'
   if (sameDay(d, new Date(Date.now() - 86_400_000))) return 'Yesterday'
   const year = d.getFullYear() === today.getFullYear() ? undefined : 'numeric'
-  return short
-    ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year })
-    : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year })
+  return short ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year }) : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year })
 }
 
 const timeOf = (time: number) => new Date(time).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -161,11 +159,14 @@ export function VersionHistory() {
     if (!version) return
     const day = dayName(version.time)
     const when = `${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day} at ${timeOf(version.time)}`
-    const ok = await platform.confirmDialog(`The document goes back to how it was ${day === 'Today' || day === 'Yesterday' ? when : `on ${when}`}. What it is now stays in the history, so you can come back to it.`, {
-      title: `Restore this version of “${tab.title}”?`,
-      okLabel: 'Restore',
-      kind: 'info',
-    })
+    const ok = await platform.confirmDialog(
+      `The document goes back to how it was ${day === 'Today' || day === 'Yesterday' ? when : `on ${when}`}. What it is now stays in the history, so you can come back to it.`,
+      {
+        title: `Restore this version of “${tab.title}”?`,
+        okLabel: 'Restore',
+        kind: 'info',
+      },
+    )
     if (!ok) return
     const bytes = await platform.readVersion(path, version.id)
     if (await useWorkspace.getState().restoreVersion(tab.id, bytes, `Restored from ${when}`)) {
@@ -200,62 +201,8 @@ export function VersionHistory() {
 
   const menuVersion = menu && versions?.find((v) => v.id === menu.id)
   return (
-    <Modal onClose={close}>
+    <Modal onClose={close} dim="light" className="vh-layer">
       <div ref={dialogRef} tabIndex={-1} className="vh" role="dialog" aria-modal="true" aria-label={`Version history of ${tab.title}`}>
-        <header className="vh-head">
-          <div className="vh-title">
-            {version && renaming ? (
-              <TextField
-                className="vh-rename"
-                autoFocus
-                defaultValue={version.label ?? ''}
-                placeholder="Name this version. Named versions are always kept."
-                onBlur={(e) => void rename(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void rename(e.currentTarget.value)
-                  if (e.key === 'Escape') setRenaming(false)
-                }}
-              />
-            ) : version ? (
-              <button type="button" className="vh-name" title="Name this version (named versions are always kept)" onClick={() => setRenaming(true)}>
-                <h2>{version.label || whenOf(version.time)}</h2>
-                <Pencil size={13} />
-              </button>
-            ) : (
-              <h2>{tab.title}</h2>
-            )}
-            {version && (
-              <p className="vh-sub">
-                {(() => {
-                  const facts = [version.label && whenOf(version.time), index === 0 && 'Latest', sourceNote(version), index === versions!.length - 1 && 'Oldest kept'].filter(Boolean)
-                  return facts.length > 0 && <span>{facts.join(' · ')}</span>
-                })()}
-              </p>
-            )}
-          </div>
-          <div className="vh-actions">
-            {version && (
-              <>
-                <IconButton
-                  label="More"
-                  onClick={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect()
-                    setMenu({ x: r.right, y: r.bottom + 4, id: version.id, opener: e.currentTarget })
-                  }}
-                >
-                  <MoreHorizontal size={16} />
-                </IconButton>
-                <Button variant="primary" disabled={loading || (index === 0 && !tab.dirty)} title={index === 0 && !tab.dirty ? 'This is how the document is now' : undefined} onClick={() => void restore()}>
-                  <ArchiveRestore size={14} /> Restore
-                </Button>
-              </>
-            )}
-            <IconButton label="Close (Esc)" onClick={close}>
-              <X size={16} />
-            </IconButton>
-          </div>
-        </header>
-
         <div className="vh-canvas" data-loading={loading || undefined} data-fill={fills || undefined}>
           {versions?.length === 0 ? (
             <div className="vh-center">
@@ -281,16 +228,78 @@ export function VersionHistory() {
           )}
         </div>
 
-        {(!!versions?.length || tab.dirty) && (
-          <footer className="vh-foot">
-            {!!versions?.length && <Timeline versions={versions} index={index} onPick={step} />}
-            {tab.dirty && (
-              <Button className="vh-save" onClick={() => void saveNow()} title="Save the document now, as a new version">
-                Save version
-              </Button>
-            )}
-          </footer>
-        )}
+        <div className="vh-dock">
+          <header className="vh-head">
+            <div className="vh-title">
+              {version && renaming ? (
+                <TextField
+                  className="vh-rename"
+                  autoFocus
+                  defaultValue={version.label ?? ''}
+                  placeholder="Name this version. Named versions are always kept."
+                  onBlur={(e) => void rename(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void rename(e.currentTarget.value)
+                    if (e.key === 'Escape') setRenaming(false)
+                  }}
+                />
+              ) : version ? (
+                <button type="button" className="vh-name" title="Name this version (named versions are always kept)" onClick={() => setRenaming(true)}>
+                  <h2>{version.label || whenOf(version.time)}</h2>
+                  <Pencil size={13} />
+                </button>
+              ) : (
+                <h2>{tab.title}</h2>
+              )}
+              {version && (
+                <p className="vh-sub">
+                  {(() => {
+                    const facts = [version.label && whenOf(version.time), index === 0 && 'Latest', sourceNote(version), index === versions!.length - 1 && 'Oldest kept'].filter(Boolean)
+                    return facts.length > 0 && <span>{facts.join(', ')}</span>
+                  })()}
+                </p>
+              )}
+            </div>
+            <div className="vh-actions">
+              {version && (
+                <>
+                  <IconButton
+                    label="More"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect()
+                      setMenu({ x: r.right, y: r.bottom + 4, id: version.id, opener: e.currentTarget })
+                    }}
+                  >
+                    <MoreHorizontal size={16} />
+                  </IconButton>
+                  <Button
+                    variant="primary"
+                    disabled={loading || (index === 0 && !tab.dirty)}
+                    title={index === 0 && !tab.dirty ? 'This is how the document is now' : undefined}
+                    onClick={() => void restore()}
+                  >
+                    Restore
+                  </Button>
+                </>
+              )}
+              {version && <span className="vh-sep" />}
+              <IconButton label="Close (Esc)" onClick={close}>
+                <X size={16} />
+              </IconButton>
+            </div>
+          </header>
+
+          {(!!versions?.length || tab.dirty) && (
+            <footer className="vh-foot">
+              {!!versions?.length && <Timeline versions={versions} index={index} onPick={step} />}
+              {tab.dirty && (
+                <Button className="vh-save" onClick={() => void saveNow()} title="Save the document now, as a new version">
+                  Save version
+                </Button>
+              )}
+            </footer>
+          )}
+        </div>
       </div>
       {menu && menuVersion && (
         <PopoverMenu
@@ -401,9 +410,16 @@ function Timeline({ versions, index, onPick }: { versions: FileVersion[]; index:
             setHover(at(e.clientX))
           }
         }}
-        onPointerUp={() => { tickCenters.current = null }}
-        onPointerCancel={() => { tickCenters.current = null }}
-        onPointerLeave={() => { tickCenters.current = null; setHover(null) }}
+        onPointerUp={() => {
+          tickCenters.current = null
+        }}
+        onPointerCancel={() => {
+          tickCenters.current = null
+        }}
+        onPointerLeave={() => {
+          tickCenters.current = null
+          setHover(null)
+        }}
       >
         {days.map((d) => (
           <div key={d.from} className="vh-dayrun" style={{ flexGrow: d.items.length }}>

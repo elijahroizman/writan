@@ -2,19 +2,20 @@
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
 import './share.css'
-import { Check, Copy, Link2, LogIn, RefreshCw } from 'lucide-react'
+import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, displayName, join, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
+import { colorFor, displayName, join, letIn, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
+import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
 import { isMac, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
-import { Button, Modal, Spinner, TextField } from './ui'
+import { Button, IconButton, Modal, Spinner, TextField } from './ui'
 
 export { canShare, ShareButton, showJoinDialog, showSharePanel, useSharePanel }
 
@@ -146,7 +147,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
           <p>
             {state?.message ??
-              `${isTauri ? 'People you give the code to and let in' : 'People on the same network'} can ${tab?.path ? 'open' : 'edit'} “${tab?.title ?? 'this document'}”${tab?.path ? ' and edit it' : ''} with you while it’s open here. ${tab?.path ? '' : 'Save it first: '}Your copy stays the file, and you save it as usual.`}
+              `${isTauri ? 'People you give the code to and let in' : 'People on your network'} edit “${tab?.title ?? 'this document'}” with you while it’s open here.${tab?.path ? '' : ' It’s saved first.'}`}
           </p>
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
@@ -176,89 +177,96 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     )
   } else {
     const host = state.role === 'host'
+    const waiting = host ? (state.waiting ?? []) : []
     body = (
       <>
         <header className="share-head">
           <h2 id="share-title">{host ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document'}</h2>
-          <p>
-            {state.status === 'connecting'
-              ? 'Connecting…'
-              : host
-                ? state.internet
-                  ? 'Give this code to the people you want to edit with, wherever they are. You let each of them in, and their AI agents.'
-                  : state.code
-                  ? 'Give this code to people on your network. Anyone with it can edit while this tab is open.'
-                  : 'Send this link to people on your network. Anyone with it can edit while this tab is open.'
-                : 'Your changes go to everyone in the document. The person sharing keeps the file.'}
-          </p>
+          {state.status === 'connecting' ? <p>Connecting…</p> : !host && <p>The person sharing keeps the file.</p>}
         </header>
         <div className="share-body">
-          {host && state.code && (
-            <div className="share-code">
-              <span className="share-code-digits" aria-label={`Code ${state.code.split('').join(' ')}`}>
-                {state.code.slice(0, 3)}
-                <span className="share-code-gap" />
-                {state.code.slice(3)}
-              </span>
-              <Button onClick={() => void copy('code')}>
-                {copied === 'code' ? <Check size={14} /> : <Copy size={14} />} {copied === 'code' ? 'Copied' : 'Copy'}
-              </Button>
+          {host && (state.code || state.invite) && (
+            <div className="share-sec">
+              {state.code && (
+                <div className="share-code">
+                  <span className="share-code-digits" aria-label={`Code ${state.code.split('').join(' ')}`}>
+                    {state.code.slice(0, 3)}
+                    <span className="share-code-gap" />
+                    {state.code.slice(3)}
+                  </span>
+                  {state.internet && (
+                    <IconButton label="New code" disabled={renewing} onClick={() => void renew()}>
+                      <RefreshCw size={14} />
+                    </IconButton>
+                  )}
+                  <IconButton label={copied === 'code' ? 'Copied' : 'Copy code'} onClick={() => void copy('code')}>
+                    {copied === 'code' ? <Check size={14} /> : <Copy size={14} />}
+                  </IconButton>
+                </div>
+              )}
+              {state.internet && state.code && (
+                <div className="share-invite">
+                  <Link2 size={13} className="share-invite-icon" />
+                  <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus={webShown} onFocus={(e) => e.currentTarget.select()} />
+                  <IconButton label={copied === 'web' ? 'Copied' : 'Copy link'} onClick={() => void copy('web')}>
+                    {copied === 'web' ? <Check size={14} /> : <Copy size={14} />}
+                  </IconButton>
+                </div>
+              )}
+              {/* A browser has no code: only the relay's link, for development and the browser tests. */}
+              {!isTauri && !state.code && state.invite && (
+                <div className="share-invite">
+                  <Link2 size={13} className="share-invite-icon" />
+                  <input readOnly value={state.invite} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
+                  <IconButton label={copied === 'link' ? 'Copied' : 'Copy invite link'} onClick={() => void copy('link')}>
+                    {copied === 'link' ? <Check size={14} /> : <Copy size={14} />}
+                  </IconButton>
+                </div>
+              )}
+              {state.internetError && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
             </div>
           )}
-          {host && state.internet && state.code && (
-            <div className="share-web">
-              <span>Or send a link that opens it in a browser, with nothing to install.</span>
-              <Button onClick={() => void copy('web')}>
-                {copied === 'web' ? <Check size={14} /> : <Link2 size={14} />} {copied === 'web' ? 'Copied' : 'Copy link'}
-              </Button>
-            </div>
-          )}
-          {host && webShown && state.internet && state.code && (
-            <div className="share-invite">
-              <Link2 size={14} className="share-invite-icon" />
-              <input readOnly value={webLink(state.code)} aria-label="Browser link" autoFocus onFocus={(e) => e.currentTarget.select()} />
-            </div>
-          )}
-          {host && state.internet && (
-            <div className="share-code-meta">
-              <span>The code and link work until you stop sharing or close the document.</span>
-              <button type="button" className="share-link" disabled={renewing} onClick={() => void renew()}>
-                <RefreshCw size={12} /> New code
-              </button>
-            </div>
-          )}
-          {host && state.internetError && <p className="share-note">Sharing over the internet didn’t start ({state.internetError}), so the code works on your network only.</p>}
           {error && <p className="share-error">{error}</p>}
-          {/* A browser has no code: only the relay's link, for development and the browser tests. */}
-          {host && !isTauri && !state.code && state.invite && (
-            <div className="share-invite">
-              <Link2 size={14} className="share-invite-icon" />
-              <input readOnly value={state.invite} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
-              <Button onClick={() => void copy('link')}>
-                {copied === 'link' ? <Check size={14} /> : <Copy size={14} />} {copied === 'link' ? 'Copied' : 'Copy'}
-              </Button>
-            </div>
-          )}
-          <ul className="share-people" aria-label="People in this document">
-            <li>
-              <Avatar peer={you} you />
-              <span>{you.name}</span>
-              <span className="share-role">{host ? 'You · sharing' : 'You'}</span>
-            </li>
-            {state.peers.map((p) => (
-              <li key={p.client}>
-                <Avatar peer={p} />
-                <span>{p.name || 'Someone'}</span>
-                {(p.agent || p.host) && <span className="share-role">{p.agent ? 'AI agent' : 'Sharing'}</span>}
+          <div className="share-sec">
+            {waiting.map((r) => {
+              const peer: Peer = { client: r.request, name: r.name, color: r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name), ...(r.agent ? { agent: r.agent } : {}) }
+              return (
+                <div key={r.request} className="share-ask">
+                  <Avatar peer={peer} />
+                  <span className="share-ask-name">
+                    {r.name} <span className="faint">wants in</span>
+                  </span>
+                  <Button variant="quiet" onClick={() => void letIn(tabId, r.request, false)}>
+                    Deny
+                  </Button>
+                  <Button variant="primary" onClick={() => void letIn(tabId, r.request, true)}>
+                    Let in
+                  </Button>
+                </div>
+              )
+            })}
+            <ul className="share-people" aria-label="People in this document">
+              <li>
+                <Avatar peer={you} you />
+                <span>{you.name}</span>
+                <span className="share-role">You</span>
               </li>
-            ))}
-            {!state.peers.length && <li className="share-empty">No one else is here yet.</li>}
-          </ul>
+              {state.peers.map((p) => (
+                <li key={p.client}>
+                  <Avatar peer={p} />
+                  <span>{p.name || 'Someone'}</span>
+                  {(p.agent || p.host) && <span className="share-role">{p.agent ? 'AI agent' : 'Sharing'}</span>}
+                </li>
+              ))}
+              {!state.peers.length && <li className="share-empty">No one else is here yet.</li>}
+            </ul>
+          </div>
         </div>
         <footer className="share-foot">
-          <Button variant={host ? 'danger' : 'default'} onClick={() => stop(tabId)}>
+          <button type="button" className="share-stop" onClick={() => stop(tabId)}>
+            {host ? <CircleStop size={15} /> : <LogOut size={15} />}
             {host ? 'Stop sharing' : 'Leave'}
-          </Button>
+          </button>
         </footer>
       </>
     )

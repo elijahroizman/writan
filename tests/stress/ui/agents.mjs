@@ -108,7 +108,7 @@ try {
   // Joining shows the agent to everyone, with its name, logo and color.
   await a.page.waitForFunction(() => [...document.querySelectorAll('.arrival')].some((el) => el.textContent.includes('Codex joined')))
   check('people see a note that Codex joined', true)
-  const avatar = await a.page.locator('.share-btn .share-avatar.agent img').count()
+  const avatar = await a.page.locator('.share-faces .share-avatar.agent img').count()
   check('the title bar shows Codex’s logo', avatar === 1)
 
   const ins = await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Codex added this.\nAnd this.' })

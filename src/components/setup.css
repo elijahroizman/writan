@@ -1,432 +1,412 @@
-/* ── The onboarding (components/Setup.tsx) */
+/* ── The first run (components/Setup.tsx): a floating window over Home, four calm steps, one idea
+   each, centred, with Skip, the step dots and Back / Continue in one row at a fixed place. */
 
 .welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  overflow-y: auto;
   display: flex;
-  flex-direction: column;
-  width: min(880px, 100%);
-  max-height: calc(100vh - 48px);
-  border-radius: 16px;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.35);
+  outline: none;
+}
+
+:root[data-theme='dark'] .welcome {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+/* A fixed box, so the nav row stays put while the steps change above it. */
+.welcome-flow {
+  width: min(680px, 100%);
+  min-height: min(540px, 100%);
+  margin: auto;
+  padding: 32px 32px 20px;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 28px;
+  border-radius: var(--radius-panel);
   background: var(--panel);
   box-shadow: var(--shadow-pop);
-  overflow: hidden;
 }
 
-.welcome h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-}
-
-.welcome .btn {
-  height: 32px;
-}
-
-.welcome-kinds {
+.welcome-page {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  animation: welcome-in 0.18s ease-out;
+}
+
+@keyframes welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-page {
+    animation: none;
+  }
+}
+
+.welcome-head {
+  margin-bottom: 28px;
+  text-align: center;
+}
+
+.welcome-head h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.welcome-head p {
   margin: 6px 0 0;
   color: var(--fg-muted);
   font-size: 13px;
+  line-height: 18px;
 }
 
-.welcome-kind {
-  display: inline-flex;
+.welcome-hello {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.welcome-hello .welcome-head {
+  margin: 0;
+}
+
+/* Skip, the dots, Back and Continue. */
+.welcome-nav {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcome-nav-start,
+.welcome-nav-end {
+  display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.tour {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  min-height: 0;
-  flex: 1;
+.welcome-nav-start {
+  margin-left: -11px;
 }
 
-.tour-art {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 420px;
-  padding: 28px;
-  background: var(--canvas);
-  border-right: 1px solid var(--line);
-  overflow: hidden;
+.welcome-nav-end {
+  justify-content: flex-end;
 }
 
-.tour-text {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 36px 32px 20px;
-  overflow: auto;
+.welcome-go.btn {
+  min-width: 96px;
 }
 
-.tour-text p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.5;
+.welcome .step-dots button {
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
 }
 
-.tour-eyebrow {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--accent);
+.welcome .step-dots button.past {
+  background: color-mix(in srgb, var(--fg) 36%, transparent);
 }
 
-.tour-keys {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
+.welcome .step-dots button.on {
+  width: 16px;
+  background: var(--fg-muted);
 }
 
-.tour-keys li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 34px;
-  border-top: 1px solid var(--line-soft);
-  border-bottom: 1px solid var(--line-soft);
+.welcome .step-dots button:not(:disabled) {
+  cursor: pointer;
 }
 
-.tour-keys .kbd {
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--field);
+.welcome-hint {
   color: var(--fg-muted);
-  font-size: 11.5px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
-/* The share button, as it looks in the title bar, in a sentence. */
-.tour-inline-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 20px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--raised);
+.welcome-hint.error,
+.welcome-hint .error {
+  color: var(--danger);
+}
+
+.welcome-hint code {
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: var(--fg);
-  vertical-align: -4px;
 }
 
-.tour-facts {
+.welcome-hint .link-btn {
+  font-size: inherit;
+}
+
+.welcome-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ── A look: System, Light, Dark and a few themes, each a small window in its colors. */
+
+.look-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.look {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 6px 0 0;
   padding: 0;
-  list-style: none;
-  font-size: 13px;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
 }
 
-.tour-facts li {
+.look:hover,
+.look.on {
+  color: var(--fg);
+}
+
+.look:focus-visible {
+  outline: none;
+}
+
+.look .look-pv,
+.look .look-pv-split {
+  transition: box-shadow 0.15s;
+}
+
+.look:hover .look-pv-split,
+.look:hover > .look-pv {
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 0 0 3px var(--hover);
+}
+
+.look.on .look-pv-split,
+.look.on > .look-pv {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.look:focus-visible .look-pv-split,
+.look:focus-visible > .look-pv {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 4px var(--focus-strong);
+}
+
+.look-pv {
   position: relative;
-  padding-left: 18px;
+  height: 96px;
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px 6px;
+  border-radius: var(--radius);
+  background: var(--chrome);
+  box-shadow: 0 0 0 1px var(--line);
+  overflow: hidden;
 }
 
-.tour-facts li::before {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 0.5em;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
+.look-pv-bar {
+  height: 16px;
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  padding-left: 6px;
+}
+
+.look-pv-bar i {
+  width: 22px;
+  height: 8px;
+  border-radius: 3px 3px 0 0;
+  background: var(--panel);
+}
+
+.look-pv-panel {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.look-pv-side {
+  width: 28%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.look-pv-side i {
+  height: 12px;
+  border-radius: 3px;
+  background: var(--block);
+}
+
+.look-pv-doc {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 3px;
+  background: var(--raised);
+}
+
+.look-pv-doc i {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+
+.look-pv-doc i.accent {
+  width: 45%;
+  height: 4px;
   background: var(--accent);
 }
 
-.tour-extensions {
-  margin-top: 6px;
+.look-pv-doc i.short {
+  width: 60%;
 }
 
-.tour-agents {
-  display: flex;
-  flex-direction: column;
-  margin-top: 6px;
+/* System: Light on the left, Dark on the right. */
+.look-pv-split {
+  position: relative;
+  height: 96px;
+  border-radius: var(--radius);
 }
 
-.tour-agent {
+.look-pv-split > .look-pv {
+  position: absolute;
+  inset: 0;
+  box-shadow: none;
+}
+
+.look-pv-split > .look-pv + .look-pv {
+  clip-path: inset(0 0 0 50%);
+}
+
+.look-pv-split::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--line);
+  pointer-events: none;
+}
+
+/* ── AI agents: two columns of the agents found here. */
+
+.welcome-agents {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.welcome-agents.one {
+  width: min(296px, 100%);
+  grid-template-columns: 1fr;
+}
+
+.welcome-agent {
+  min-height: 52px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  border-top: 1px solid var(--line-soft);
+  gap: 12px;
+  padding: 10px 10px 10px 12px;
+  border-radius: var(--radius);
+  background: var(--block);
 }
 
-.tour-agent .agent-logo {
-  margin-top: 0;
+:root[data-theme='light'] .welcome-agent,
+:root[data-theme='light'] .welcome-rows {
+  box-shadow: 0 0 0 1px var(--line);
 }
 
-.tour-agent-text {
+.welcome-agent .agent-logo {
+  align-self: center;
+}
+
+.welcome-agent-text {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 6px 0;
 }
 
-.tour-agent-done {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 4px;
-  color: var(--fg-muted);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.tour-agent-done svg {
-  color: var(--accent);
-}
-
-.tour-agents-more {
-  padding-top: 10px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.tour-tex {
+.welcome-empty {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  margin-top: 6px;
+  gap: 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
-.tour-terminal {
+/* ── The last details: a card of rows. */
+
+.welcome-rows {
+  width: 100%;
+  border-radius: var(--radius);
+  background: var(--block);
+}
+
+.welcome-row {
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.welcome-row + .welcome-row {
+  border-top: 1px solid var(--line);
+}
+
+.welcome-row-icon {
   flex: none;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-top: 2px;
-  border-radius: 7px;
-  background: #1d1d1f;
-  color: #f5f5f7;
-  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  width: 20px;
+  color: var(--fg-faint);
 }
 
-.tour-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 20px;
-  border-top: 1px solid var(--line);
-  background: var(--panel);
-}
-
-.tour-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.tour-footer-actions .link-btn {
-  margin-right: 8px;
-  color: var(--fg-muted);
-  font-size: 13px;
-}
-
-.welcome-defaults {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 36px 40px 24px;
-  overflow: auto;
-}
-
-.welcome-defaults p {
-  margin: 0 0 6px;
-}
-
-.welcome-defaults .setup-defaults {
-  align-self: stretch;
-}
-
-.setup-defaults {
-  display: flex;
-  flex-direction: column;
-}
-
-.check.setup-default {
-  display: flex;
-  height: auto;
-  gap: 10px;
-  min-height: 40px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.setup-default:first-child {
-  border-top: 0;
-}
-
-.setup-default-name {
+.welcome-row-text {
   flex: 1;
-}
-
-/* The last page: the update channel and usage data. */
-.welcome-done {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 40px 48px 28px;
-  text-align: center;
-  overflow: auto;
-}
-
-.welcome-done .logo {
-  margin-bottom: 4px;
-}
-
-.welcome-done h1 {
-  font-size: 26px;
-}
-
-.welcome-done > p {
-  max-width: 440px;
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.45;
-}
-
-.welcome-choices {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: min(560px, 100%);
-  margin-top: 14px;
-  text-align: left;
-}
-
-.welcome-choice {
-  margin: 0;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--raised);
-}
-
-fieldset.welcome-choice legend {
-  float: left;
-  width: 100%;
-  margin-bottom: 10px;
-  padding: 0;
-}
-
-.welcome-usage {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-}
-
-.welcome-usage .link-btn {
-  font-size: inherit;
-}
-
-.channel-tiles {
-  clear: both;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.channel-tile {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--panel);
-  cursor: pointer;
-}
-
-.channel-tile:hover {
-  background: var(--field-hover);
-}
-
-.channel-tile:has(input:checked) {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.channel-tile:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.channel-tile input {
-  flex: none;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-}
-
-.channel-tile-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-/* The pictures: screenshots of the app, in the theme's mode. */
-.tour-shot {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
-  user-select: none;
+.welcome-row-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-:root[data-theme='dark'] .tour-shot {
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+.welcome-row-control .segmented button {
+  padding: 0 12px;
 }
-
-/* The welcome page's two documents, stacked like cards: the one behind shows its tab bar. */
-.tour-collage {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  min-height: 360px;
-}
-
-.tour-collage .tour-shot {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.tour-collage-back {
-  top: 0;
-  width: 88%;
-}
-
-.tour-collage-front {
-  top: 8%;
-  width: 100%;
-}
-
-@media (max-width: 720px) {
-  .tour {
-    grid-template-columns: 1fr;
-  }
-
-  .tour-art {
-    display: none;
-  }
-
-  .channel-tiles {
-    grid-template-columns: 1fr;
-  }
-}
-

@@ -28,7 +28,7 @@ It runs on macOS, Windows and Linux. The installer is about 25 MB and there's no
 
 - **Fast.** Writan is built on [Tauri](https://tauri.app), so it uses the system's web view instead of shipping a browser. Each document engine loads when you first open that kind of file. Writan also loads the Office engine in the background after it starts, but only on a new install or when Office files are open or in your recent files. If your open and recent files are all Markdown, the Office engine never loads.
 - **Edit together, live.** Share a Word document, presentation or workbook, and other people join with a six-digit code. Everyone sees each other's changes, carets and selections as they type. The file stays on the sharer's computer, and what crosses the internet is encrypted.
-- **AI agents inside your documents.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi can join a document you have open and work in it beside you. An agent writes and formats text, builds slides and fills in cells and charts, then looks at the pages as pictures to check its work. Its caret and name show up like a person's. In **Settings › AI**, **Add MCP server** sets up an agent on this computer and **Add skill** teaches it how to work with people.
+- **AI agents inside your documents.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi can join a document you have open and work in it beside you. An agent writes and formats text, builds slides and fills in cells and charts, then looks at the pages as pictures to check its work. Its caret and name show up like a person's. In **Settings › AI agents**, **Add MCP server** sets up an agent on this computer and **Add skill** teaches it how to work with people.
 - **Its own Office engine.** Word, PowerPoint and Excel files open in an engine written in Rust in this repository and compiled to WebAssembly. Parts of a file that Writan doesn't edit are saved back unchanged. A part you do edit, such as an Excel chart, is rebuilt, and whatever Writan doesn't model in it gets Writan's defaults. The engine calculates about 140 Excel functions itself.
 - **PDFs you can work with.** Edit a PDF as a Word document. Sign it with a signature you draw, type or photograph, fill in its forms, and move, rotate, insert or extract pages. Scanned pages are read with offline OCR, so Find works on them too.
 - **LaTeX when you want it.** The plugin compiles `.tex` files with the TeX on your computer and shows the PDF beside the source. If TeX isn't installed, Writan offers to install it.
@@ -56,7 +56,7 @@ The `writan` command opens files and folders from a terminal: `writan .` opens t
 
 ### Connect an agent
 
-Install an agent such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli) and sign in to it. The first time Writan opens, its welcome screens list the agents on your computer with a **Connect** button for each. Later, open **Settings › AI**, click **Add MCP server** and **Add skill** next to the agent, and start a new session in it. Any other agent that takes a remote MCP server can use the address shown there.
+Install an agent such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli) and sign in to it. The first time Writan opens, its welcome screen lists the agents on your computer with a **Connect** button for each. Later, open **Settings › AI agents**, click **Add MCP server** and **Add skill** next to the agent, and start a new session in it. Any other agent that takes a remote MCP server can use the address shown there.
 
 ## Why another document app?
 
@@ -68,7 +68,7 @@ Collaboration and AI agents are part of the app rather than an add-on to a cloud
 
 Sharing a document sends it to the people who join. An AI agent you connect can read the Word documents, presentations and workbooks you have open, and what it sends to its own provider is up to the agent.
 
-Writan also sends anonymous usage data to PostHog, such as which file types are opened and how long they take, so we know what to fix. It's on by default, and you can turn it off on the last page of the welcome screen or at any time with **Help make Writan better** in **Settings › General**. In the European Union, the EEA, the UK and Switzerland it starts off, and nothing is sent unless you turn it on. Writan judges where you are from the computer's time zone, without looking anything up. Usage data never includes your documents, file names or anything you type. [PRIVACY.md](./PRIVACY.md) lists exactly what is sent.
+Writan also sends anonymous usage data to PostHog, such as which file types are opened and how long they take, so we know what to fix. It's on by default, and you can turn it off on the welcome screen or at any time with **Help make Writan better** in **Settings › General**. In the European Union, the EEA, the UK and Switzerland it starts off, and nothing is sent unless you turn it on. Writan judges where you are from the computer's time zone, without looking anything up. Usage data never includes your documents, file names or anything you type. [PRIVACY.md](./PRIVACY.md) lists exactly what is sent.
 
 ## Documentation
 

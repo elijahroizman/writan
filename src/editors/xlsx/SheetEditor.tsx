@@ -2,6 +2,12 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
+  Baseline,
+  Grid2x2,
+  PaintBucket,
   ArrowDownToLine,
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -25,9 +31,10 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
-import { FindBar, InspectorHeader, UndoRedoButtons, Workbench, ZoomControls, stepZoom } from '../../components/Workbench'
+import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
+import { Act, ActGrid, ColorButton, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, Hint, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { ChartKind, ChartView } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
@@ -73,11 +80,11 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
   { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
 ]
 const LEGENDS = [
-  { value: 'none', label: 'None' },
-  { value: 'right', label: 'Right' },
-  { value: 'bottom', label: 'Bottom' },
-  { value: 'top', label: 'Top' },
-  { value: 'left', label: 'Left' },
+  { value: 'none', label: 'No legend' },
+  { value: 'right', label: 'Legend right' },
+  { value: 'bottom', label: 'Legend below' },
+  { value: 'top', label: 'Legend above' },
+  { value: 'left', label: 'Legend left' },
 ]
 
 export default function SheetEditor({ tab, active }: EditorProps) {
@@ -484,6 +491,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         prepareSave: flushDraft,
         getRevision: () => engine.revision,
         getBytes: async () => { flushDraft(); return engine.save() },
+        preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
@@ -614,6 +622,17 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onFormat: format,
       onRun: run,
       onOpenChartTypeMenu: (x: number, y: number) => actionsRef.current.chartTypeMenu(x, y),
+      onOpenBordersMenu: (x: number, y: number) =>
+        setMenu({
+          x,
+          y,
+          items: [
+            { label: 'All borders', onSelect: () => format({ borders: 'all' }) },
+            { label: 'Outside borders', onSelect: () => format({ borders: 'outside' }) },
+            { label: 'Bottom border', onSelect: () => format({ borders: 'bottom' }) },
+            { label: 'No borders', onSelect: () => format({ borders: 'none' }) },
+          ],
+        }),
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
     }),
     [format, run],
@@ -644,7 +663,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           <ChartPanel
             key={`${sheet}-${chartSel}`}
             chart={chart}
-            kind={tab.kind}
             onChange={stableInspector.onChartChange}
             onDelete={() => {
               run({ cmd: 'deleteChart', sheet, index: chartSel! })
@@ -654,12 +672,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         ) : (
           <SheetInspector
             engine={engine}
-            kind={tab.kind}
             path={tab.path}
             chartNote={chartNote}
             onFormat={stableInspector.onFormat}
             onRun={stableInspector.onRun}
             onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
+            onOpenBordersMenu={stableInspector.onOpenBordersMenu}
           />
         )
       }
@@ -758,7 +776,17 @@ const SheetSidebar = memo(function SheetSidebar({
     { sheets: engine.sheets, sheet: 0, csv: false },
   )
   return (
-    <nav className="list" aria-label="Sheets">
+    <nav className="list ed-list" aria-label="Sheets">
+      <Section
+        title="Sheets"
+        actions={
+          !csv && (
+            <IconButton label="Add sheet" size="sm" onClick={onAddSheet}>
+              <Plus size={14} />
+            </IconButton>
+          )
+        }
+      >
       {sheets.map((s, i) => !s.hidden && (renamingSheet === i ? (
         <TextField
           key={`${i}-${s.name}`}
@@ -797,11 +825,7 @@ const SheetSidebar = memo(function SheetSidebar({
           <PeerDots peers={places.filter((p) => (p.at as { sheet?: string } | null)?.sheet === s.name).map((p) => p.peer)} />
         </button>
       )))}
-      {!csv && (
-        <button type="button" className="list-item add-sheet" onClick={onAddSheet}>
-          <Plus size={13} /> <span className="label">Add sheet</span>
-        </button>
-      )}
+      </Section>
     </nav>
   )
 })
@@ -898,7 +922,7 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
     { canUndo: false, canRedo: false, sheetName: '', circularTarget: '', circularLabel: '' },
   )
   return (
-    <div className="canvas-bar">
+    <CanvasBar>
       <UndoRedoButtons canUndo={canUndo} canRedo={canRedo} onUndo={() => onRun({ cmd: 'undo' })} onRedo={() => onRun({ cmd: 'redo' })} />
       <span className="sep" />
       <span className="readout">{sheetName}</span>
@@ -929,74 +953,76 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
         onReset={() => onZoomStep('fit')}
         resetLabel="Actual size (⌘0)"
       />
-    </div>
+    </CanvasBar>
   )
 })
 
 const SheetInspector = memo(function SheetInspector({
   engine,
-  kind,
   path,
   chartNote,
   onFormat,
   onRun,
   onOpenChartTypeMenu,
+  onOpenBordersMenu,
 }: {
   engine: SheetsEngine
-  kind: string
   path: string | null
   chartNote: string | null
   onFormat: (patch: Record<string, unknown>) => void
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenChartTypeMenu: (x: number, y: number) => void
+  onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
-    <>
-      <InspectorHeader kind={kind}>{csv ? 'CSV file' : 'Workbook'}</InspectorHeader>
-      <CellNumberFormatSection engine={engine} onFormat={onFormat} />
-      <CellTextSection engine={engine} onFormat={onFormat} />
-      <CellAlignSection engine={engine} onFormat={onFormat} />
-      <Section title="Chart">
-        <Button
-          block
-          disabled={csv}
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            onOpenChartTypeMenu(r.left, r.bottom + 4)
-          }}
-        >
-          <ChartColumn size={14} /> Insert chart
-        </Button>
-        <Hint tone="faint" as="p">
-          {csv ? 'CSV files hold only cells. Save as an Excel workbook to add charts.' : (chartNote ?? 'Charts the selected cells, or the block of cells around the selected one.')}
-        </Hint>
-      </Section>
-      <Section title="Borders" collapsible defaultOpen={false}>
-        <div className="grid-2">
-          <Button onClick={() => onFormat({ borders: 'all' })}>All</Button>
-          <Button onClick={() => onFormat({ borders: 'outside' })}>Outside</Button>
-          <Button onClick={() => onFormat({ borders: 'bottom' })}>Bottom</Button>
-          <Button onClick={() => onFormat({ borders: 'none' })}>None</Button>
-        </div>
-      </Section>
-      <SheetGridSizeSection engine={engine} csv={csv} onRun={onRun} />
-      {!csv && <SheetMetaSection engine={engine} onRun={onRun} />}
-      <Section title="File" collapsible defaultOpen={false}>
-        <p className="faint" style={{ margin: 0, fontSize: 12 }}>
-          {path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}
-        </p>
-      </Section>
-    </>
+    <InspectorBlocks
+      kind="xlsx"
+      blocks={{
+        cells: (
+          <CellNumberFormatSection engine={engine} onFormat={onFormat}>
+            <CellTextSection engine={engine} onFormat={onFormat} />
+          </CellNumberFormatSection>
+        ),
+        alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
+        chart: (
+          <Section title="Chart">
+            <ActGrid columns={1}>
+              <Act
+                icon={<ChartColumn size={15} />}
+                label="Insert chart"
+                disabled={csv}
+                title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add charts.' : undefined}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect()
+                  onOpenChartTypeMenu(r.left, r.bottom + 4)
+                }}
+              />
+            </ActGrid>
+            {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
+          </Section>
+        ),
+        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} />,
+        sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
+        file: (
+          <Section title="File" collapsible defaultOpen={false}>
+            <p className="ed-empty">{path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>
+          </Section>
+        ),
+      }}
+    />
   )
 })
 
+/** The Cells block: its head names the selected cells, then the number format; the text tools come in as children. */
 const CellNumberFormatSection = memo(function CellNumberFormatSection({
   engine,
   onFormat,
+  children,
 }: {
   engine: SheetsEngine
   onFormat: (patch: Record<string, unknown>) => void
+  children: React.ReactNode
 }) {
   const { title, numberFormat } = useEngineSelector(
     engine,
@@ -1004,21 +1030,21 @@ const CellNumberFormatSection = memo(function CellNumberFormatSection({
       const r = e.range
       const n = (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1)
       return {
-        title: n > 1 ? `${n} cells` : `Cell ${e.cell?.address ?? ''}`,
+        title: n > 1 ? `${columnName(r.c0)}${r.r0 + 1}:${columnName(r.c1)}${r.r1 + 1}` : (e.cell?.address ?? ''),
         numberFormat: e.cell?.numberFormat ?? '',
       }
     },
-    { title: 'Cell ', numberFormat: '' },
+    { title: '', numberFormat: '' },
   )
   return (
-    <Section title={title}>
+    <Section title="Cells" actions={<span className="block-count">{title}</span>}>
       <SelectField
-        label="Number format"
         value={NUMBER_FORMATS.some((f) => f.value === numberFormat) ? numberFormat : null}
         placeholder={numberFormat || 'Custom'}
         options={NUMBER_FORMATS}
         onChange={(v) => onFormat({ numberFormat: v })}
       />
+      {children}
     </Section>
   )
 })
@@ -1039,23 +1065,22 @@ const CellTextSection = memo(function CellTextSection({
       italic: !!e.cell?.italic,
       underline: !!e.cell?.underline,
       strike: !!e.cell?.strike,
-      wrap: !!e.cell?.wrap,
       color: e.cell?.color ?? null,
       fill: e.cell?.fill ?? null,
     }),
-    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, wrap: false, color: null as string | null, fill: null as string | null },
+    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: null as string | null },
   )
   const fontOptions = useMemo(
     () => [...new Set([...(t.font ? [t.font] : []), ...FONTS])].map((f) => ({ value: f, label: f })),
     [t.font],
   )
   return (
-    <Section title="Text">
-      <div className="docx-font-row">
+    <>
+      <div className="ed-font-row">
         <SelectField value={t.font} options={fontOptions} onChange={(f) => onFormat({ font: f })} />
-        <NumberField label={<span className="faint">pt</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
+        <NumberField label={<span className="sr-label">Font size</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
       </div>
-      <div className="toggle-row">
+      <Tools>
         <IconButton label="Bold (⌘B)" active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
           <Bold size={15} />
         </IconButton>
@@ -1068,117 +1093,126 @@ const CellTextSection = memo(function CellTextSection({
         <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
           <Strikethrough size={15} />
         </IconButton>
-        <IconButton label="Wrap text" active={t.wrap} onClick={() => onFormat({ wrap: !t.wrap })}>
-          <WrapText size={15} />
-        </IconButton>
-      </div>
-      <div className="grid-2">
-        <ColorField value={t.color} label="Text" onChange={(hex) => onFormat({ color: hex })} />
-        <ColorField value={t.fill} label="Fill" onChange={(hex) => onFormat({ fill: hex })} />
-      </div>
+        <ColorButton value={t.color} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => onFormat({ color: hex })} />
+        <ColorButton value={t.fill} label="Fill" icon={<PaintBucket size={15} />} onChange={(hex) => onFormat({ fill: hex })} />
+      </Tools>
       {t.fill && (
-        <Button block onClick={() => onFormat({ fill: '' })}>
-          No fill
-        </Button>
+        <ActGrid columns={1}>
+          <Act icon={<PaintBucket size={15} />} label="No fill" onClick={() => onFormat({ fill: '' })} />
+        </ActGrid>
       )}
-    </Section>
+    </>
   )
 })
 
 const CellAlignSection = memo(function CellAlignSection({
   engine,
   onFormat,
+  onRun,
+  onOpenBordersMenu,
 }: {
   engine: SheetsEngine
   onFormat: (patch: Record<string, unknown>) => void
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+  onOpenBordersMenu: (x: number, y: number) => void
 }) {
-  const { align, valign } = useEngineSelector(
+  const { align, valign, wrap, merged } = useEngineSelector(
     engine,
     (e) => ({
       align: (e.cell?.align as 'left' | 'center' | 'right' | null) ?? null,
       valign: (e.cell?.valign as 'top' | 'center' | 'bottom' | null) ?? 'bottom',
+      wrap: !!e.cell?.wrap,
+      merged: !!e.cell?.merged,
     }),
-    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom' },
+    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, merged: false },
   )
   return (
     <Section title="Alignment">
-      <Segmented
-        value={align}
-        onChange={(a) => onFormat({ align: a })}
-        options={[
-          { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-          { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-          { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-        ]}
-      />
-      <Segmented
-        value={valign}
-        onChange={(a) => onFormat({ valign: a })}
-        options={[
-          { value: 'top', label: 'Top' },
-          { value: 'center', label: 'Middle' },
-          { value: 'bottom', label: 'Bottom' },
-        ]}
-      />
+      <Tools>
+        {(
+          [
+            ['left', 'Align left', <AlignLeft size={15} key="l" />],
+            ['center', 'Center', <AlignCenter size={15} key="c" />],
+            ['right', 'Align right', <AlignRight size={15} key="r" />],
+          ] as const
+        ).map(([value, label, icon]) => (
+          <IconButton key={value} label={label} active={align === value} onClick={() => onFormat({ align: value })}>
+            {icon}
+          </IconButton>
+        ))}
+        {(
+          [
+            ['top', 'Top', <AlignVerticalJustifyStart size={15} key="t" />],
+            ['center', 'Middle', <AlignVerticalJustifyCenter size={15} key="m" />],
+            ['bottom', 'Bottom', <AlignVerticalJustifyEnd size={15} key="b" />],
+          ] as const
+        ).map(([value, label, icon]) => (
+          <IconButton key={value} label={label} active={valign === value} onClick={() => onFormat({ valign: value })}>
+            {icon}
+          </IconButton>
+        ))}
+      </Tools>
+      <ActGrid columns={3}>
+        <Act
+          icon={<Grid2x2 size={15} />}
+          label="Borders"
+          aria-haspopup="menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            onOpenBordersMenu(r.left, r.bottom + 4)
+          }}
+        />
+        <Act icon={<WrapText size={15} />} label="Wrap" title="Wrap text" active={wrap} onClick={() => onFormat({ wrap: !wrap })} />
+        <Act icon={<Merge size={15} />} label={merged ? 'Unmerge' : 'Merge'} title={merged ? 'Unmerge cells' : 'Merge cells'} onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })} />
+      </ActGrid>
     </Section>
   )
 })
 
 const SheetGridSizeSection = memo(function SheetGridSizeSection({
   engine,
-  csv,
   onRun,
 }: {
   engine: SheetsEngine
-  csv: boolean
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
-  const { rows, cols, merged } = useEngineSelector(
+  const { rows, cols } = useEngineSelector(
     engine,
     (e) => {
       const info = e.geometryOf(e.state.sheet).info
-      return { rows: info.rows, cols: info.cols, merged: !!e.cell?.merged }
+      return { rows: info.rows, cols: info.cols }
     },
-    { rows: 0, cols: 0, merged: false },
+    { rows: 0, cols: 0 },
   )
   return (
     <Section title="Rows and columns">
+      <ActGrid fit>
+        <Act icon={<ArrowUpToLine size={15} />} label="Row above" title="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })} />
+        <Act icon={<ArrowDownToLine size={15} />} label="Row below" title="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })} />
+        <Act icon={<ArrowLeftToLine size={15} />} label="Column left" title="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })} />
+        <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
+        <DeleteLinesActs engine={engine} onRun={onRun} />
+      </ActGrid>
       <div className="grid-2">
         <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />
         <NumberField label="Columns" value={cols} min={1} max={16384} onCommit={(nextCols) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: engine.geometryOf(engine.state.sheet).info.rows, cols: nextCols })} />
       </div>
-      <Hint tone="faint" as="p">
-        {csv ? 'How many the sheet shows while it’s open. CSV files keep only cells.' : 'How many the sheet has, saved with the file. It never cuts off cells in use.'}
-      </Hint>
-      <span className="field-caption">Rows</span>
-      <div className="toggle-row">
-        <IconButton label="Insert row above" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r0, n: 1 })}>
-          <ArrowUpToLine size={15} />
-        </IconButton>
-        <IconButton label="Insert row below" onClick={() => onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: engine.range.r1 + 1, n: 1 })}>
-          <ArrowDownToLine size={15} />
-        </IconButton>
-        <IconButton label="Delete rows" onClick={() => { const r = engine.range; onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: r.r0, n: -(r.r1 - r.r0 + 1) }) }}>
-          <Minus size={15} />
-        </IconButton>
-      </div>
-      <span className="field-caption">Columns</span>
-      <div className="toggle-row">
-        <IconButton label="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })}>
-          <ArrowLeftToLine size={15} />
-        </IconButton>
-        <IconButton label="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })}>
-          <ArrowRightToLine size={15} />
-        </IconButton>
-        <IconButton label="Delete columns" onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }}>
-          <Minus size={15} />
-        </IconButton>
-      </div>
-      <Button block onClick={() => onRun({ cmd: 'merge', sheet: engine.state.sheet, range: engine.range })}>
-        <Merge size={14} /> {merged ? 'Unmerge cells' : 'Merge cells'}
-      </Button>
-      <Hint tone="faint" as="p">Drag a column or row edge in the headers to resize it.</Hint>
     </Section>
+  )
+})
+
+/** The delete-rows and delete-columns actions, named for one line or several, so only they follow the selection's size. */
+const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  const { manyRows, manyCols } = useEngineSelector(
+    engine,
+    (e) => ({ manyRows: e.range.r1 > e.range.r0, manyCols: e.range.c1 > e.range.c0 }),
+    { manyRows: false, manyCols: false },
+  )
+  return (
+    <>
+      <Act icon={<Minus size={15} />} label={manyRows ? 'Delete rows' : 'Delete row'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: r.r0, n: -(r.r1 - r.r0 + 1) }) }} />
+      <Act icon={<Minus size={15} />} label={manyCols ? 'Delete columns' : 'Delete column'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }} />
+    </>
   )
 })
 
@@ -1219,7 +1253,7 @@ function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col
 }
 
 /** The inspector for a selected chart: its kind, title, cells, colors and legend. */
-function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kind: string; onChange: (patch: Record<string, unknown>) => void; onDelete: () => void }) {
+function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange: (patch: Record<string, unknown>) => void; onDelete: () => void }) {
   const stackable = ['column', 'bar', 'line', 'area'].includes(chart.kind)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
   const commitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1242,80 +1276,84 @@ function ChartPanel({ chart, kind, onChange, onDelete }: { chart: ChartView; kin
     />
   )
   return (
-    <>
-      <InspectorHeader kind={kind}>Chart</InspectorHeader>
-      <Section title="Type">
-        <div className="chart-kinds">
-          {CHART_KINDS.map((k) => (
-            <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
-              {k.icon}
-            </IconButton>
-          ))}
-        </div>
-        {chart.kind === 'other' && <Hint tone="faint" as="p">This kind of chart isn’t drawn here. Picking a type replaces it.</Hint>}
-        {stackable && (
-          <Segmented
-            value={chart.grouping}
-            onChange={(g) => onChange({ grouping: g })}
-            options={[
-              { value: 'standard', label: chart.kind === 'column' || chart.kind === 'bar' ? 'Side by side' : 'Overlapping' },
-              { value: 'stacked', label: 'Stacked' },
-              { value: 'percentStacked', label: '100%' },
-            ]}
-          />
-        )}
-      </Section>
-      <Section title="Title">
-        <TextField
-          key={chart.title ?? ''}
-          defaultValue={chart.title ?? ''}
-          placeholder="No title"
-          aria-label="Chart title"
-          onKeyDown={commitOnEnter}
-          onBlur={(e) => {
-            if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
-          }}
-        />
-      </Section>
-      {!pie && chart.kind !== 'other' && (
-        <Section title="Axis titles">
-          {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}
-          {axisField('Y axis', bar ? chart.catTitle : chart.valTitle, bar ? 'catTitle' : 'valTitle')}
-        </Section>
-      )}
-      <Section title="Data">
-        <TextField
-          key={chart.range ?? ''}
-          defaultValue={chart.range ?? ''}
-          placeholder="A1:C7"
-          aria-label="Cells the chart plots"
-          spellCheck={false}
-          onKeyDown={commitOnEnter}
-          onBlur={(e) => {
-            const v = e.currentTarget.value.trim()
-            if (v && v !== (chart.range ?? '')) onChange({ range: v })
-          }}
-        />
-        <Hint tone="faint" as="p">
-          The cells it plots. A first row and column of labels name the series and categories.
-        </Hint>
-        {!pie &&
-          chart.series.map((s, i) => (
-            <div key={i} className="chart-series-row">
-              <span title={s.name}>{s.name}</span>
-              <ColorField value={(s.color ?? chart.palette[i % chart.palette.length] ?? '').replace('#', '')} onChange={(hex) => onChange({ color: [i, hex] })} />
+    <InspectorBlocks
+      kind="xlsx"
+      blocks={{
+        chart: (
+          <Section
+            title="Chart"
+            actions={
+              <IconButton label="Delete chart" size="sm" onClick={onDelete}>
+                <Trash2 size={14} />
+              </IconButton>
+            }
+          >
+            <Tools label="Chart type">
+              {CHART_KINDS.map((k) => (
+                <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
+                  {k.icon}
+                </IconButton>
+              ))}
+            </Tools>
+            {chart.kind === 'other' && <p className="ed-empty">This kind of chart isn’t drawn here. Picking a type replaces it.</p>}
+            {stackable && (
+              <Segmented
+                value={chart.grouping}
+                onChange={(g) => onChange({ grouping: g })}
+                options={[
+                  { value: 'standard', label: chart.kind === 'column' || chart.kind === 'bar' ? 'Side by side' : 'Overlapping' },
+                  { value: 'stacked', label: 'Stacked' },
+                  { value: 'percentStacked', label: '100%' },
+                ]}
+              />
+            )}
+            <TextField
+              key={chart.title ?? ''}
+              label="Title"
+              defaultValue={chart.title ?? ''}
+              placeholder="No title"
+              aria-label="Chart title"
+              onKeyDown={commitOnEnter}
+              onBlur={(e) => {
+                if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
+              }}
+            />
+            <div className="ed-pair end-wide">
+              <TextField
+                key={chart.range ?? ''}
+                label="Data"
+                defaultValue={chart.range ?? ''}
+                placeholder="A1:C7"
+                aria-label="Cells the chart plots"
+                title="The cells it plots. A first row and column of labels name the series and categories."
+                spellCheck={false}
+                onKeyDown={commitOnEnter}
+                onBlur={(e) => {
+                  const v = e.currentTarget.value.trim()
+                  if (v && v !== (chart.range ?? '')) onChange({ range: v })
+                }}
+              />
+              <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
             </div>
-          ))}
-      </Section>
-      <Section title="Legend">
-        <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
-      </Section>
-      <Section title="Chart">
-        <Button variant="danger" block onClick={onDelete}>
-          <Trash2 size={14} /> Delete chart
-        </Button>
-        <Hint tone="faint" as="p">Drag a chart to move it, or its handles to resize it.</Hint>
-      </Section>
-    </>
+          </Section>
+        ),
+        'chart-axes': !pie && chart.kind !== 'other' && (
+          <Section title="Axis titles">
+            {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}
+            {axisField('Y axis', bar ? chart.catTitle : chart.valTitle, bar ? 'catTitle' : 'valTitle')}
+          </Section>
+        ),
+        'chart-series': !pie && chart.series.length > 0 && (
+          <Section title="Series">
+            {chart.series.map((s, i) => (
+              <div key={i} className="chart-series-row">
+                <span title={s.name}>{s.name}</span>
+                <ColorField value={(s.color ?? chart.palette[i % chart.palette.length] ?? '').replace('#', '')} onChange={(hex) => onChange({ color: [i, hex] })} />
+              </div>
+            ))}
+          </Section>
+        ),
+      }}
+    />
   )
 }

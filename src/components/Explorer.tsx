@@ -2,7 +2,7 @@ import './explorer.css'
 import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { folderFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
-import { KINDS, kindFromPath } from '../lib/kinds'
+import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
 import { folderName, useFolder } from '../state/folder'
@@ -83,48 +83,48 @@ export function Explorer() {
 
   return (
     <aside className="pane explorer" aria-label="Folder">
-      <div className="sidebar-header">
-        <span className="doc-icon folder-badge">
-          <Folder size={14} strokeWidth={1.75} />
-        </span>
-        <span className="title" title={root}>
-          {folderName(root)}
-        </span>
-        <IconButton
-          label="Folder options"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
-          }}
-        >
-          <MoreHorizontal size={16} />
-        </IconButton>
-      </div>
-      <div className="explorer-filter">
-        <label className="field">
-          <Search size={13} className="faint" />
-          <input
-            value={filter}
-            placeholder="Find a file"
-            spellCheck={false}
-            onChange={(e) => setFilter(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setFilter('')
+      <div className="explorer-block">
+        <div className="explorer-head">
+          <Folder size={13} />
+          <span className="title" title={root}>
+            {folderName(root)}
+          </span>
+          <IconButton
+            label="Folder options"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
             }}
-          />
-          {filter && (
-            <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
-              <X size={12} />
-            </button>
+          >
+            <MoreHorizontal size={15} />
+          </IconButton>
+        </div>
+        <div className="explorer-filter">
+          <label className="field">
+            <Search size={13} />
+            <input
+              value={filter}
+              placeholder="Find a file"
+              spellCheck={false}
+              onChange={(e) => setFilter(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setFilter('')
+              }}
+            />
+            {filter && (
+              <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
+                <X size={12} />
+              </button>
+            )}
+          </label>
+        </div>
+        <div className="explorer-tree" role="tree">
+          {filter.trim() ? (
+            <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
+          ) : (
+            <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
           )}
-        </label>
-      </div>
-      <div className="sidebar-scroll explorer-tree" role="tree">
-        {filter.trim() ? (
-          <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-        ) : (
-          <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-        )}
+        </div>
       </div>
       <Resizer side="explorer" />
       {menu && <PopoverMenu anchor={menu} onClose={() => setMenu(null)} items={menuItems(menu.entry)} />}
@@ -201,7 +201,7 @@ const DirRow = memo(function DirRow({
         role="treeitem"
         aria-expanded={open}
         className="explorer-row dir"
-        style={{ paddingLeft: 8 + depth * 14 }}
+        style={{ paddingLeft: 8 + depth * 16 }}
         onClick={() => useFolder.getState().toggleDir(entry.path)}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -242,7 +242,7 @@ const FileRow = memo(function FileRow({
       type="button"
       role="treeitem"
       className={`explorer-row file ${active ? 'active' : ''} ${open ? 'open' : ''} ${kind ? '' : 'other'}`}
-      style={{ paddingLeft: 8 + depth * 14 + 17 }}
+      style={{ paddingLeft: 8 + depth * 16 + 18 }}
       title={entry.path}
       onClick={() => kind && void useWorkspace.getState().openPaths([entry.path])}
       onDoubleClick={() => !kind && void revealInFinder(entry.path)}
@@ -251,7 +251,7 @@ const FileRow = memo(function FileRow({
         onMenu({ x: e.clientX, y: e.clientY, entry })
       }}
     >
-      <span className="explorer-icon" style={kind ? { color: KINDS[kind].color } : undefined}>
+      <span className="explorer-icon">
         {kind ? <KindIcon kind={kind} size={14} /> : <File size={14} />}
       </span>
       <span className="explorer-name">{entry.name}</span>

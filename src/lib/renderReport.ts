@@ -100,6 +100,7 @@ const COLOR_PROPS = [
   'border-left-color',
   'outline-color',
   'text-decoration-color',
+  '-webkit-text-stroke-color',
   'column-rule-color',
   'caret-color',
   'box-shadow',

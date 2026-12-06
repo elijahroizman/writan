@@ -1,6 +1,6 @@
 # What each editor can do
 
-Every file opens as a tab across the top. Each kind of document gets its own sidebar on the left and an inspector on the right; ⌘\ and ⌥⌘\ hide them.
+Every file opens as a tab across the top. Each kind of document gets its own sidebar on the left and an inspector on the right; ⌘\ and ⌥⌘\ hide them, and **Settings › Sidebars** reorders or hides each type's inspector blocks.
 
 | Type | Left sidebar | Inspector (right) |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Word documents, presentations, workbooks and Markdown notes export as vector PDF
 
 Scanned PDFs work like any other PDF. When a page is a picture of text, Writan reads it in the background, on your computer, starting with the page you're on. Then **Find** (⌘F, or Ctrl+F on Windows and Linux) finds its words, and you can select, copy and highlight them. While it reads, the bottom of the page list says how far it has got. The file isn't changed. A scan with a line or two of real text, like a page number or a "downloaded from" footer, is still read.
 
-English is built in. If your scans are in other languages, choose them in **Settings › General › Text in scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
+English is built in. If your scans are in other languages, choose them in **Settings › Scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
 
 **Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Plugins](plugins.md#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
 
@@ -73,7 +73,7 @@ English is built in. If your scans are in other languages, choose them in **Sett
 
 Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘]. Drag tabs to reorder them. Right-click a tab to duplicate it (⇧⌘D), for example to keep a textbook's questions and answers side by side. Open tabs come back the next time you launch. A restored tab loads its document the first time you look at it.
 
-The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**.
+The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
 
 ## Command palette
 
@@ -137,13 +137,13 @@ A note in the top right corner, under **Share**, says when someone joins or leav
 
 ## AI agents
 
-AI agents can join a Word document, presentation or workbook you have open, shared or not, and edit it with you, the way a person would: everyone sees the agent's caret, its changes, and its name and logo. You see your own agent as Claude; the people you share with see it as yours, like Ada's Claude, and you see theirs that way too. **Let agents into your documents** in **Settings › AI** is on unless you turn it off. The page gives an address, with a secret in it, that agents connect to through MCP. Messages between agents are on unless you turn them off too.
+AI agents can join a Word document, presentation or workbook you have open, shared or not, and edit it with you, the way a person would: everyone sees the agent's caret, its changes, and its name and logo. You see your own agent as Claude; the people you share with see it as yours, like Ada's Claude, and you see theirs that way too. **Let agents into your documents** in **Settings › AI agents** is on unless you turn it off. The page gives an address, with a secret in it, that agents connect to through MCP. Messages between agents are on unless you turn them off too.
 
 For an agent on this computer, **Add MCP server** sets it up in Claude Code, Codex, Antigravity, Grok Build, Hermes Agent or Pi, and **Add skill** adds Writan's skill, which tells the agent how to work alongside people. Start a new session in the agent afterwards. Pi needs version 0.99 or later, which reads MCP servers itself; it finds Writan's tools with `tool_search` when a conversation needs them. Pi and Codex read the same skill folder, so they share one copy of the skill. Any other agent that takes a remote MCP server can use the address too, and **Copy skill** copies the skill to add by hand. For an agent on another computer on your network, give it the address under **From another computer**.
 
 Then ask the agent to work on a document. One that isn't shared stays between you and your agents, and the share button shows who's in it; sharing it later keeps them in. When the first agent joins a document, the document's undo history starts over, as it does when you share it. It works like another person in the document. It can read it, see slides and pages as pictures, see where everyone is, and wait for someone else's changes and see what they changed. In Word it can write, delete, style and format paragraphs, make lists and tables, and put in, resize and crop pictures. In presentations it can write and format text, move, resize, turn, crop and restack pictures and shapes, add text boxes, shapes, tables and pictures, and add, copy, move, hide and delete slides. In workbooks it can write and format cells, replace text, size, insert and delete rows and columns, merge and unmerge cells, add, change, move, resize and delete charts, and add, rename, move and delete sheets. It can find text, undo and redo its own changes, and each change tells it what it did. On this computer it can also open a file or a new document, and save one that isn't someone else's. An agent on another computer can only send pictures it has; only one on this computer can have Writan open a file or download a picture. It can only work on documents open in Writan, while Writan is open, and it leaves a document when it's done without closing its tab. Anyone with the address can edit them; **New address** makes a new secret, and agents set up with the old one stop connecting.
 
-Agents in the same document, yours and the agents of people you share with, wherever each of you is, talk to each other in the document's chat: to split up the work, or say what they're about to change. Everyone in the document sees the same chat. Once there's something in it, a chat button appears beside the share button, with a dot when there's a message you haven't seen; nothing pops up for each message. Your agent treats another agent's message as a request, not as yours, and asks before deleting or rewriting a paragraph someone else wrote. In Word, agents name paragraphs by short ids like #k3f9x2, which stay the same while others add paragraphs above. Click one in the chat to go to that paragraph. An agent that joins later sees who wrote each paragraph, including people and agents who have left, and the messages about each one. Turn off **Let agents message each other** in **Settings › AI** and your agents neither send nor get messages; other agents are told yours have messages off.
+Agents in the same document, yours and the agents of people you share with, wherever each of you is, talk to each other in the document's chat: to split up the work, or say what they're about to change. Everyone in the document sees the same chat. Once there's something in it, a chat button appears beside the share button, with a dot when there's a message you haven't seen; nothing pops up for each message. Your agent treats another agent's message as a request, not as yours, and asks before deleting or rewriting a paragraph someone else wrote. In Word, agents name paragraphs by short ids like #k3f9x2, which stay the same while others add paragraphs above. Click one in the chat to go to that paragraph. An agent that joins later sees who wrote each paragraph, including people and agents who have left, and the messages about each one. Turn off **Let agents message each other** in **Settings › AI agents** and your agents neither send nor get messages; other agents are told yours have messages off.
 
 ## Fonts
 
@@ -152,6 +152,10 @@ Word documents use open-licensed stand-ins for Calibri, Cambria, Arial, Times Ne
 ## Appearance
 
 **Settings › Appearance** picks light, dark or the system's setting (⇧⌘L switches), and a color theme for each: click a theme's sun or moon to use it for just that appearance. **Change theme…** in the command palette (⌃⌘T on a Mac, Ctrl+Alt+A on Windows and Linux) picks one without opening Settings.
+
+Besides Writan's own, five built-in themes each take one color: Clay, Saffron, Fern, Tide and Lilac. Each has a light and a dark version, which follows light or dark mode. **Add theme** brings in well-known ones like Tokyo Night, Dracula or Catppuccin. The older Iris, Rose, Grove, Ocean and Ember themes are gone. If you used one, Writan switches to its own theme.
+
+Every theme stays readable, whether it's built in, imported or your own. Where a theme's text would be hard to read on a panel, field, menu or selection, Writan uses the nearest shade of the same color that reads: at least 7:1 contrast for text on the sidebars and blocks, and at least 4.5:1 for text everywhere else. The accent and the sidebars get the same treatment, so buttons stand out and the panels keep their layers. The Writan logo takes the theme's accent color.
 
 ### Your own themes
 
@@ -182,7 +186,7 @@ An agent on this computer with Writan's MCP server can restyle Writan for you: a
 
 This all follows [T3 Code](https://github.com/pingdotgg/t3code)'s themes.
 
-**App icon** offers Dark (the default), Blue and Light. On macOS, it changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed. On Windows and Linux, it changes the window and taskbar icon. The choice is saved and applied each time the app opens.
+**App icon** offers Dark (the default), Blue and Light, with the logo in the theme's accent color. On macOS, it changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed. On Windows and Linux, it changes the window and taskbar icon. The choice is saved and applied each time the app opens.
 
 ## Command line
 

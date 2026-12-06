@@ -121,6 +121,8 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
+  /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
+  preview?(): Promise<HTMLCanvasElement | null>
   /** Editor shortcuts by id (see state/shortcuts.ts). One that can't run right now answers false, and the key goes on to the document. */
   actions?: Record<string, () => boolean | void>
 }
@@ -135,6 +137,7 @@ export function onEdited(listener: (tabId: string) => void): () => void {
 const handles = new Map<string, EditorHandle>()
 export const registerEditor = (tabId: string, handle: EditorHandle) => {
   handles.set(tabId, handle)
+  if (handle.preview) void import('../lib/previews/capture').then((m) => m.watch(tabId)).catch(() => {})
   return () => {
     if (handles.get(tabId) === handle) handles.delete(tabId)
   }
@@ -285,6 +288,20 @@ export const autosaveHooks = {
   unchanged: (_tabId: string) => {},
   /** Save a tab now if autosave covers it. Resolves true once its changes are on disk. */
   flush: async (_tabId: string) => false,
+}
+
+/** Home's previews plug in here (see lib/previews/capture.ts) once an editor that draws one opens. */
+export const previewHooks = {
+  /** A tab's document was written to its file. */
+  saved: (_tabId: string) => {},
+  /** A tab is closing. Cancel any preview that still depends on the open editor. */
+  closing: (_tabId: string) => {},
+}
+
+/** Files left Recent, so their previews go (`null`: all of them). */
+function forgetPreviews(paths: string[] | null) {
+  if (paths && !paths.length) return
+  void import('../lib/previews/store').then((m) => m.forgetPreviews(paths)).catch(() => {})
 }
 
 /** Sharing plugs in here (see collab/session.ts). */
@@ -492,6 +509,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     for (const item of valid) {
       recents = [{ path: item.path, kind: item.kind, openedAt: now }, ...recents.filter((r) => r.path !== item.path)]
     }
+    forgetPreviews(recents.slice(30).map((r) => r.path))
     recents = recents.slice(0, 30)
     set({ recents })
     localStorage.setItem(STORAGE.recents, JSON.stringify(recents))
@@ -914,6 +932,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             if (!dirty) editor.markSaved?.()
             set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savePath, title, dirty, recovered: dirty && t.recovered } : t)) })
             addRecent(savePath, tab.kind)
+            previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
             return true
           })
@@ -986,6 +1005,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (choice === 'cancel') return false
         if (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty)) return false
       }
+      previewHooks.closing(tabId)
       const { tabs, activeId, split } = get()
       const index = tabs.findIndex((t) => t.id === tabId)
       const remaining = tabs.filter((t) => t.id !== tabId)
@@ -1068,9 +1088,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const recents = get().recents.filter((r) => r.path !== path)
       set({ recents })
       localStorage.setItem(STORAGE.recents, JSON.stringify(recents))
+      forgetPreviews([path])
     },
 
     clearRecents: () => {
+      forgetPreviews(null)
       set({ recents: [], closedPaths: [] })
       localStorage.setItem(STORAGE.recents, '[]')
       useFolder.getState().pruneRecent()
@@ -1157,6 +1179,7 @@ export function pruneRecents() {
   const ws = useWorkspace.getState()
   const recents = ws.recents.filter((r) => r.openedAt >= before)
   if (recents.length !== ws.recents.length) {
+    forgetPreviews(ws.recents.filter((r) => r.openedAt < before).map((r) => r.path))
     useWorkspace.setState({ recents })
     localStorage.setItem(STORAGE.recents, JSON.stringify(recents))
   }

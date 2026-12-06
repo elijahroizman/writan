@@ -3,7 +3,7 @@ import type { EditorProps } from '../App'
 import { Button, CenterState } from '../components/ui'
 import type { ViewMode } from '../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
-import { FindBar, Workbench } from '../components/Workbench'
+import { CanvasBar, FindBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
 import { getPackMeta } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
@@ -248,7 +248,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
     return (
       <CenterState title={`Couldn’t start ${plugin.name}`}>
         <p className="muted">{error.message}</p>
-        <Button onClick={() => useSettings.getState().setOpen(true, 'general')}>Open Settings</Button>
+        <Button onClick={() => useSettings.getState().setOpen(true, 'plugins')}>Open Settings</Button>
       </CenterState>
     )
   }
@@ -280,9 +280,9 @@ export default function PluginEditor({ tab, active }: EditorProps) {
         current={found && !found.pending ? Math.max(0, found.current) : null}
       />
       {ready && instance.current?.views && (
-        <div className="canvas-bar">
+        <CanvasBar>
           <ViewSwitch mode={view} setMode={setView} labels={instance.current.views} />
-        </div>
+        </CanvasBar>
       )}
     </div>
   )

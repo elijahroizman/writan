@@ -2,7 +2,7 @@
 
 ## Channels
 
-Writan has two update channels. Each copy follows one, chosen in Settings › General › Updates and kept in localStorage as `workspace.updateChannel` (`stable` or `nightly`). A nightly build follows nightly until someone picks a channel; every other build follows stable.
+Writan has two update channels. Each copy follows one, chosen in Settings › Updates and kept in localStorage as `workspace.updateChannel` (`stable` or `nightly`). A nightly build follows nightly until someone picks a channel; every other build follows stable.
 
 - **Stable** is the tested releases, from 1.0 on. Tags are `vX.Y.Z`, each with a CHANGELOG.md section. The Mac and Windows feed is `releases/latest/download/latest.json`. Linux copies update from the APT, dnf and pacman repositories.
 - **Nightly** is a build of `main`, made whenever something new lands. Each one is a GitHub pre-release tagged like `v1.1.0-nightly-2026-11-28-0930` (below). The Mac and Windows feed is `releases/download/nightly/latest.json`, an asset of the pre-release tagged `nightly`. Linux copies install the packages attached to the nightly's pre-release. Nightlies never go into the stable feed or the APT, dnf and pacman repositories.

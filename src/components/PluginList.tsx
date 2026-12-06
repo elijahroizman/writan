@@ -5,7 +5,7 @@ import { PLUGINS } from '../plugins/catalog'
 import { formatSize, usePlugins } from '../state/plugins'
 import { confirmTexTurnOff } from '../lib/tex'
 import { useWorkspace } from '../state/workspace'
-import { DocBadge } from './ui'
+import { KindIcon } from './ui'
 
 /** SPDX ids as words: “MIT, (MPL-2.0 OR Apache-2.0)” reads “Licenses: MIT and (MPL-2.0 or Apache-2.0)”. */
 function licenseText(spdx: string) {
@@ -25,13 +25,15 @@ export function PluginRow({ plugin, control, children }: { plugin: PluginInfo; c
     <div className="plugin-row">
       <span className="plugin-badges">
         {plugin.kinds.map((k) => (
-          <DocBadge key={k.id} kind={k.id} size={28} />
+          <span key={k.id} className="kind-tile">
+            <KindIcon kind={k.id} size={15} />
+          </span>
         ))}
       </span>
       <span className="plugin-text">
         <span className="settings-label">{plugin.name}</span>
         <span className="settings-hint">{plugin.description}</span>
-        <span className="settings-hint plugin-meta">{meta.join(' · ')}</span>
+        <span className="settings-hint plugin-meta">{meta.join(', ')}</span>
         {progress && (
           <span className="plugin-progress" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.received}>
             <span style={{ width: `${Math.min(100, (100 * progress.received) / Math.max(1, progress.total))}%` }} />

@@ -33,7 +33,7 @@ You can turn it on or off at any time in Settings › General › Help make Writ
 - Sharing a document: its type, whether you shared it or joined, whether only AI agents were in it, the most people in it at once, and roughly how long it lasted.
 - An AI agent connecting: which product it is, such as Claude Code or Codex, and whether it runs on this computer.
 - Turning the LaTeX plugin on or off.
-- Finishing the welcome screens: whether you skipped ahead, how many of the pages you saw, how many AI agents you connected there, whether LaTeX is on, whether you installed the `writan` command there, and whether this copy ran an earlier version of Writan.
+- Finishing the welcome screen: how many AI agents you connected there, whether LaTeX is on, whether you installed the `writan` command there, and whether this copy ran an earlier version of Writan.
 - An error: which part of the app it happened in, and the kind of error from a fixed list of standard names, such as "TypeError". Never the error's message.
 
 Each of these also carries:
@@ -58,7 +58,7 @@ Like every server you connect to, PostHog receives your IP address. Writan asks 
 
 ### When it's on
 
-Usage data is on by default everywhere except the European Union, the European Economic Area, the United Kingdom and Switzerland. Outside those places, Writan sends it from the first launch. The last page of the welcome screen shows the switch, and you can turn it off there or at any time in **Settings › General**.
+Usage data is on by default everywhere except the European Union, the European Economic Area, the United Kingdom and Switzerland. Outside those places, Writan sends it from the first launch. The welcome screen shows the switch, and you can turn it off there or at any time in **Settings › General**.
 
 In those European countries it starts off, and Writan sends nothing unless you turn it on. What happens before you choose waits in memory and goes only if you turn it on during that run. It's dropped if you leave it off or quit.
 
@@ -109,7 +109,7 @@ The document goes from computer to computer, encrypted end to end. When the comp
 
 ### AI agents
 
-When Settings › AI lets agents in, which is the default, Writan listens for agents such as Claude Code and Codex on port 47811, or another port if that one is taken. An agent needs the secret address Writan gives it when you set it up. An agent can read and change the Word documents, presentations and workbooks you have open. What it does with them, including what it sends to its own provider, is up to the agent.
+When Settings › AI agents lets agents in, which is the default, Writan listens for agents such as Claude Code and Codex on port 47811, or another port if that one is taken. An agent needs the secret address Writan gives it when you set it up. An agent can read and change the Word documents, presentations and workbooks you have open. What it does with them, including what it sends to its own provider, is up to the agent.
 
 An agent can also ask Writan to download a picture from a web address to put in a document.
 

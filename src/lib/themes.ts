@@ -56,11 +56,10 @@ export class ThemeFileError extends Error {}
 
 /** T3 Code's color roles that mean the same as one of Writan's. */
 const T3_ROLES: Record<string, Role> = {
-  canvas: 'canvas',
+  // T3 Code's canvas is its main background, which in Writan is the panel documents sit in.
+  canvas: 'panel',
   chrome: 'chrome',
   toolbar: 'chrome',
-  surface: 'panel',
-  sidebar: 'panel',
   surfaceRaised: 'raised',
   surfaceOverlay: 'raised',
   text: 'fg',
@@ -77,28 +76,47 @@ const T3_ROLES: Record<string, Role> = {
   codeForeground: 'mdCode',
 }
 
-/** VS Code's colors, first match wins, for each of Writan's roles. */
+/**
+ * VS Code's colors, first match wins, for each of Writan's roles. The editor's background is
+ * Writan's panel: documents, sidebars and the open tab share it. VS Code's borders and hover fills
+ * are left out; Writan's own see-through ones suit its blocks better.
+ */
 const VSCODE_ROLES: [Role, string[]][] = [
-  ['canvas', ['editor.background']],
-  ['chrome', ['titleBar.activeBackground', 'editorGroupHeader.tabsBackground', 'tab.inactiveBackground']],
-  ['panel', ['sideBar.background', 'panel.background', 'activityBar.background']],
-  ['raised', ['editorWidget.background', 'menu.background', 'dropdown.background', 'quickInput.background']],
-  ['tabActive', ['tab.activeBackground']],
+  ['panel', ['editor.background']],
+  ['chrome', ['titleBar.activeBackground', 'editorGroupHeader.tabsBackground', 'activityBar.background']],
+  ['raised', ['editorWidget.background', 'menu.background', 'quickInput.background', 'dropdown.background']],
   ['field', ['input.background', 'dropdown.background']],
-  ['hover', ['list.hoverBackground', 'toolbar.hoverBackground']],
   ['fg', ['editor.foreground', 'foreground', 'sideBar.foreground']],
   ['fgMuted', ['descriptionForeground', 'tab.inactiveForeground', 'sideBarSectionHeader.foreground']],
   ['fgFaint', ['input.placeholderForeground', 'editorLineNumber.foreground']],
-  ['line', ['panel.border', 'sideBar.border', 'editorGroup.border', 'contrastBorder']],
-  ['lineSoft', ['tab.border', 'editorGroupHeader.tabsBorder']],
   ['scrollbar', ['scrollbarSlider.background']],
-  ['accent', ['button.background', 'focusBorder', 'activityBarBadge.background']],
-  ['accentFg', ['button.foreground']],
   ['accentSoft', ['list.activeSelectionBackground', 'editor.selectionBackground']],
-  ['danger', ['errorForeground', 'editorError.foreground']],
+  ['danger', ['editorError.foreground', 'errorForeground']],
   ['success', ['testing.iconPassed', 'gitDecoration.addedResourceForeground']],
   ['mdCodeBg', ['textCodeBlock.background']],
 ]
+
+/**
+ * Where a VS Code theme keeps its accent, in order. Many color their buttons gray, so the first
+ * one with some color in it wins, and the first one at all when none has.
+ */
+const VSCODE_ACCENTS = [
+  'activityBarBadge.background',
+  'button.background',
+  'focusBorder',
+  'textLink.foreground',
+  'progressBar.background',
+  'tab.activeBorder',
+  'badge.background',
+  'statusBarItem.remoteBackground',
+]
+
+function vscodeAccent(colors: Record<string, unknown>): string | null {
+  const found = VSCODE_ACCENTS.map((key) => colors[key])
+    .filter((v): v is string => typeof v === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v.trim()) && (v.trim().length === 7 || parseInt(v.trim().slice(7), 16) >= 128))
+    .map((v) => v.trim().slice(0, 7).toLowerCase())
+  return found.find((hex) => toHsl(hex)[1] >= 0.3 && toHsl(hex)[2] >= 0.2 && toHsl(hex)[2] <= 0.85) ?? found[0] ?? null
+}
 
 /** `#rrggbbaa` and `#rgba` as rgba(), which every engine reads; other colors as they are. */
 function vscodeColor(value: unknown): string | null {
@@ -198,8 +216,8 @@ export function parseThemeFile(text: string | unknown, fallbackName = 'Imported 
         }
       }
     }
-    const tone = (mapped.canvas && toHex6(mapped.canvas)) || (mode === 'dark' ? '#1e1e1e' : '#f3f3f3')
-    const accent = (mapped.accent && toHex6(mapped.accent)) || '#4f8cff'
+    const tone = (mapped.panel && toHex6(mapped.panel)) || (mode === 'dark' ? '#1e1e1e' : '#f3f3f3')
+    const accent = vscodeAccent(c) || PRESET_THEMES[0].accent
     return tidy({
       name: name(d.name, fallbackName),
       accent,
@@ -223,19 +241,19 @@ export function parseThemeFile(text: string | unknown, fallbackName = 'Imported 
     }
     const own = t3(d.colors)
     // T3 Code allows a theme of CSS or a few colors alone; Writan's own colors fill in the rest.
-    const given = (typeof d.canvas === 'string' && toHex6(d.canvas)) || (own.canvas && toHex6(own.canvas))
+    const given = (typeof d.canvas === 'string' && toHex6(d.canvas)) || (own.panel && toHex6(own.panel))
     const canvas = given || (mode === 'dark' ? PRESET_THEMES[0].dark : PRESET_THEMES[0].light)
     const accent = (typeof d.accent === 'string' && toHex6(d.accent)) || (own.accent && toHex6(own.accent)) || PRESET_THEMES[0].accent
     const vs = (d.variants ?? {}) as Record<string, unknown>
     const other: Appearance = mode === 'dark' ? 'light' : 'dark'
     const otherColors = t3(vs[other])
-    const otherCanvas = otherColors.canvas && toHex6(otherColors.canvas)
+    const otherCanvas = otherColors.panel && toHex6(otherColors.panel)
     return tidy({
       name: name(d.name, fallbackName),
       accent,
       light: mode === 'light' ? canvas : (otherCanvas ?? (given ? otherTone(canvas, 'dark') : PRESET_THEMES[0].light)),
       dark: mode === 'dark' ? canvas : (otherCanvas ?? (given ? otherTone(canvas, 'light') : PRESET_THEMES[0].dark)),
-      variants: { [mode]: { ...own, ...t3(vs[mode]) }, [other]: otherColors },
+      variants: { [mode]: { ...(given ? { panel: given } : {}), ...own, ...t3(vs[mode]) }, [other]: otherColors },
       css: cssOf(d.css),
     })
   }

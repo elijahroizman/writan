@@ -4,7 +4,7 @@ The update button (↑) at the top right shows the release notes, from [CHANGELO
 
 ## Stable or nightly
 
-Writan updates on one of two channels. Pick one in Settings › General › Updates.
+Writan updates on one of two channels. Pick one in Settings › Updates.
 
 - **Stable** gets tested releases. This is where every copy starts, unless you installed a nightly.
 - **Nightly** gets new features as soon as they land, and a nightly may break things. A new nightly comes out whenever something new reaches Writan's main branch. Each one is an early build of the next minor version: after 1.0.0, nightlies are 1.1.0 builds. The update button shows one as "Nightly v1.1.0 2026-11-28 09:30 UTC", the version it leads up to and the time it was built in UTC, with the changes since the build before it. Its release page and its files use the same name.
