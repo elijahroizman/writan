@@ -458,7 +458,7 @@ fn retag_xml(el: &mut Element, target: &Target, found: &mut bool) {
         if !move_range && target.is(el) {
             *found = true;
         } else {
-            el.local = format!("{HIDDEN}{}", el.local);
+            el.local = format!("{HIDDEN}{}", el.local).into();
         }
     }
     for child in el.elements_mut() {
@@ -512,7 +512,7 @@ fn restore_origin(origin: &mut Origin, saved: &mut Saved) {
 
 fn restore_xml(el: &mut Element) {
     if let Some(rest) = el.local.strip_prefix(HIDDEN) {
-        el.local = rest.to_string();
+        el.local = rest.into();
     }
     for child in el.elements_mut() {
         restore_xml(child);
@@ -792,7 +792,7 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
     }
     let row_change = |r: &office_core::model::Row| -> Option<String> {
         let trpr = r.origin.get()?.child(ns::W, "trPr")?;
-        trpr.elements().find(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).map(|e| e.local.clone())
+        trpr.elements().find(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).map(|e| e.local.to_string())
     };
     let mut kept = Vec::new();
     let mut original_indices = Vec::new();

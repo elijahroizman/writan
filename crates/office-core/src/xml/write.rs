@@ -28,7 +28,8 @@ pub fn element_to_string(el: &Element) -> String {
 /// declares only what they don't.
 pub fn element_to_string_in(el: &Element, scope: &[Attr]) -> String {
     let strict = is_strict(el) || scope.iter().any(|a| a.is_ns_decl() && ns::canonical(&a.value) != a.value);
-    let scope = scope.iter().filter(|a| a.is_ns_decl()).map(|a| (a.prefix.as_ref().map(|_| a.local.clone()), a.value.clone())).collect();
+    let scope =
+        scope.iter().filter(|a| a.is_ns_decl()).map(|a| (a.prefix.as_ref().map(|_| a.local.to_string()), a.value.clone())).collect();
     let mut w = Writer { out: String::new(), scope, strict };
     w.element(el);
     w.out
@@ -103,7 +104,7 @@ impl Writer {
     fn element(&mut self, el: &Element) {
         let mark = self.scope.len();
         for a in el.attrs.iter().filter(|a| a.is_ns_decl()) {
-            let p = a.prefix.as_ref().map(|_| a.local.clone());
+            let p = a.prefix.as_ref().map(|_| a.local.to_string());
             self.scope.push((p, a.value.clone()));
         }
         // Declarations this element needs and doesn't have, written after its own.

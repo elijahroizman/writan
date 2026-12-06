@@ -46,7 +46,7 @@ impl TableStyle {
     fn from_element(el: &Element) -> TableStyle {
         let mut out = TableStyle::default();
         for part in el.elements() {
-            out.parts.insert(part.local.clone(), part.clone());
+            out.parts.insert(part.local.to_string(), part.clone());
         }
         out
     }

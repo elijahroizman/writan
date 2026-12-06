@@ -406,7 +406,7 @@ impl<'a> SlideColorMap<'a> {
             .get()
             .and_then(|o| o.path(ns::P, &["clrMapOvr"]))
             .and_then(|o| o.child(ns::A, "overrideClrMapping"))
-            .map(|m| m.attrs.iter().filter(|a| !a.is_ns_decl()).map(|a| (a.local.clone(), a.value.clone())).collect())
+            .map(|m| m.attrs.iter().filter(|a| !a.is_ns_decl()).map(|a| (a.local.to_string(), a.value.clone())).collect())
             .unwrap_or_default();
         let use_master =
             slide.origin.get().and_then(|o| o.child(ns::P, "clrMapOvr")).is_some_and(|o| o.child(ns::A, "masterClrMapping").is_some());
@@ -738,7 +738,7 @@ fn parse_transition(t: &Element) -> Transition {
         _ => 500,
     });
     Transition {
-        kind: effect.map(|e| e.local.clone()).unwrap_or_default(),
+        kind: effect.map(|e| e.local.to_string()).unwrap_or_default(),
         direction: effect.and_then(|e| e.attr("dir")).map(str::to_string),
         duration_ms: t.attr_ns(P14, "dur").and_then(|d| d.parse().ok()).or(speed),
         on_click: t.attr("advClick").and_then(office_core::units::parse_bool).unwrap_or(true),

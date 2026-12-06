@@ -1,10 +1,11 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
-use super::{ns, Attr, Declaration, Element, Node, XmlDoc};
+use crate::fx::{FxHashMap, FxHashSet};
+
+use super::{ns, Attr, Declaration, Element, Name, Node, XmlDoc};
 
 /// Parses a part. Accepts UTF-8 (with or without a byte order mark) and UTF-16, which some
 /// producers write. Custom entities are never expanded, so a part can't reach outside itself.
@@ -121,37 +122,83 @@ fn predefined(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Resolves prefixes to namespaces as elements open and close.
+enum ScopeUndo {
+    Default(Option<Arc<str>>),
+    Prefix(Name, Option<Option<Arc<str>>>),
+}
+
+/// Resolves prefixes to namespaces in O(1) and interns URIs, prefixes, and local names.
 struct Parser {
-    /// (prefix, uri) bindings, innermost last; `None` is the default namespace.
-    scope: Vec<(Option<String>, Option<Arc<str>>)>,
+    /// Active default namespace URI (`xmlns="..."`).
+    default_ns: Option<Arc<str>>,
+    /// Active prefix -> URI bindings (None means explicitly unbound).
+    prefixes: FxHashMap<Name, Option<Arc<str>>>,
+    /// Undo log of shadowed bindings.
+    undo: Vec<ScopeUndo>,
     /// How many bindings each open element added.
     pushed: Vec<usize>,
     /// One shared copy of each namespace URI.
-    interned: HashMap<String, Arc<str>>,
+    interned: FxHashSet<Arc<str>>,
+    /// One shared copy of each element/attribute local name and prefix.
+    names: FxHashSet<Name>,
     xml_ns: Arc<str>,
     xmlns_ns: Arc<str>,
+    xmlns_name: Name,
 }
 
 impl Parser {
     fn new() -> Self {
-        Self { scope: Vec::new(), pushed: Vec::new(), interned: HashMap::new(), xml_ns: Arc::from(ns::XML), xmlns_ns: Arc::from(ns::XMLNS) }
+        let xmlns_name = Name::from("xmlns");
+        let mut names = FxHashSet::default();
+        names.insert(xmlns_name.clone());
+        Self {
+            default_ns: None,
+            prefixes: FxHashMap::default(),
+            undo: Vec::new(),
+            pushed: Vec::new(),
+            interned: FxHashSet::default(),
+            names,
+            xml_ns: Arc::from(ns::XML),
+            xmlns_ns: Arc::from(ns::XMLNS),
+            xmlns_name,
+        }
     }
 
+    #[inline]
     fn intern(&mut self, uri: &str) -> Arc<str> {
         if let Some(a) = self.interned.get(uri) {
             return a.clone();
         }
         let a: Arc<str> = Arc::from(uri);
-        self.interned.insert(uri.to_string(), a.clone());
+        self.interned.insert(a.clone());
         a
     }
 
-    fn lookup(&self, prefix: Option<&str>) -> Option<Arc<str>> {
-        if prefix == Some("xml") {
-            return Some(self.xml_ns.clone());
+    #[inline]
+    fn intern_name(&mut self, s: &str) -> Name {
+        if let Some(n) = self.names.get(s) {
+            return n.clone();
         }
-        self.scope.iter().rev().find(|(p, _)| p.as_deref() == prefix).and_then(|(_, uri)| uri.clone())
+        let n = Name::from(s);
+        self.names.insert(n.clone());
+        n
+    }
+
+    #[inline]
+    fn split(&mut self, qname: &str) -> (Option<Name>, Name) {
+        match qname.split_once(':') {
+            Some((p, l)) => (Some(self.intern_name(p)), self.intern_name(l)),
+            None => (None, self.intern_name(qname)),
+        }
+    }
+
+    #[inline]
+    fn lookup(&self, prefix: Option<&str>) -> Option<Arc<str>> {
+        match prefix {
+            None => self.default_ns.clone(),
+            Some("xml") => Some(self.xml_ns.clone()),
+            Some(p) => self.prefixes.get(p).and_then(|u| u.clone()),
+        }
     }
 
     fn open(&mut self, start: &BytesStart) -> Result<Element, String> {
@@ -159,13 +206,18 @@ impl Parser {
         let mut pushed = 0;
         for a in start.attributes().with_checks(false) {
             let a = a.map_err(|e| e.to_string())?;
-            let (prefix, local) = split(a.key.0);
+            let (prefix, local) = self.split(a.key.0);
             let value = unescape_attr(&a.value);
             let attr = Attr { prefix, local, ns: None, value };
             if attr.is_ns_decl() {
-                let bound = if attr.prefix.is_some() { Some(attr.local.clone()) } else { None };
                 let uri = (!attr.value.is_empty()).then(|| self.intern(&attr.value));
-                self.scope.push((bound, uri));
+                if attr.prefix.is_some() {
+                    let prev = self.prefixes.insert(attr.local.clone(), uri);
+                    self.undo.push(ScopeUndo::Prefix(attr.local.clone(), prev));
+                } else {
+                    let prev = std::mem::replace(&mut self.default_ns, uri);
+                    self.undo.push(ScopeUndo::Default(prev));
+                }
                 pushed += 1;
             }
             attrs.push(attr);
@@ -180,7 +232,7 @@ impl Parser {
                 a.prefix.as_deref().and_then(|p| self.lookup(Some(p)))
             };
         }
-        let (prefix, local) = split(start.name().0);
+        let (prefix, local) = self.split(start.name().0);
         let ns = self.lookup(prefix.as_deref());
         // QName values and markup-compatibility prefix lists need their bindings even when
         // this element is later written apart from its ancestors.
@@ -204,9 +256,10 @@ impl Parser {
                     continue;
                 }
                 if let Some(uri) = self.lookup(Some(p)) {
+                    let local_p = self.intern_name(p);
                     needed.push(Attr {
-                        prefix: Some("xmlns".into()),
-                        local: p.into(),
+                        prefix: Some(self.xmlns_name.clone()),
+                        local: local_p,
                         ns: Some(self.xmlns_ns.clone()),
                         value: uri.to_string(),
                     });
@@ -219,20 +272,28 @@ impl Parser {
 
     fn close(&mut self) {
         let n = self.pushed.pop().unwrap_or(0);
-        self.scope.truncate(self.scope.len() - n);
-    }
-}
-
-fn split(qname: &str) -> (Option<String>, String) {
-    match qname.split_once(':') {
-        Some((p, l)) => (Some(p.to_string()), l.to_string()),
-        None => (None, qname.to_string()),
+        for _ in 0..n {
+            if let Some(entry) = self.undo.pop() {
+                match entry {
+                    ScopeUndo::Default(prev) => self.default_ns = prev,
+                    ScopeUndo::Prefix(k, Some(old)) => {
+                        self.prefixes.insert(k, old);
+                    }
+                    ScopeUndo::Prefix(k, None) => {
+                        self.prefixes.remove(&k);
+                    }
+                }
+            }
+        }
     }
 }
 
 /// Undoes escaping in an attribute value and normalizes literal whitespace to spaces, as an XML
 /// processor must (escaped `&#10;` stays a newline).
 fn unescape_attr(raw: &str) -> String {
+    if !raw.as_bytes().iter().any(|&b| matches!(b, b'&' | b'\t' | b'\n' | b'\r')) {
+        return raw.to_string();
+    }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(i) = rest.find(['&', '\t', '\n', '\r']) {

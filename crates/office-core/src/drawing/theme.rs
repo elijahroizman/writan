@@ -57,7 +57,7 @@ impl Theme {
             .map(|s| {
                 s.elements()
                     .filter(|e| SLOTS.contains(&e.local.as_str()))
-                    .filter_map(|e| Some((e.local.clone(), Color::in_drawingml(e)?)))
+                    .filter_map(|e| Some((e.local.to_string(), Color::in_drawingml(e)?)))
                     .collect()
             })
             .unwrap_or_default();

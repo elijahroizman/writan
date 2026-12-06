@@ -149,6 +149,10 @@ impl Measurer for JsMeasurer<'_> {
             gap: m.get(2).copied().unwrap_or(0.0),
         }
     }
+
+    fn monotonic_ascii(&self) -> bool {
+        true
+    }
 }
 
 pub fn json<T: serde::Serialize>(v: &T) -> String {

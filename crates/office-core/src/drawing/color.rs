@@ -159,7 +159,7 @@ impl Color {
         let transforms = el
             .elements()
             .map(|t| Transform {
-                kind: t.local.clone(),
+                kind: t.local.to_string(),
                 value: t
                     .attr("val")
                     .and_then(
