@@ -119,6 +119,36 @@ impl SheetsDoc {
         json(&PaintOut { items: &p.items, styles: &styles })
     }
 
+    /// Draws rows `r0..r1`, columns `c0..c1` directly to escaped HTML, bypassing JSON serialization.
+    #[wasm_bindgen(js_name = paintHtml)]
+    pub fn paint_html(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, prefix: &str) -> String {
+        let mut m = JsMeasurer(&self.host);
+        self.view.paint_html(&mut m, sheet, r0, r1, c0, c1, prefix, &mut |_| None)
+    }
+
+    /// Returns any newly registered paint styles as a JSON array, or `""` if none were added.
+    #[wasm_bindgen(js_name = takeNewStyles)]
+    pub fn take_new_styles(&mut self) -> String {
+        let styles = self.view.new_styles();
+        if styles.is_empty() {
+            String::new()
+        } else {
+            json(&styles)
+        }
+    }
+
+    /// Sets cell input directly without JSON command round-tripping.
+    #[wasm_bindgen(js_name = inputCell)]
+    pub fn input_cell(&mut self, sheet: usize, row: u32, col: u32, text: &str) {
+        self.view.set_input(sheet, CellRef::new(row, col), text);
+    }
+
+    /// Updates the selection directly without JSON command round-tripping.
+    #[wasm_bindgen(js_name = selectCell)]
+    pub fn select_cell(&mut self, sheet: usize, ar: u32, ac: u32, fr: u32, fc: u32) {
+        self.view.select(sheet, (ar, ac), (fr, fc));
+    }
+
     /// A sheet's charts as the app draws them (see `ChartView`).
     pub fn charts(&mut self, sheet: usize) -> String {
         json(&self.view.charts(sheet))

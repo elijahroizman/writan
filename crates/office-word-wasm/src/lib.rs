@@ -7,7 +7,7 @@ use office_word::{ListKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use office_wasm::{byte_array, byte_offset, err, json, shared_bytes, utf16_offset, Host, JsMeasurer};
+use office_wasm::{byte_array, byte_offset, err, json, resolve_media, shared_bytes, utf16_offset, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct WordDoc {
@@ -306,6 +306,33 @@ impl WordDoc {
         json(&self.view.page_sizes())
     }
 
+    /// Lays the document out without serializing page sizes, returning `pagination_version`.
+    #[wasm_bindgen(js_name = layoutStep)]
+    pub fn layout_step(&mut self) -> f64 {
+        self.complete_layout();
+        let mut m = JsMeasurer(&self.host);
+        self.view.layout(&mut m);
+        self.view.pagination_version() as f64
+    }
+
+    /// Every page's size as `[[w, h], …]` without re-running layout.
+    #[wasm_bindgen(js_name = pageSizes)]
+    pub fn page_sizes(&self) -> String {
+        json(&self.view.page_sizes())
+    }
+
+    /// Inserts text directly at the selection without JSON command round-tripping.
+    #[wasm_bindgen(js_name = insertText)]
+    pub fn insert_text(&mut self, text: &str) {
+        self.complete_layout();
+        #[cfg(target_arch = "wasm32")]
+        if self.view.tracking() {
+            let now: String = js_sys::Date::new_0().to_iso_string().into();
+            self.view.set_now(&format!("{}Z", now.split('.').next().unwrap_or(&now).trim_end_matches('Z')));
+        }
+        self.view.insert_text(text);
+    }
+
     /// Lays only the first blocks of a large single-section document and answers its temporary
     /// page sizes. Answers `null` when progressive opening doesn't apply or adds nothing.
     #[wasm_bindgen(js_name = startProgressive)]
@@ -358,6 +385,31 @@ impl WordDoc {
     #[wasm_bindgen(js_name = paintStandalone)]
     pub fn paint_standalone(&mut self, page: usize) -> String {
         self.paint_inner(page, true, false)
+    }
+
+    /// Draws a page directly to escaped HTML, returning `undefined` when unchanged (unless `force`).
+    /// Call `takeNewStyles()` afterwards to append any newly registered CSS rules.
+    #[wasm_bindgen(js_name = paintHtml)]
+    pub fn paint_html(&mut self, page: usize, force: bool, prefix: &str, media_cb: &js_sys::Function) -> Option<String> {
+        let mut m = JsMeasurer(&self.host);
+        let (w, h, html) = self.view.paint_html(&mut m, page, prefix, &mut |id| resolve_media(media_cb, id));
+        let hash = fnv(html.as_bytes()) ^ (w.to_bits().rotate_left(7)) ^ h.to_bits();
+        if !force && self.drawn.get(&page) == Some(&hash) {
+            return None;
+        }
+        self.drawn.insert(page, hash);
+        Some(html)
+    }
+
+    /// Returns any newly registered paint styles as a JSON array, or `""` if none were added.
+    #[wasm_bindgen(js_name = takeNewStyles)]
+    pub fn take_new_styles(&mut self) -> String {
+        let styles = self.view.new_styles();
+        if styles.is_empty() {
+            String::new()
+        } else {
+            json(&styles)
+        }
     }
 
     /// The caret and selection on the pages.
