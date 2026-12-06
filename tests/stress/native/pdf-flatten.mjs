@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { inflateSync } from 'node:zlib'
 import * as pw from 'playwright'
+import { acquireBrowser } from '../ui/harness.mjs'
 
 const url = process.argv[2] ?? 'http://localhost:4173/'
 const kind = process.argv[3] ?? 'chromium'
@@ -74,7 +75,7 @@ function savedHighlights() {
     ],
   })
 }
-const browser = await pw[kind].launch()
+const browser = kind === 'chromium' && process.env.WRITAN_BROWSER_CDP ? await acquireBrowser({ engine: 'chromium' }) : await pw[kind].launch()
 
 async function run({ highlight, answer, undoRedo = false, pdf = original }) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })

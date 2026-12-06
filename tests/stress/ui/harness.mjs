@@ -13,11 +13,77 @@ export const BASE = process.env.WRITAN_URL ?? 'http://localhost:1420/'
 export const ENGINE = process.env.ENGINE ?? 'chromium'
 export const TMP = join(tmpdir(), 'writan-stress')
 
+function createScopedBrowser(realBrowser) {
+  const ownedContexts = new Set()
+
+  async function newContext(options) {
+    const context = await realBrowser.newContext(options)
+    ownedContexts.add(context)
+    context.once('close', () => ownedContexts.delete(context))
+    return context
+  }
+
+  async function newPage(options) {
+    const context = await newContext(options)
+    try {
+      const page = await context.newPage()
+      const closePage = page.close.bind(page)
+      page.close = async (...args) => {
+        try {
+          return await closePage(...args)
+        } finally {
+          ownedContexts.delete(context)
+          await context.close().catch(() => {})
+        }
+      }
+      page.once('close', () => {
+        void context.close().catch(() => {})
+      })
+      return page
+    } catch (error) {
+      ownedContexts.delete(context)
+      await context.close().catch(() => {})
+      throw error
+    }
+  }
+
+  async function close() {
+    const contexts = [...ownedContexts]
+    ownedContexts.clear()
+    await Promise.allSettled(contexts.map((context) => context.close()))
+    await realBrowser.close()
+  }
+
+  return new Proxy(realBrowser, {
+    get(target, prop) {
+      if (prop === 'newContext') return newContext
+      if (prop === 'newPage') return newPage
+      if (prop === 'close') return close
+      if (prop === 'contexts') return () => [...ownedContexts]
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {}) {
+  const cdpUrl = engine === 'chromium' && !scrollbars ? process.env.WRITAN_BROWSER_CDP : null
+  if (cdpUrl) {
+    const realBrowser = await chromium.connectOverCDP(cdpUrl)
+    return createScopedBrowser(realBrowser)
+  }
+  return await (engine === 'webkit' ? webkit : chromium).launch(
+    engine === 'webkit'
+      ? {}
+      : { args: ['--no-sandbox', '--enable-precise-memory-info'], ignoreDefaultArgs: scrollbars ? ['--hide-scrollbars'] : [] },
+  )
+}
+
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
 // `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
 export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, scrollbars = false, timezoneId, locale } = {}) {
-  const browser = await (ENGINE === 'webkit' ? webkit : chromium).launch(ENGINE === 'webkit' ? {} : { args: ['--no-sandbox', '--enable-precise-memory-info'], ignoreDefaultArgs: scrollbars ? ['--hide-scrollbars'] : [] })
+  const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
   mkdirSync(TMP, { recursive: true })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
   const page = await context.newPage()

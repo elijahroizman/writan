@@ -2,9 +2,11 @@
 // Save asks first. Runs against a VITE_TEST_HOOKS build with a faked Tauri backend.
 //   node tests/stress/native/save-conflict.mjs http://localhost:4173/ [chromium|webkit]
 import * as pw from 'playwright'
+import { acquireBrowser } from '../ui/harness.mjs'
 
 const url = process.argv[2] ?? 'http://localhost:4173/'
-const browser = await pw[process.argv[3] ?? 'chromium'].launch()
+const kind = process.argv[3] ?? 'chromium'
+const browser = kind === 'chromium' && process.env.WRITAN_BROWSER_CDP ? await acquireBrowser({ engine: 'chromium' }) : await pw[kind].launch()
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
