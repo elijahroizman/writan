@@ -29,7 +29,10 @@ async function openDialog(page) {
   await page.locator('.render-report-dialog').waitFor()
   await page.getByRole('button', { name: 'Send report' }).waitFor({ state: 'visible' })
   // The Send button is visible while disabled; the preview means capture and its cleanup finished.
-  await page.locator('.render-report-preview img').waitFor()
+  const preview = page.locator('.render-report-preview img')
+  const error = page.locator('.render-report-error')
+  await preview.or(error).waitFor()
+  assert.equal(await error.count(), 0, (await error.allTextContents()).join('\n'))
 }
 
 const sent = (page) => page.evaluate(() => window.sentReports.length)

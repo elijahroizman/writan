@@ -294,8 +294,8 @@ export const autosaveHooks = {
 export const previewHooks = {
   /** A tab's document was written to its file. */
   saved: (_tabId: string) => {},
-  /** A tab is closing; `keep` is false when its unsaved changes were thrown away. */
-  closing: async (_tabId: string, _keep: boolean) => {},
+  /** A tab is closing. Cancel any preview that still depends on the open editor. */
+  closing: (_tabId: string) => {},
 }
 
 /** Files left Recent, so their previews go (`null`: all of them). */
@@ -999,16 +999,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
       const ask = guest ? !guestDone : !!get().tabs.find((t) => t.id === tab.id)?.dirty && !(await autosaveHooks.flush(tab.id))
-      let discarded = false
       if (ask) {
         get().activate(tab.id)
         const choice = await platform.askSaveChanges(tab.title)
         if (choice === 'cancel') return false
         if (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty)) return false
-        discarded = choice !== 'save'
       }
-      // Home's preview catches up with the last edits while the editor is still there; never for long.
-      await Promise.race([previewHooks.closing(tabId, !discarded && !guest), new Promise((r) => setTimeout(r, 150))])
+      previewHooks.closing(tabId)
       const { tabs, activeId, split } = get()
       const index = tabs.findIndex((t) => t.id === tabId)
       const remaining = tabs.filter((t) => t.id !== tabId)

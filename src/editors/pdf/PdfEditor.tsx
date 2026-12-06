@@ -1173,7 +1173,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         },
         preview: async () => {
           const s = storeRef.current
-          return s ? (await import('../../lib/previews/draw')).pdfPreview(s) : null
+          return s && !passwordRef.current ? (await import('../../lib/previews/draw')).pdfPreview(s) : null
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
