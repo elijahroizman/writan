@@ -1,65 +1,67 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { setTimeout as delay } from 'node:timers/promises'
+import { chromium } from 'playwright'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
 const port = Number(process.env.WRITAN_PORT) || 4173
 const url = `http://${host}:${port}/`
 const timeout = 180_000
-// Each test opens its own browser, so several run at once. BROWSER_TEST_JOBS=1 runs them in turn.
-const jobs = Math.max(1, Number(process.env.BROWSER_TEST_JOBS) || Math.min(4, availableParallelism() - 1))
-// Longest first (from CI's timings), so the slow ones don't start last and hold up the end.
+// Persistent Chromium pool (one supervised Chromium per worker slot, fresh BrowserContext and
+// isolated Node process per test). BROWSER_TEST_JOBS=1 runs them in turn with live output.
+const jobs = Math.max(1, Number(process.env.BROWSER_TEST_JOBS) || Math.min(6, Math.max(2, Math.ceil(availableParallelism() * 1.5))))
+// Longest first (from measured timings), so slow tests never start last and hold up the tail.
 // `--shard=2/3` runs every third of them, starting with the second: CI splits them over jobs.
 const all = [
-  'tests/stress/ui/offline-ocr.mjs',
   'tests/stress/ui/security.mjs',
-  'tests/stress/ui/nasty.mjs',
-  'tests/stress/ui/analytics.mjs',
-  'tests/stress/ui/update-latest.mjs',
-  'tests/stress/ui/themes.mjs',
-  'tests/stress/ui/slides-animations.mjs',
   'tests/stress/ui/pdf-vector-export.mjs',
+  'tests/stress/ui/nasty.mjs',
+  'tests/stress/ui/themes.mjs',
+  'tests/stress/ui/update-latest.mjs',
+  'tests/stress/ui/analytics.mjs',
+  'tests/stress/ui/slides-animations.mjs',
+  'tests/stress/ui/version-history.mjs',
   'tests/stress/native/save-conflict.mjs',
+  'tests/stress/ui/offline-ocr.mjs',
+  'tests/stress/ui/bundle-loading.mjs',
   'tests/stress/ui/session.mjs',
+  'tests/stress/ui/datasafety.mjs',
   'tests/stress/ui/pdf-select-drag-down.mjs',
   'tests/stress/ui/onboarding.mjs',
-  'tests/stress/ui/version-history.mjs',
   'tests/stress/native/pdf-flatten.mjs',
-  'tests/stress/ui/datasafety.mjs',
-  'tests/stress/ui/pdf-photo-pages.mjs',
-  'tests/stress/ui/css-fonts.mjs',
+  'tests/stress/ui/render-report.mjs',
   'tests/stress/ui/pdf-text-select.mjs',
-  'tests/stress/ui/circular-reference.mjs',
+  'tests/stress/ui/track-changes-recording.mjs',
+  'tests/stress/ui/image-formats.mjs',
+  'tests/stress/ui/pdf-photo-pages.mjs',
   'tests/stress/ui/latex-math.mjs',
   'tests/stress/ui/image-set.mjs',
   'tests/stress/ui/new-presentation.mjs',
-  'tests/stress/ui/image-formats.mjs',
   'tests/stress/ui/tab-overflow.mjs',
   'tests/stress/ui/ux-regressions.mjs',
-  'tests/stress/ui/reload.mjs',
-  'tests/stress/ui/render-report.mjs',
   'tests/stress/ui/linked-excel.mjs',
-  'tests/stress/ui/pdf-to-word.mjs',
-  'tests/stress/ui/row-header-menu.mjs',
-  'tests/stress/ui/themes-folder.mjs',
+  'tests/stress/ui/css-fonts.mjs',
   'tests/stress/ui/slides-video.mjs',
+  'tests/stress/ui/pdf-to-word.mjs',
   'tests/stress/ui/slides-theme-content.mjs',
   'tests/stress/ui/excel-visuals.mjs',
+  'tests/stress/ui/circular-reference.mjs',
+  'tests/stress/ui/themes-folder.mjs',
   'tests/stress/ui/tracked-changes.mjs',
-  'tests/stress/ui/track-changes-recording.mjs',
-  'tests/stress/native/pdf-page-select.mjs',
-  'tests/stress/ui/updater-linux.mjs',
-  'tests/stress/ui/hidden-sheets.mjs',
-  'tests/stress/ui/sheet-rename.mjs',
-  'tests/stress/ui/updater.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
+  'tests/stress/ui/updater-linux.mjs',
+  'tests/stress/native/pdf-page-select.mjs',
+  'tests/stress/ui/sheet-rename.mjs',
+  'tests/stress/ui/reload.mjs',
+  'tests/stress/ui/hidden-sheets.mjs',
+  'tests/stress/ui/row-header-menu.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
-  'tests/stress/ui/bundle-loading.mjs',
+  'tests/stress/ui/updater.mjs',
 ]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
 const shard = shardArg?.split('/').map(Number)
@@ -89,23 +91,41 @@ export const notInCI = [
 ]
 
 const children = new Set()
+const browserSlots = new Set()
 const detached = process.platform !== 'win32'
 let interrupted = false
-function kill(child) {
-  if (!child.pid) return
+let shuttingDown = false
+const cancelPending = new Set()
+
+function unrefDelay(ms, value) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(value), ms)
+    timer.unref()
+  })
+}
+
+function kill(child, signal = 'SIGKILL') {
+  if (!child?.pid) return
   try {
-    if (detached) process.kill(-child.pid, 'SIGKILL')
+    if (detached) process.kill(-child.pid, signal)
     else if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    else child.kill('SIGKILL')
+    else child.kill(signal)
   } catch (error) {
     if (error.code !== 'ESRCH') throw error
   }
 }
 
+function cancelAllPending(reason) {
+  for (const cancel of cancelPending) cancel(reason)
+  cancelPending.clear()
+}
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     interrupted = true
+    shuttingDown = true
     process.exitCode = signal === 'SIGINT' ? 130 : 143
+    cancelAllPending(new Error(`Interrupted by ${signal}`))
     for (const child of children) kill(child)
   })
 }
@@ -148,16 +168,154 @@ async function checkPort() {
 
 async function ready(server) {
   const deadline = Date.now() + 30_000
-  while (Date.now() < deadline && !interrupted) {
+  while (Date.now() < deadline && !interrupted && !shuttingDown) {
     if (server.exitCode !== null || server.signalCode !== null) throw new Error('Vite preview exited before it was ready')
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(1000) })
       await response.body?.cancel()
       if (response.ok) return
     } catch {}
-    await delay(100)
+    await unrefDelay(100)
   }
   throw new Error('Vite preview did not become ready within 30 seconds')
+}
+
+// Prefer Playwright's lightweight chromium-headless-shell binary (what `chromium.launch()` uses
+// by default) and fall back to full `chromium.executablePath()` when only full Chrome is present.
+function resolveChromiumExecutable() {
+  const full = chromium.executablePath()
+  let dir = dirname(full)
+  for (let i = 0; i < 6; i++) {
+    const match = /^chromium-(\d+)$/.exec(basename(dir))
+    if (match) {
+      const shellRoot = join(dirname(dir), `chromium_headless_shell-${match[1]}`)
+      if (existsSync(shellRoot)) {
+        const exeName = process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell'
+        for (const entry of readdirSync(shellRoot)) {
+          const candidate = join(shellRoot, entry, exeName)
+          if (existsSync(candidate)) return candidate
+        }
+      }
+      break
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return full
+}
+
+const chromeExecutable = resolveChromiumExecutable()
+const CHROMIUM_ARGS = [
+  '--headless',
+  '--no-startup-window',
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--enable-precise-memory-info',
+  '--force-color-profile=srgb',
+  '--hide-scrollbars',
+  '--mute-audio',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-background-networking',
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-extensions',
+  '--disable-component-extensions-with-background-pages',
+  '--disable-sync',
+  '--disable-popup-blocking',
+  '--enable-unsafe-swiftshader',
+  '--remote-debugging-port=0',
+]
+
+async function closeBrowserSlot(slot, force = false) {
+  if (!slot) return
+  browserSlots.delete(slot)
+  if (slot.child.exitCode === null && slot.child.signalCode === null) {
+    if (force) {
+      kill(slot.child, 'SIGKILL')
+    } else {
+      kill(slot.child, 'SIGTERM')
+      const exited = await Promise.race([slot.finished.then(() => true), unrefDelay(1_500, false)])
+      if (!exited) kill(slot.child, 'SIGKILL')
+    }
+  }
+  children.delete(slot.child)
+  await Promise.race([slot.closed, unrefDelay(1_000)])
+  rmSync(slot.profileDir, { recursive: true, force: true })
+}
+
+async function launchBrowserSlot() {
+  if (interrupted || shuttingDown) return null
+  const profileDir = mkdtempSync(join(tmpdir(), 'writan-browser-'))
+  const child = spawn(chromeExecutable, [...CHROMIUM_ARGS, `--user-data-dir=${profileDir}`], {
+    cwd: root,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached,
+  })
+  children.add(child)
+  const finished = new Promise((resolve) => {
+    child.once('error', (error) => resolve({ code: null, signal: null, error }))
+    child.once('exit', (code, signal) => resolve({ code, signal }))
+  })
+  const closed = once(child, 'close').catch(() => {})
+  const slot = { child, finished, closed, profileDir, wsUrl: null, cdpPort: null }
+  browserSlots.add(slot)
+
+  try {
+    const endpoint = await new Promise((resolve, reject) => {
+      let stderr = ''
+      let settled = false
+      const done = (fn, value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(launchTimer)
+        cancelPending.delete(onCancel)
+        child.stderr.off('data', onData)
+        fn(value)
+      }
+      const onCancel = (reason) => done(reject, reason)
+      const onData = (chunk) => {
+        stderr += chunk.toString('utf8')
+        const match = stderr.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/devtools\/browser\/\S+)/)
+        if (match) done(resolve, { wsUrl: match[1], cdpPort: Number(match[2]) })
+      }
+      const launchTimer = setTimeout(() => {
+        done(reject, new Error(`Chromium did not expose DevTools within 30s\n${stderr.slice(-500)}`))
+      }, 30_000)
+      launchTimer.unref()
+      cancelPending.add(onCancel)
+      child.stderr.on('data', onData)
+      finished.then(({ code, signal, error }) => {
+        done(reject, error ?? new Error(`Chromium exited during startup (${code ?? signal})\n${stderr.slice(-500)}`))
+      })
+    })
+    // Drain stderr after startup so Chromium never blocks on a full pipe buffer.
+    child.stderr.resume()
+    slot.wsUrl = endpoint.wsUrl
+    slot.cdpPort = endpoint.cdpPort
+    if (interrupted || shuttingDown) {
+      await closeBrowserSlot(slot, true)
+      return null
+    }
+    return slot
+  } catch (error) {
+    await closeBrowserSlot(slot, true)
+    throw error
+  }
+}
+
+async function isSlotHealthy(slot) {
+  if (!slot || slot.child.exitCode !== null || slot.child.signalCode !== null) return false
+  try {
+    const response = await fetch(`http://${host}:${slot.cdpPort}/json/list`, { signal: AbortSignal.timeout(2_000) })
+    if (!response.ok) return false
+    const targets = await response.json()
+    return Array.isArray(targets) && targets.length === 0
+  } catch {
+    return false
+  }
 }
 
 const started = performance.now()
@@ -169,27 +327,48 @@ try {
   }
   await checkPort()
   const server = launch(['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'])
-  await ready(server.child)
   const stopped = server.finished.then(() => { throw new Error('Vite preview stopped during browser tests') })
   stopped.catch(() => {})
-  async function run(script) {
+
+  const queue = [...scripts]
+  const poolSize = Math.min(jobs, queue.length)
+  // Launch the Chromium pool while Vite preview warms up. If preview fails, settle and tear down
+  // every started slot cleanly.
+  const startupResults = await Promise.allSettled([
+    ready(server.child),
+    ...Array.from({ length: poolSize }, () => launchBrowserSlot()),
+  ])
+  const startupFailure = startupResults.find((r) => r.status === 'rejected')
+  if (startupFailure) throw startupFailure.reason
+  const initialSlots = startupResults.slice(1).map((r) => r.value)
+
+  async function runOne(script, slot) {
     const start = performance.now()
     const args = script.includes('/native/') ? [script, url, 'chromium'] : [script]
     const output = []
-    const test = launch(args, { WRITAN_URL: url, ENGINE: 'chromium' }, jobs > 1 ? output : undefined)
+    const test = launch(
+      args,
+      { WRITAN_URL: url, ENGINE: 'chromium', WRITAN_BROWSER_CDP: slot.wsUrl },
+      jobs > 1 ? output : undefined,
+    )
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       kill(test.child)
+      kill(slot.child)
     }, timeout)
+    timer.unref()
     let result
     try {
       result = await Promise.race([test.finished, stopped])
     } finally {
       clearTimeout(timer)
+      // Give Playwright's driver child a brief moment to remove its temp artifacts dir after the
+      // test process exits cleanly before force-killing any stragglers in the process group.
+      if (!timedOut && result) await Promise.race([test.closed, unrefDelay(500)])
       kill(test.child)
       children.delete(test.child)
-      await Promise.race([test.closed, delay(2000)])
+      await Promise.race([test.closed, unrefDelay(1_000)])
       if (output.length) process.stdout.write(Buffer.concat(output))
     }
     const ok = result.code === 0 && !timedOut
@@ -197,15 +376,33 @@ try {
     else failed++
     const detail = timedOut ? 'timed out after 180s' : `exit ${result.code ?? result.signal}`
     console.log(`${ok ? 'PASS' : 'FAIL'} ${script} (${((performance.now() - start) / 1000).toFixed(2)}s, ${detail})`)
+    return { ok, timedOut }
   }
-  const queue = [...scripts]
-  await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, async () => {
-    while (queue.length && !interrupted) await run(queue.shift())
+
+  await Promise.all(initialSlots.map(async (initialSlot) => {
+    let slot = initialSlot
+    try {
+      while (queue.length && !interrupted && !shuttingDown) {
+        const script = queue.shift()
+        if (!slot) slot = await launchBrowserSlot()
+        if (!slot || interrupted || shuttingDown) break
+        const { ok, timedOut } = await runOne(script, slot)
+        if (!interrupted && !shuttingDown && (!ok || timedOut || !(await isSlotHealthy(slot)))) {
+          await closeBrowserSlot(slot, timedOut)
+          slot = null
+        }
+      }
+    } finally {
+      if (slot) await closeBrowserSlot(slot, interrupted || shuttingDown)
+    }
   }))
 } catch (error) {
   failed++
   console.error(`FAIL browser runner: ${error.message}`)
 } finally {
+  shuttingDown = true
+  cancelAllPending(new Error('Browser runner shutting down'))
+  await Promise.allSettled([...browserSlots].map((slot) => closeBrowserSlot(slot, true)))
   for (const child of children) kill(child)
   if (!interrupted) process.exitCode = failed ? 1 : 0
   console.log(`Browser tests: ${passed} passed, ${failed} failed (${((performance.now() - started) / 1000).toFixed(2)}s)`)
