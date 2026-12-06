@@ -251,9 +251,9 @@ impl Document {
     }
 
     /// Adds a picture and returns its id, for an [`Image`] to use.
-    pub fn add_media(&mut self, content_type: &str, data: Vec<u8>) -> String {
+    pub fn add_media(&mut self, content_type: &str, data: impl Into<Arc<[u8]>>) -> String {
         let id = (1..).map(|n| format!("new:{n}")).find(|id| self.media(id).is_none()).unwrap();
-        self.push_media(Media { id: id.clone(), content_type: content_type.to_string(), data: MediaData::Bytes(Arc::from(data)) });
+        self.push_media(Media { id: id.clone(), content_type: content_type.to_string(), data: MediaData::Bytes(data.into()) });
         id
     }
 }

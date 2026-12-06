@@ -1918,7 +1918,7 @@ impl WordView {
 
     /// Inserts a picture (its bytes and media type), `width` by `height` pixels, shrunk to fit
     /// the text width.
-    pub fn insert_image(&mut self, bytes: Vec<u8>, content_type: &str, width: f64, height: f64) {
+    pub fn insert_image(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str, width: f64, height: f64) {
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
@@ -2057,7 +2057,15 @@ impl WordView {
     }
 
     /// Inserts a picture tagged with `tag` in its `description` (for linked Excel charts).
-    pub fn insert_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) {
+    pub fn insert_linked_image(
+        &mut self,
+        tag: &str,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        width: f64,
+        height: f64,
+        name: &str,
+    ) {
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
@@ -2075,7 +2083,7 @@ impl WordView {
     }
 
     /// Replaces the image bytes of every inline picture carrying `tag` in place, keeping its display size.
-    pub fn update_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str) -> bool {
+    pub fn update_linked_image(&mut self, tag: &str, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str) -> bool {
         let matches = find_all_linked_images(self.blocks(StoryId::Body), tag);
         if matches.is_empty() {
             return false;

@@ -63,7 +63,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Restore the collaboration client
         id: collab
         if: ${{ !inputs.prebuilt }}
@@ -95,6 +95,11 @@ jobs:
         if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Install Binaryen wasm-opt
+        if: ${{ !inputs.prebuilt && steps.engine.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: ${{ github.ref == 'refs/heads/main' }}
       - if: ${{ !inputs.prebuilt }}
         run: npm ci --prefer-offline --no-audit --no-fund
       - name: Nightly version
@@ -115,6 +120,7 @@ jobs:
       - name: Build
         if: ${{ !inputs.prebuilt }}
         env:
+          WRITAN_REQUIRE_WASM_OPT: "1"
           VITE_POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
           VITE_POSTHOG_HOST: ${{ vars.POSTHOG_HOST }}
         run: npm run build:web

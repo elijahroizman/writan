@@ -28,7 +28,7 @@ export function pluginConfig(configUrl: string, extra: UserConfig = {}) {
         build: {
           outDir,
           emptyOutDir: true,
-          target: 'safari15',
+          target: 'safari16.4',
           sourcemap: false,
           chunkSizeWarningLimit: 4000,
           lib: { entry: here('./index.ts'), formats: ['es'], fileName: () => 'index.js' },

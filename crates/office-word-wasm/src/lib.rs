@@ -524,8 +524,8 @@ impl WordDoc {
 
     /// Puts a picture in at the selection, `width` by `height` pixels (shrunk to fit the page).
     #[wasm_bindgen(js_name = insertImage)]
-    pub fn insert_image(&mut self, bytes: Vec<u8>, content_type: &str, width: f64, height: f64) {
-        self.view.insert_image(bytes, content_type, width, height);
+    pub fn insert_image(&mut self, bytes: &js_sys::Uint8Array, content_type: &str, width: f64, height: f64) {
+        self.view.insert_image(shared_bytes(bytes), content_type, width, height);
     }
 
     /// Inserts a linked Excel table tagged with `tag`. `rows_json` is `RangeCellSnapshot[][]`.
@@ -545,14 +545,14 @@ impl WordDoc {
 
     /// Inserts a linked Excel chart picture tagged with `tag`.
     #[wasm_bindgen(js_name = insertLinkedImage)]
-    pub fn insert_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str, width: f64, height: f64, name: &str) {
-        self.view.insert_linked_image(tag, bytes, content_type, width, height, name);
+    pub fn insert_linked_image(&mut self, tag: &str, bytes: &js_sys::Uint8Array, content_type: &str, width: f64, height: f64, name: &str) {
+        self.view.insert_linked_image(tag, shared_bytes(bytes), content_type, width, height, name);
     }
 
     /// Replaces the image bytes of a linked Excel chart in place; returns whether it was found.
     #[wasm_bindgen(js_name = updateLinkedImage)]
-    pub fn update_linked_image(&mut self, tag: &str, bytes: Vec<u8>, content_type: &str) -> bool {
-        self.view.update_linked_image(tag, bytes, content_type)
+    pub fn update_linked_image(&mut self, tag: &str, bytes: &js_sys::Uint8Array, content_type: &str) -> bool {
+        self.view.update_linked_image(tag, shared_bytes(bytes), content_type)
     }
 
     /// Removes a link tag from its table or image without deleting the content.
