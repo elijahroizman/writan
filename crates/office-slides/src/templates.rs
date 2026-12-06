@@ -74,7 +74,7 @@ impl Template {
             root.path(ns::P, &["clrMapOvr"]).and_then(|o| o.child(ns::A, "overrideClrMapping"))
         };
         let color_map = map_el
-            .map(|m| m.attrs.iter().filter(|a| !a.is_ns_decl()).map(|a| (a.local.clone(), a.value.clone())).collect())
+            .map(|m| m.attrs.iter().filter(|a| !a.is_ns_decl()).map(|a| (a.local.to_string(), a.value.clone())).collect())
             .unwrap_or_default();
         let styles = root.child(ns::P, "txStyles");
         let style = |name: &str| levels(styles.and_then(|s| s.child(ns::P, name)));

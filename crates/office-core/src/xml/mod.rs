@@ -12,9 +12,120 @@ mod parse;
 pub mod stream;
 pub(crate) mod write;
 
+use std::borrow::Borrow;
+use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 pub use parse::parse;
+
+/// Interned XML local name or prefix backed by a shared `Arc<str>`.
+#[derive(Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct Name(Arc<str>);
+
+impl Name {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for Name {
+    fn default() -> Self {
+        Name(Arc::from(""))
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for Name {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for Name {
+    #[inline]
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Name {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Name(Arc::from(s))
+    }
+}
+
+impl From<String> for Name {
+    #[inline]
+    fn from(s: String) -> Self {
+        Name(Arc::from(s))
+    }
+}
+
+impl From<Arc<str>> for Name {
+    #[inline]
+    fn from(s: Arc<str>) -> Self {
+        Name(s)
+    }
+}
+
+impl PartialEq<str> for Name {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+
+impl PartialEq<Name> for &str {
+    #[inline]
+    fn eq(&self, other: &Name) -> bool {
+        *self == &*other.0
+    }
+}
+
+impl PartialEq<String> for Name {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        &*self.0 == other.as_str()
+    }
+}
+
+impl PartialEq<Name> for String {
+    #[inline]
+    fn eq(&self, other: &Name) -> bool {
+        self.as_str() == &*other.0
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
 
 /// A parsed XML part.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,8 +165,8 @@ pub enum Node {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Element {
-    pub prefix: Option<String>,
-    pub local: String,
+    pub prefix: Option<Name>,
+    pub local: Name,
     /// The namespace URI the prefix resolved to where the element was read.
     pub ns: Option<Arc<str>>,
     pub attrs: Vec<Attr>,
@@ -64,8 +175,8 @@ pub struct Element {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attr {
-    pub prefix: Option<String>,
-    pub local: String,
+    pub prefix: Option<Name>,
+    pub local: Name,
     pub ns: Option<Arc<str>>,
     pub value: String,
 }
@@ -99,10 +210,8 @@ impl Element {
     /// Rough heap + inline footprint of this XML subtree in bytes.
     pub fn approx_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
-            + self.local.len()
-            + self.prefix.as_ref().map_or(0, String::len)
             + std::mem::size_of_val(self.attrs.as_slice())
-            + self.attrs.iter().map(|a| a.local.len() + a.value.len() + a.prefix.as_ref().map_or(0, String::len)).sum::<usize>()
+            + self.attrs.iter().map(|a| a.value.len()).sum::<usize>()
             + std::mem::size_of_val(self.children.as_slice());
         for child in &self.children {
             match child {
@@ -117,8 +226,8 @@ impl Element {
     /// An element in `ns` (or no namespace, for ""), with Office's usual prefix for it.
     pub fn new(ns: &str, local: &str) -> Element {
         Element {
-            prefix: ns::prefix_for(ns).map(str::to_string),
-            local: local.to_string(),
+            prefix: ns::prefix_for(ns).map(Name::from),
+            local: Name::from(local),
             ns: (!ns.is_empty()).then(|| Arc::from(ns)),
             attrs: Vec::new(),
             children: Vec::new(),
@@ -160,8 +269,8 @@ impl Element {
             return;
         }
         self.attrs.push(Attr {
-            prefix: if ns.is_empty() { None } else { ns::prefix_for(ns).map(str::to_string) },
-            local: local.to_string(),
+            prefix: if ns.is_empty() { None } else { ns::prefix_for(ns).map(Name::from) },
+            local: Name::from(local),
             ns: (!ns.is_empty()).then(|| Arc::from(ns)),
             value,
         });
@@ -176,8 +285,8 @@ impl Element {
     /// does on a part's root.
     pub fn declare(&mut self, prefix: Option<&str>, uri: &str) {
         let (p, local) = match prefix {
-            Some(p) => (Some("xmlns".to_string()), p.to_string()),
-            None => (None, "xmlns".to_string()),
+            Some(p) => (Some(Name::from("xmlns")), Name::from(p)),
+            None => (None, Name::from("xmlns")),
         };
         if let Some(a) = self.attrs.iter_mut().find(|a| a.is_ns_decl() && a.prefix == p && a.local == local) {
             a.value = uri.to_string();

@@ -61,6 +61,11 @@ pub trait Measurer {
         self.width(font_100, text)
     }
     fn metrics(&mut self, font: &Font) -> Metrics;
+    /// Whether prefix widths of ASCII strings are guaranteed non-decreasing, allowing
+    /// exponential + binary search in line splitting.
+    fn monotonic_ascii(&self) -> bool {
+        false
+    }
 }
 
 /// A font's number in a [`Measure`]'s table.
@@ -85,6 +90,7 @@ pub struct Measure {
     face_ids: HashMap<FaceKey, u32>,
     metrics: Vec<Option<Metrics>>,
     widths: FxHashMap<(u32, u64), f64>,
+    prev_widths: FxHashMap<(u32, u64), f64>,
 }
 
 impl Default for Measure {
@@ -93,8 +99,10 @@ impl Default for Measure {
     }
 }
 
-/// Past this many cached widths the cache starts over, which keeps a long session's memory flat.
+/// Two generations capped at half the total budget each: rotating drops only the older cold
+/// generation while keeping hot words warm (no 200k cliff flush).
 const MAX_CACHED: usize = 200_000;
+const GEN_CACHED: usize = MAX_CACHED / 2;
 
 impl Measure {
     pub fn new() -> Measure {
@@ -106,6 +114,7 @@ impl Measure {
             face_ids: HashMap::new(),
             metrics: Vec::new(),
             widths: FxHashMap::default(),
+            prev_widths: FxHashMap::default(),
         }
     }
 
@@ -145,7 +154,17 @@ impl Measure {
     /// Forgets every measurement (a font finished loading, so text measures differently now).
     pub fn clear(&mut self) {
         self.widths.clear();
+        self.prev_widths.clear();
         self.metrics.iter_mut().for_each(|m| *m = None);
+    }
+
+    #[inline]
+    fn insert_width(&mut self, key: (u32, u64), w100: f64) {
+        if self.widths.len() >= GEN_CACHED {
+            std::mem::swap(&mut self.widths, &mut self.prev_widths);
+            self.widths.clear();
+        }
+        self.widths.insert(key, w100);
     }
 
     pub fn width(&mut self, host: &mut dyn Measurer, id: FontId, text: &str) -> f64 {
@@ -159,12 +178,13 @@ impl Measure {
         if let Some(&w100) = self.widths.get(&key) {
             return w100 * scale;
         }
-        if self.widths.len() >= MAX_CACHED {
-            self.widths.clear();
+        if let Some(&w100) = self.prev_widths.get(&key) {
+            self.insert_width(key, w100);
+            return w100 * scale;
         }
         let (ref f100, ref css100) = self.faces[face_id as usize];
         let w100 = host.width_100(f100, css100, text);
-        self.widths.insert(key, w100);
+        self.insert_width(key, w100);
         w100 * scale
     }
 }
@@ -203,6 +223,10 @@ impl Measurer for FixedMeasurer {
     fn metrics(&mut self, font: &Font) -> Metrics {
         Metrics { ascent: self.ascent * font.px(), descent: self.descent * font.px(), gap: 0.0 }
     }
+
+    fn monotonic_ascii(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -238,5 +262,27 @@ mod tests {
     fn css_shorthand() {
         let f = Font { family: "\"Calibri\", sans-serif".into(), bold: true, italic: true, size: 1467 };
         assert_eq!(f.css(), "italic bold 14.67px \"Calibri\", sans-serif");
+    }
+
+    #[test]
+    fn two_gen_cache_keeps_hot_entries_across_rotation() {
+        let mut host = Counting(FixedMeasurer::default(), 0);
+        let mut m = Measure::new();
+        let f = m.font_id(&Font { family: "A".into(), bold: false, italic: false, size: 1000 });
+        // Populate hot words in generation 0.
+        for i in 0..50 {
+            m.width(&mut host, f, &format!("hot_{i}"));
+        }
+        // Fill past GEN_CACHED to trigger a generation rotation.
+        for i in 0..GEN_CACHED {
+            m.width(&mut host, f, &format!("cold_{i}"));
+        }
+        let before = host.1;
+        // Hot words live in prev_widths and promote without re-measuring on host!
+        for i in 0..50 {
+            m.width(&mut host, f, &format!("hot_{i}"));
+        }
+        assert_eq!(host.1, before, "hot words should survive generation rotation without host misses");
+        assert!(m.widths.len() + m.prev_widths.len() <= MAX_CACHED);
     }
 }
