@@ -276,8 +276,18 @@ function select(e: WordEngine, a: [number[], number], f: [number[], number] = a)
   e.run({ cmd: 'select', anchor: a, focus: f })
 }
 
+interface StyleOption {
+  styleId?: string
+  style_id?: string
+  name: string
+}
+
+function styleOptions(e: WordEngine): StyleOption[] {
+  return JSON.parse(e.doc.styleOptions()) as StyleOption[]
+}
+
 function styleId(e: WordEngine, name: string): string {
-  const options = JSON.parse(e.doc.styleOptions()) as { styleId?: string; style_id?: string; name: string }[]
+  const options = styleOptions(e)
   const want = name.trim().toLowerCase().replace(/\s+/g, ' ')
   const hit = options.find((o) => o.name.toLowerCase() === want || (o.styleId ?? o.style_id ?? '').toLowerCase() === want.replace(/ /g, ''))
   if (!hit) throw new ToolError(`No style “${name}”. Styles here: ${options.map((o) => o.name).join(', ')}.`)
@@ -483,6 +493,31 @@ function newParagraphs(e: WordEngine, args: Args): { text: string; style: string
     if (!p.style) return { text: p.text, style: null }
     if (!ids.has(p.style)) ids.set(p.style, styleId(e, p.style))
     return { text: p.text, style: ids.get(p.style)! }
+  })
+}
+
+/** The style Enter gives after each paragraph style, by style id, from the whole style sheet. */
+function nextStyles(e: WordEngine): Map<string, string> {
+  return new Map(Object.entries(JSON.parse(e.doc.styleNexts()) as Record<string, string>))
+}
+
+/**
+ * Resolves a batch line by line, as typing it would: its own style when given, else what Enter
+ * after the line before gives. A style without a next keeps going, and one missing from the list
+ * does too. `initial` is what Enter after the paragraph before the batch gives; with `keepFirst`,
+ * the first line keeps the paragraph it replaces.
+ */
+function chainStyles(lines: { text: string; style: string | null }[], initial: string | null, nexts: Map<string, string>, keepFirst = false): (string | null)[] {
+  let previous: string | null = null
+  return lines.map((l, k) => {
+    let style = l.style
+    if (!style) {
+      if (k === 0) style = keepFirst ? null : initial
+      else if (previous) style = nexts.get(previous) ?? previous
+      else style = initial
+    }
+    previous = style
+    return style
   })
 }
 
@@ -789,12 +824,13 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         : after === 0
           ? like.path
           : [...like.path.slice(0, -1), like.path[like.path.length - 1] + 1]
+      const styles = chainStyles(lines, like.next ?? null, nextStyles(e))
       const result = e.run<string>({
         cmd: 'insertParagraphs',
         container: where.slice(0, -1),
         index: where[where.length - 1],
         like: like.path,
-        paras: lines.map((l) => ({ text: l.text, style: l.style ?? like.next ?? null })),
+        paras: lines.map((l, k) => ({ text: l.text, style: styles[k] })),
       })
       if (result !== 'ok') throw new ToolError('That paragraph isn’t there any more. Read the document again.')
       // Someone else's may have gone in at the same place first: say where these are once the
@@ -839,7 +875,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       grouped(e, () => {
         select(e, [from.path, 0], [to.path, to.text.length])
         e.run({ cmd: 'paste', text: lines.map((l) => l.text).join('\n'), json: null })
-        styleEach(e, fromN, lines.map((l, k) => l.style ?? (k > 0 ? (from.next ?? null) : null)))
+        styleEach(e, fromN, chainStyles(lines, from.next ?? null, nextStyles(e), true))
       })
       return { text: 'Replaced.', after: afterParas(e, fromN, fromN + lines.length - 1, history) }
     }
