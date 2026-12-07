@@ -753,52 +753,202 @@ function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [num
   }
 }
 
+type AffineTransform = [number, number, number, number, number, number]
+
+function thenLocal(parent: AffineTransform, child: AffineTransform): AffineTransform {
+  const [a, b, c, d, e, f] = parent
+  const [g, h, i, j, k, l] = child
+  return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f]
+}
+
+const IDENTITY: AffineTransform = [1, 0, 0, 1, 0, 0]
+
+function translateTransform(x: number, y: number): AffineTransform {
+  return [1, 0, 0, 1, x, y]
+}
+
+function groupTransform(item: Extract<PdfPaintItem, { t: 'group' }>): AffineTransform {
+  const degrees = ((item.rot ?? 0) * Math.PI) / 180
+  const sin = Math.sin(degrees)
+  const cos = Math.cos(degrees)
+  let transform = thenLocal(translateTransform(item.x + item.w / 2, item.y + item.h / 2), [cos, sin, -sin, cos, 0, 0])
+  transform = thenLocal(transform, [item.fh ? -1 : 1, 0, 0, item.fv ? -1 : 1, 0, 0])
+  return thenLocal(transform, translateTransform(-item.w / 2, -item.h / 2))
+}
+
+function firstSliceWhereEndGt(slices: ReadonlyArray<[number, number]>, y: number, inclusive = false): number {
+  let lo = 0
+  let hi = slices.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const end = slices[mid][1]
+    if (inclusive ? end < y : end <= y) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+function textSliceIndex(slices: ReadonlyArray<[number, number]>, y: number): number {
+  const last = slices.length - 1
+  if (y < slices[0][1]) return 0
+  if (y >= slices[last][0]) return last
+  const k = firstSliceWhereEndGt(slices, y, false)
+  return k < slices.length && y >= slices[k][0] ? k : -1
+}
+
+type Point = [number, number]
+type Box = [number, number, number, number]
+
+function applyTransform(t: AffineTransform, x: number, y: number): Point {
+  return [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]
+}
+
+/** The box `[x0, y0, x1, y1]` in `t`'s local space, as a page-space quadrilateral. */
+function transformedRect(t: AffineTransform, [x0, y0, x1, y1]: Box): Point[] {
+  return [applyTransform(t, x0, y0), applyTransform(t, x1, y0), applyTransform(t, x1, y1), applyTransform(t, x0, y1)]
+}
+
+function doubledArea(polygon: readonly Point[]): number {
+  let sum = 0
+  for (let i = 0; i < polygon.length; i++) {
+    const [x0, y0] = polygon[i]
+    const [x1, y1] = polygon[(i + 1) % polygon.length]
+    sum += x0 * y1 - x1 * y0
+  }
+  return sum
+}
+
+/** Sutherland–Hodgman: the part of `subject` inside the convex polygon `clip`, either winding. */
+function clipPolygon(subject: readonly Point[], clip: readonly Point[]): Point[] {
+  const sign = Math.sign(doubledArea(clip))
+  if (!sign) return []
+  let out = subject.slice()
+  for (let i = 0; i < clip.length && out.length; i++) {
+    const [ax, ay] = clip[i]
+    const [bx, by] = clip[(i + 1) % clip.length]
+    const side = ([x, y]: Point) => sign * ((bx - ax) * (y - ay) - (by - ay) * (x - ax))
+    const input = out
+    out = []
+    for (let j = 0; j < input.length; j++) {
+      const p = input[j]
+      const q = input[(j + 1) % input.length]
+      const sp = side(p)
+      const sq = side(q)
+      if (sp >= 0) out.push(p)
+      if ((sp >= 0) !== (sq >= 0)) {
+        const t = sp / (sp - sq)
+        out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
+      }
+    }
+  }
+  return out
+}
+
+/** Whether two convex polygons share some area, not just an edge or a corner. */
+function overlaps(subject: readonly Point[], region: readonly Point[]): boolean {
+  return region.length >= 3 && Math.abs(doubledArea(clipPolygon(subject, region))) > 1e-6
+}
+
+const DECORATION_LINES: ReadonlyArray<[string, number]> = [['underline', 0.115], ['line-through', -0.28], ['overline', -0.78]]
+
 /**
- * Bucket sheet paint items across vertical page slices in a single pass with binary search,
- * preserving the exact inclusion semantics of `filterItemsForSlice`.
+ * A box, as `[x0, y0, x1, y1]` in the run's local space, that holds everything a text run can
+ * paint, with room to spare. It starts from the font's line box and the decoration lines
+ * `draw_decoration` in crates/office-pdf/src/writer.rs strokes, some of which fall outside the line
+ * box. Italic overhangs, swashes, stacked accents and tall fallback glyphs can reach past those, so
+ * the box grows by at least one font size on every side. Null when the style isn't known.
  */
-function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>): PdfPaintItem[][] {
+function textPaintBounds(item: Extract<PdfPaintItem, { t: 'text' }>, styleSheet: StyleSheet): Box | null {
+  const resolved = styleSheet.style(item.s)
+  if (!resolved) return null
+  const match = /(\d+(?:\.\d+)?)(px|pt)\b/.exec(resolved.style.font)
+  const size = match ? Number(match[1]) * (match[2] === 'pt' ? 4 / 3 : 1) : 16
+  const baseline = item.y - (resolved.style.shift ?? 0)
+  const right = item.x + (item.w > 0 ? item.w : Math.max(1, item.text.length) * size)
+  let top = baseline - resolved.ascent
+  let bottom = baseline + resolved.descent
+  const tokens = resolved.style.decoration?.split(/\s+/) ?? []
+  const lines = DECORATION_LINES.filter(([kind]) => tokens.includes(kind)).map(([, at]) => baseline + size * at)
+  if (lines.length) {
+    const thickness = Math.max(size / 16, 0.4)
+    const extra = tokens.includes('double') ? 1.8 * thickness : 0
+    // A wavy line bends one thickness off its baseline, and every stroke is half its width wider.
+    const reach = 1.5 * thickness + 1
+    top = Math.min(top, Math.min(...lines) - reach)
+    bottom = Math.max(bottom, Math.max(...lines) + extra + reach)
+  }
+  const margin = Math.max(size, resolved.ascent + resolved.descent, 4)
+  return [Math.min(item.x, right) - margin, top - margin, Math.max(item.x, right) + margin, bottom + margin]
+}
+
+/**
+ * The group's items with text left out where it can't paint in `region`, the page slice narrowed
+ * by the clip of every group above, in page space. A line set well above or below its cell's clip,
+ * as in a bottom-aligned merged cell taller than its rows, paints nowhere, so PDFium shouldn't find
+ * it on that page. The test is loose on purpose (`textPaintBounds`): a run is left out only when
+ * nothing it could paint can reach the region, so a line near a break may stay on both pages.
+ */
+function filterTextToRegion(items: readonly PdfPaintItem[], region: readonly Point[], transform: AffineTransform, styleSheet: StyleSheet): PdfPaintItem[] {
+  const out: PdfPaintItem[] = []
+  for (const item of items) {
+    if (item.t === 'text') {
+      const bounds = textPaintBounds(item, styleSheet)
+      if (!bounds || overlaps(transformedRect(transform, bounds), region)) out.push(item)
+      continue
+    }
+    if (item.t === 'group') {
+      const inner = thenLocal(transform, groupTransform(item))
+      const clipped = item.clip ? clipPolygon(region, transformedRect(inner, [0, 0, item.w, item.h])) : region
+      out.push({ ...item, items: filterTextToRegion(item.items, clipped, inner, styleSheet) })
+      continue
+    }
+    out.push(item)
+  }
+  return out
+}
+
+/** A page slice as a polygon spanning far wider than any sheet. */
+function sliceRegion([start, end]: [number, number]): Point[] {
+  const wide = 1e9
+  return [[-wide, start], [wide, start], [wide, end], [-wide, end]]
+}
+
+/**
+ * Bucket sheet paint items across vertical page slices in a single pass with binary search.
+ * Text nested in a cross-slice group is left out of slices it cannot paint in, counting the clip
+ * of each group it sits in.
+ */
+function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>, styleSheet: StyleSheet): PdfPaintItem[][] {
   const n = slices.length
   if (n === 1) return [items.slice()]
   const buckets: PdfPaintItem[][] = Array.from({ length: n }, () => [])
 
-  const firstSliceWhereEndGt = (y: number, inclusive = false) => {
-    let lo = 0
-    let hi = n
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      const end = slices[mid][1]
-      if (inclusive ? end < y : end <= y) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
-
   for (const item of items) {
     if (item.t === 'text') {
-      if (item.y < slices[0][1]) buckets[0].push(item)
-      else if (item.y >= slices[n - 1][0]) buckets[n - 1].push(item)
-      else {
-        const k = firstSliceWhereEndGt(item.y, false)
-        if (k < n && item.y >= slices[k][0]) buckets[k].push(item)
-      }
+      const k = textSliceIndex(slices, item.y)
+      if (k >= 0) buckets[k].push(item)
       continue
     }
     if (item.t === 'group') {
       const pad = item.rot ? Math.hypot(item.w, item.h) * 0.5 : 0
       const loY = item.y - pad
       const hiY = item.y + item.h + pad
-      let k = firstSliceWhereEndGt(loY, false)
+      let k = firstSliceWhereEndGt(slices, loY, false)
       if (loY < slices[0][1]) k = 0
+      const crossesSlices = k < n - 1 && hiY > slices[k][1]
       for (; k < n && (k === n - 1 || loY < slices[k][1]); k++) {
-        if (k === 0 || hiY > slices[k][0]) buckets[k].push(item)
+        if (k === 0 || hiY > slices[k][0]) {
+          buckets[k].push(
+            crossesSlices ? filterTextToRegion([item], sliceRegion(slices[k]), IDENTITY, styleSheet)[0] : item,
+          )
+        }
       }
       continue
     }
     const [minY, maxY] = itemYBounds(item)
     const y0 = minY - 24
     const y1 = maxY + 24
-    for (let k = firstSliceWhereEndGt(y0, true); k < n && slices[k][0] <= y1; k++) {
+    for (let k = firstSliceWhereEndGt(slices, y0, true); k < n && slices[k][0] <= y1; k++) {
       buckets[k].push(item)
     }
   }
@@ -1035,7 +1185,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       const scale = Math.min(PX_TO_PT, contentW / usedW)
       const maxSlicePx = Math.max(1, contentH / scale)
       const slices = buildRowSlices((r) => g.y(r), rows, usedH, maxSlicePx)
-      const bucketed = bucketItemsBySlices(preparedItems, slices)
+      const bucketed = bucketItemsBySlices(preparedItems, slices, engine.styles)
       for (const [index, [yStart, yEnd]] of slices.entries()) {
         const sliceH = Math.max(1, yEnd - yStart)
         const svgs: SvgOverlayInput[] = []
