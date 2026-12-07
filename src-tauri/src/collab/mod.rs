@@ -234,6 +234,24 @@ fn lan_addresses() -> Vec<Ipv4Addr> {
     found
 }
 
+/// Whether `ip` is in 100.64.0.0/10, the shared range Tailscale gives each device.
+fn is_tailscale(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && (64..128).contains(&b)
+}
+
+/// This machine's Tailscale address while Tailscale is up: the one the system would send from
+/// to reach Tailscale's own 100.100.100.100. Connecting a UDP socket sends nothing. Only agents
+/// use it; looking for a share code stays on the local network (`lan_addresses`).
+fn tailscale_address() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("100.100.100.100:53").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if is_tailscale(ip) => Some(ip),
+        _ => None,
+    }
+}
+
 /// Makes macOS ask whether Writan may reach the local network, if nobody has answered yet.
 ///
 /// macOS 15 and later ask the first time an app does something on the local network that
@@ -484,7 +502,7 @@ pub struct AgentsInfo {
     pub port: u16,
     /// The page's key to `/bridge/<key>`.
     pub bridge_key: String,
-    /// This machine's addresses on the network, for agents on other computers.
+    /// This machine's addresses on the network and on Tailscale, for agents on other computers.
     pub addresses: Vec<String>,
 }
 
@@ -503,10 +521,14 @@ pub fn agents_enable(token: String) -> Result<AgentsInfo, String> {
     let server = running(&mut slot).map_err(|e| format!("Couldn't let agents in: {e}"))?;
     let bridge_key = random_text(24)?;
     server.set_mcp(Some((&token, &bridge_key)));
+    let mut addresses = lan_addresses();
+    if let Some(ip) = tailscale_address().filter(|ip| !addresses.contains(ip)) {
+        addresses.push(ip);
+    }
     Ok(AgentsInfo {
         port: server.port(),
         bridge_key,
-        addresses: lan_addresses().iter().map(Ipv4Addr::to_string).collect(),
+        addresses: addresses.iter().map(Ipv4Addr::to_string).collect(),
     })
 }
 
@@ -709,6 +731,16 @@ pub fn collab_close(conn: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailscale_addresses_are_the_shared_100_64_range() {
+        assert!(is_tailscale(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_tailscale(Ipv4Addr::new(100, 101, 7, 9)));
+        assert!(is_tailscale(Ipv4Addr::new(100, 127, 255, 254)));
+        assert!(!is_tailscale(Ipv4Addr::new(100, 63, 0, 1)));
+        assert!(!is_tailscale(Ipv4Addr::new(100, 128, 0, 1)));
+        assert!(!is_tailscale(Ipv4Addr::new(192, 168, 1, 20)));
+    }
 
     #[test]
     fn collab_ids_are_url_safe_and_long_enough() {

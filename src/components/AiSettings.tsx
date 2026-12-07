@@ -25,6 +25,9 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
   )
 }
 
+/** An address in 100.64.0.0/10, the range Tailscale gives each device. */
+const onTailscale = (url: string) => /^http:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(url)
+
 /** An MCP address with most of its secret hidden, for showing on screen. */
 function masked(url: string) {
   return url.replace(/(\/mcp\/)([^/?#]{4})[^/?#]*/, '$1$2••••••')
@@ -106,7 +109,7 @@ export function AiPage() {
           {status.network.map((url) => (
             <div key={url} className="plugin-row">
               <span className="plugin-text">
-                <span className="settings-label">On your network</span>
+                <span className="settings-label">{onTailscale(url) ? 'On Tailscale' : 'On your network'}</span>
                 <code className="settings-hint settings-code">{masked(url)}</code>
               </span>
               <span className="settings-inline">
