@@ -761,6 +761,8 @@ function thenLocal(parent: AffineTransform, child: AffineTransform): AffineTrans
   return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f]
 }
 
+const IDENTITY: AffineTransform = [1, 0, 0, 1, 0, 0]
+
 function translateTransform(x: number, y: number): AffineTransform {
   return [1, 0, 0, 1, x, y]
 }
@@ -794,54 +796,111 @@ function textSliceIndex(slices: ReadonlyArray<[number, number]>, y: number): num
   return k < slices.length && y >= slices[k][0] ? k : -1
 }
 
-function transformedTextYBounds(
-  item: Extract<PdfPaintItem, { t: 'text' }>,
-  transform: AffineTransform,
-  styleSheet: StyleSheet,
-): [number, number] {
+type Point = [number, number]
+type Box = [number, number, number, number]
+
+function applyTransform(t: AffineTransform, x: number, y: number): Point {
+  return [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]
+}
+
+/** The box `[x0, y0, x1, y1]` in `t`'s local space, as a page-space quadrilateral. */
+function transformedRect(t: AffineTransform, [x0, y0, x1, y1]: Box): Point[] {
+  return [applyTransform(t, x0, y0), applyTransform(t, x1, y0), applyTransform(t, x1, y1), applyTransform(t, x0, y1)]
+}
+
+function doubledArea(polygon: readonly Point[]): number {
+  let sum = 0
+  for (let i = 0; i < polygon.length; i++) {
+    const [x0, y0] = polygon[i]
+    const [x1, y1] = polygon[(i + 1) % polygon.length]
+    sum += x0 * y1 - x1 * y0
+  }
+  return sum
+}
+
+/** Sutherland–Hodgman: the part of `subject` inside the convex polygon `clip`, either winding. */
+function clipPolygon(subject: readonly Point[], clip: readonly Point[]): Point[] {
+  const sign = Math.sign(doubledArea(clip))
+  if (!sign) return []
+  let out = subject.slice()
+  for (let i = 0; i < clip.length && out.length; i++) {
+    const [ax, ay] = clip[i]
+    const [bx, by] = clip[(i + 1) % clip.length]
+    const side = ([x, y]: Point) => sign * ((bx - ax) * (y - ay) - (by - ay) * (x - ax))
+    const input = out
+    out = []
+    for (let j = 0; j < input.length; j++) {
+      const p = input[j]
+      const q = input[(j + 1) % input.length]
+      const sp = side(p)
+      const sq = side(q)
+      if (sp >= 0) out.push(p)
+      if ((sp >= 0) !== (sq >= 0)) {
+        const t = sp / (sp - sq)
+        out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
+      }
+    }
+  }
+  return out
+}
+
+/** Whether two convex polygons share some area, not just an edge or a corner. */
+function overlaps(subject: readonly Point[], region: readonly Point[]): boolean {
+  return region.length >= 3 && Math.abs(doubledArea(clipPolygon(subject, region))) > 1e-6
+}
+
+const DECORATION_LINES: ReadonlyArray<[string, number]> = [['underline', 0.115], ['line-through', -0.28], ['overline', -0.78]]
+
+/**
+ * A text run's local boxes, as `[x0, y0, x1, y1]`: `glyphs` around the font's line box, where its
+ * glyphs and background paint and PDFium finds it, and `ink`, which adds the decoration lines
+ * `draw_decoration` in crates/office-pdf/src/writer.rs strokes, some of which fall outside the line box.
+ */
+function textBoxes(item: Extract<PdfPaintItem, { t: 'text' }>, styleSheet: StyleSheet): { glyphs: Box; ink: Box } | null {
   const resolved = styleSheet.style(item.s)
-  if (!resolved) return [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]
+  if (!resolved) return null
+  const match = /(\d+(?:\.\d+)?)(px|pt)\b/.exec(resolved.style.font)
+  const size = match ? Number(match[1]) * (match[2] === 'pt' ? 4 / 3 : 1) : 16
   const baseline = item.y - (resolved.style.shift ?? 0)
-  const top = baseline - resolved.ascent
-  const bottom = baseline + resolved.descent
-  const right = item.x + Math.max(0, item.w)
-  const ys = [
-    transform[1] * item.x + transform[3] * top + transform[5],
-    transform[1] * right + transform[3] * top + transform[5],
-    transform[1] * item.x + transform[3] * bottom + transform[5],
-    transform[1] * right + transform[3] * bottom + transform[5],
-  ]
-  return [Math.min(...ys) - 2, Math.max(...ys) + 2]
+  // Accents on capitals can reach a little above the font's ascent.
+  const right = item.x + (item.w > 0 ? item.w : Math.max(1, item.text.length) * size)
+  const glyphs: Box = [item.x, baseline - resolved.ascent - Math.max(2, size * 0.1), right, baseline + resolved.descent + 2]
+  const tokens = resolved.style.decoration?.split(/\s+/) ?? []
+  const thickness = Math.max(size / 16, 0.4)
+  const lines = DECORATION_LINES.filter(([kind]) => tokens.includes(kind)).map(([, at]) => baseline + size * at)
+  if (!lines.length) return { glyphs, ink: glyphs }
+  const extra = tokens.includes('double') ? 1.8 * thickness : 0
+  // A wavy line bends one thickness off its baseline, and every stroke is half its width wider.
+  const reach = 1.5 * thickness + 1
+  return {
+    glyphs,
+    ink: [glyphs[0], Math.min(glyphs[1], Math.min(...lines) - reach), glyphs[2], Math.max(glyphs[3], Math.max(...lines) + extra + reach)],
+  }
 }
 
 /**
- * The vertical span a group paints in on the page: `window` narrowed to the group's own clip
- * rectangle, which the PDF writer applies in the group's space (crates/office-pdf/src/writer.rs).
- * `transform` is the group's full transform, its own included.
+ * The group's items with text left out where it can't paint in `region`, the page slice narrowed
+ * by the clip of every group above, in page space. A line set above or below its cell's clip, as in
+ * a bottom-aligned merged cell taller than its rows, paints nowhere, so PDFium shouldn't find it on
+ * any page. A run whose glyphs miss the region but whose underline or other decoration reaches it
+ * keeps its decoration as an empty run, so the page loses the searchable text and none of the ink.
  */
-function clipWindow(item: Extract<PdfPaintItem, { t: 'group' }>, transform: AffineTransform, window: [number, number]): [number, number] {
-  if (!item.clip) return window
-  const ys = [0, item.w].flatMap((x) => [0, item.h].map((y) => transform[1] * x + transform[3] * y + transform[5]))
-  return [Math.max(window[0], Math.min(...ys)), Math.min(window[1], Math.max(...ys))]
-}
-
-/**
- * The group's items without the text that can't paint in `window`, the page slice narrowed by
- * every clipping group above. A line set above or below its cell's clip, as in a bottom-aligned
- * merged cell taller than its rows, paints nowhere, so PDFium shouldn't find it on any page.
- */
-function filterTextToSlice(items: readonly PdfPaintItem[], window: [number, number], transform: AffineTransform, styleSheet: StyleSheet): PdfPaintItem[] {
+function filterTextToRegion(items: readonly PdfPaintItem[], region: readonly Point[], transform: AffineTransform, styleSheet: StyleSheet): PdfPaintItem[] {
   const out: PdfPaintItem[] = []
-  const [start, end] = window
   for (const item of items) {
     if (item.t === 'text') {
-      const [minY, maxY] = transformedTextYBounds(item, transform, styleSheet)
-      if (maxY > start && minY < end) out.push(item)
+      const boxes = textBoxes(item, styleSheet)
+      if (!boxes || overlaps(transformedRect(transform, boxes.glyphs), region)) out.push(item)
+      else if (boxes.ink !== boxes.glyphs && overlaps(transformedRect(transform, boxes.ink), region)) {
+        // The writer draws a decoration as wide as `w`, or as the shaped text when `w` is unset.
+        out.push(item.w > 0 ? { ...item, text: '' } : item)
+      }
       continue
     }
     if (item.t === 'group') {
       const inner = thenLocal(transform, groupTransform(item))
-      out.push({ ...item, items: filterTextToSlice(item.items, clipWindow(item, inner, window), inner, styleSheet) })
+      const clipped = item.clip ? clipPolygon(region, transformedRect(inner, [0, 0, item.w, item.h])) : region
+      out.push({ ...item, items: filterTextToRegion(item.items, clipped, inner, styleSheet) })
       continue
     }
     out.push(item)
@@ -849,10 +908,16 @@ function filterTextToSlice(items: readonly PdfPaintItem[], window: [number, numb
   return out
 }
 
+/** A page slice as a polygon spanning far wider than any sheet. */
+function sliceRegion([start, end]: [number, number]): Point[] {
+  const wide = 1e9
+  return [[-wide, start], [wide, start], [wide, end], [-wide, end]]
+}
+
 /**
  * Bucket sheet paint items across vertical page slices in a single pass with binary search.
- * Text nested in a cross-slice group is left out of slices its transformed line box cannot paint in,
- * counting the clip of each group it sits in.
+ * Text nested in a cross-slice group is left out of slices it cannot paint in, counting the clip
+ * of each group it sits in.
  */
 function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>, styleSheet: StyleSheet): PdfPaintItem[][] {
   const n = slices.length
@@ -872,11 +937,10 @@ function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArr
       let k = firstSliceWhereEndGt(slices, loY, false)
       if (loY < slices[0][1]) k = 0
       const crossesSlices = k < n - 1 && hiY > slices[k][1]
-      const transform = crossesSlices ? groupTransform(item) : null
       for (; k < n && (k === n - 1 || loY < slices[k][1]); k++) {
         if (k === 0 || hiY > slices[k][0]) {
           buckets[k].push(
-            transform ? { ...item, items: filterTextToSlice(item.items, clipWindow(item, transform, slices[k]), transform, styleSheet) } : item,
+            crossesSlices ? filterTextToRegion([item], sliceRegion(slices[k]), IDENTITY, styleSheet)[0] : item,
           )
         }
       }
