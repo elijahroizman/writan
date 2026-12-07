@@ -1,0 +1,143 @@
+// Word comments and replies can be edited in place (#10): an undoable edit, saved into the
+// comment that was already in the file, which keeps its author, date, style and thread.
+// node tests/stress/ui/comments-edit.mjs
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import JSZip from 'jszip'
+import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
+
+const source = join(TMP, 'comments-edit-source.docx')
+const savedCopy = join(TMP, 'comments-edit-saved.docx')
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml'
+const W15 = 'http://schemas.microsoft.com/office/word/2012/wordml'
+const R = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const comment = (id, author, paraId, text) =>
+  `<w:comment w:id="${id}" w:author="${author}" w:date="2025-03-04T05:06:07Z" w:initials="X"><w:p w14:paraId="${paraId}"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>${text}</w:t></w:r></w:p></w:comment>`
+const zip = new JSZip()
+zip.file(
+  '[Content_Types].xml',
+  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/></Types>',
+)
+zip.file('_rels/.rels', `<Relationships xmlns="${R}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`)
+zip.file(
+  'word/_rels/document.xml.rels',
+  `<Relationships xmlns="${R}"><Relationship Id="rId1" Type="${REL}/comments" Target="comments.xml"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>`,
+)
+zip.file(
+  'word/document.xml',
+  `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`,
+)
+zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}</w:comments>`)
+zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/></w15:commentsEx>`)
+writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+
+const { browser, page, logs } = await launch({
+  init: () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 3, kinds: {} } })),
+})
+await start(page)
+await open(page, source)
+const undoKey = process.platform === 'darwin' ? 'Meta+z' : 'Control+z'
+const redoKey = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y'
+const submitKey = process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter'
+const card = page.locator('.comment').first()
+const text = (t) => page.locator('.comment-text', { hasText: t })
+const box = page.getByRole('textbox', { name: 'Edit comment' })
+const dirty = async () => (await tabs(page)).some((t) => t.dirty)
+const bytes = async () =>
+  Uint8Array.from(
+    await page.evaluate(async () => {
+      const s = window.__workspace.useWorkspace.getState()
+      return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
+    }),
+  )
+const parts = async (data) => {
+  const z = await JSZip.loadAsync(data ?? (await bytes()))
+  return { document: await z.file('word/document.xml').async('string'), comments: await z.file('word/comments.xml').async('string'), ex: await z.file('word/commentsExtended.xml').async('string') }
+}
+const commentXml = (xml, id) => xml.match(new RegExp(`<w:comment [^>]*w:id="${id}"[\\s\\S]*?</w:comment>`))?.[0] ?? ''
+const toDoc = () => page.evaluate(() => window.__docxEditor.focus())
+
+try {
+  await text('Original remark').waitFor()
+  check('setup: the file’s comment and reply show', (await text('Original reply').count()) === 1)
+
+  // The thread's first comment.
+  await card.click()
+  await card.getByRole('button', { name: 'Edit comment' }).click()
+  check('Edit opens a box with the comment’s words', (await box.inputValue()) === 'Original remark')
+  await box.fill('Edited remark')
+  await page.keyboard.press(submitKey)
+  await text('Edited remark').waitFor()
+  check('⌘↩ saves the new words in place', (await text('Original remark').count()) === 0 && (await box.count()) === 0)
+  check('editing a comment marks the document unsaved', await dirty())
+
+  await toDoc()
+  await page.keyboard.press(undoKey)
+  await text('Original remark').waitFor()
+  check('undo puts the old words back', (await text('Edited remark').count()) === 0)
+  check('undo back to the opened state clears the unsaved mark', !(await dirty()), JSON.stringify(await tabs(page)))
+  await page.keyboard.press(redoKey)
+  await text('Edited remark').waitFor()
+  check('redo puts the new words back', (await text('Original remark').count()) === 0 && (await dirty()))
+
+  // Escape leaves it as it was.
+  await card.getByRole('button', { name: 'Edit comment' }).click()
+  await box.fill('Thrown away')
+  await box.press('Escape')
+  check('Escape cancels an edit', (await box.count()) === 0 && (await text('Edited remark').count()) === 1 && (await text('Thrown away').count()) === 0)
+  // Emptied words can't be saved: deleting is its own button.
+  await card.getByRole('button', { name: 'Edit comment' }).click()
+  await box.fill('   ')
+  check('an empty comment can’t be saved', await card.getByRole('button', { name: 'Save', exact: true }).isDisabled())
+  await box.press('Escape')
+
+  // A reply, with two lines.
+  await card.click()
+  await card.getByRole('button', { name: 'Edit reply' }).click()
+  check('Edit opens a box with the reply’s words', (await box.inputValue()) === 'Original reply')
+  await box.fill('Edited reply\nSecond line')
+  await card.getByRole('button', { name: 'Save', exact: true }).click()
+  await text('Edited reply').waitFor()
+  check('a reply is edited in place', (await text('Original reply').count()) === 0)
+  await toDoc()
+  await page.keyboard.press(undoKey)
+  await text('Original reply').waitFor()
+  check('undo puts the reply’s words back and leaves the comment edited', (await text('Edited remark').count()) === 1)
+  await page.keyboard.press(redoKey)
+  await text('Edited reply').waitFor()
+
+  // Saved into the comments that were already in the file.
+  const saved = await bytes()
+  const { document, comments, ex } = await parts(saved)
+  const first = commentXml(comments, 0)
+  const reply = commentXml(comments, 1)
+  check('the saved comment has its new words, not the old', first.includes('Edited remark') && !comments.includes('Original remark'), first)
+  check('the saved reply has its new words, one paragraph per line', !comments.includes('Original reply') && (reply.match(/<w:p[ >]/g) ?? []).length === 2 && reply.includes('Second line'), reply)
+  check('edited comments keep their author and date', /w:author="Grace Hopper"/.test(first) && /w:date="2025-03-04T05:06:07Z"/.test(first) && /w:author="Alan Turing"/.test(reply))
+  check('edited comments keep their style and Word’s comment mark', /CommentText/.test(first) && /<w:annotationRef\/>/.test(first) && /CommentReference/.test(first) && /<w:i\/>/.test(first))
+  check('the last paragraph keeps the id its thread is known by', /w14:paraId="1A000001"/.test(first) && /w14:paraId="1A000002"/.test(reply.slice(reply.lastIndexOf('<w:p '))))
+  check('the reply still answers the comment', /w15:paraId="1A000002"[^>]*w15:paraIdParent="1A000001"|w15:paraIdParent="1A000001"[^>]*w15:paraId="1A000002"/.test(ex), ex)
+  check('there are still exactly two comments', (comments.match(/<w:comment /g) ?? []).length === 2)
+  check('the document’s markers are not doubled', (document.match(/<w:commentRangeStart w:id="0"\/>/g) ?? []).length === 1 && (document.match(/<w:commentReference w:id="1"\/>/g) ?? []).length === 1)
+
+  writeFileSync(savedCopy, Buffer.from(saved))
+  await open(page, savedCopy)
+  const visible = (t) => page.locator('.comment-text:visible', { hasText: t })
+  await visible('Edited remark').waitFor()
+  check('the saved file reopens with the edited comment and reply', (await visible('Edited reply').count()) === 1 && (await page.locator('.comment:visible').count()) === 1)
+  await page.screenshot({ path: join(TMP, 'comments-edit.png') })
+
+  // Editing again after a save, then saving again, doesn't pile up text.
+  const again = page.locator('.comment:visible').first()
+  await again.click()
+  await again.getByRole('button', { name: 'Edit comment' }).click()
+  await box.fill('Edited twice')
+  await page.keyboard.press(submitKey)
+  await visible('Edited twice').waitFor()
+  const twice = commentXml((await parts()).comments, 0)
+  check('a second edit replaces the first', twice.includes('Edited twice') && !twice.includes('Edited remark') && (twice.match(/<w:p[ >]/g) ?? []).length === 1, twice)
+} finally {
+  await done(browser, logs)
+}
