@@ -1,5 +1,5 @@
 use std::borrow::Borrow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -101,16 +101,56 @@ impl FontSpec {
 
 const WOFF2_SIGNATURE: &[u8; 4] = b"wOF2";
 
+/// How much decoded WOFF2 is kept between exports. All 24 bundled fonts come to 8.7 MiB, so a
+/// session's fonts all stay; a document with many fonts of its own lets the oldest go.
+const DECODED_FONT_BYTES: usize = 24 * 1024 * 1024;
+
+/// A decoded font, by a hash and the length of the WOFF2 it came from.
+type DecodedFont = (u64, usize, Rc<[u8]>);
+
+thread_local! {
+    /// WOFF2 fonts decoded in this module instance, by a hash and the length of their compressed
+    /// bytes, least recently used first. Each export builds a new FontStore, so without this every
+    /// export decompressed each font it used again.
+    static DECODED_FONTS: RefCell<Vec<DecodedFont>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The TrueType inside a WOFF2 font, decoded once per module instance. None when it can't be decoded.
+fn decode_woff2(raw: &[u8]) -> Option<Rc<[u8]>> {
+    let mut hasher = DefaultHasher::new();
+    raw.hash(&mut hasher);
+    let key = (Hasher::finish(&hasher), raw.len());
+    let known = DECODED_FONTS.with_borrow_mut(|cache| {
+        let at = cache.iter().position(|(hash, len, _)| (*hash, *len) == key)?;
+        let entry = cache.remove(at);
+        let font = Rc::clone(&entry.2);
+        cache.push(entry);
+        Some(font)
+    });
+    if known.is_some() {
+        return known;
+    }
+    let decoded: Rc<[u8]> = wuff::decompress_woff2(raw).ok()?.into();
+    DECODED_FONTS.with_borrow_mut(|cache| {
+        cache.push((key.0, key.1, Rc::clone(&decoded)));
+        let mut total: usize = cache.iter().map(|(_, _, font)| font.len()).sum();
+        while total > DECODED_FONT_BYTES && cache.len() > 1 {
+            total -= cache.remove(0).2.len();
+        }
+    });
+    Some(decoded)
+}
+
 struct FontBlob<'a> {
     key: &'a str,
     raw: &'a [u8],
-    decoded: OnceCell<Option<Vec<u8>>>,
+    decoded: OnceCell<Option<Rc<[u8]>>>,
 }
 
 impl<'a> FontBlob<'a> {
     fn resolve(&self) -> Option<&[u8]> {
         if self.raw.starts_with(WOFF2_SIGNATURE) {
-            self.decoded.get_or_init(|| wuff::decompress_woff2(self.raw).ok()).as_deref()
+            self.decoded.get_or_init(|| decode_woff2(self.raw)).as_deref()
         } else {
             Some(self.raw)
         }
@@ -1109,6 +1149,23 @@ mod tests {
         let shaped_ttf = raw_fonts.shape("Hello, world", &spec, None, false, 0.).unwrap().snapshot();
         assert_eq!(raw_store.blobs.iter().filter(|b| b.decoded.get().is_some()).count(), 0);
         assert_eq!(shaped_woff2, shaped_ttf);
+    }
+
+    #[test]
+    fn woff2_fonts_decode_once_across_stores() {
+        let blobs = blobs();
+        let spec = FontSpec::parse("16px Calibri");
+        let first_store = FontStore::new(&blobs);
+        let mut first = Fonts::new(&first_store);
+        let shaped_first = first.shape("Hello again", &spec, None, false, 0.).unwrap().snapshot();
+        let second_store = FontStore::new(&blobs);
+        let mut second = Fonts::new(&second_store);
+        let shaped_second = second.shape("Hello again", &spec, None, false, 0.).unwrap().snapshot();
+        assert_eq!(shaped_first, shaped_second);
+        let at = first_store.blobs.iter().position(|b| b.key == "carlito:regular").unwrap();
+        let a = first_store.blobs[at].decoded.get().unwrap().as_ref().unwrap();
+        let b = second_store.blobs[at].decoded.get().unwrap().as_ref().unwrap();
+        assert!(Rc::ptr_eq(a, b), "the second store should reuse the first store's decoded font");
     }
 
     #[test]

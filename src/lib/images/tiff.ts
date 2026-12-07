@@ -1,15 +1,42 @@
 // TIFF pictures (scanners and fax software save them) decode natively only in Safari's engine.
-// Elsewhere UTIF.js (MIT) reads them inside the media worker so multi-megapixel scans never
-// block the main thread. It's a chunk of its own, loaded the first time a TIFF needs it.
+// Elsewhere UTIF.js reads them (see tiffPixels.ts). A small TIFF decodes on the main thread: the
+// media worker's start-up and the copies to and from it cost more than the decode. A big one
+// decodes in the media worker so a multi-megapixel scan doesn't block the main thread.
 
-/// <reference path="./utif.d.ts" />
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker } from './mediaClient'
+import { decodeTiffPixels, tiffSize } from './tiffPixels'
 
-/** The first page of a TIFF, decoded off the main thread in the media worker. */
-export async function decodeTiff(bytes: Uint8Array, signal?: AbortSignal): Promise<ImageData> {
+/**
+ * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
+ * Chromium on a 4-core i5-7500: UTIF.js decodes a 640x480 LZW photo (737 KB) in 23 to 28 ms and a
+ * 600x400 logo in 13 to 15 ms, while the media worker's first call (start it, import UTIF.js)
+ * costs 40 to 100 ms more than a warm one. An 800x600 LZW photo (1.1 MB) took 43 to 45 ms and a
+ * 1240x1754 fax page 46 to 49 ms, so both go to the worker.
+ */
+export const MAIN_THREAD_TIFF_PIXELS = 500_000
+export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
+
+/** Whether a TIFF is small enough to decode on the main thread. */
+export function tiffDecodesInline(bytes: Uint8Array): boolean {
+  if (bytes.length > MAIN_THREAD_TIFF_BYTES) return false
+  // A TIFF whose first directory has no size (a thumbnail's, say) goes by its bytes alone.
+  const size = tiffSize(bytes)
+  return !size || size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
+}
+
+/**
+ * The first page of a TIFF. With `maxSize`, a TIFF decoded in the media worker comes back no
+ * bigger than that along its longer side, so a thumbnail doesn't carry the full-size pixels back.
+ */
+export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
+  if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
+    // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.
+    const { data, width, height } = await decodeTiffPixels(bytes.slice().buffer)
+    return new ImageData(data, width, height)
+  }
   const copy = toTransferCopy(bytes)
-  const res = await callMediaWorker({ kind: 'tiff', bytes: copy }, [copy.buffer], signal)
+  const res = await callMediaWorker({ kind: 'tiff', bytes: copy, maxSize: options.maxSize }, [copy.buffer], options.signal)
   if (res.kind !== 'tiff') throw new Error('Unexpected response from TIFF decoder.')
   return new ImageData(res.data, res.width, res.height)
 }

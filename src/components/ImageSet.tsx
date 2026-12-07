@@ -239,10 +239,18 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
 /** How long after the last edit a thumbnail redraws: making a picture's bytes re-encodes all of it. */
 const REDRAW_AFTER_EDIT_MS = 700
 const THUMB_MAX_SIZE = 480
+/**
+ * Pictures with more pixels than this get a small decoded copy as their thumbnail; smaller ones
+ * are shown as they are. An <img> keeps its picture decoded at full size while it's on screen, so
+ * twelve 12 MP photos held about 500 MB in Chromium against about 60 MB as small copies. Up to
+ * 1 MP the two hold about the same (61 against 49 MB for twelve 1280x800 screenshots), and the
+ * <img> shows sooner because nothing is decoded and encoded again first.
+ */
+const THUMB_DECODE_PIXELS = 1_000_000
 
 /**
- * A small JPEG of a picture the web view can't show itself (HEIC, TIFF, EMF/WMF) or oversized
- * raster decoded downsampled via `createImageBitmap`. Null if it can't be read at all.
+ * A small JPEG (or PNG, with transparency) of a picture the web view can't show itself (HEIC,
+ * TIFF, EMF/WMF) or of a big one (see THUMB_DECODE_PIXELS). Null if it can't be read at all.
  */
 async function decodedPreview(bytes: Uint8Array, name: string): Promise<string | null> {
   try {
@@ -304,7 +312,7 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const name = tab.path ?? tab.title
       const format = pictureFormat(bytes, name)
       const dims = rasterDimensions(bytes, format)
-      if (dims && Math.max(dims.width, dims.height) > THUMB_MAX_SIZE) {
+      if (dims && dims.width * dims.height > THUMB_DECODE_PIXELS) {
         const token = { bytes, decoded: true }
         shown.current = token
         const preview = await decodedPreview(bytes, name)
