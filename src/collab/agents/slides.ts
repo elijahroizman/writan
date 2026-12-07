@@ -699,9 +699,11 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
   slideIndex(e, int(args, 'slide'))
   checkSize(args)
   const got = await pictureBytes(args, local)
+  if (e.disposed) throw new ToolError('The document closed.')
   const type = pictureType(got.bytes)
   if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide.')
   const pic = await scaledPicture(got.bytes, type, e.width * 2, e.height * 2)
+  if (e.disposed) throw new ToolError('The document closed.')
   // The slide is found once the picture has loaded, as when any edit starts.
   const i = slideIndex(e, int(args, 'slide'))
   e.run({ cmd: 'setActive', index: i })

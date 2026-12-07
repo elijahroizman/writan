@@ -35,7 +35,7 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   /** Goes up on every change, selection included: what React subscribes to. */
   tick = 0
   protected listeners = new Set<() => void>()
-  protected disposed = false
+  disposed = false
   private stopFonts: () => void
   private release: () => void
 
