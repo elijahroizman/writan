@@ -1,0 +1,263 @@
+// Compares the performance corpus between two production builds on one machine, so CI notices
+// when a pull request makes the app slower or heavier than main.
+//
+// Each scenario runs as pairs: one run on each build, in alternating order so neither build
+// always gets the warmer machine. Every scenario gets 2 pairs. One where a metric looks worse in
+// either pair gets 4 more. A metric is worse only when it is past its threshold in at least 2 of
+// every 3 pairs, so one slow run on a shared machine can't fail the job or hide a regression.
+// Memory is the PSS of the page's renderer processes, on Linux only: what they still hold after
+// full collections at the end of the scenario, and their peak, sampled every 100 ms. The peak
+// depends on when the collector runs, so it only catches large spikes.
+//
+// Build both with VITE_TEST_HOOKS=1, then:
+//   node scripts/perf-compare.mjs <main's dist> <this dist>
+//
+// PERF_BUDGET_* limits apply to this build only. Elsewhere than Linux it compares timings and
+// bytes only.
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { appendFileSync, existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { descendants, pageMemoryMb } from '../tests/stress/perf/pss.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const dirs = process.argv.slice(2).map((d) => resolve(d))
+if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs <main dist> <this dist>')
+for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
+const fixtures = `${root}tests/stress/perf/generated/`
+const HOST = '127.0.0.1'
+const FIRST_PAIRS = 2
+const MORE_PAIRS = 4
+const RUN_TIMEOUT_MS = 180_000
+const linux = process.platform === 'linux'
+
+// In one pair, a metric is worse when this build's value is over `ratio` times main's and more
+// than `floor` above it. The floor is the smallest change a person could notice.
+const ms = (key, floor, ratio = 1.25) => ({ key, unit: 'ms', ratio, floor })
+const mem = linux
+  ? [
+      { key: 'retainedMb', unit: 'MB', ratio: 1.1, floor: 10 },
+      { key: 'peakMb', unit: 'MB', ratio: 1.25, floor: 40 },
+    ]
+  : []
+const SCENARIOS = [
+  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
+  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
+  { name: 'long Word document', type: 'docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 50), ms('medianKeyMs', 1), ms('pasteMs', 10), ms('scrollMs', 34, 1.5), ms('saveMs', 15), ...mem] },
+  { name: 'short note', type: 'markdown', file: 'normal-notes.md', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 4, 1.5), ...mem] },
+  { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ...mem] },
+  { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
+  { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },
+  { name: 'large deck', type: 'pptx', metrics: [ms('firstPaintMs', 25), ms('switchMedianMs', 1), ms('editMedianMs', 1), ms('saveMs', 8), ...mem] },
+  { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ms('searchMs', 40), ms('repeatSearchMs', 20), ...mem] },
+  { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },
+  { name: 'conversion', type: 'convert', metrics: [ms('docxToMd.ms', 30), ms('xlsxToMd.ms', 30), ms('mdToDocx.ms', 30), ms('pdfToDocx.ms', 40), ...mem] },
+]
+
+const children = new Set()
+// Every process seen under a child, so the browser can be stopped even after the child exits.
+const seen = new Map()
+const watch = (child) => linux && descendants(child.pid).forEach((pid) => seen.get(child)?.add(pid))
+/** Stops a child and every process seen under it. */
+function stop(child) {
+  watch(child)
+  // Benchmarks run in their own process group, which also holds processes they orphaned. The
+  // browser makes its own group, so its processes are stopped by pid.
+  const targets = [...(child.group ? [-child.pid] : []), child.pid, ...(seen.get(child) ?? [])]
+  for (const pid of targets) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+  }
+  seen.delete(child)
+}
+const stopAll = () => children.forEach(stop)
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    stopAll()
+    process.exit(128 + (sig === 'SIGINT' ? 2 : 15))
+  })
+}
+
+/** Serves one build with Vite's preview server, once that server says it is listening. */
+async function serve(dir, port) {
+  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', HOST, '--port', String(port), '--strictPort', '--outDir', dir], {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  children.add(server)
+  seen.set(server, new Set())
+  let log = ''
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Vite preview for ${dir} did not start\n${log}`)), 30_000)
+    server.stdout.on('data', (chunk) => {
+      log += chunk
+      // Vite colors its output on CI, which splits the words with escape codes.
+      if (/Local:/.test(log.replace(/\x1b\[[0-9;]*m/g, ''))) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    server.stderr.on('data', (chunk) => (log += chunk))
+    server.once('exit', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`Vite preview for ${dir} exited (${code}); is port ${port} in use?\n${log}`))
+    })
+  })
+  return `http://${HOST}:${port}/`
+}
+
+/** Runs one scenario against one server: its JSON with the peak renderer memory added, or a problem. */
+async function bench(url, scenario, isHead) {
+  const env = { ...process.env, WRITAN_URL: url, ENGINE: 'chromium', PERF_RETAINED: '1' }
+  delete env.WRITAN_BROWSER_CDP
+  if (!isHead) for (const k of Object.keys(env)) if (k.startsWith('PERF_BUDGET_')) delete env[k]
+  const args = ['tests/stress/perf/bench.mjs', `--type=${scenario.type}`]
+  if (scenario.file) args.push(fixtures + scenario.file)
+  const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+  child.group = process.platform !== 'win32'
+  children.add(child)
+  seen.set(child, new Set())
+  let out = ''
+  let err = ''
+  child.stdout.on('data', (c) => (out += c))
+  child.stderr.on('data', (c) => (err += c))
+  let peakMb = 0
+  const sampler = linux
+    ? setInterval(() => {
+        watch(child)
+        peakMb = Math.max(peakMb, pageMemoryMb(child.pid))
+      }, 100)
+    : null
+  // 'close' waits for the pipes too, so the output is complete. A process left holding the pipes
+  // can delay it forever, so the deadline doesn't wait for it.
+  let timer
+  const deadline = new Promise((resolve) => (timer = setTimeout(() => resolve(null), RUN_TIMEOUT_MS)))
+  const closed = await Promise.race([once(child, 'close'), deadline])
+  clearTimeout(timer)
+  clearInterval(sampler)
+  stop(child)
+  children.delete(child)
+  if (!closed) {
+    child.stdout.destroy()
+    child.stderr.destroy()
+    return { problem: `timed out after ${RUN_TIMEOUT_MS / 1000} s` }
+  }
+  const [code, signal] = closed
+  const tail = () => (out + err).trim().split('\n').slice(-15).join('\n')
+  if (code !== 0 || signal) {
+    let failures = null
+    try {
+      failures = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)).failures
+    } catch {}
+    return { problem: failures?.length ? failures.join('; ') : `${signal ?? `exit ${code}`}: ${tail()}` }
+  }
+  try {
+    const json = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1))
+    if (peakMb) json.peakMb = peakMb
+    const retained = Number(/^retainedMb=(\d+)$/m.exec(err)?.[1])
+    if (retained) json.retainedMb = retained
+    return { json }
+  } catch {
+    return { problem: `no JSON: ${tail()}` }
+  }
+}
+
+const value = (json, key) => {
+  const v = key.split('.').reduce((o, k) => o?.[k], json)
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b)
+  if (!s.length) return null
+  const mid = s.length >> 1
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
+}
+
+/**
+ * Per metric: the medians, the median change across pairs, and how many pairs were past the
+ * threshold. It votes only when at least 2 of every 3 attempted pairs have the metric.
+ */
+function compare(r) {
+  return r.metrics.map((m) => {
+    const pairs = r.pairs.map(([b, h]) => [value(b, m.key), value(h, m.key)]).filter(([b, h]) => b !== null && h !== null)
+    const worsePairs = pairs.filter(([b, h]) => h > b * m.ratio && h - b > m.floor).length
+    const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
+    const base = median(pairs.map(([b]) => b))
+    const head = median(pairs.map(([, h]) => h))
+    const change = pairs.every(([b]) => b > 0) ? median(pairs.map(([b, h]) => (h - b) / b)) : null
+    const diff = median(pairs.map(([b, h]) => h - b))
+    const enough = pairs.length > 0 && pairs.length * 3 >= r.runs * 2
+    const vote = (n) => enough && n * 3 >= r.runs * 2
+    return { ...m, base, head, change, diff, pairs: pairs.length, worsePairs, missing: !enough, worse: vote(worsePairs), suspect: worsePairs > 0, better: vote(betterPairs) }
+  })
+}
+
+process.on('exit', stopAll)
+try {
+  const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
+  if (generated.status !== 0) throw new Error(`Generating the corpus failed (${generated.signal ?? `exit ${generated.status}`})`)
+  const mainUrl = await serve(dirs[0], 4181)
+  const headUrl = await serve(dirs[1], 4182)
+  // One unmeasured start on each build, so the first scenario doesn't pay for cold caches.
+  for (const url of [mainUrl, headUrl]) await bench(url, SCENARIOS[0], false)
+
+  const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0, retries: 0 }))
+  const pair = async (r) => {
+    const headFirst = r.runs++ % 2 === 1
+    const got = {}
+    for (const isHead of headFirst ? [true, false] : [false, true]) {
+      const { json, problem } = await bench(isHead ? headUrl : mainUrl, r, isHead)
+      if (problem) (isHead ? r.problems : r.baseProblems).push(problem)
+      got[isHead ? 'head' : 'base'] = json
+    }
+    if (got.base && got.head) r.pairs.push([got.base, got.head])
+    return !!(got.base && got.head)
+  }
+  // A pair main's build failed is tried again, twice at most per scenario. Retries count as
+  // attempts, so they can't shrink the vote.
+  const measure = async (r) => {
+    if (!(await pair(r)) && !r.problems.length && r.retries < 2) {
+      r.retries++
+      await pair(r)
+    }
+  }
+  for (const r of results) {
+    console.log(`Measuring ${r.name}`)
+    for (let i = 0; i < FIRST_PAIRS; i++) await measure(r)
+  }
+  for (const r of results.filter((r) => !r.problems.length && compare(r).some((m) => m.suspect))) {
+    console.log(`Measuring ${r.name} ${MORE_PAIRS} more times`)
+    for (let i = 0; i < MORE_PAIRS; i++) await measure(r)
+  }
+
+  const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
+  const lines = ['## Performance against main', '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
+  const regressions = []
+  const failures = []
+  for (const r of results) {
+    if (r.problems.length) failures.push(`${r.name}: ${r.problems[0]}`)
+    // Main's build couldn't run it. If this pull request adds the scenario, the maintainer can
+    // merge past this.
+    else if (!r.pairs.length) failures.push(`${r.name}: main's build failed every run: ${r.baseProblems[0]}`)
+    for (const m of compare(r)) {
+      if (r.pairs.length && m.missing) failures.push(`${r.name}: ${m.key} is missing from too many runs`)
+      const signed = (v, text) => `${v > 0 ? '+' : ''}${text}`
+      const pct = m.change !== null ? signed(m.change, `${Math.round(m.change * 100)}%`) : m.diff !== null ? signed(m.diff, fmt(m.diff, m.unit)) : null
+      const change = m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
+      if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here`)
+      lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${m.worsePairs} of ${r.runs} |`)
+    }
+  }
+  lines.push('', 'Change is the median change across pairs. retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 100 ms.', '')
+  if (failures.length) lines.push('Measurement failed:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
+  if (regressions.length) lines.push('Worse than main:', '', ...regressions.map((r) => `- ${r}`), '')
+  else if (!failures.length) lines.push('Nothing measured is worse than main.')
+  const report = lines.join('\n') + '\n'
+  console.log(report)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report)
+  process.exitCode = failures.length || regressions.length ? 1 : 0
+} finally {
+  stopAll()
+}

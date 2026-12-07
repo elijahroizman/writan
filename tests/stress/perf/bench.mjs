@@ -2,6 +2,7 @@
 // the preview server; this file is written so its JSON can also feed a comparison harness.
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
+import { pageMemoryMb } from './pss.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const type = process.argv.find((a) => a.startsWith('--type='))?.slice(7) ?? 'docx'
@@ -727,13 +728,22 @@ try {
         e.run({ cmd: 'paste', text: pasteText })
       })
 
-      const scroller = document.querySelector('.view[data-active="true"] .canvas')?.parentElement
+      // Scrolls halfway down and times until a page in view has drawn its text.
+      const scroller = document.querySelector('.view[data-active="true"] .docx-viewport')
       const scrollPhase = await probe.measure(async () => {
         if (!scroller) return null
+        const before = scroller.scrollTop
         const t = performance.now()
         scroller.scrollTop = scroller.scrollHeight * 0.5
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        return performance.now() - t
+        if (scroller.scrollTop === before) return null
+        const view = scroller.getBoundingClientRect()
+        const drawn = () =>
+          [...scroller.querySelectorAll('.docx-page')].some((page) => {
+            const r = page.getBoundingClientRect()
+            return r.bottom > view.top && r.top < view.bottom && page.querySelector('.docx-page-content span')
+          })
+        while (!drawn() && performance.now() - t < 5000) await new Promise((r) => requestAnimationFrame(r))
+        return drawn() ? performance.now() - t : null
       })
 
       const savePhase = await probe.measure(() => e.save())
@@ -765,9 +775,21 @@ try {
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
     budget('first paint', firstPaintMs, 'PERF_BUDGET_PAINT_MS')
     budget('median key', rest.medianKeyMs, 'PERF_BUDGET_KEY_MS')
+    if (rest.scrollMs == null) failures.push('the document did not scroll, or no page in view drew its text')
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   }
 } finally {
+  // For scripts/perf-compare.mjs: the page's memory after full collections, once the scenario is
+  // done. It is steadier than the peak, which depends on when the collector runs.
+  if (process.env.PERF_RETAINED === '1' && process.platform === 'linux' && process.env.ENGINE !== 'webkit') {
+    try {
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('HeapProfiler.collectGarbage')
+      await cdp.send('HeapProfiler.collectGarbage')
+      await page.waitForTimeout(300)
+      console.error(`retainedMb=${pageMemoryMb()}`)
+    } catch {}
+  }
   await browser.close()
 }

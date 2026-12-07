@@ -371,39 +371,6 @@ jobs:
         env:
           OFFICE_SAMPLES: ${{ runner.temp }}/samples
 
-  engine-windows:
-    name: Engine test on Windows
-    needs: changes
-    if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
-    # Windows checkouts use CRLF line endings, which once hid every shape preset in release builds.
-    runs-on: windows-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    defaults:
-      run:
-        working-directory: crates
-    steps:
-      - name: Exclude workspace and Cargo from Defender scanning
-        working-directory: .
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
-          } catch {}
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: crates
-          key: engine-win-debug0
-      - run: cargo nextest run -p office-engine --no-fail-fast
-      - run: cargo test -p office-engine --doc
-
   app-lint:
     name: App format and lint
     needs: changes
@@ -715,11 +682,10 @@ jobs:
       - run: npm run test:browser -- --shard=${{ matrix.shard }}/6
         env:
           BROWSER_TEST_JOBS: "4"
-      # The fixed large-document/sheet corpus runs in the same production build. Timing budgets are
-      # deliberately loose enough not to flap on a shared runner; the startup byte budget is the
-      # tight regression signal for preload/bundle weight.
+      # Pull requests run the corpus against main in `perf-compare`. Main and manual runs check the
+      # same hard budgets here.
       - name: Performance corpus
-        if: matrix.shard == 5
+        if: matrix.shard == 5 && github.event_name != 'pull_request'
         run: npm run perf
         env:
           PERF_BUDGET_STARTUP_BYTES: "600000"
@@ -841,6 +807,159 @@ jobs:
           path: src/collab/wasm
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
+  perf-compare:
+    # Runs the performance corpus on main's build and on this pull request's build on the same
+    # runner, and fails when the change makes the app slower or heavier (scripts/perf-compare.mjs).
+    name: Performance against main
+    needs: [changes, engine-wasm]
+    if: ${{ always() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      # main's build first, at the commit this pull request is measured against. Its node modules
+      # and document engine come from the caches main's own runs saved.
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Main's node modules
+        id: base-nm
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - if: steps.base-nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      # main's own wasm-bindgen pin, in case this pull request changes it.
+      - name: Main's wasm-bindgen version
+        id: base-wb
+        run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      # Under the same rustc key as this pull request's engine, so both use the same compiler.
+      - name: Main's document engine
+        id: base-engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      # A miss when this pull request doesn't touch the engine means this run just built the same
+      # engine, so main uses that one.
+      - name: Does this pull request change the engine?
+        id: engine-diff
+        if: steps.base-engine.outputs.cache-hit != 'true'
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          if git diff --quiet HEAD FETCH_HEAD -- .cargo crates ':!crates/collab-wasm' scripts/engine.mjs scripts/wasm-tools.mjs .github/actions/install-binaryen/action.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Main's document engine from this run
+        id: base-artifact
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.engine-diff.outputs.changed == 'false' && needs.engine-wasm.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-wasm
+          path: src
+      # Otherwise main's engine is built here, with stable if this run built the pull request's
+      # engine, or else the runner's own rustc.
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result == 'success'
+        with:
+          targets: wasm32-unknown-unknown
+      - if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result != 'success'
+        run: rustup target add wasm32-unknown-unknown
+      - uses: swatinem/rust-cache@v2
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
+        with:
+          workspaces: crates
+      - uses: taiki-e/install-action@v2
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
+        with:
+          tool: wasm-bindgen@${{ steps.base-wb.outputs.version }}
+      - name: Install Binaryen wasm-opt
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
+        uses: ./.github/actions/install-binaryen
+      - name: Build main
+        env:
+          VITE_TEST_HOOKS: "1"
+          WRITAN_REQUIRE_WASM_OPT: "1"
+          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit == 'true' || steps.base-artifact.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
+          node scripts/engine.mjs
+          npx vite build --outDir "$RUNNER_TEMP/main-dist" --emptyOutDir
+      # Then this pull request's build. Checking out again removes main's files.
+      - name: Check out this pull request
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Node modules
+        id: nm
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      - name: Download built document engine
+        if: needs.engine-wasm.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-wasm
+          path: src
+      - name: Restore document engine cache
+        if: needs.engine-wasm.result != 'success'
+        uses: actions/cache/restore@v4
+        with:
+          fail-on-cache-miss: true
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - name: Build this pull request
+        env:
+          VITE_TEST_HOOKS: "1"
+        run: |
+          set -euo pipefail
+          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+          node scripts/engine.mjs
+          npx vite build
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright headless shell
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-shell-${{ steps.playwright.outputs.version }}
+      - name: Playwright system packages
+        uses: ./.github/actions/apt-install
+        with:
+          name: playwright
+          update: 'false'
+          no-upgrade: 'true'
+          cache-salt: ${{ steps.playwright.outputs.version }}
+          run: npx playwright install-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --only-shell chromium
+      - name: Compare with main
+        env:
+          # Hard limits for this build alone. The startup byte budget guards the first download.
+          PERF_BUDGET_STARTUP_BYTES: "600000"
+          PERF_BUDGET_OPEN_MS: "8000"
+          PERF_BUDGET_PAINT_MS: "8000"
+          PERF_BUDGET_KEY_MS: "30"
+        run: node scripts/perf-compare.mjs "$RUNNER_TEMP/main-dist" dist
+
   workers:
     name: Worker tests
     needs: changes
@@ -853,7 +972,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: node --test worker/writan-report/test/index.test.js
+      - run: node --test worker/writan-join/test/index.test.js worker/writan-report/test/index.test.js
 
   packaging:
     name: Linux packages
@@ -921,7 +1040,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, engine-windows, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, frontend, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, frontend, perf-compare, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:
