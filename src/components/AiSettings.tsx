@@ -130,35 +130,41 @@ export function AiPage() {
  */
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
-  const [installed, setInstalled] = useState<AgentInstalled | null>(null)
+  // What agents_installed said, and the address it compared with.
+  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null } | null>(null)
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
   // The address agents reach Writan at now, to tell an agent set up with an older one. Only while
   // agents are on: when they're off, no address is current, so none is out of date.
   const local = useAgentsStatus((s) => (s.state === 'on' ? s.local : null))
   const sync = useAgentsStatus((s) => s.sync)
+  const want = local ? `${local}?agent=${id}` : null
+  const installed = checked?.installed ?? null
 
   useEffect(() => {
     if (!isTauri) return
     let live = true
     void (async () => {
       const { invoke } = await import('@tauri-apps/api/core')
-      const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: local ? `${local}?agent=${id}` : null }).catch(() => null)
-      if (live) setInstalled(next)
+      const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: want }).catch(() => null)
+      if (live) setChecked({ installed: next, url: want })
     })()
     return () => {
       live = false
     }
-  }, [id, changes, local, sync.running])
+  }, [id, changes, want, sync.running])
 
-  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<string>) => {
+  /** Runs `job`, which returns what it did and the bridge address it set the agent up for. */
+  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<{ text: string; address: string | null }>) => {
     setBusy(what)
     setNote(null)
     try {
       const { invoke } = await import('@tauri-apps/api/core')
-      setNote({ text: await job(invoke), error: false })
+      const { text, address } = await job(invoke)
+      setNote({ text, error: false })
       // Set up again at the current address: what the last sync said about it no longer applies.
-      markRepaired(id)
+      // One set up for an address agents have since moved from repairs nothing.
+      markRepaired(id, address)
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
     } finally {
@@ -167,26 +173,28 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     }
   }
 
-  const addMcp = async (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
   const addSkill = (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_skill', { agent: id, skill: SKILL })
 
   return {
     agent,
     installed,
-    /** Connected, set up only partly, or set up but broken; see agentState. */
-    ...agentState(installed, sync, id),
+    /** Connected, set up only partly, or set up but broken; see agentState. Busy while the check for
+     * the current address hasn't come back. */
+    ...agentState(installed, sync, id, isTauri && checked?.url !== want),
     busy,
     note,
     /** Adds both, the MCP server first. */
     connect: () =>
       run('connect', async (invoke) => {
-        await addMcp(invoke)
+        const written = await url()
+        await invoke<string>('agents_install_mcp', { agent: id, url: written })
         await addSkill(invoke)
-        return `Connected ${agent.product}.`
+        return { text: `Connected ${agent.product}.`, address: written.replace(/\?agent=.*$/, '') }
       }),
     remove: async () => {
       if (!(await confirmDialog(`Takes Writan’s MCP server and skill back out of ${agent.product}. Everything else stays.`, { title: `Remove Writan from ${agent.product}?`, okLabel: 'Remove', danger: true }))) return
-      await run('remove', (invoke) => invoke<string>('agents_remove', { agent: id }))
+      const { state, local: at } = useAgentsStatus.getState()
+      await run('remove', async (invoke) => ({ text: await invoke<string>('agents_remove', { agent: id }), address: state === 'on' ? at : null }))
     },
   }
 }
