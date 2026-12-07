@@ -1,7 +1,7 @@
 // Word comments and replies can be edited in place (#10): an undoable edit, saved into the
 // comment that was already in the file, which keeps its author, date, style and thread.
 // node tests/stress/ui/comments-edit.mjs
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
@@ -37,6 +37,7 @@ zip.file(
 )
 zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}</w:comments>`)
 zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/></w15:commentsEx>`)
+mkdirSync(TMP, { recursive: true })
 writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
 
 const { browser, page, logs } = await launch({
