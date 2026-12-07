@@ -39,25 +39,24 @@ try {
   await page.getByRole('button', { name: 'New document', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__docxEditor && !!window.__docxLinks, null, { timeout: 30000 })
 
-  const excelTitle = 'Link a live range or chart from an open Excel workbook'
-  const activeExcelBtn = () => page.locator(`.view[data-active=true] button[title="${excelTitle}"]`)
+  const activeExcelBtn = () => page.locator('.view[data-active=true] button[title="Link a live range or chart from an open Excel workbook"]')
   // Opens the dialog and returns its range field's value in the first frame it is on screen. It
   // must already be the workbook's selection: a later correction lands while the range is typed.
-  const openDialogRange = () =>
-    page.evaluate(
-      (title) =>
-        new Promise((resolve) => {
-          const observer = new MutationObserver(() => {
-            const field = document.querySelector('[data-testid="excel-link-range"]')
-            if (!field) return
-            observer.disconnect()
-            resolve(field.value)
-          })
-          observer.observe(document.body, { childList: true, subtree: true })
-          document.querySelector(`.view[data-active=true] button[title="${title}"]`).click()
-        }),
-      excelTitle,
-    )
+  const openDialogRange = async () => {
+    await page.evaluate(() => {
+      window.__firstRange = undefined
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector('[data-testid="excel-link-range"]')
+        if (!field) return
+        observer.disconnect()
+        window.__firstRange = field.value
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+    await activeExcelBtn().click()
+    await page.waitForFunction(() => window.__firstRange !== undefined, null, { timeout: 15000 })
+    return page.evaluate(() => window.__firstRange)
+  }
 
   // Insert linked range via UI modal
   const wordFirstRange = await openDialogRange()

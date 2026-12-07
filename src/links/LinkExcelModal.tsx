@@ -209,7 +209,7 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
                     value={selectedWb?.tabId ?? ''}
                     onChange={(e) => {
                       // The next render starts from this workbook's sheet and selection.
-                      if (workbooks.some((w) => w.tabId === e.target.value)) setTabId(e.target.value)
+                      setTabId(e.target.value)
                     }}
                   >
                     {workbooks.map((w) => (
