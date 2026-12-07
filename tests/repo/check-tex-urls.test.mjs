@@ -5,19 +5,13 @@ import { extractTexInstallerUrls, readTexInstallerUrls } from '../../scripts/che
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 
-test('extracts the pinned MiKTeX and MacTeX URLs from tex.rs', () => {
-  assert.deepEqual(readTexInstallerUrls(root), [
-    {
-      id: 'miktex',
-      label: 'MiKTeX installer',
-      url: 'https://mirror.ctan.org/systems/win32/miktex/setup/windows-x64/basic-miktex-25.12-x64.exe',
-    },
-    {
-      id: 'mactex',
-      label: 'MacTeX installer',
-      url: 'https://mirror.ctan.org/systems/mac/mactex/MacTeX.pkg',
-    },
-  ])
+test('extracts the MiKTeX, MacTeX and BasicTeX URLs from tex.rs', () => {
+  // The MiKTeX version changes with each bump in tex.rs, so check the URL's shape, not the version.
+  const urls = readTexInstallerUrls(root)
+  assert.deepEqual(urls.map((item) => item.id), ['miktex', 'mactex', 'basictex'])
+  assert.match(urls[0].url, /^https:\/\/mirror\.ctan\.org\/systems\/win32\/miktex\/setup\/windows-x64\/basic-miktex-[\d.]+-x64\.exe$/)
+  assert.equal(urls[1].url, 'https://mirror.ctan.org/systems/mac/mactex/MacTeX.pkg')
+  assert.equal(urls[2].url, 'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg')
 })
 
 test('tracks changed installer names without duplicating them in the script', () => {
@@ -39,6 +33,7 @@ download_to(
   assert.deepEqual(extractTexInstallerUrls(source).map((item) => item.url), [
     'https://mirror.ctan.org/systems/win32/miktex/setup/windows-x64/basic-miktex-26.1-x64.exe',
     'https://mirror.ctan.org/systems/mac/mactex/MacTeX.pkg',
+    'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg',
   ])
 })
 
