@@ -721,7 +721,7 @@ test('markRepaired drops the agent’s sync failure and remembers it was set up 
   useAgentsStatus.setState({ state: 'on', local: a, sync: { ...NO_SYNC, failed: { codex: 'x', claude: 'y' }, error: 'z' } })
   markRepaired('codex', a)
   markRepaired('codex', a)
-  assert.deepEqual(useAgentsStatus.getState().sync, { running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'] })
+  assert.deepEqual(useAgentsStatus.getState().sync, { run: 0, running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'] })
   useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
 })
 
@@ -756,8 +756,9 @@ test('an agent waits for its check against the current address', () => {
   assert.equal(agentState(ok, running, 'codex', true).updating, true)
   assert.equal(agentState(ok, running, 'codex', true).connected, false)
   assert.equal(agentState(null, running, 'codex', true).updating, true)
-  // Checked against the current address: up to date.
-  assert.equal(agentState(ok, running, 'codex', false).connected, true)
+  // Checked against the current address, but the sync may still rewrite its skill: busy.
+  assert.equal(agentState(ok, running, 'codex', false).updating, true)
+  assert.equal(agentState(ok, running, 'codex', false).connected, false)
   // The sync has ended but the check for the current address hasn't come back: what the last
   // check knew may be about the old address, so neither Connected nor Connect shows yet.
   for (const known of [ok, { ...ok, stale: true }, { ...ok, custom: true }, { ...ok, mcp: false, skill: false }, null]) {
@@ -768,4 +769,32 @@ test('an agent waits for its check against the current address', () => {
   assert.deepEqual(agentState(ok, { ...NO_SYNC, failed: { codex: 'x' } }, 'codex', true), { connected: false, partly: false, updating: true, problem: 'x', unverified: false })
   // Once it has: what it says.
   assert.equal(agentState(ok, NO_SYNC, 'codex', false).connected, true)
+})
+
+test('while the sync runs, an agent shows only that it is busy, whatever its check said', () => {
+  const ok = { mcp: true, skill: true, present: true, stale: false }
+  // Codex already has the current address, but its SKILL.md is old and the sync may fail to write it.
+  const running = { ...NO_SYNC, run: 1, running: true, failed: { codex: 'from an earlier sync' }, error: 'earlier' }
+  const busy = { connected: false, partly: false, updating: true, problem: null, unverified: false }
+  for (const known of [ok, { ...ok, stale: true }, { ...ok, custom: true }, { ...ok, skill: false }, { ...ok, mcp: false, skill: false }, null]) {
+    assert.deepEqual(agentState(known, running, 'codex'), busy, JSON.stringify(known))
+    assert.deepEqual(agentState(known, running, 'codex', true), busy, JSON.stringify(known))
+  }
+  // The sync ended and failed to write the skill: shown once the check after it is back.
+  const ended = { ...running, running: false, failed: { codex: 'Couldn’t write SKILL.md' }, error: null }
+  assert.deepEqual(agentState(ok, ended, 'codex', true), { ...busy, problem: 'Couldn’t write SKILL.md' })
+  assert.deepEqual(agentState(ok, ended, 'codex'), { connected: false, partly: true, updating: false, problem: 'Couldn’t write SKILL.md', unverified: false })
+})
+
+test('when agents can’t reach Writan, an agent set up here shows why instead of Connected', () => {
+  const ok = { mcp: true, skill: true, present: true, stale: false }
+  const down = 'Agents can’t reach Writan any more: closed'
+  const broken = { connected: false, partly: true, updating: false, problem: down, unverified: false }
+  assert.deepEqual(agentState(ok, NO_SYNC, 'codex', false, down), broken)
+  // Even while a sync or a check is still out: they can't reach it either way.
+  assert.deepEqual(agentState(ok, { ...NO_SYNC, running: true }, 'codex', true, down), broken)
+  assert.deepEqual(agentState({ ...ok, custom: true }, NO_SYNC, 'codex', false, down), broken)
+  assert.deepEqual(agentState({ ...ok, mcp: false }, NO_SYNC, 'codex', false, down), broken)
+  // One with nothing set up has nothing to say.
+  assert.deepEqual(agentState({ ...ok, mcp: false, skill: false }, NO_SYNC, 'codex', false, down), { connected: false, partly: false, updating: false, problem: null, unverified: false })
 })

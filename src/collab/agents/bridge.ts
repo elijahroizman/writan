@@ -21,6 +21,8 @@ const loadIdentity = () => (identityPromise ??= import('./identity'))
 let bridge: Transport | null = null
 /** Bumped by every start and stop, so a start that a later one overtook lets its connection go. */
 let generation = 0
+/** How many times agents have started, so a check can tell which sync it came after. */
+let syncs = 0
 const sessions = new Map<string, AgentSession>()
 
 interface Call {
@@ -115,7 +117,7 @@ export async function startAgents(token: string): Promise<void> {
       return
     }
     bridge = t
-    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null, sync: { ...NO_SYNC, running: isTauri } })
+    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null, sync: { ...NO_SYNC, run: ++syncs, running: isTauri } })
     if (isTauri) {
       // After an update (or a new address or port), an agent set up before may hold an older
       // address or skill: bring the ones that have one up to date. Settings › AI shows the ones
@@ -133,9 +135,9 @@ export async function startAgents(token: string): Promise<void> {
         .then(({ failed, error }) => {
           // An agent set up again while it ran keeps that: Connect wrote the current address.
           if (mine !== generation) return
-          const { repaired } = useAgentsStatus.getState().sync
-          for (const id of repaired) delete failed[id]
-          useAgentsStatus.setState({ sync: { running: false, failed, error, repaired } })
+          const now = useAgentsStatus.getState().sync
+          for (const id of now.repaired) delete failed[id]
+          useAgentsStatus.setState({ sync: { ...now, running: false, failed, error } })
         })
     }
   } catch (err) {
