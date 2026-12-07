@@ -29,13 +29,16 @@ const { RoomDirectory } = mod;
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
+// The alarm for a row that must stay until `keepUntil`.
+const alarmFor = (keepUntil) => Math.ceil((keepUntil + 1) / HOUR) * HOUR;
 
 // One Durable Object namespace backed by node:sqlite. Like workerd, an RPC call waits for the
-// constructor's `blockConcurrencyWhile`. Counts RPC calls, names asked for, alarms set and
-// pruning DELETEs.
+// constructor's `blockConcurrencyWhile`. Counts RPC calls, names asked for, alarms set, rows
+// written and pruning DELETEs. A statement matching `failOn` throws, to test rollbacks.
 function createEnv() {
   const db = new DatabaseSync(":memory:");
-  const counts = { rpc: 0, setAlarm: 0, deleteScans: 0 };
+  const counts = { rpc: 0, setAlarm: 0, deleteScans: 0, rowsWritten: 0 };
+  const faults = { failOn: null };
   const names = new Set();
   let alarmAt = null;
   let instance = null;
@@ -43,6 +46,7 @@ function createEnv() {
   let env;
   const sql = {
     exec(query, ...params) {
+      if (faults.failOn && faults.failOn.test(query)) throw new Error("simulated SQL error");
       if (/^\s*DELETE\s+FROM\s+(rooms|rate_limits)\s+WHERE\s+(expires_at|ts)/i.test(query)) {
         counts.deleteScans++;
       }
@@ -53,12 +57,26 @@ function createEnv() {
       }
       const stmt = db.prepare(query);
       if (/^(SELECT|EXPLAIN)/.test(upper)) return { toArray: () => stmt.all(...params) };
-      stmt.run(...params);
+      counts.rowsWritten += Number(stmt.run(...params).changes);
       return { toArray: () => [] };
     },
   };
+  let savepoints = 0;
   const storage = {
     sql,
+    transactionSync(fn) {
+      const name = `t${savepoints++}`;
+      db.exec(`SAVEPOINT ${name}`);
+      try {
+        const result = fn();
+        db.exec(`RELEASE ${name}`);
+        return result;
+      } catch (e) {
+        db.exec(`ROLLBACK TO ${name}`);
+        db.exec(`RELEASE ${name}`);
+        throw e;
+      }
+    },
     async getAlarm() {
       return alarmAt;
     },
@@ -109,6 +127,7 @@ function createEnv() {
     env,
     db,
     counts,
+    faults,
     names,
     live,
     evict() {
@@ -311,9 +330,8 @@ test("alarm is set for the oldest row's time to go, rounded to the hour, and pru
 
   // One alarm for the new room, a day after it runs out; the create event doesn't move it.
   assert.equal(counts.setAlarm, 1);
-  assert.equal(shard.alarmAt % HOUR, 0);
-  assert.ok(shard.alarmAt >= before + 10 * 60 * 1000 + DAY);
-  assert.ok(shard.alarmAt <= Date.now() + 10 * 60 * 1000 + DAY + HOUR);
+  assert.equal(shard.alarmAt, alarmFor(created.expiresAt + DAY));
+  assert.ok(shard.alarmAt > before + 10 * 60 * 1000 + DAY);
   const firstAlarm = shard.alarmAt;
 
   // More writes don't touch the alarm.
@@ -359,14 +377,15 @@ test("alarm is set for the oldest row's time to go, rounded to the hour, and pru
   assert.equal(db.prepare("SELECT COUNT(*) AS c FROM rooms WHERE code = ?").get(created.code).c, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS c FROM rate_limits").get().c, 0);
   const oldest = db.prepare("SELECT MIN(expires_at) AS t FROM rooms").get().t;
-  assert.equal(shard.alarmAt, Math.ceil((oldest + DAY) / HOUR) * HOUR);
+  assert.equal(shard.alarmAt, alarmFor(oldest + DAY));
 
-  // With only rate-limit events left, the alarm is for when the oldest of them goes.
+  // With only rate-limit events left, the alarm is for when the oldest of them goes. `miss` rows
+  // are what older versions kept.
   db.exec("DELETE FROM rooms");
   const missAt = Date.now();
   db.prepare("INSERT INTO rate_limits (ip, kind, ts) VALUES ('x', 'miss', ?)").run(missAt);
   await shard.fireAlarm();
-  assert.equal(shard.alarmAt, Math.ceil((missAt + 10 * 60 * 1000) / HOUR) * HOUR);
+  assert.equal(shard.alarmAt, alarmFor(missAt + 10 * 60 * 1000));
 
   // Nothing left: no alarm.
   db.exec("DELETE FROM rate_limits");
@@ -391,7 +410,7 @@ test("rows written before alarms existed get an alarm on the first start", async
   const res = await worker.fetch(req("/rooms/991234"), shard.env);
   assert.equal(res.status, 200);
   assert.deepEqual((await res.json()).endpointAddr, { node: "old" });
-  assert.equal(shard.alarmAt, Math.ceil((now + 60_000 + DAY) / HOUR) * HOUR);
+  assert.equal(shard.alarmAt, alarmFor(now + 60_000 + DAY));
   assert.equal(shard.counts.setAlarm, 1);
 });
 
@@ -429,4 +448,107 @@ test("rejects bad payloads before calling the object, and fails closed when it's
     brokenEnv,
   );
   assert.equal(createDown.status, 503);
+});
+
+test("an alarm never comes back for the moment it fired", async () => {
+  const shard = createEnv();
+  const realNow = Date.now;
+  const at = Math.ceil(realNow() / HOUR) * HOUR + 5 * HOUR;
+  try {
+    // A room that must stay until exactly the hour, and the alarm firing on that hour.
+    Date.now = () => at - DAY - 10 * 60 * 1000;
+    await create(shard.env);
+    shard.db.prepare("UPDATE rooms SET expires_at = ?").run(at - DAY);
+    shard.db.exec("DELETE FROM rate_limits");
+    Date.now = () => at;
+    await shard.fireAlarm();
+    // The room stays this millisecond, so the next alarm is the next hour, not this one.
+    assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rooms").get().c, 1);
+    assert.equal(shard.alarmAt, at + HOUR);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("deleting the last room brings the alarm forward to its create event's end", async () => {
+  const shard = createEnv();
+  const created = await create(shard.env);
+  assert.equal(shard.alarmAt, alarmFor(created.expiresAt + DAY));
+  const del = await worker.fetch(
+    req(`/rooms/${created.code}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${created.hostSecret}` },
+    }),
+    shard.env,
+  );
+  assert.equal(del.status, 204);
+  const ts = shard.db.prepare("SELECT ts FROM rate_limits").get().ts;
+  assert.equal(shard.alarmAt, alarmFor(ts + 10 * 60 * 1000));
+  const realNow = Date.now;
+  const fireAt = shard.alarmAt;
+  try {
+    Date.now = () => fireAt;
+    await shard.fireAlarm();
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rate_limits").get().c, 0);
+  assert.equal(shard.alarmAt, null);
+});
+
+test("create and rotate write all or nothing", async () => {
+  const shard = createEnv();
+  shard.faults.failOn = /INSERT INTO rate_limits/;
+  const failed = await worker.fetch(
+    req("/rooms", { method: "POST", body: JSON.stringify({ endpointAddr: { a: 1 } }) }),
+    shard.env,
+  );
+  assert.equal(failed.status, 503);
+  assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rooms").get().c, 0);
+  assert.equal(shard.alarmAt, null);
+
+  shard.faults.failOn = null;
+  const created = await create(shard.env);
+  shard.faults.failOn = /INSERT INTO rooms/;
+  const rotated = await worker.fetch(
+    req(`/rooms/${created.code}/rotate`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${created.hostSecret}` },
+    }),
+    shard.env,
+  );
+  assert.equal(rotated.status, 503);
+  shard.faults.failOn = null;
+  const still = await worker.fetch(req(`/rooms/${created.code}`), shard.env);
+  assert.equal(still.status, 200, "the old code survives a failed rotation");
+});
+
+test("wrong codes write no rows, and a flood of addresses fails closed", async () => {
+  const shard = createEnv();
+  const created = await create(shard.env);
+  const written = shard.counts.rowsWritten;
+  for (let i = 0; i < 50; i++) {
+    const res = await worker.fetch(req("/rooms/100000", { ip: `198.18.0.${i}` }), shard.env);
+    assert.equal(res.status, 404);
+  }
+  assert.equal(shard.counts.rowsWritten, written);
+
+  // Past the tracker's size, only addresses already tracked may look up; it frees up after a minute.
+  const dir = await shard.live();
+  const realNow = Date.now;
+  try {
+    const start = realNow();
+    Date.now = () => start;
+    for (let i = 0; dir.misses.size < 20_000; i++) dir.recordMiss(`10.${i >> 16}.${(i >> 8) & 255}.${i & 255}`, start);
+    const blocked = await worker.fetch(req(`/rooms/${created.code}`, { ip: "203.0.113.200" }), shard.env);
+    assert.equal(blocked.status, 429);
+    const tracked = await worker.fetch(req(`/rooms/${created.code}`, { ip: "198.18.0.1" }), shard.env);
+    assert.equal(tracked.status, 200);
+    Date.now = () => start + 61_000;
+    const later = await worker.fetch(req(`/rooms/${created.code}`, { ip: "203.0.113.200" }), shard.env);
+    assert.equal(later.status, 200);
+    assert.ok(dir.misses.size < 100);
+  } finally {
+    Date.now = realNow;
+  }
 });
