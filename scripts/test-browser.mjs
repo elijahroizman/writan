@@ -52,6 +52,7 @@ const all = [
   'tests/stress/ui/slides-theme-content.mjs',
   'tests/stress/ui/excel-visuals.mjs',
   'tests/stress/ui/circular-reference.mjs',
+  'tests/stress/ui/formula-help-focus.mjs',
   'tests/stress/ui/themes-folder.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
