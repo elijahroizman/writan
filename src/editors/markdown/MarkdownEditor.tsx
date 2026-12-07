@@ -26,6 +26,12 @@ import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdo
 import './markdown.css'
 
 const NEW_NOTE = '# Untitled\n\n'
+/**
+ * Two main-thread renders (parse and highlight) in a row slower than this send the note's later
+ * edits to the worker: a short note with a large code block can take 10 to 15 ms to highlight
+ * again. One slow render isn't enough: the first after startup runs on cold code.
+ */
+const SYNC_RENDER_BUDGET_MS = 8
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading1, fontSize: '1.45em', fontWeight: '700' },
@@ -124,8 +130,12 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const renderedRevRef = useRef(-1)
   const renderTimerRef = useRef(0)
   const renderEpochRef = useRef(0)
+  /** A worker render is running (its result may be stale: the epoch decides whether it applies). */
   const renderInFlightRef = useRef(false)
   const queuedRenderRef = useRef(false)
+  /** The length at which main-thread renders went over budget; 0 while they are fast. */
+  const slowSyncLenRef = useRef(0)
+  const slowSyncRunRef = useRef(0)
   const aliveRef = useRef(true)
 
   // Cached scroll/heading offsets rebuilt lazily after DOM patches, resizes, or image loads.
@@ -345,26 +355,38 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const runRender = useCallback(() => {
     if (!aliveRef.current || !needsPreviewRef.current) return
     const rev = file.revision
-    const src = viewRef.current?.state.doc.toString() ?? initial
-    if (src.length <= SYNC_RENDER_LIMIT) {
-      // A worker result still on its way is for older, longer text: drop it.
+    const view = viewRef.current
+    const length = view ? view.state.doc.length : initial.length
+    // Try the main thread again once the note is much shorter than when it was too slow.
+    if (slowSyncLenRef.current && length < slowSyncLenRef.current / 2) slowSyncLenRef.current = 0
+    if (length <= SYNC_RENDER_LIMIT && !slowSyncLenRef.current) {
+      // A worker result still on its way is for older text: drop it.
       renderEpochRef.current++
-      renderInFlightRef.current = false
       queuedRenderRef.current = false
-      applyRenderPayload(renderMarkdownBlocksSync(src), rev)
+      const started = performance.now()
+      const payload = renderMarkdownBlocksSync(view?.state.doc.toString() ?? initial)
+      const slow = performance.now() - started > SYNC_RENDER_BUDGET_MS
+      slowSyncRunRef.current = slow ? slowSyncRunRef.current + 1 : 0
+      if (slowSyncRunRef.current >= 2) {
+        slowSyncLenRef.current = Math.max(length, 1)
+        slowSyncRunRef.current = 0
+      }
+      applyRenderPayload(payload, rev)
       return
     }
+    // One worker job at a time: a busy worker renders only the newest text after its current job.
     if (renderInFlightRef.current) {
       queuedRenderRef.current = true
       return
     }
+    const src = view?.state.doc.toString() ?? initial
     const epoch = ++renderEpochRef.current
     renderInFlightRef.current = true
     queuedRenderRef.current = false
     void renderMarkdownAsync(src).then((payload) => {
-      if (!aliveRef.current || epoch !== renderEpochRef.current) return
+      if (!aliveRef.current) return
       renderInFlightRef.current = false
-      applyRenderPayload(payload, rev)
+      if (epoch === renderEpochRef.current) applyRenderPayload(payload, rev)
       if (queuedRenderRef.current && needsPreviewRef.current) {
         queuedRenderRef.current = false
         runRender()

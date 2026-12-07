@@ -341,14 +341,15 @@ fn read_lossy(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-// Not "(rerunfilecheck)": hyperref logs that prefix on every run, also under "has not changed",
-// which made every hyperref document run LaTeX the maximum number of times. A changed file is
-// reported as "Rerun to get outlines right".
+// rerunfilecheck reports a changed file as a warning ("File `x.out' has changed.") and an
+// unchanged one as info. Matching its "(rerunfilecheck)" line prefix, which both use, made every
+// hyperref document run LaTeX the maximum number of times.
 fn needs_rerun(log: &str) -> bool {
     log.contains("Rerun to get")
         || log.contains("Label(s) may have changed")
         || log.contains("Please rerun LaTeX")
         || log.contains("Rerun LaTeX")
+        || log.contains("Package rerunfilecheck Warning")
 }
 
 /// Whether a first compile of `source` (no `.aux` yet) will likely run LaTeX more than once:
@@ -515,10 +516,21 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
             {
                 continue;
             }
-            let Ok(ft) = entry.file_type() else {
+            let Ok(mut ft) = entry.file_type() else {
                 continue;
             };
             let path = entry.path();
+            if ft.is_symlink() {
+                // A linked package must count by its target's size and time, or editing it
+                // leaves a stale `.fmt`. A linked folder could loop: freshness is then unknown.
+                let Ok(target) = fs::metadata(&path) else {
+                    continue;
+                };
+                if target.is_dir() {
+                    return None;
+                }
+                ft = target.file_type();
+            }
             if ft.is_dir() {
                 if depth >= MAX_DEPTH {
                     return None;
@@ -535,7 +547,8 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
             if !LOCAL_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
+            // Follows a symlink, unlike `entry.metadata()`.
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
             let rel = path
@@ -628,7 +641,8 @@ async fn ensure_preamble_fmt(
     );
     let fmt_path = fmt_dir.join(format!("{key}.fmt"));
     let skip_path = fmt_dir.join(format!("{key}.skip"));
-    let seen_path = fmt_dir.join(format!("{key}.seen"));
+    // The preamble key of this tab's last compile: one small file per tab, removed with its build folder.
+    let seen_path = ctx.build.join(".writan-preamble");
     // Register active format BEFORE checking existence so the pruner cannot delete it in the gap.
     set_tab_active_fmt(safe_tab, Some(key.clone()));
     if fmt_path.is_file() {
@@ -642,8 +656,8 @@ async fn ensure_preamble_fmt(
     // off when LaTeX then runs more than once with it. A single-pass compile with a preamble not
     // seen before (a document compiled once, or each edit while typing in the preamble) would
     // only be slower, so that compile marks the preamble seen and the next one builds the `.fmt`.
-    if !build_now && !seen_path.is_file() {
-        let _ = fs::write(&seen_path, b"");
+    if !build_now && fs::read_to_string(&seen_path).ok().as_deref() != Some(key.as_str()) {
+        let _ = fs::write(&seen_path, &key);
         set_tab_active_fmt(safe_tab, None);
         return Ok(None);
     }
@@ -693,7 +707,6 @@ async fn ensure_preamble_fmt(
             return Ok(None);
         }
     };
-    let _ = fs::remove_file(&seen_path);
     let produced = stage.path().join(format!("{}.fmt", ctx.job));
     if ok && produced.is_file() {
         if fs::rename(&produced, &fmt_path).is_ok() || fmt_path.is_file() {
@@ -2101,7 +2114,10 @@ mod tests {
             .unwrap();
         assert!(pdf1.is_some_and(|p| p.starts_with(b"%PDF")), "{log1}");
         assert!(!has_ext("fmt"), "the first compile must not build a .fmt");
-        assert!(has_ext("seen"), "the first compile marks the preamble seen");
+        assert!(
+            root.join("build/tab-fmt/.writan-preamble").is_file(),
+            "the first compile marks the preamble seen"
+        );
         // Same preamble, edited body with an error on line 6 -> `.fmt` built, line 6 preserved in log.
         let fmt_err = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amssymb}\n\\begin{document}\nHello.\n\\nosuchcommand\n\\end{document}\n";
         let (pdf2, _, log2) = rt
@@ -2118,10 +2134,6 @@ mod tests {
         assert!(pdf2.is_some());
         assert!(log2.contains(":6: Undefined control sequence"), "{log2}");
         assert!(has_ext("fmt"), "the second compile builds a cached .fmt");
-        assert!(
-            !has_ext("seen"),
-            "the seen marker goes once the .fmt exists"
-        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2262,6 +2274,27 @@ mod tests {
         assert_ne!(k1, k3, "different job names must not share a .fmt");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn local_files_follow_symlinked_packages() {
+        let shared = tempfile::tempdir().unwrap();
+        let doc = tempfile::tempdir().unwrap();
+        let sty = shared.path().join("local.sty");
+        fs::write(&sty, b"% v1").unwrap();
+        std::os::unix::fs::symlink(&sty, doc.path().join("local.sty")).unwrap();
+        let before = local_tex_files(doc.path()).unwrap();
+        assert_eq!(before.len(), 1, "a linked package counts");
+        fs::write(&sty, b"% version two").unwrap();
+        let after = local_tex_files(doc.path()).unwrap();
+        assert_ne!(
+            before, after,
+            "editing a linked package changes the .fmt key"
+        );
+        // A linked folder makes freshness unknown.
+        std::os::unix::fs::symlink(shared.path(), doc.path().join("pkgs")).unwrap();
+        assert!(local_tex_files(doc.path()).is_none());
+    }
+
     #[test]
     fn sees_reruns() {
         assert!(needs_rerun(
@@ -2270,6 +2303,9 @@ mod tests {
         assert!(!needs_rerun("Output written on main.pdf (1 page)."));
         assert!(needs_rerun(
             "Package rerunfilecheck Warning: File `doc.out' has changed.\n(rerunfilecheck)                Rerun to get outlines right\n"
+        ));
+        assert!(needs_rerun(
+            "Package rerunfilecheck Warning: File `doc.toc' has changed.\n(rerunfilecheck)                Rerun.\n"
         ));
         assert!(!needs_rerun(
             "Package rerunfilecheck Info: File `doc.out' has not changed.\n(rerunfilecheck)             Checksum: B9837CBC;68.\n"
