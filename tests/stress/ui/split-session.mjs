@@ -1,5 +1,5 @@
-// Split view comes back after a restart (#26). The session keeps each pane's file and tab id, and
-// restoring gives the panes those ids again. A reload stands in for the restart: localStorage persists.
+// Split view comes back after a restart (#26). The session keeps each pane's file. A document split
+// with itself comes back as one tab. A reload stands in for the restart: localStorage persists.
 // ENGINE=webkit node tests/stress/ui/split-session.mjs
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -98,29 +98,11 @@ try {
   restored = await reload(2)
   check('after leaving split view a restart opens one pane', restored.split === null, JSON.stringify(restored))
 
-  // The same document in both panes: the copy is made again.
-  await ws((w, id) => w.activate(id), await tabOf(docx))
-  await ws((w, id) => w.splitWith(id), await tabOf(docx))
-  await ws((w) => w.setSplitRatio(0.6))
-  check('setup: one document twice', (await state()).tabs.length === 3)
-  await savedWhen((s) => s?.split?.paths?.[0] === s?.split?.paths?.[1] && s?.split?.paths?.[0]?.endsWith('Contract.docx'), 'the session keeps a document split with itself')
-  restored = await reload(3)
-  const [left, right] = restored.split ?? []
-  check('a document split with itself comes back as two tabs on the same file', !!left && !!right && left !== right && restored.splitPaths?.every((p) => p === docx), JSON.stringify(restored))
-  check('only one copy is made', restored.tabs.filter((t) => t.path === docx).length === 2, JSON.stringify(restored.tabs))
-  check('the copy has the focus it had', restored.active === right)
-  check('the ratio is kept with the copy', restored.ratio === 0.6, String(restored.ratio))
-  check('both copies load', await panesShown())
-  // Restoring didn't double the copies on the next restart.
-  restored = await reload(3)
-  check('a second restart keeps one copy', restored.tabs.filter((t) => t.path === docx).length === 2 && restored.split?.length === 2, JSON.stringify(restored))
-
-  // Unsaved changes made only in the copy come back in the copy, not the first pane on that file.
-  await ws((w) => w.splitWith(null))
-  await ws((w, id) => w.closeTab(id), restored.split[1])
+  // The same document in both panes comes back as one tab, with the changes made in the copy.
   await page.evaluate(() => (window.__docxEditor = undefined))
   await ws((w, id) => w.activate(id), await tabOf(docx))
   await ws((w, id) => w.splitWith(id), await tabOf(docx))
+  check('setup: one document twice', (await state()).tabs.length === 3)
   // The copy's editor is the one that gets ready now.
   await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
   const copy = (await state()).split?.[1]
@@ -128,53 +110,36 @@ try {
   const marker = 'RIGHT_PANE_ONLY'
   check('setup: the edit is in the copy only', (await wordText(copy)).includes(marker) && !(await wordText((await state()).split[0])).includes(marker))
   check('setup: recovery stores the copy’s changes', await recoveryWhen((docs) => docs.some((d) => d.id === copy)), JSON.stringify(await recoveryDocs()))
-  check('the session keeps the panes’ tab ids', (await saved())?.split?.tabs?.[1] === copy, JSON.stringify(await saved()))
-  restored = await reload(3)
-  check('after a crash the split comes back on one document twice', restored.splitPaths?.every((p) => p === docx) && restored.split?.length === 2, JSON.stringify(restored))
-  check('both copies load after the crash', await panesShown())
-  const [leftText, rightText] = await Promise.all(restored.split.map(wordText))
-  check('the right pane gets back the changes made in it', rightText.includes(marker), rightText.slice(0, 200))
-  check('the left pane stays as the file is', !leftText.includes(marker), leftText.slice(0, 200))
+  await savedWhen((s) => s && !('split' in s) && s.paths.filter((p) => p.endsWith('Contract.docx')).length === 2, 'the session leaves out a document split with itself')
+  restored = await reload(2)
+  check('a document split with itself comes back as one tab with no split', restored.split === null && restored.tabs.filter((t) => t.path === docx).length === 1, JSON.stringify(restored))
+  const single = await tabOf(docx)
+  check('that tab is in front', restored.active === single)
+  let recoveredText = ''
+  for (const end = Date.now() + 30000; Date.now() < end && !recoveredText.includes(marker); await page.waitForTimeout(250)) {
+    recoveredText = await wordText(single).catch(() => '')
+  }
+  check('the tab gets back the changes made in the copy', recoveredText.includes(marker), recoveredText.slice(0, 200))
   const dirtyOf = (id) => page.evaluate((t) => window.__workspace.useWorkspace.getState().tabs.find((x) => x.id === t)?.dirty, id)
-  check('only the right pane is unsaved', (await dirtyOf(restored.split[1])) === true && (await dirtyOf(restored.split[0])) === false)
-  check('the pane that had the changes has focus', restored.active === restored.split[1])
-  check('the copy keeps its tab id, so recovery and the session agree on it', restored.split[1] === copy, JSON.stringify(restored.split))
-
-  // A restart that stops before recovery can write anything still finds the right pane on the next
-  // restart. For one page load, every write to the recovery stores fails, as when the app is closed
-  // before they commit.
-  await page.addInitScript(() => {
-    if (localStorage.getItem('test.blockRecoveryWrites') !== '1') return
-    localStorage.removeItem('test.blockRecoveryWrites')
-    for (const name of ['put', 'add', 'delete', 'clear']) {
-      const write = IDBObjectStore.prototype[name]
-      IDBObjectStore.prototype[name] = function (...args) {
-        if (this.transaction.db.name.startsWith('writan-recovery')) throw new DOMException('Blocked by the test', 'AbortError')
-        return write.apply(this, args)
-      }
-    }
-  })
-  await page.evaluate(() => localStorage.setItem('test.blockRecoveryWrites', '1'))
-  const beforeBlocked = JSON.stringify(await recoveryDocs())
-  restored = await reload(3)
-  check('with recovery writes failing, the right pane still gets its changes back', (await panesShown()) && (await wordText(restored.split[1])).includes(marker))
-  await savedWhen((s) => s?.split?.tabs?.length === 2, 'the session keeps the panes’ tab ids again')
-  check('setup: nothing was written to recovery during that restart', JSON.stringify(await recoveryDocs()) === beforeBlocked, JSON.stringify(await recoveryDocs()))
-  check('the session names the panes as recovery stores them', JSON.stringify((await saved())?.split?.tabs) === JSON.stringify(restored.split) && restored.split[1] === copy, JSON.stringify((await saved())?.split))
-  restored = await reload(3)
-  check('both copies load after the second restart', await panesShown())
-  const [leftAgain, rightAgain] = await Promise.all(restored.split.map(wordText))
-  check('after a second restart the changes are still in the right pane', rightAgain.includes(marker), rightAgain.slice(0, 200))
-  check('and still not in the left pane', !leftAgain.includes(marker), leftAgain.slice(0, 200))
-  // Throw the changes away so the next restarts start clean.
+  check('the tab is unsaved', (await dirtyOf(single)) === true)
+  // Throw the changes away so the next restarts start clean, then open the file again.
   await page.evaluate((id) => {
     const w = window.__workspace.useWorkspace
     w.setState({ tabs: w.getState().tabs.map((t) => (t.id === id ? { ...t, dirty: false, recovered: false } : t)) })
-  }, restored.split[1])
+  }, single)
+  await ws((w, id) => w.closeTab(id), single)
+  check('closing the tab drops its stored changes', await recoveryWhen((docs) => docs.length === 0), JSON.stringify(await recoveryDocs()))
+  await open(page, docx)
+
+  // A session that names the same file for both panes still opens one tab.
+  await page.evaluate((path) => {
+    const s = JSON.parse(localStorage.getItem('workspace.session'))
+    localStorage.setItem('workspace.session', JSON.stringify({ ...s, active: path, split: { paths: [path, path], focus: 1, ratio: 0.6 } }))
+  }, docx)
+  restored = await reload(2)
+  check('a saved split of one file twice opens that file once, unsplit', restored.split === null && restored.tabs.filter((t) => t.path === docx).length === 1 && restored.activePath === docx, JSON.stringify(restored))
 
   // A pane whose file is gone: the other pane opens on its own.
-  await ws((w, id) => w.closeTab(id), restored.split[1])
-  check('closing the copy drops its stored changes', await recoveryWhen((docs) => docs.length === 0), JSON.stringify(await recoveryDocs()))
   await ws((w, id) => w.activate(id), await tabOf(docx))
   await ws((w, id) => w.splitWith(id), await tabOf(pdf))
   await savedWhen((s) => s?.split?.paths?.[1]?.endsWith('Lease.pdf'), 'the session keeps Word beside PDF again')
