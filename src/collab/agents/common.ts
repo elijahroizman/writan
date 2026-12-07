@@ -81,6 +81,22 @@ export function need<T>(v: T | undefined, what: string): T {
   return v
 }
 
+/**
+ * What `work` gives, once the document is checked to be still open. A document closed meanwhile
+ * is what the agent hears about, even when `work` failed, since the failure may come from the close.
+ */
+export async function whileOpen<T>(e: { disposed: boolean }, work: Promise<T>): Promise<T> {
+  let value: T
+  try {
+    value = await work
+  } catch (err) {
+    if (e.disposed) throw new ToolError('The document closed.')
+    throw err
+  }
+  if (e.disposed) throw new ToolError('The document closed.')
+  return value
+}
+
 /** How deep each engine is in `grouped`: the engines' groups don't nest, so only the outermost one begins and ends. */
 const groupDepth = new WeakMap<object, number>()
 

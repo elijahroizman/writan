@@ -107,6 +107,10 @@ export default function PptxEditor({ tab, active }: EditorProps) {
   return <DeckEditor tab={tab} active={active} engine={engine} />
 }
 
+function endTextEditing(engine: SlidesEngine) {
+  if (engine.state.editing) engine.run({ cmd: 'endEdit' })
+}
+
 function computeSelectedSlides(picked: readonly string[], slides: readonly SlideInfo[], activeIndex: number): number[] {
   const ids = new Set(picked)
   const out = slides.flatMap((s, i) => (ids.has(s.id) ? [i] : []))
@@ -163,6 +167,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
   }
   const go = (index: number) => engine.run({ cmd: 'setActive', index })
+  const present = (index: number) => {
+    endTextEditing(engine)
+    setPresenting(index)
+  }
   const pickSlide = (index: number, mode: PickMode) => {
     const slides = engine.slides
     const activeIndex = engine.state.active
@@ -610,8 +618,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
           'pptx.notes': () => setNotesOpen((open) => !open),
-          'pptx.present': () => setPresenting(engine.state.active),
-          'pptx.present-start': () => setPresenting(0),
+          'pptx.present': () => present(engine.state.active),
+          'pptx.present-start': () => present(0),
           'pptx.math': () => openMathModalRef.current(),
         },
         print: () => printSlides(engine),
@@ -652,7 +660,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
     onNewSlide: newSlideMenu,
-    onPresent: (fromStart: boolean) => setPresenting(fromStart ? 0 : engine.state.active),
+    onPresent: (fromStart: boolean) => present(fromStart ? 0 : engine.state.active),
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
@@ -667,7 +675,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
     onNewSlide: newSlideMenu,
-    onPresent: (fromStart: boolean) => setPresenting(fromStart ? 0 : engine.state.active),
+    onPresent: (fromStart: boolean) => present(fromStart ? 0 : engine.state.active),
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
@@ -700,13 +708,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     go,
     zoomStep,
     toggleNotes: () => setNotesOpen((o) => !o),
-    present: (index: number) => setPresenting(index),
+    present: (index: number) => present(index),
   })
   barCbRef.current = {
     go,
     zoomStep,
     toggleNotes: () => setNotesOpen((o) => !o),
-    present: (index: number) => setPresenting(index),
+    present: (index: number) => present(index),
   }
   const barCb = useMemo<DeckCanvasBarCallbacks>(
     () => ({
@@ -1014,6 +1022,7 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
+  endTextEditing(engine)
   // Snapshot every visible slide once, preload LaTeX and media for that exact snapshot, and
   // render the preloaded snapshot directly (caching back into `engine` only for unchanged slides).
   const painted: { id: string; revision: number; items: PaintItem[] }[] = []
