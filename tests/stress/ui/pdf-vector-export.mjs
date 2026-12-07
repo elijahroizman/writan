@@ -497,9 +497,20 @@ function checkPngImage(images) {
 
 async function palette(page, label) {
   const modifier = await page.evaluate(() => navigator.platform.startsWith('Mac') ? 'Meta' : 'Control')
-  await page.keyboard.press(`${modifier}+k`)
-  await page.locator('.palette input').fill(label)
-  await page.keyboard.press('Enter')
+  // An editor that finishes loading can take focus from the palette while it is open (the app
+  // does this on main). Check the query is still in the focused palette input before running it.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.keyboard.press(`${modifier}+k`)
+    const input = page.locator('.palette input')
+    await input.fill(label)
+    const ready = await input.evaluate((el, want) => document.activeElement === el && el.value === want, label).catch(() => false)
+    if (ready) {
+      await page.keyboard.press('Enter')
+      return
+    }
+    if (await page.locator('.palette').count()) await page.keyboard.press('Escape')
+  }
+  throw new Error(`The palette lost focus before running "${label}"`)
 }
 
 async function openFixture(page, file, base64) {
@@ -507,6 +518,11 @@ async function openFixture(page, file, base64) {
     window.__workspace.useWorkspace.getState().openUnsaved(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), file),
   { file, base64 })
   assert.ok(id, `Could not open fixture ${file}`)
+  // Let the editor load and take focus before the palette opens, so it can't take the palette's.
+  await page.waitForFunction((tab) => !!window.__workspace.getEditor(tab), id, { timeout: 30000 })
+  await page
+    .waitForFunction(() => !!document.activeElement?.closest('.view[data-active=true]'), null, { timeout: 3000 })
+    .catch(() => {})
 }
 
 async function inspectExport(page, { sizes, expected, contiguous = [], imageCount = 0, smaskCount = 0, imageBound, absent = [], annotations = false, zoom = false, searchEverywhere = [] }) {
