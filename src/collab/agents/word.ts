@@ -280,7 +280,6 @@ interface StyleOption {
   styleId?: string
   style_id?: string
   name: string
-  next?: string | null
 }
 
 function styleOptions(e: WordEngine): StyleOption[] {
@@ -497,14 +496,9 @@ function newParagraphs(e: WordEngine, args: Args): { text: string; style: string
   })
 }
 
-/** Style ids whose style sheet says which style Enter gives next. */
+/** The style Enter gives after each paragraph style, by style id, from the whole style sheet. */
 function nextStyles(e: WordEngine): Map<string, string> {
-  const out = new Map<string, string>()
-  for (const o of styleOptions(e)) {
-    const id = o.styleId ?? o.style_id
-    if (id && o.next) out.set(id, o.next)
-  }
-  return out
+  return new Map(Object.entries(JSON.parse(e.doc.styleNexts()) as Record<string, string>))
 }
 
 /**
