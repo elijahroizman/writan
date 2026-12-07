@@ -45,7 +45,8 @@ let doc: PdfDocumentObject | null = null
 let trashDoc = 0
 let nextToken = 1
 const deletedPages = new Map<number, { at: number[]; trashIndices: number[] }>()
-const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null }>()
+/** `turns` is how a deleted FreeText note's text was turned (see freeTextTurns), so undo draws it the same way. */
+const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null; turns: number }>()
 
 const ctx = () => {
   const c = internals.cache.getContext(DOC_ID)
@@ -1194,12 +1195,27 @@ function freeTextDisplayRect(p: PdfPageObject, rect: PdfAnnotationObject['rect']
   return rect
 }
 
+/** A FreeText note PDFium turns with its page: not flagged NoRotate, which PDFium draws unturned at the rect's top left corner. */
+function turnsWithPage(annot: PdfAnnotationObject) {
+  return annot.type === PdfAnnotationSubtype.FREETEXT && !annot.flags?.includes('noRotate')
+}
+
+/**
+ * The display rect embedpdf should store. embedpdf turns all four corners of a rect it
+ * writes, but reads a NoRotate note back as its top left corner with the unturned size, the
+ * box PDFium draws. Turn that box into the full display rect, so the stored rect keeps its size.
+ */
+function writtenRect(p: PdfPageObject, annot: PdfAnnotationObject): PdfAnnotationObject {
+  if (annot.type !== PdfAnnotationSubtype.FREETEXT || turnsWithPage(annot)) return annot
+  return { ...annot, rect: freeTextDisplayRect(p, annot.rect) }
+}
+
 async function annotations(key: number): Promise<Annot[]> {
   const p = page(key)
   const list = await task(engine.getPageAnnotations(doc!, p))
   const out: Annot[] = []
   for (const read of list) {
-    const raw = read.type === PdfAnnotationSubtype.FREETEXT ? { ...read, rect: freeTextDisplayRect(p, read.rect) } : read
+    const raw = turnsWithPage(read) ? { ...read, rect: freeTextDisplayRect(p, read.rect) } : read
     const a: Annot = { id: raw.id, type: raw.type, box: toBox(raw.rect), raw }
     if (raw.type === PdfAnnotationSubtype.LINK) {
       a.link = linkTarget((raw as { target?: PdfLinkTarget }).target)
@@ -1238,98 +1254,146 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
   return annot.flags ? annot : { ...annot, flags: ['print'] }
 }
 
+const quarterTurns = (r: number) => ((r % 4) + 4) % 4
+
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
   forgetPage(key)
-  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
-  uprightFreeText(p, annot, id as string)
+  const id = (await task(engine.createPageAnnotation(doc!, p, printable(clean(writtenRect(p, annot), p.index)), (image ? { data: image } : undefined) as never))) as string
+  // A new note reads upright on screen, so its text turns with the page.
+  if (turnsWithPage(annot)) turnFreeText(p, id, quarterTurns(p.rotation))
   return id
 }
 
-/** Rebuild a FreeText note's appearance upright when its page is turned. */
-function uprightFreeText(p: PdfPageObject, annot: PdfAnnotationObject, id: string) {
-  if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) rotateFreeTextAppearance(p, id)
+/** Run `use` on the page's annotation whose /NM is `id`. Returns undefined when there is none. */
+function withAnnot<T>(index: number, id: string, use: (annot: number) => T): T | undefined {
+  const pc = ctx().acquirePage(index)
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      try {
+        if (annotName(annot) === id) return use(annot)
+      } finally {
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+    return undefined
+  } finally {
+    pc.release()
+  }
+}
+
+function annotName(annot: number) {
+  // The length is in bytes, with the closing zero.
+  const len = mod.FPDFAnnot_GetStringValue(annot, 'NM', 0, 0)
+  if (len <= 2) return ''
+  const buf = scratch(len)
+  if (!buf) throw new Error('Out of memory')
+  try {
+    mod.FPDFAnnot_GetStringValue(annot, 'NM', buf, len)
+    return mod.pdfium.UTF16ToString(buf)
+  } finally {
+    free(buf)
+  }
+}
+
+const TURNS = [
+  [1, 0, 0, 1],
+  [0, 1, -1, 0],
+  [-1, 0, 0, -1],
+  [0, -1, 1, 0],
+]
+
+/**
+ * How many quarter turns a FreeText note's appearance /Matrix turns its text, 0 to 3. It's 0
+ * when the note has no appearance or the matrix isn't a plain quarter turn, which keeps
+ * embedpdf's own layout along the page.
+ */
+function freeTextTurns(p: PdfPageObject, id: string): number {
+  return (
+    withAnnot(p.index, id, (annot) => {
+      const m = scratch(24)
+      if (!m) throw new Error('Out of memory')
+      try {
+        if (!mod.EPDFAnnot_GetAPMatrix(annot, 0, m)) return 0
+        const [a, b, c, d] = [0, 1, 2, 3].map((i) => getF(m + i * 4))
+        const scale = Math.hypot(a, b)
+        if (!(scale > 0)) return 0
+        const turns = TURNS.findIndex((t) => [a, b, c, d].every((v, i) => Math.abs(v / scale - t[i]) < 0.01))
+        return Math.max(0, turns)
+      } finally {
+        free(m)
+      }
+    }) ?? 0
+  )
 }
 
 /**
- * On a rotated page the FreeText /Rect is stored in unrotated page space, which is
- * turned on its side (or upside down) relative to what the user sees. PDFium generates
- * the appearance inside that rect, so the text wraps into short columns and clips.
- * Fix: on a quarter turn, briefly give the annotation a rect with its width and height
- * swapped, so PDFium lays the text out the way it was typed. Then restore the stored
- * rect and rotate the appearance into it with the form's /Matrix. A half turn keeps the
- * rect and only turns the appearance upside down.
+ * The FreeText /Rect is stored in page space, and PDFium generates the appearance inside it
+ * along the page. When the note should read along a turned page, the text then wraps into
+ * short columns and clips. Fix: on a quarter turn, briefly give the annotation a rect with
+ * its width and height swapped, so PDFium lays the text out the way it was typed. Then
+ * restore the stored rect and turn the appearance into it with the form's /Matrix. A half
+ * turn keeps the rect and only turns the appearance upside down.
  */
-function rotateFreeTextAppearance(p: PdfPageObject, id: string) {
-  const r = ((p.rotation % 4) + 4) % 4
-  const pc = ctx().acquirePage(p.index)
-  try {
-    // Find the new annotation by its /NM (the id createPageAnnotation returned).
-    let a = 0
-    const n = mod.FPDFPage_GetAnnotCount(pc.pagePtr)
-    for (let i = n - 1; i >= 0; i--) {
-      const cand = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
-      if (!cand) continue
-      const len = mod.FPDFAnnot_GetStringValue(cand, 'NM', 0, 0)
-      const buf = scratch(Math.max(2, len * 2))
-      mod.FPDFAnnot_GetStringValue(cand, 'NM', buf, len * 2)
-      const nm = mod.pdfium.UTF16ToString(buf)
-      free(buf)
-      if (nm === id) {
-        a = cand
-        break
-      }
-      mod.FPDFPage_CloseAnnot(cand)
-    }
-    if (!a) return
+function turnFreeText(p: PdfPageObject, id: string, turns: number) {
+  if (!turns) return
+  withAnnot(p.index, id, (a) => {
     const rect = scratch(16)
+    if (!rect) throw new Error('Out of memory')
     try {
-      mod.FPDFAnnot_GetRect(a, rect)
+      if (!mod.FPDFAnnot_GetRect(a, rect)) throw new Error("Couldn't read the note's box")
       const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
       const setRect = (left: number, top: number, right: number, bottom: number) => {
         mod.pdfium.setValue(rect + 0, left, 'float')
         mod.pdfium.setValue(rect + 4, top, 'float')
         mod.pdfium.setValue(rect + 8, right, 'float')
         mod.pdfium.setValue(rect + 12, bottom, 'float')
-        mod.FPDFAnnot_SetRect(a, rect)
+        if (!mod.FPDFAnnot_SetRect(a, rect)) throw new Error("Couldn't set the note's box")
       }
       const setMatrix = (m: number[]) => {
         const mp = scratch(24)
-        m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
-        mod.EPDFAnnot_SetAPMatrix(a, 0, mp)
-        free(mp)
+        if (!mp) throw new Error('Out of memory')
+        try {
+          m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
+          if (!mod.EPDFAnnot_SetAPMatrix(a, 0, mp)) throw new Error("Couldn't turn the note's text")
+        } finally {
+          free(mp)
+        }
+      }
+      const generate = () => {
+        if (!mod.EPDFAnnot_GenerateAppearance(a)) throw new Error("Couldn't draw the note")
       }
       // Everything here stays in page space, so the page's origin and boxes don't matter.
       // The turned rect shares the stored rect's lower left corner, and each /Matrix maps
       // it back onto the stored rect.
-      if (r === 2) {
-        mod.EPDFAnnot_GenerateAppearance(a)
+      if (turns === 2) {
+        generate()
         setMatrix([-1, 0, 0, -1, l + rr, t + b])
       } else {
         setRect(l, b + (rr - l), l + (t - b), b)
         try {
-          mod.EPDFAnnot_GenerateAppearance(a)
+          generate()
         } finally {
           setRect(l, t, rr, b)
         }
-        if (r === 1) setMatrix([0, 1, -1, 0, rr + b, b - l])
+        if (turns === 1) setMatrix([0, 1, -1, 0, rr + b, b - l])
         else setMatrix([0, -1, 1, 0, l - b, t + l])
       }
-      mod.FPDFAnnot_UpdateObject(pc.pagePtr, a)
     } finally {
       free(rect)
-      mod.FPDFPage_CloseAnnot(a)
     }
-  } finally {
-    pc.release()
-  }
+  })
 }
 
 async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
   forgetPage(key)
-  await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
-  uprightFreeText(p, annot, annot.id)
+  // embedpdf regenerates the appearance along the page; turn it back the way the note was drawn.
+  const turns = turnsWithPage(annot) ? freeTextTurns(p, annot.id) : 0
+  await task(engine.updatePageAnnotation(doc!, p, clean(writtenRect(p, annot), p.index)))
+  turnFreeText(p, annot.id, turns)
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -1343,9 +1407,10 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
       .toPromise()
       .catch(() => null)
   }
+  const turns = turnsWithPage(annot) ? freeTextTurns(p, annot.id) : 0
   await task(engine.removePageAnnotation(doc!, p, annot))
   const token = nextToken++
-  removedAnnots.set(token, { page: key, annot, appearance })
+  removedAnnots.set(token, { page: key, annot, appearance, turns })
   return token
 }
 
@@ -1355,8 +1420,8 @@ async function restoreAnnotation(token: number) {
   removedAnnots.delete(token)
   forgetPage(saved.page)
   const p = page(saved.page)
-  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
-  uprightFreeText(p, saved.annot, id as string)
+  const id = (await task(engine.createPageAnnotation(doc!, p, printable(clean(writtenRect(p, saved.annot), p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))) as string
+  turnFreeText(p, id, saved.turns)
   return id
 }
 

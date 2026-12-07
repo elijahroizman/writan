@@ -3,7 +3,9 @@
 // resizing and editing through the engine, and deleting, undoing and redoing in the editor,
 // at every quarter turn, on a plain page and on pages whose visible area doesn't start at
 // 0, 0. After each step it checks the saved /Rect, the box the editor shows, the appearance's
-// /Matrix and text run, and where the text is drawn.
+// /Matrix and text run, and where the text is drawn. Then it turns a page under an existing
+// note and checks the note keeps the way it was drawn, and checks an imported note flagged
+// NoRotate on a turned page.
 // Runs against a VITE_TEST_HOOKS build.
 //   node tests/stress/native/pdf-rotate-note.mjs http://localhost:4173/ [chromium|webkit]
 import assert from 'node:assert/strict'
@@ -19,18 +21,32 @@ const DOCS = {
   // The CropBox reaches past the MediaBox on the left and bottom.
   crop: { media: [20, 30, 632, 822], crop: [10, 15, 620, 800], visible: [20, 30, 620, 800] },
   offset: { media: [20, 30, 632, 822], visible: [20, 30, 632, 822] },
+  // Turned a quarter turn in the file, with an upright note PDFium doesn't turn (flag bit 5, NoRotate, with Print).
+  fixed: { media: [0, 0, 612, 792], visible: [0, 0, 612, 792], rotate: 90, note: true },
 }
 
+// The NoRotate note: its /Rect, and the box PDFium draws it in on the turned page (display points).
+const FIXED_RECT = [140, 510, 240, 540]
+const FIXED_BOX = { x: 540, y: 140, w: 100, h: 30 }
+
 /** One page with a line of text; fake Tauri keeps the file in memory. */
-function onePagePdf({ media, crop, text }) {
+function onePagePdf({ media, crop, text, rotate, note }) {
   const content = text ? 'BT /F1 24 Tf 72 700 Td (Some words) Tj ET' : ''
+  // A framed note, so what PDFium draws fills the note's whole box.
+  const look = '0 0 1 RG 1 w 0.5 0.5 99 29 re S BT /F1 12 Tf 6 10 Td (Fixed note) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}]${crop ? ` /CropBox [${crop.join(' ')}]` : ''} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}]${crop ? ` /CropBox [${crop.join(' ')}]` : ''}${rotate ? ` /Rotate ${rotate}` : ''}${note ? ' /Annots [6 0 R]' : ''} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ]
+  if (note) {
+    objects.push(
+      `<< /Type /Annot /Subtype /FreeText /Rect [${FIXED_RECT.join(' ')}] /F 20 /NM (fixed-note) /Contents (Fixed note) /DA (/Helv 12 Tf 0 g) /AP << /N 7 0 R >> >>`,
+      `<< /Type /XObject /Subtype /Form /BBox [0 0 100 30] /Resources << /Font << /F1 5 0 R >> >> /Length ${look.length} >>\nstream\n${look}\nendstream`,
+    )
+  }
   let out = '%PDF-1.7\n'
   const offsets = objects.map((o, i) => {
     const at = out.length
@@ -308,7 +324,7 @@ try {
   const moved = (b, dx, dy) => ({ ...b, x: b.x + dx, y: b.y + dy })
   const asRect = (b) => ({ origin: { x: b.x, y: b.y }, size: { width: b.w, height: b.h } })
 
-  for (const doc of Object.keys(DOCS)) {
+  for (const doc of ['plain', 'crop', 'offset']) {
     const [l, b, r, t] = DOCS[doc].visible
     for (const rotation of [0, 1, 2, 3]) {
       await openPdf(doc)
@@ -350,6 +366,103 @@ try {
       await checkNote(doc, rotation, 'edit', `Up ${rotation}`, resized)
     }
   }
+  /** The only saved FreeText note, checked to draw `text` in one run with an identity /Matrix. */
+  const savedUnturned = async (label, text) => {
+    const saved = freeTextNotes(await savePdf())
+    assert.equal(saved.length, 1, `${label}: expected one saved FreeText note, found ${saved.length}`)
+    const [ap] = saved
+    assert.ok(ap.content.includes(`(${text}) Tj`), `${label}: note text is not drawn as a single run: ${ap.content}`)
+    assert.ok(LINEAR[0].every((v, i) => Math.abs(ap.matrix[i] - v) < 0.001), `${label}: the appearance is turned, matrix ${ap.matrix}`)
+    const placed = transformedBBox(ap.bbox, ap.matrix)
+    assert.ok(placed.every((v, i) => Math.abs(v - ap.rect[i]) < 0.5), `${label}: appearance lands on ${placed}, not the /Rect ${ap.rect}`)
+    return ap.rect
+  }
+
+  const assertRect = (actual, expected, label) =>
+    assert.ok(actual.every((v, i) => Math.abs(v - expected[i]) < 0.5), `${label}: saved /Rect ${actual}, expected ${expected}`)
+
+  const deleteAndUndo = async () => {
+    await page.locator('.annot-hit').first().click()
+    const selection = page.locator('.annot-selection')
+    await selection.waitFor()
+    await selection.focus()
+    await page.keyboard.press('Delete')
+    await waitForNotes(0)
+    await page.keyboard.press('Control+z')
+  }
+
+  // A note made on an upright page, then the page turned under it: deleting and undoing, and
+  // moving, keep the text laid out the way it was typed, along the page. Undoing the turn
+  // leaves the note as it was made.
+  {
+    const label = 'plain page, note made at 0 degrees'
+    await openPdf('plain')
+    await createNote('Rot note')
+    const [created] = await waitForNotes(1)
+    const rect = await savedUnturned(`${label}, create`, 'Rot note')
+    await rotateRight(1, true)
+    let [note] = await waitForNotes(1)
+    assertBox(note.box, displayOf('plain', 1, rect), `${label}, turned right: shown box`)
+
+    await deleteAndUndo()
+    ;[note] = await waitForNotes(1)
+    assertBox(note.box, displayOf('plain', 1, rect), `${label}, turned right, undo delete: shown box`)
+    assertRect(await savedUnturned(`${label}, turned right, undo delete`, 'Rot note'), rect, `${label}, turned right, undo delete`)
+
+    await page.keyboard.press('Control+z')
+    await page.waitForFunction(() => {
+      const r = document.querySelector('.pdf-pages .page')?.getBoundingClientRect()
+      return r && r.height > r.width
+    })
+    ;[note] = await waitForNotes(1)
+    assertBox(note.box, created.box, `${label}, turn undone: shown box`)
+    assertRect(await savedUnturned(`${label}, turn undone`, 'Rot note'), rect, `${label}, turn undone`)
+
+    await rotateRight(1, true)
+    ;[note] = await waitForNotes(1)
+    // A move by (14, 9) on the page turned right is (9, 14) in page space.
+    await updateNote({ ...note.raw, rect: asRect(moved(note.box, 14, 9)) })
+    ;[note] = await waitForNotes(1)
+    const movedRect = [rect[0] + 9, rect[1] + 14, rect[2] + 9, rect[3] + 14]
+    assertBox(note.box, displayOf('plain', 1, movedRect), `${label}, turned right, move: shown box`)
+    assertRect(await savedUnturned(`${label}, turned right, move`, 'Rot note'), movedRect, `${label}, turned right, move`)
+    console.log(`${label}: kept its layout through turning, delete and undo, and a move`)
+  }
+
+  // An imported note flagged NoRotate on a page turned in the file: PDFium draws it unturned
+  // from the /Rect's top left corner, and the editor's box must match that drawing.
+  {
+    const label = 'NoRotate note on a page turned 90 degrees'
+    await openPdf('fixed')
+    const inkMatches = async (box, step, tolerance) => {
+      const ink = await inkAround(box)
+      assert.ok(ink, `${label}, ${step}: nothing drawn around the note`)
+      const drawn = { x: ink.x0, y: ink.y0, w: ink.x1 - ink.x0, h: ink.y1 - ink.y0 }
+      if (tolerance) assertBox(drawn, box, `${label}, ${step}: drawn box`, tolerance)
+      else {
+        assert.ok(ink.x0 >= box.x - 1 && ink.y0 >= box.y - 1 && ink.x1 <= box.x + box.w + 1 && ink.y1 <= box.y + box.h + 1, `${label}, ${step}: drawn at ${JSON.stringify(ink)}, outside the box ${JSON.stringify(box)}`)
+      }
+    }
+    let [note] = await waitForNotes(1)
+    assertBox(note.box, FIXED_BOX, `${label}, open: shown box`)
+    await inkMatches(FIXED_BOX, 'open', 1.5)
+
+    await deleteAndUndo()
+    ;[note] = await waitForNotes(1)
+    assertBox(note.box, FIXED_BOX, `${label}, undo delete: shown box`)
+    assertRect(await savedUnturned(`${label}, undo delete`, 'Fixed note'), FIXED_RECT, `${label}, undo delete`)
+    await inkMatches(FIXED_BOX, 'undo delete')
+
+    const movedBox = moved(FIXED_BOX, 14, 9)
+    await updateNote({ ...note.raw, rect: asRect(movedBox) })
+    ;[note] = await waitForNotes(1)
+    assertBox(note.box, movedBox, `${label}, move: shown box`)
+    const [x1, y1, x2, y2] = FIXED_RECT
+    assertRect(await savedUnturned(`${label}, move`, 'Fixed note'), [x1 + 9, y1 + 14, x2 + 9, y2 + 14], `${label}, move`)
+    await inkMatches(movedBox, 'move')
+    console.log(`${label}: box matches the drawing through delete, undo and a move`)
+  }
+
   assert.deepEqual(errors, [])
   console.log(`pdf-rotate-note: ${kind} passed`)
 } finally {
