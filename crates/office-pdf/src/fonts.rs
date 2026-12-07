@@ -131,6 +131,10 @@ fn decode_woff2(raw: &[u8]) -> Option<Rc<[u8]>> {
         return known;
     }
     let decoded: Rc<[u8]> = wuff::decompress_woff2(raw).ok()?.into();
+    // A font bigger than half the budget would push most others out: it's decoded each time instead.
+    if decoded.len() > DECODED_FONT_BYTES / 2 {
+        return Some(decoded);
+    }
     DECODED_FONTS.with_borrow_mut(|cache| {
         cache.push((key.0, key.1, Rc::clone(&decoded)));
         let mut total: usize = cache.iter().map(|(_, _, font)| font.len()).sum();

@@ -20,9 +20,10 @@ export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
 /** Whether a TIFF is small enough to decode on the main thread. */
 export function tiffDecodesInline(bytes: Uint8Array): boolean {
   if (bytes.length > MAIN_THREAD_TIFF_BYTES) return false
-  // A TIFF whose first directory has no size (a thumbnail's, say) goes by its bytes alone.
+  // A TIFF whose first directory has no size could hold a page of any size after it: a fax page
+  // of a few KB can be 8 MP. It goes to the worker.
   const size = tiffSize(bytes)
-  return !size || size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
+  return !!size && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
 }
 
 /**

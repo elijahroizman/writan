@@ -312,7 +312,9 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const name = tab.path ?? tab.title
       const format = pictureFormat(bytes, name)
       const dims = rasterDimensions(bytes, format)
-      if (dims && dims.width * dims.height > THUMB_DECODE_PIXELS) {
+      // A GIF bigger than a thumbnail gets a still one, so an animated GIF doesn't play in the sidebar.
+      const big = format === 'gif' ? Math.max(dims?.width ?? 0, dims?.height ?? 0) > THUMB_MAX_SIZE : (dims?.width ?? 0) * (dims?.height ?? 0) > THUMB_DECODE_PIXELS
+      if (dims && big) {
         const token = { bytes, decoded: true }
         shown.current = token
         const preview = await decodedPreview(bytes, name)
