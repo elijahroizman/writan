@@ -25,6 +25,8 @@ async function openDialog(page, { allowError = false } = {}) {
   const palette = page.locator('.palette')
   await palette.waitFor()
   await page.keyboard.insertText('looks wrong')
+  // The first open waits for the palette's chunk. Text typed as soon as the palette shows goes into it, not the document.
+  assert.equal(await palette.locator('.palette-input').inputValue(), 'looks wrong', 'the palette input takes typing as soon as it shows')
   await palette.getByText('This document looks wrong…', { exact: true }).click()
   await page.locator('.render-report-dialog').waitFor()
   await page.getByRole('button', { name: /^(Send report|Try again)$/ }).waitFor({ state: 'visible' })
