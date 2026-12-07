@@ -309,7 +309,8 @@ impl WordView {
             if w.styles.get(&o.style_id).is_some() {
                 continue;
             }
-            if let Some(next) = crate::styles::builtin(&o.style_id).and_then(|el| el.child(ns::W, "next").and_then(val).map(str::to_string)) {
+            let next = crate::styles::builtin(&o.style_id).and_then(|el| el.child(ns::W, "next").and_then(val).map(str::to_string));
+            if let Some(next) = next {
                 out.insert(o.style_id, next);
             }
         }
