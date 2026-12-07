@@ -847,30 +847,49 @@ jobs:
             src/lib/pdf/wasm
             src/engine/ppt/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      # On a miss, main's engine is built with that compiler: stable if this run built the pull
-      # request's engine, or else the runner's own rustc.
+      # A miss when this pull request doesn't touch the engine means this run just built the same
+      # engine, so main uses that one.
+      - name: Does this pull request change the engine?
+        id: engine-diff
+        if: steps.base-engine.outputs.cache-hit != 'true'
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          if git diff --quiet HEAD FETCH_HEAD -- .cargo crates ':!crates/collab-wasm' scripts/engine.mjs scripts/wasm-tools.mjs .github/actions/install-binaryen/action.yml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Main's document engine from this run
+        id: base-artifact
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.engine-diff.outputs.changed == 'false' && needs.engine-wasm.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-wasm
+          path: src
+      # Otherwise main's engine is built here, with stable if this run built the pull request's
+      # engine, or else the runner's own rustc.
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.base-engine.outputs.cache-hit != 'true' && needs.engine-wasm.result == 'success'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result == 'success'
         with:
           targets: wasm32-unknown-unknown
-      - if: steps.base-engine.outputs.cache-hit != 'true' && needs.engine-wasm.result != 'success'
+      - if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result != 'success'
         run: rustup target add wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
-        if: steps.base-engine.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
         with:
           workspaces: crates
       - uses: taiki-e/install-action@v2
-        if: steps.base-engine.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
         with:
           tool: wasm-bindgen@${{ steps.base-wb.outputs.version }}
       - name: Install Binaryen wasm-opt
-        if: steps.base-engine.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
         uses: ./.github/actions/install-binaryen
       - name: Build main
         env:
           VITE_TEST_HOOKS: "1"
           WRITAN_REQUIRE_WASM_OPT: "1"
-          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit }}
+          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit == 'true' || steps.base-artifact.outcome == 'success' }}
         run: |
           set -euo pipefail
           if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
