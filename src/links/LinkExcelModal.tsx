@@ -28,16 +28,23 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
     [workbooks, tabId],
   )
 
-  useEffect(() => {
-    if (!open || !selectedWb) return
-    setTabId(selectedWb.tabId)
-    const activeIdx = selectedWb.engine.state.sheet
-    const activeSheet = selectedWb.engine.sheets[activeIdx]?.name ?? selectedWb.engine.sheets[0]?.name ?? ''
-    setSheet(activeSheet)
-    setRange(selectionToA1(selectedWb.engine.state.anchor, selectedWb.engine.state.focus))
-    setChartIndex(0)
-    setError(null)
-  }, [open, selectedWb?.tabId])
+  // Start from the workbook's own sheet and selection each time the dialog opens or its workbook
+  // changes. This runs during render, not in an effect, so the dialog's first frame already shows
+  // them: an effect runs after the dialog is on screen and would replace a range typed or pasted
+  // into the field before then.
+  const startKey = open && selectedWb ? selectedWb.tabId : null
+  const [startedFor, setStartedFor] = useState<string | null>(null)
+  if (startKey !== startedFor) {
+    setStartedFor(startKey)
+    if (startKey && selectedWb) {
+      setTabId(selectedWb.tabId)
+      const activeIdx = selectedWb.engine.state.sheet
+      setSheet(selectedWb.engine.sheets[activeIdx]?.name ?? selectedWb.engine.sheets[0]?.name ?? '')
+      setRange(selectionToA1(selectedWb.engine.state.anchor, selectedWb.engine.state.focus))
+      setChartIndex(0)
+      setError(null)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -201,12 +208,8 @@ export function LinkExcelModal({ open, onClose, controller, targetLabel }: LinkE
                     style={inputStyle}
                     value={selectedWb?.tabId ?? ''}
                     onChange={(e) => {
-                      const next = workbooks.find((w) => w.tabId === e.target.value)
-                      if (!next) return
-                      setTabId(next.tabId)
-                      setSheet(next.engine.sheets[next.engine.state.sheet]?.name ?? next.engine.sheets[0]?.name ?? '')
-                      setRange(selectionToA1(next.engine.state.anchor, next.engine.state.focus))
-                      setChartIndex(0)
+                      // The next render starts from this workbook's sheet and selection.
+                      setTabId(e.target.value)
                     }}
                   >
                     {workbooks.map((w) => (
