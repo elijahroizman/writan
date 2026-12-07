@@ -814,23 +814,34 @@ function transformedTextYBounds(
   return [Math.min(...ys) - 2, Math.max(...ys) + 2]
 }
 
-function filterTextToSlice(
-  items: readonly PdfPaintItem[],
-  slices: ReadonlyArray<[number, number]>,
-  sliceIndex: number,
-  transform: AffineTransform,
-  styleSheet: StyleSheet,
-): PdfPaintItem[] {
+/**
+ * The vertical span a group paints in on the page: `window` narrowed to the group's own clip
+ * rectangle, which the PDF writer applies in the group's space (crates/office-pdf/src/writer.rs).
+ * `transform` is the group's full transform, its own included.
+ */
+function clipWindow(item: Extract<PdfPaintItem, { t: 'group' }>, transform: AffineTransform, window: [number, number]): [number, number] {
+  if (!item.clip) return window
+  const ys = [0, item.w].flatMap((x) => [0, item.h].map((y) => transform[1] * x + transform[3] * y + transform[5]))
+  return [Math.max(window[0], Math.min(...ys)), Math.min(window[1], Math.max(...ys))]
+}
+
+/**
+ * The group's items without the text that can't paint in `window`, the page slice narrowed by
+ * every clipping group above. A line set above or below its cell's clip, as in a bottom-aligned
+ * merged cell taller than its rows, paints nowhere, so PDFium shouldn't find it on any page.
+ */
+function filterTextToSlice(items: readonly PdfPaintItem[], window: [number, number], transform: AffineTransform, styleSheet: StyleSheet): PdfPaintItem[] {
   const out: PdfPaintItem[] = []
-  const [sliceStart, sliceEnd] = slices[sliceIndex]
+  const [start, end] = window
   for (const item of items) {
     if (item.t === 'text') {
       const [minY, maxY] = transformedTextYBounds(item, transform, styleSheet)
-      if (maxY > sliceStart && minY < sliceEnd) out.push(item)
+      if (maxY > start && minY < end) out.push(item)
       continue
     }
     if (item.t === 'group') {
-      out.push({ ...item, items: filterTextToSlice(item.items, slices, sliceIndex, thenLocal(transform, groupTransform(item)), styleSheet) })
+      const inner = thenLocal(transform, groupTransform(item))
+      out.push({ ...item, items: filterTextToSlice(item.items, clipWindow(item, inner, window), inner, styleSheet) })
       continue
     }
     out.push(item)
@@ -840,7 +851,8 @@ function filterTextToSlice(
 
 /**
  * Bucket sheet paint items across vertical page slices in a single pass with binary search.
- * Text nested in a cross-slice group is left out of slices its transformed line box cannot paint in.
+ * Text nested in a cross-slice group is left out of slices its transformed line box cannot paint in,
+ * counting the clip of each group it sits in.
  */
 function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>, styleSheet: StyleSheet): PdfPaintItem[][] {
   const n = slices.length
@@ -864,7 +876,7 @@ function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArr
       for (; k < n && (k === n - 1 || loY < slices[k][1]); k++) {
         if (k === 0 || hiY > slices[k][0]) {
           buckets[k].push(
-            transform ? { ...item, items: filterTextToSlice(item.items, slices, k, transform, styleSheet) } : item,
+            transform ? { ...item, items: filterTextToSlice(item.items, clipWindow(item, transform, slices[k]), transform, styleSheet) } : item,
           )
         }
       }

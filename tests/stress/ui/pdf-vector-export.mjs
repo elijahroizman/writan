@@ -258,6 +258,42 @@ function mergedWorkbook() {
   ])
 }
 
+const overflowTop = 'Overflow top sentinel'
+const overflowBottom = 'Overflow bottom sentinel'
+const beforeOverflow = 'Before overflow sentinel'
+const afterOverflow = 'After overflow sentinel'
+
+// Ten bottom-aligned lines in A37:A38, two 15pt rows across the break after row 37 (a landscape
+// page holds 37 rows). The top lines sit above the merged cell, so its clip hides them on both pages.
+function overflowWorkbook() {
+  const lines = [overflowTop, ...Array.from({ length: 8 }, (_, i) => `Overflow filler ${i + 1}`), overflowBottom].join('&#10;')
+  const fillerRows = Array.from({ length: 35 }, (_, i) => `<row r="${i + 1}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Overflow" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="bottom" wrapText="1"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A39"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="40" customWidth="1"/></cols>
+      <sheetData>
+        ${fillerRows}
+        <row r="36"><c r="A36" t="inlineStr"><is><t>${beforeOverflow}</t></is></c></row>
+        <row r="37"><c r="A37" s="1" t="inlineStr"><is><t xml:space="preserve">${lines}</t></is></c></row>
+        <row r="38"/>
+        <row r="39"><c r="A39" t="inlineStr"><is><t>${afterOverflow}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A37:A38"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
 function wordSvg(svg) {
   return word(
     paragraph('Unsupported SVG sentinel') +
@@ -662,6 +698,16 @@ try {
         assert.equal(details[1].hits[mergedFirst], false, 'Merged first line searched on the clipped continuation page')
         assert.equal(details[1].hits[mergedSecond], false, 'Merged second line searched on the clipped continuation page')
         assert.equal(details[0].hits[mergedLower], false, 'Merged lower line searched on the preceding page')
+      },
+    },
+    {
+      name: 'Excel merged cell text above its clip is not searchable on either page', file: 'overflow.xlsx', source: overflowWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeOverflow], [afterOverflow, overflowBottom]], absent: [overflowTop],
+      check({ details }) {
+        for (const [i, { runs }] of details.entries()) {
+          const text = runs.map(({ text }) => text).join('\n')
+          assert.ok(!text.includes(overflowTop), `The clipped top line is in page ${i + 1}'s text`)
+        }
       },
     },
     {
