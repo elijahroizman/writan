@@ -19,6 +19,7 @@ export function RenderReportDialog() {
   const close = useRenderReport((s) => s.close)
   const [phase, setPhase] = useState<Phase>({ name: 'preparing' })
   const [note, setNote] = useState('')
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!tabId) return
@@ -31,7 +32,7 @@ export function RenderReportDialog() {
     return () => {
       alive = false
     }
-  }, [tabId])
+  }, [tabId, attempt])
 
   if (!tabId) return null
 
@@ -121,7 +122,10 @@ export function RenderReportDialog() {
               <Button
                 variant="primary"
                 disabled={phase.name !== 'ready' && phase.name !== 'error'}
-                onClick={() => report && void send(report)}
+                onClick={() => {
+                  if (report) void send(report)
+                  else setAttempt((count) => count + 1)
+                }}
               >
                 <Send size={14} />
                 {phase.name === 'error' ? 'Try again' : 'Send report'}
