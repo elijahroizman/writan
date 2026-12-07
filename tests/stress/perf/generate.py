@@ -77,6 +77,11 @@ for page in range(300):
 with open(os.path.join(out, "large-document.docx"), "wb") as f:
     f.write(docx("".join(pages)))
 
+# A normal-sized document: 6 pages, the same prose. Changes must not slow this down to speed up
+# the long one.
+with open(os.path.join(out, "normal-document.docx"), "wb") as f:
+    f.write(docx("".join(pages[: 6 * 8])))
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):
@@ -750,6 +755,10 @@ def build_large_markdown():
 
 with open(os.path.join(out, "large-notes.md"), "wb") as f:
     f.write(build_large_markdown())
+
+# A short note: the first 4 sections of the handbook.
+with open(os.path.join(out, "normal-notes.md"), "wb") as f:
+    f.write(build_large_markdown().split(b"## Section 005", 1)[0])
 
 
 # ---------------------------------------------------------------------------
