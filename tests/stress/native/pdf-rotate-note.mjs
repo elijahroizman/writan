@@ -1,6 +1,9 @@
-// A text note added on a rotated page: the saved FreeText annotation must paint its text
-// along the box the user saw, not wrapped into slivers and clipped. The appearance stream
-// must draw the note in one run (rotated into place via its /Matrix), not one Tj per wrap.
+// A text note on a rotated page: the saved FreeText annotation must paint its text along
+// the box the user saw, not wrapped into slivers and clipped. Checks creation, moving,
+// resizing and editing through the engine, and deleting, undoing and redoing in the editor,
+// at every quarter turn, on a plain page and on pages whose visible area doesn't start at
+// 0, 0. After each step it checks the saved /Rect, the box the editor shows, the appearance's
+// /Matrix and text run, and where the text is drawn.
 // Runs against a VITE_TEST_HOOKS build.
 //   node tests/stress/native/pdf-rotate-note.mjs http://localhost:4173/ [chromium|webkit]
 import assert from 'node:assert/strict'
@@ -10,13 +13,22 @@ import zlib from 'node:zlib'
 const url = process.argv[2] ?? 'http://localhost:4173/'
 const kind = process.argv[3] ?? 'chromium'
 
-/** One landscape page with a line of text; fake Tauri keeps the file in memory. */
-function onePagePdf() {
+// `visible` is the part of the page PDFium shows: the CropBox inside the MediaBox.
+const DOCS = {
+  plain: { media: [0, 0, 612, 792], visible: [0, 0, 612, 792], text: true },
+  // The CropBox reaches past the MediaBox on the left and bottom.
+  crop: { media: [20, 30, 632, 822], crop: [10, 15, 620, 800], visible: [20, 30, 620, 800] },
+  offset: { media: [20, 30, 632, 822], visible: [20, 30, 632, 822] },
+}
+
+/** One page with a line of text; fake Tauri keeps the file in memory. */
+function onePagePdf({ media, crop, text }) {
+  const content = text ? 'BT /F1 24 Tf 72 700 Td (Some words) Tj ET' : ''
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    '<< /Length 37 >>\nstream\nBT /F1 24 Tf 72 700 Td (Some words) Tj ET\nendstream',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}]${crop ? ` /CropBox [${crop.join(' ')}]` : ''} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ]
   let out = '%PDF-1.7\n'
@@ -31,31 +43,67 @@ function onePagePdf() {
   return Buffer.from(out, 'latin1')
 }
 
-/** Decompressed appearance streams of every FreeText annotation in a saved file. */
-function freeTextAppearances(pdf) {
+const numbers = (s) => s.trim().split(/\s+/).map(Number)
+
+/** Every FreeText annotation in a saved file: its /Rect and its decompressed normal appearance. */
+function freeTextNotes(pdf) {
   const text = pdf.toString('latin1')
-  const aps = []
-  for (const m of text.matchAll(/\/AP\s*<<\s*\/N\s+(\d+)\s+0\s+R[\s\S]{0,400}?\/Subtype\s*\/FreeText/g)) {
-    const obj = new RegExp(`${m[1]} 0 obj([\\s\\S]*?)stream\\r?\\n`).exec(text)
+  const notes = []
+  for (const m of text.matchAll(/\/Subtype\s*\/FreeText/g)) {
+    const dict = text.slice(text.lastIndexOf(' obj', m.index), text.indexOf('endobj', m.index))
+    const rect = /\/Rect\s*\[([^\]]+)\]/.exec(dict)
+    const ap = /\/AP\s*<<\s*\/N\s+(\d+)\s+0\s+R/.exec(dict)
+    assert.ok(rect && ap, `FreeText annotation without /Rect or /AP: ${dict}`)
+    const obj = new RegExp(`(?:^|\\s)${ap[1]} 0 obj([\\s\\S]*?)stream\\r?\\n`).exec(text)
     const length = obj && Number(/\/Length\s+(\d+)/.exec(obj[1])?.[1])
-    if (obj && length) {
-      const start = obj.index + obj[0].length
-      aps.push({ dict: obj[1], content: zlib.inflateSync(Buffer.from(text.slice(start, start + length), 'latin1')).toString('latin1') })
-    }
+    assert.ok(obj && length, `appearance stream ${ap[1]} not found`)
+    const start = obj.index + obj[0].length
+    const raw = Buffer.from(text.slice(start, start + length), 'latin1')
+    const [x1, y1, x2, y2] = numbers(rect[1])
+    const matrix = /\/Matrix\s*\[([^\]]+)\]/.exec(obj[1])
+    notes.push({
+      rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
+      bbox: numbers(/\/BBox\s*\[([^\]]+)\]/.exec(obj[1])[1]),
+      matrix: matrix ? numbers(matrix[1]) : [1, 0, 0, 1, 0, 0],
+      content: (/\/Filter/.test(obj[1]) ? zlib.inflateSync(raw) : raw).toString('latin1'),
+    })
   }
-  return aps
+  return notes
 }
 
-function appearanceMatrix(dict) {
-  const m = /\/Matrix\s*\[([^\]]+)\]/.exec(dict)
-  return m ? m[1].trim().split(/\s+/).map(Number) : null
+/** A page-space point on the visible page, in display points at `rotation` quarter turns. */
+function toDisplay(doc, rotation, x, y) {
+  const [l, b, r, t] = DOCS[doc].visible
+  const [W, H, X, Y] = [r - l, t - b, x - l, y - b]
+  return [[X, H - Y], [Y, X], [W - X, Y], [H - Y, W - X]][rotation]
 }
 
-function assertUpright(ap, text, matrix, label) {
-  assert.ok(ap.content.includes(`(${text}) Tj`), `${label}: note text is not drawn as a single run: ${ap.content}`)
-  const actual = appearanceMatrix(ap.dict)
-  assert.ok(actual && matrix.every((v, i) => Math.abs(actual[i] - v) < 0.001), `${label}: wrong appearance matrix ${actual} in ${ap.dict}`)
+/** The page-space rect [x1 y1 x2 y2] as a display box. */
+function displayOf(doc, rotation, [x1, y1, x2, y2]) {
+  const corners = [toDisplay(doc, rotation, x1, y1), toDisplay(doc, rotation, x2, y2)]
+  const xs = corners.map((c) => c[0])
+  const ys = corners.map((c) => c[1])
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }
 }
+
+function assertBox(actual, expected, label, tolerance = 0.5) {
+  for (const k of ['x', 'y', 'w', 'h']) {
+    assert.ok(Math.abs(actual[k] - expected[k]) <= tolerance, `${label}: ${k} is ${actual[k]}, expected ${expected[k]} (${JSON.stringify(actual)} vs ${JSON.stringify(expected)})`)
+  }
+}
+
+/** Where the bounding box of the appearance lands once its /Matrix is applied. */
+function transformedBBox([x1, y1, x2, y2], [a, b, c, d, e, f]) {
+  const pts = [[x1, y1], [x1, y2], [x2, y1], [x2, y2]].map(([x, y]) => [a * x + c * y + e, b * x + d * y + f])
+  const xs = pts.map((p) => p[0])
+  const ys = pts.map((p) => p[1])
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+}
+
+const LINEAR = { 0: [1, 0, 0, 1], 1: [0, 1, -1, 0], 2: [-1, 0, 0, -1], 3: [0, -1, 1, 0] }
+
+/** Distance from the box's left and top edges to the drawn text. The note reads upright on screen at every rotation. */
+const insets = (rect, ink) => ({ left: ink.x0 - rect.x, top: ink.y0 - rect.y })
 
 const browser = await pw[kind].launch()
 try {
@@ -63,14 +111,16 @@ try {
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.addInitScript((b64) => {
+  const files = Object.fromEntries(Object.entries(DOCS).map(([name, doc]) => [name, onePagePdf(doc).toString('base64')]))
+  await page.addInitScript((files) => {
     localStorage.setItem('workspace.setupDone', '2')
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 1, kinds: {} }, history: false }))
-    const bin = atob(b64)
-    const files = new Map([['/docs/rot.pdf', { bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)), mtime: 1000 }]])
+    // The test picks the file to open before each load.
+    const bin = atob(files[sessionStorage.getItem('rotate-note-doc') ?? 'plain'])
+    const fakeFiles = new Map([['/docs/rot.pdf', { bytes: Uint8Array.from(bin, (c) => c.charCodeAt(0)), mtime: 1000 }]])
     let cb = 0
     let opened = false
-    window.__fake = { files, writes: [] }
+    window.__fake = { files: fakeFiles, writes: [] }
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
       transformCallback: (fn) => { const id = ++cb; window[`_${id}`] = fn; return id },
@@ -79,17 +129,17 @@ try {
       invoke: async (cmd, args, opts) => {
         switch (cmd) {
           case 'path_info': {
-            const f = files.get(args.path)
+            const f = fakeFiles.get(args.path)
             return { exists: !!f, isDir: false, size: f?.bytes.length ?? 0, modifiedMs: f?.mtime ?? 0 }
           }
           case 'read_file': {
-            const f = files.get(args.path)
+            const f = fakeFiles.get(args.path)
             if (!f) throw `missing ${args.path}`
             return f.bytes.slice().buffer
           }
           case 'write_file': {
             const path = decodeURIComponent(opts.headers['x-path'])
-            files.set(path, { bytes: new Uint8Array(args), mtime: (files.get(path)?.mtime ?? 0) + 1000 })
+            fakeFiles.set(path, { bytes: new Uint8Array(args), mtime: (fakeFiles.get(path)?.mtime ?? 0) + 1000 })
             window.__fake.writes.push(path)
             return null
           }
@@ -109,16 +159,21 @@ try {
         }
       },
     }
-  }, onePagePdf().toString('base64'))
-  const openPdf = async () => {
+  }, files)
+
+  const openPdf = async (doc) => {
     await page.goto(url)
+    if ((await page.evaluate(() => sessionStorage.getItem('rotate-note-doc') ?? 'plain')) !== doc) {
+      await page.evaluate((doc) => sessionStorage.setItem('rotate-note-doc', doc), doc)
+      await page.goto(url)
+    }
     await page.waitForFunction(() => {
       const s = window.__workspace?.useWorkspace.getState()
-      return s && s.tabs[0]?.kind === 'pdf' && !!window.__workspace.getEditor(s.activeId)
+      return s && s.tabs[0]?.kind === 'pdf' && !!window.__workspace.getEditor(s.activeId) && document.querySelector('.text-layer')
     })
   }
 
-  const rotateRight = async (times) => {
+  const rotateRight = async (times, portrait) => {
     for (let i = 0; i < times; i++) {
       await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
       await page.waitForFunction((landscape) => {
@@ -126,13 +181,13 @@ try {
         if (!el) return false
         const r = el.getBoundingClientRect()
         return landscape ? r.width > r.height : r.height > r.width
-      }, (i + 1) % 2 === 1)
+      }, portrait === ((i + 1) % 2 === 1))
       await page.waitForTimeout(200)
     }
   }
 
   // Add a text note with the Text tool, after the page has reached the tested rotation.
-  const createNote = async () => {
+  const createNote = async (text) => {
     await page.getByRole('button', { name: 'Text', exact: true }).click()
     const layer = page.locator('.tool-layer.text').first()
     await layer.waitFor()
@@ -141,81 +196,158 @@ try {
     const draft = page.locator('.text-draft')
     await draft.waitFor()
     await draft.click()
-    await page.keyboard.insertText('Rot note')
+    await page.keyboard.insertText(text)
     // Leaving the draft saves the note.
     await page.getByRole('button', { name: 'Select', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.text-draft'))
     await page.waitForTimeout(500)
   }
 
-  const savePdf = async () => {
-    const saved = await page.evaluate(async () => {
-      const s = window.__workspace.useWorkspace.getState()
-      await s.save(s.activeId, { to: '/saved/rot-note.pdf', quiet: true })
-      const f = window.__fake.files.get('/saved/rot-note.pdf')
-      return f ? btoa(String.fromCharCode(...f.bytes)) : null
+  /** The FreeText notes as the editor reads them (display points), on the only page. */
+  const readNotes = () =>
+    page.evaluate(async () => {
+      const engine = [...window.__pdfEngines][0]
+      const key = Number(document.querySelector('.text-layer')?.dataset.key)
+      if (!engine || !Number.isFinite(key)) throw new Error('No PDF engine or page key')
+      const annots = await engine.call('annotations', [key])
+      return annots.filter((a) => a.raw?.contents !== undefined).map((a) => ({ box: a.box, raw: a.raw }))
     })
-    assert.ok(saved, 'the note was not saved')
-    return Buffer.from(saved, 'base64')
+
+  const waitForNotes = async (count) => {
+    const started = Date.now()
+    for (;;) {
+      const notes = await readNotes()
+      if (notes.length === count) return notes
+      assert.ok(Date.now() - started < 10000, `expected ${count} notes, found ${notes.length}`)
+      await page.waitForTimeout(100)
+    }
   }
 
-  // Moving, resizing and editing regenerate the appearance through updateAnnotation. Check each
-  // at every quarter turn: the text stays in one upright run, rotated into place by /Matrix.
-  const matrices = {
-    1: [0, 1, -1, 0],
-    2: [-1, 0, 0, -1],
-    3: [0, -1, 1, 0],
+  /** The bounds of what's drawn in and around `box` (display points), from the engine's own rendering. */
+  const inkAround = (box) =>
+    page.evaluate(async (box) => {
+      const engine = [...window.__pdfEngines][0]
+      const key = Number(document.querySelector('.text-layer')?.dataset.key)
+      const pad = 12
+      const scale = 2
+      const region = { x: box.x - pad, y: box.y - pad, w: box.w + 2 * pad, h: box.h + 2 * pad }
+      const bitmap = await engine.call('render', [key, scale, region])
+      let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity]
+      for (const band of bitmap.bands) {
+        let px
+        if (band.data) px = new Uint8Array(band.data)
+        else {
+          const canvas = new OffscreenCanvas(bitmap.width, band.height)
+          const g = canvas.getContext('2d')
+          g.drawImage(band.image, 0, 0)
+          px = g.getImageData(0, 0, bitmap.width, band.height).data
+        }
+        for (let i = 0; i < px.length; i += 4) {
+          if (px[i] > 160 && px[i + 1] > 160 && px[i + 2] > 160) continue
+          const x = (i / 4) % bitmap.width
+          const y = band.y + Math.floor(i / 4 / bitmap.width)
+          x0 = Math.min(x0, x)
+          y0 = Math.min(y0, y)
+          x1 = Math.max(x1, x + 1)
+          y1 = Math.max(y1, y + 1)
+        }
+      }
+      if (x0 === Infinity) return null
+      return { x0: region.x + x0 / scale, y0: region.y + y0 / scale, x1: region.x + x1 / scale, y1: region.y + y1 / scale }
+    }, box)
+
+  const savePdf = () =>
+    page.evaluate(async () => {
+      const engine = [...window.__pdfEngines][0]
+      const bytes = new Uint8Array(await engine.call('save', []))
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      return btoa(binary)
+    }).then((b64) => Buffer.from(b64, 'base64'))
+
+  // Where the text sits inside the box on a plain, upright page, per step.
+  const baseline = new Map()
+
+  /**
+   * The note the editor shows is `expected` (display points), the saved /Rect is that box,
+   * the appearance draws `text` in one run turned to read upright, and the drawn text sits
+   * where it does on a plain, upright page.
+   */
+  const checkNote = async (doc, rotation, step, text, expected) => {
+    const label = `${doc} page, ${rotation * 90} degrees, ${step}`
+    const [note] = await waitForNotes(1)
+    assertBox(note.box, expected, `${label}: shown box`)
+    const saved = freeTextNotes(await savePdf())
+    assert.equal(saved.length, 1, `${label}: expected one saved FreeText note, found ${saved.length}`)
+    const [ap] = saved
+    assertBox(displayOf(doc, rotation, ap.rect), expected, `${label}: saved /Rect`)
+    assert.ok(ap.content.includes(`(${text}) Tj`), `${label}: note text is not drawn as a single run: ${ap.content}`)
+    assert.ok(LINEAR[rotation].every((v, i) => Math.abs(ap.matrix[i] - v) < 0.001), `${label}: wrong appearance matrix ${ap.matrix}`)
+    const placed = transformedBBox(ap.bbox, ap.matrix)
+    assert.ok(placed.every((v, i) => Math.abs(v - ap.rect[i]) < 0.5), `${label}: appearance lands on ${placed}, not the /Rect ${ap.rect}`)
+    const ink = await inkAround(expected)
+    assert.ok(ink, `${label}: nothing drawn around the note`)
+    const at = insets(expected, ink)
+    const key = `${step}:${text === 'Rot note' ? 'first' : 'edited'}`
+    if (!baseline.has(key)) baseline.set(key, at)
+    const base = baseline.get(key)
+    assert.ok(
+      Math.abs(at.left - base.left) <= 1.5 && Math.abs(at.top - base.top) <= 1.5,
+      `${label}: text drawn at ${JSON.stringify(at)} from the box's leading edges, ${JSON.stringify(base)} on a plain upright page`,
+    )
+    console.log(`${label}: box ${[expected.x, expected.y, expected.w, expected.h].map((v) => v.toFixed(1)).join(' ')}, matrix ${ap.matrix.map((v) => +v.toFixed(2)).join(' ')}`)
   }
-  for (const rotation of [1, 2, 3]) {
-    await openPdf()
-    await rotateRight(rotation)
-    await createNote()
 
-    const pdf = await savePdf()
-    const aps = freeTextAppearances(pdf)
-    assert.equal(aps.length, 1, `expected one FreeText annot, found ${aps.length}`)
-    if (rotation === 1) console.log(`saved FreeText /AP: ${aps[0].content.replace(/\n/g, ' | ')}`)
-    // The text must be painted as one run; the buggy version wrapped it into ~2-letter lines.
-    assertUpright(aps[0], 'Rot note', matrices[rotation], `created at ${rotation * 90} degrees`)
+  const updateNote = (raw) =>
+    page.evaluate(async (raw) => {
+      const engine = [...window.__pdfEngines][0]
+      const key = Number(document.querySelector('.text-layer')?.dataset.key)
+      await engine.call('updateAnnotation', [key, raw])
+    }, raw)
 
-    let noteText = 'Rot note'
-    for (const action of ['move', 'resize', 'edit']) {
-      if (action === 'edit') noteText = `Up ${rotation}`
-      const updated = await page.evaluate(async ({ action, text }) => {
-        const engine = [...window.__pdfEngines][0]
-        const key = Number(document.querySelector('.text-layer')?.dataset.key)
-        if (!engine || !Number.isFinite(key)) throw new Error('No PDF engine or page key')
-        const annots = await engine.call('annotations', [key])
-        const item = annots.find((annot) => annot.raw?.contents !== undefined)
-        if (!item) throw new Error('No FreeText annotation')
-        const before = item.raw
-        const after = {
-          ...before,
-          rect: {
-            origin: { ...before.rect.origin },
-            size: { ...before.rect.size },
-          },
-        }
-        if (action === 'move') {
-          after.rect.origin.x += 14
-          after.rect.origin.y += 9
-        } else if (action === 'resize') {
-          after.rect.size.width += 12
-          after.rect.size.height += 2
-        } else {
-          after.contents = text
-        }
-        await engine.call('updateAnnotation', [key, after])
-        const bytes = new Uint8Array(await engine.call('save', []))
-        let binary = ''
-        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
-        return btoa(binary)
-      }, { action, text: noteText })
-      const updatedPdf = Buffer.from(updated, 'base64')
-      const updatedAps = freeTextAppearances(updatedPdf)
-      assert.equal(updatedAps.length, 1, `expected one FreeText annot after ${action} at ${rotation * 90} degrees, found ${updatedAps.length}`)
-      assertUpright(updatedAps[0], noteText, matrices[rotation], `${action} at ${rotation * 90} degrees`)
-      console.log(`${action} at ${rotation * 90} degrees: matrix ${appearanceMatrix(updatedAps[0].dict)?.join(' ')}`)
+  const moved = (b, dx, dy) => ({ ...b, x: b.x + dx, y: b.y + dy })
+  const asRect = (b) => ({ origin: { x: b.x, y: b.y }, size: { width: b.w, height: b.h } })
+
+  for (const doc of Object.keys(DOCS)) {
+    const [l, b, r, t] = DOCS[doc].visible
+    for (const rotation of [0, 1, 2, 3]) {
+      await openPdf(doc)
+      await rotateRight(rotation, t - b > r - l)
+      await createNote('Rot note')
+      const [created] = await waitForNotes(1)
+      if (rotation % 2) assert.ok(created.box.w > created.box.h, `${doc} page, ${rotation * 90} degrees: the new note isn't wide (${JSON.stringify(created.box)})`)
+      await checkNote(doc, rotation, 'create', 'Rot note', created.box)
+
+      // Delete it in the editor, then undo: the note comes back with the same box, upright.
+      await page.locator('.annot-hit').first().click()
+      const selection = page.locator('.annot-selection')
+      await selection.waitFor()
+      await selection.focus()
+      await page.keyboard.press('Delete')
+      await waitForNotes(0)
+      await page.keyboard.press('Control+z')
+      await checkNote(doc, rotation, 'undo delete', 'Rot note', created.box)
+
+      // Undo and redo the creation: redo restores the note the same way.
+      await page.keyboard.press('Control+z')
+      await waitForNotes(0)
+      await page.keyboard.press('Control+Shift+z')
+      await checkNote(doc, rotation, 'redo create', 'Rot note', created.box)
+
+      // Moving, resizing and editing regenerate the appearance through updateAnnotation.
+      let [note] = await waitForNotes(1)
+      const movedBox = moved(note.box, 14, 9)
+      await updateNote({ ...note.raw, rect: asRect(movedBox) })
+      await checkNote(doc, rotation, 'move', 'Rot note', movedBox)
+
+      ;[note] = await waitForNotes(1)
+      const resized = { ...note.box, w: note.box.w + 12, h: note.box.h + 2 }
+      await updateNote({ ...note.raw, rect: asRect(resized) })
+      await checkNote(doc, rotation, 'resize', 'Rot note', resized)
+
+      ;[note] = await waitForNotes(1)
+      await updateNote({ ...note.raw, contents: `Up ${rotation}` })
+      await checkNote(doc, rotation, 'edit', `Up ${rotation}`, resized)
     }
   }
   assert.deepEqual(errors, [])
