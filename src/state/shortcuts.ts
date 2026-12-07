@@ -73,7 +73,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'zoom-in', label: 'Zoom in', group: 'View', scope: 'app', keys: '⌘=' },
   { id: 'zoom-out', label: 'Zoom out', group: 'View', scope: 'app', keys: '⌘-' },
   { id: 'zoom-reset', label: 'Fit to window', group: 'View', scope: 'app', keys: '⌘0' },
-  { id: 'focus-mode', label: 'Focus mode', group: 'View', scope: 'app', keys: '⌥⌘F' },
+  { id: 'focus-mode', label: 'Focus mode', group: 'View', scope: 'app', keys: '⌘.' },
   { id: 'typewriter', label: 'Typewriter scrolling', group: 'View', scope: 'app', keys: '⌥⌘T' },
   { id: 'focus-dim', label: 'Dim other paragraphs in focus mode', group: 'View', scope: 'app', keys: '' },
   { id: 'toggle-theme', label: 'Switch between light and dark', group: 'View', scope: 'app', keys: '⇧⌘L' },

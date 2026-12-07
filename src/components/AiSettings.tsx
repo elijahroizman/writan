@@ -42,7 +42,7 @@ export function AiPage() {
   return (
     <>
       {on && status.local && (
-        <SettingsSection title="Agents" hint="Adds Writan’s MCP server and skill to the agent. Start a new session in it afterwards.">
+        <SettingsSection title="Agents" hint="Connect adds Writan’s MCP server and skill. Start a new session in the agent afterwards.">
           {AGENT_IDS.map((id) => (
             <AgentRow key={id} id={id} url={`${status.local}?agent=${id}`} changes={changes} onChange={changed} />
           ))}
@@ -106,7 +106,7 @@ export function AiPage() {
           {status.network.map((url) => (
             <div key={url} className="plugin-row">
               <span className="plugin-text">
-                <span className="settings-label">From another computer</span>
+                <span className="settings-label">On your network</span>
                 <code className="settings-hint settings-code">{masked(url)}</code>
               </span>
               <span className="settings-inline">
@@ -136,7 +136,7 @@ export interface AgentInstalled {
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
   const [installed, setInstalled] = useState<AgentInstalled | null>(null)
-  const [busy, setBusy] = useState<'mcp' | 'skill' | 'connect' | 'remove' | null>(null)
+  const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
 
   const check = async () => {
@@ -168,7 +168,6 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     installed,
     busy,
     note,
-    add: (what: 'mcp' | 'skill') => run(what, what === 'mcp' ? addMcp : addSkill),
     /** Adds both, the MCP server first. */
     connect: () =>
       run('connect', async (invoke) => {
@@ -183,8 +182,16 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   }
 }
 
+/**
+ * One agent: Connect adds Writan's MCP server and skill to it, and then it says Connected. There's
+ * nothing to update by hand: each time agents start, Writan brings an agent's address and skill
+ * up to date (agents_sync in src-tauri/src/agents.rs).
+ */
 function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; changes: number; onChange: () => void }) {
-  const { agent, installed, busy, note, add, remove } = useAgentSetup(id, async () => url, changes, onChange)
+  const { agent, installed, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
+  const connected = !!installed?.mcp && !!installed?.skill
+  const partly = !connected && (!!installed?.mcp || !!installed?.skill)
+  const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected && !partly ? 'Not installed' : null
 
   return (
     <div className="plugin-row">
@@ -193,18 +200,21 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
       </span>
       <span className="plugin-text">
         <span className="settings-label">{agent.product}</span>
-        <span className="settings-hint">{installed ? [installed.mcp && 'MCP server added', installed.skill && 'skill added'].filter(Boolean).join(', ') || 'Not set up' : isTauri ? ' ' : 'Set up agents in the app.'}</span>
-        {note && <span className={`settings-hint ${note.error ? 'error' : ''}`}>{note.text}</span>}
+        {hint && <span className="settings-hint">{hint}</span>}
+        {note?.error && <span className="settings-hint error">{note.text}</span>}
       </span>
       <span className="settings-inline">
-        <Button disabled={!isTauri || busy !== null} onClick={() => void add('mcp')}>
-          {busy === 'mcp' ? <Spinner size={14} /> : installed?.mcp ? <Check size={14} /> : null} {installed?.mcp ? 'Update MCP server' : 'Add MCP server'}
-        </Button>
-        <Button disabled={!isTauri || busy !== null} onClick={() => void add('skill')}>
-          {busy === 'skill' ? <Spinner size={14} /> : installed?.skill ? <Check size={14} /> : null} {installed?.skill ? 'Update skill' : 'Add skill'}
-        </Button>
-        {(installed?.mcp || installed?.skill) && (
-          <Button variant="danger" disabled={!isTauri || busy !== null} onClick={() => void remove()}>
+        {connected ? (
+          <span className="agent-connected">
+            <Check size={14} /> Connected
+          </span>
+        ) : (
+          <Button disabled={!isTauri || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
+            {busy === 'connect' ? <Spinner size={14} /> : null} Connect
+          </Button>
+        )}
+        {(connected || partly) && (
+          <Button variant="quiet" disabled={!isTauri || busy !== null} onClick={() => void remove()} aria-label={`Remove Writan from ${agent.product}`}>
             {busy === 'remove' ? <Spinner size={14} /> : null} Remove
           </Button>
         )}

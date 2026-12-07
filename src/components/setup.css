@@ -157,164 +157,22 @@
   white-space: nowrap;
 }
 
-/* ── A look: System, Light, Dark and a few themes, each a small window in its colors. */
+/* ── A look: System, Light or Dark, and the six themes, picked as in Settings (ThemePicker.tsx). */
 
-.look-grid {
+.welcome-look {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 12px;
 }
 
-.look {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.welcome-look .theme-grid {
+  width: 100%;
   padding: 0;
-  border: 0;
-  background: none;
-  color: var(--fg-muted);
-  font-size: 12px;
-  line-height: 16px;
-  text-align: center;
-  cursor: pointer;
 }
 
-.look:hover,
-.look.on {
-  color: var(--fg);
-}
-
-.look:focus-visible {
-  outline: none;
-}
-
-.look .look-pv,
-.look .look-pv-split {
-  transition: box-shadow 0.15s;
-}
-
-.look:hover .look-pv-split,
-.look:hover > .look-pv {
-  box-shadow:
-    0 0 0 1px var(--line),
-    0 0 0 3px var(--hover);
-}
-
-.look.on .look-pv-split,
-.look.on > .look-pv {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
-.look:focus-visible .look-pv-split,
-.look:focus-visible > .look-pv {
-  box-shadow:
-    0 0 0 2px var(--panel),
-    0 0 0 4px var(--focus-strong);
-}
-
-.look-pv {
-  position: relative;
-  height: 96px;
-  display: flex;
-  flex-direction: column;
-  padding: 0 6px 6px;
-  border-radius: var(--radius);
-  background: var(--chrome);
-  box-shadow: 0 0 0 1px var(--line);
-  overflow: hidden;
-}
-
-.look-pv-bar {
-  height: 16px;
-  flex: none;
-  display: flex;
-  align-items: flex-end;
-  padding-left: 6px;
-}
-
-.look-pv-bar i {
-  width: 22px;
-  height: 8px;
-  border-radius: 3px 3px 0 0;
-  background: var(--panel);
-}
-
-.look-pv-panel {
-  flex: 1;
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  border-radius: 6px;
-  background: var(--panel);
-}
-
-.look-pv-side {
-  width: 28%;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.look-pv-side i {
-  height: 12px;
-  border-radius: 3px;
-  background: var(--block);
-}
-
-.look-pv-doc {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 7px 8px;
-  border-radius: 3px;
-  background: var(--raised);
-}
-
-.look-pv-doc i {
-  height: 3px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--fg) 22%, transparent);
-}
-
-.look-pv-doc i.accent {
-  width: 45%;
-  height: 4px;
-  background: var(--accent);
-}
-
-.look-pv-doc i.short {
-  width: 60%;
-}
-
-/* System: Light on the left, Dark on the right. */
-.look-pv-split {
-  position: relative;
-  height: 96px;
-  border-radius: var(--radius);
-}
-
-.look-pv-split > .look-pv {
-  position: absolute;
-  inset: 0;
-  box-shadow: none;
-}
-
-.look-pv-split > .look-pv + .look-pv {
-  clip-path: inset(0 0 0 50%);
-}
-
-.look-pv-split::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 1px var(--line);
-  pointer-events: none;
-}
-
-/* ── AI agents: two columns of the agents found here. */
+/* ── AI agents: two columns, one row for each agent Writan sets up. */
 
 .welcome-agents {
   width: 100%;

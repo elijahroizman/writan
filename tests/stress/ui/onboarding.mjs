@@ -1,7 +1,8 @@
 // The first run (src/components/Setup.tsx, src/state/setup.ts): four steps (welcome, a look, AI
 // agents, last details). A new install sees it, a copy that finished the 0.x one sees the new one
-// once, quitting before the end shows it again, Enter continues, Esc skips with what's shown, and
-// finishing records the analytics choice, the update channel and an onboarding_finished event.
+// once, quitting before the end shows it again, Enter continues, nothing skips it (the last step
+// asks about usage data), and finishing records the analytics choice, the update channel and an
+// onboarding_finished event.
 import assert from 'node:assert/strict'
 import { check, done, launch, start } from './harness.mjs'
 
@@ -65,11 +66,15 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.keyboard.press('Enter')
     check('Enter continues', (await step(page)) === 'look')
 
-    await page.getByRole('radio', { name: 'Clay' }).click()
+    check('no Skip', (await page.getByRole('button', { name: 'Skip' }).count()) === 0)
+    check('the six themes, as in Settings', (await page.locator('.welcome .theme-card').count()) === 6)
+    await page.locator('.welcome .theme-name', { hasText: 'Clay' }).click()
     const looks = JSON.parse((await stored(page, 'workspace.appearance')) ?? '{}')
     check('a theme applies at once', looks.light === 'clay' && looks.dark === 'clay', JSON.stringify(looks))
     await page.getByRole('radio', { name: 'Dark', exact: true }).click()
-    check('Dark sets the appearance and Writan’s own theme', (await stored(page, 'workspace.themeMode')) === '"dark"' && JSON.parse(await stored(page, 'workspace.appearance')).dark === 'workspace')
+    check('Dark sets the appearance and keeps the theme', (await stored(page, 'workspace.themeMode')) === '"dark"' && JSON.parse(await stored(page, 'workspace.appearance')).dark === 'clay')
+    await page.keyboard.press('Escape')
+    check('Esc doesn’t skip it', (await step(page)) === 'look')
     await page.getByRole('button', { name: 'Back' }).click()
     check('Back goes back', (await step(page)) === 'welcome')
     await next(page)
@@ -93,8 +98,8 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     const event = await page.evaluate(() => window.sent.find((e) => e.event === 'onboarding_finished')?.properties)
     check('onboarding_finished is sent', !!event, JSON.stringify(event))
     check(
-      'it says nothing was skipped and the channel picked',
-      event?.skipped === false && event.steps_seen === 4 && event.steps_total === 4 && event.channel === 'nightly' && event.agents_connected === 0 && event.upgraded === false,
+      'it says what was seen and the channel picked',
+      event?.steps_seen === 4 && event.steps_total === 4 && event.channel === 'nightly' && event.agents_connected === 0 && event.upgraded === false,
       JSON.stringify(event),
     )
 
@@ -139,7 +144,8 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.getByRole('button', { name: 'Connect Claude Code' }).click()
     await page.locator('.welcome-agent', { hasText: 'Claude Code' }).getByText('Connected').waitFor()
     check('Connect adds the MCP server with the agent in its address', (await page.evaluate(() => window.agentFiles.claude?.mcp)) === 'http://127.0.0.1:47800/mcp/test?agent=claude')
-    check('only the agents found are listed', (await page.locator('.welcome-agent').count()) === 2)
+    check('every agent is listed', (await page.locator('.welcome-agent').count()) === 6)
+    check('the ones not found here say so', (await page.locator('.welcome-agent', { hasText: 'Not installed' }).count()) === 4)
 
     await next(page)
     const usage = page.getByRole('switch', { name: 'Help make Writan better' })
@@ -161,7 +167,7 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
   }
 }
 
-// Quitting halfway shows it again on the next launch, and Esc skips the rest with what's shown.
+// Quitting halfway shows it again on the next launch.
 {
   const { browser, page, logs } = await open({ 'workspace.setupDone': '1', 'workspace.analytics': 'true' })
   try {
@@ -171,13 +177,6 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.waitForFunction(() => window.__workspace)
     await dialog(page).waitFor()
     check('quitting halfway shows it again', (await step(page)) === 'welcome')
-    await next(page)
-    await page.keyboard.press('Escape')
-    await dialog(page).waitFor({ state: 'detached' })
-    check('Esc finishes it', (await stored(page, 'workspace.setupDone')) === '2')
-    await page.evaluate(() => window.__analytics.flushAnalytics())
-    const event = await page.evaluate(() => window.sent.find((e) => e.event === 'onboarding_finished')?.properties)
-    check('Esc counts as skipped', event?.skipped === true && event.steps_seen === 2 && event.steps_total === 4, JSON.stringify(event))
   } finally {
     await done(browser, logs)
   }

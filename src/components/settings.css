@@ -1223,6 +1223,17 @@
 }
 
 /* Settings › AI */
+/* Settings › AI agents: an agent that's set up says so where its Connect button was. */
+.agent-connected {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .agent-logo {
   flex: none;
   display: grid;

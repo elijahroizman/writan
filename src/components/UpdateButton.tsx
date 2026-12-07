@@ -2,13 +2,15 @@
 // first time the panel opens, so they stay out of the start-up bundle.
 
 import { CircleArrowUp } from 'lucide-react'
-import { lazy, useRef } from 'react'
+import { useRef } from 'react'
 import { displayVersion } from '../lib/versions'
 import { toggleUpdatePanel, useUpdate, type UpdatePhase } from '../state/update'
 import { LazyBoundary } from './LazyBoundary'
+import { preloadable } from '../lib/preloadable'
 import { Spinner } from './ui'
 
-const UpdatePanel = lazy(() => import('./UpdatePanel'))
+// Loaded when the pointer comes near the button, so the panel opens at once (lib/preloadable.tsx).
+const UpdatePanel = preloadable(() => import('./UpdatePanel'))
 
 export function buttonLabel(phase: UpdatePhase): string {
   switch (phase) {
@@ -44,6 +46,8 @@ export function UpdateButton() {
         aria-expanded={open}
         aria-label={title}
         title={title}
+        onPointerEnter={() => void UpdatePanel.preload().catch(() => {})}
+        onFocus={() => void UpdatePanel.preload().catch(() => {})}
         onClick={() => toggleUpdatePanel()}
       >
         {busy ? <Spinner size={14} /> : <CircleArrowUp size={14} />}
