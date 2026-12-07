@@ -6,7 +6,7 @@ import { Button, IconButton, Section, TextField } from '../../components/ui'
 import { Count } from '../blocks'
 import { withKeys } from '../../state/shortcuts'
 import type { Anchor, Note, Thread } from './commentXml'
-import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
+import { initialsOf, nearest, newParaId, readComments, writeComments, xmlSafe } from './commentXml'
 
 type Paragraphs = readonly { paraId?: string; blockId?: string; text: string }[]
 
@@ -283,13 +283,14 @@ export class CommentStore {
   }
 
   private note(text: string, author: string): Note {
+    text = xmlSafe(text).trim()
     const taken = new Set(this.threads.flatMap((t) => [t.paraId, ...t.replies.map((r) => r.paraId)]))
     return { id: this.nextId(), author, date: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), text, paraId: newParaId(taken), inFile: false }
   }
 
   post(editor: Editor | null, text: string, author: string) {
-    if (!this.draft || !text.trim()) return
-    const thread: Thread = { ...this.note(text.trim(), author), replies: [], resolved: false, anchor: this.draft }
+    if (!this.draft || !xmlSafe(text).trim()) return
+    const thread: Thread = { ...this.note(text, author), replies: [], resolved: false, anchor: this.draft }
     this.threads = [...this.threads, thread].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
     const index = this.threads.indexOf(thread)
     this.draft = null
@@ -300,8 +301,8 @@ export class CommentStore {
 
   reply(editor: Editor | null, id: string, text: string, author: string) {
     const t = this.threads.find((x) => x.id === id)
-    if (!t || !text.trim()) return
-    const reply = this.note(text.trim(), author)
+    if (!t || !xmlSafe(text).trim()) return
+    const reply = this.note(text, author)
     t.replies = [...t.replies, reply]
     this.threads = [...this.threads]
     this.edited(editor)
@@ -317,7 +318,8 @@ export class CommentStore {
 
   /** Change the words of a thread's first comment (`noteId` is the thread's id) or of one of its replies. */
   edit(editor: Editor | null, threadId: string, noteId: string, text: string) {
-    const after = text.trim()
+    // Pasted control characters can't go into the file's XML.
+    const after = xmlSafe(text).trim()
     const before = this.noteOf(threadId, noteId)?.text
     if (before === undefined || !after || after === before) return
     this.setText(threadId, noteId, after)
@@ -638,7 +640,12 @@ function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Ed
           {body(r)}
         </div>
       ))}
-      {active && !thread.resolved && !editingNote && <Composer placeholder="Reply" submitLabel="Reply" onSubmit={(text, author) => store.reply(editor, thread.id, text, author)} />}
+      {/* Hidden, not removed, while a comment is edited, so an unsent reply stays. */}
+      {active && !thread.resolved && (
+        <div hidden={!!editingNote}>
+          <Composer placeholder="Reply" submitLabel="Reply" onSubmit={(text, author) => store.reply(editor, thread.id, text, author)} />
+        </div>
+      )}
     </div>
   )
 }
