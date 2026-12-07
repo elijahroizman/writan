@@ -26,6 +26,7 @@ try {
     s.run({ cmd: 'input', sheet: 0, row: 2, col: 0, text: 'Double' })
     s.run({ cmd: 'input', sheet: 0, row: 2, col: 1, text: '=B2*2' })
     s.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 2, c1: 1 }, kind: 'bar' })
+    s.run({ cmd: 'select', sheet: 0, anchor: [0, 0], focus: [1, 1] })
   })
 
   const snap = await page.evaluate(() => window.__sheets.rangeSnapshot(0, 'A1:B3'))
@@ -39,9 +40,27 @@ try {
   await page.waitForFunction(() => !!window.__docxEditor && !!window.__docxLinks, null, { timeout: 30000 })
 
   const activeExcelBtn = () => page.locator('.view[data-active=true] button[title="Link a live range or chart from an open Excel workbook"]')
+  // Opens the dialog and returns its range field's value in the first frame it is on screen. It
+  // must already be the workbook's selection: a later correction lands while the range is typed.
+  const openDialogRange = async () => {
+    await page.evaluate(() => {
+      window.__firstRange = undefined
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector('[data-testid="excel-link-range"]')
+        if (!field) return
+        observer.disconnect()
+        window.__firstRange = field.value
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+    await activeExcelBtn().click()
+    await page.waitForFunction(() => window.__firstRange !== undefined, null, { timeout: 15000 })
+    return page.evaluate(() => window.__firstRange)
+  }
 
   // Insert linked range via UI modal
-  await activeExcelBtn().click()
+  const wordFirstRange = await openDialogRange()
+  check('Word dialog opens on the workbook selection', wordFirstRange === 'A1:B2', wordFirstRange)
   await page.locator('[data-testid="excel-link-range"]').fill('A1:B3')
   await page.locator('[data-testid="excel-link-insert-btn"]').click()
   await page.waitForFunction(() => window.__docxLinks.links.length === 1, null, { timeout: 15000 })
@@ -62,7 +81,8 @@ try {
   await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
   await page.waitForFunction(() => !!window.__slides && !!window.__slidesLinks, null, { timeout: 30000 })
 
-  await activeExcelBtn().click()
+  const slidesFirstRange = await openDialogRange()
+  check('Slides dialog opens on the workbook selection', slidesFirstRange === 'A1:B2', slidesFirstRange)
   await page.locator('[data-testid="excel-link-range"]').fill('A1:B3')
   await page.locator('[data-testid="excel-link-insert-btn"]').click()
   await page.waitForFunction(() => window.__slidesLinks.links.length === 1, null, { timeout: 15000 })
