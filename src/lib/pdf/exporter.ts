@@ -753,52 +753,127 @@ function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [num
   }
 }
 
+type AffineTransform = [number, number, number, number, number, number]
+
+function thenLocal(parent: AffineTransform, child: AffineTransform): AffineTransform {
+  const [a, b, c, d, e, f] = parent
+  const [g, h, i, j, k, l] = child
+  return [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f]
+}
+
+function translateTransform(x: number, y: number): AffineTransform {
+  return [1, 0, 0, 1, x, y]
+}
+
+function groupTransform(item: Extract<PdfPaintItem, { t: 'group' }>): AffineTransform {
+  const degrees = ((item.rot ?? 0) * Math.PI) / 180
+  const sin = Math.sin(degrees)
+  const cos = Math.cos(degrees)
+  let transform = thenLocal(translateTransform(item.x + item.w / 2, item.y + item.h / 2), [cos, sin, -sin, cos, 0, 0])
+  transform = thenLocal(transform, [item.fh ? -1 : 1, 0, 0, item.fv ? -1 : 1, 0, 0])
+  return thenLocal(transform, translateTransform(-item.w / 2, -item.h / 2))
+}
+
+function firstSliceWhereEndGt(slices: ReadonlyArray<[number, number]>, y: number, inclusive = false): number {
+  let lo = 0
+  let hi = slices.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const end = slices[mid][1]
+    if (inclusive ? end < y : end <= y) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+function textSliceIndex(slices: ReadonlyArray<[number, number]>, y: number): number {
+  const last = slices.length - 1
+  if (y < slices[0][1]) return 0
+  if (y >= slices[last][0]) return last
+  const k = firstSliceWhereEndGt(slices, y, false)
+  return k < slices.length && y >= slices[k][0] ? k : -1
+}
+
+function transformedTextYBounds(
+  item: Extract<PdfPaintItem, { t: 'text' }>,
+  transform: AffineTransform,
+  styleSheet: StyleSheet,
+): [number, number] {
+  const resolved = styleSheet.style(item.s)
+  if (!resolved) return [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]
+  const baseline = item.y - (resolved.style.shift ?? 0)
+  const top = baseline - resolved.ascent
+  const bottom = baseline + resolved.descent
+  const right = item.x + Math.max(0, item.w)
+  const ys = [
+    transform[1] * item.x + transform[3] * top + transform[5],
+    transform[1] * right + transform[3] * top + transform[5],
+    transform[1] * item.x + transform[3] * bottom + transform[5],
+    transform[1] * right + transform[3] * bottom + transform[5],
+  ]
+  return [Math.min(...ys) - 2, Math.max(...ys) + 2]
+}
+
+function filterTextToSlice(
+  items: readonly PdfPaintItem[],
+  slices: ReadonlyArray<[number, number]>,
+  sliceIndex: number,
+  transform: AffineTransform,
+  styleSheet: StyleSheet,
+): PdfPaintItem[] {
+  const out: PdfPaintItem[] = []
+  const [sliceStart, sliceEnd] = slices[sliceIndex]
+  for (const item of items) {
+    if (item.t === 'text') {
+      const [minY, maxY] = transformedTextYBounds(item, transform, styleSheet)
+      if (maxY > sliceStart && minY < sliceEnd) out.push(item)
+      continue
+    }
+    if (item.t === 'group') {
+      out.push({ ...item, items: filterTextToSlice(item.items, slices, sliceIndex, thenLocal(transform, groupTransform(item)), styleSheet) })
+      continue
+    }
+    out.push(item)
+  }
+  return out
+}
+
 /**
- * Bucket sheet paint items across vertical page slices in a single pass with binary search,
- * preserving the exact inclusion semantics of `filterItemsForSlice`.
+ * Bucket sheet paint items across vertical page slices in a single pass with binary search.
+ * Text nested in a cross-slice group is left out of slices its transformed line box cannot paint in.
  */
-function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>): PdfPaintItem[][] {
+function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>, styleSheet: StyleSheet): PdfPaintItem[][] {
   const n = slices.length
   if (n === 1) return [items.slice()]
   const buckets: PdfPaintItem[][] = Array.from({ length: n }, () => [])
 
-  const firstSliceWhereEndGt = (y: number, inclusive = false) => {
-    let lo = 0
-    let hi = n
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      const end = slices[mid][1]
-      if (inclusive ? end < y : end <= y) lo = mid + 1
-      else hi = mid
-    }
-    return lo
-  }
-
   for (const item of items) {
     if (item.t === 'text') {
-      if (item.y < slices[0][1]) buckets[0].push(item)
-      else if (item.y >= slices[n - 1][0]) buckets[n - 1].push(item)
-      else {
-        const k = firstSliceWhereEndGt(item.y, false)
-        if (k < n && item.y >= slices[k][0]) buckets[k].push(item)
-      }
+      const k = textSliceIndex(slices, item.y)
+      if (k >= 0) buckets[k].push(item)
       continue
     }
     if (item.t === 'group') {
       const pad = item.rot ? Math.hypot(item.w, item.h) * 0.5 : 0
       const loY = item.y - pad
       const hiY = item.y + item.h + pad
-      let k = firstSliceWhereEndGt(loY, false)
+      let k = firstSliceWhereEndGt(slices, loY, false)
       if (loY < slices[0][1]) k = 0
+      const crossesSlices = k < n - 1 && hiY > slices[k][1]
+      const transform = crossesSlices ? groupTransform(item) : null
       for (; k < n && (k === n - 1 || loY < slices[k][1]); k++) {
-        if (k === 0 || hiY > slices[k][0]) buckets[k].push(item)
+        if (k === 0 || hiY > slices[k][0]) {
+          buckets[k].push(
+            transform ? { ...item, items: filterTextToSlice(item.items, slices, k, transform, styleSheet) } : item,
+          )
+        }
       }
       continue
     }
     const [minY, maxY] = itemYBounds(item)
     const y0 = minY - 24
     const y1 = maxY + 24
-    for (let k = firstSliceWhereEndGt(y0, true); k < n && slices[k][0] <= y1; k++) {
+    for (let k = firstSliceWhereEndGt(slices, y0, true); k < n && slices[k][0] <= y1; k++) {
       buckets[k].push(item)
     }
   }
@@ -1035,7 +1110,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       const scale = Math.min(PX_TO_PT, contentW / usedW)
       const maxSlicePx = Math.max(1, contentH / scale)
       const slices = buildRowSlices((r) => g.y(r), rows, usedH, maxSlicePx)
-      const bucketed = bucketItemsBySlices(preparedItems, slices)
+      const bucketed = bucketItemsBySlices(preparedItems, slices, engine.styles)
       for (const [index, [yStart, yEnd]] of slices.entries()) {
         const sliceH = Math.max(1, yEnd - yStart)
         const svgs: SvgOverlayInput[] = []

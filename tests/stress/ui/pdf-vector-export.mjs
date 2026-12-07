@@ -225,6 +225,39 @@ function tallWorkbook() {
 }
 const tallLabel = (n) => `Line ${String(n).padStart(3, '0')}`
 
+const mergedFirst = 'Merged alpha sentinel'
+const mergedSecond = 'Merged omega sentinel'
+const afterMerged = 'After merged sentinel'
+const mergedLower = 'Merged lower sentinel'
+
+function mergedWorkbook() {
+  const lines = [mergedFirst, mergedSecond, ...Array.from({ length: 6 }, (_, i) => `Merged filler ${i + 1}`), mergedLower, 'Merged filler last'].join('&#10;')
+  const fillerRows = Array.from({ length: 38 }, (_, i) => `<row r="${i + 2}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Merged" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="bottom" wrapText="1"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A41"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="40" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="A1" s="1" t="inlineStr"><is><t xml:space="preserve">${lines}</t></is></c></row>
+        ${fillerRows}
+        <row r="40"/>
+        <row r="41"><c r="A41" t="inlineStr"><is><t>${afterMerged}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A1:A40"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
 function wordSvg(svg) {
   return word(
     paragraph('Unsupported SVG sentinel') +
@@ -373,10 +406,10 @@ async function openFixture(page, file, base64) {
   assert.ok(id, `Could not open fixture ${file}`)
 }
 
-async function inspectExport(page, { sizes, expected, contiguous = [], imageCount = 0, smaskCount = 0, imageBound, absent = [], annotations = false, zoom = false }) {
+async function inspectExport(page, { sizes, expected, contiguous = [], imageCount = 0, smaskCount = 0, imageBound, absent = [], annotations = false, zoom = false, searchEverywhere = [] }) {
   const view = page.locator('.view[data-active=true] .pdf-pages [data-page-number="1"]')
   await view.waitFor()
-  const result = await page.evaluate(async ({ expected, absent, annotations, zoom }) => {
+  const result = await page.evaluate(async ({ expected, absent, annotations, zoom, searchEverywhere }) => {
     const { tabs, activeId } = window.__workspace.useWorkspace.getState()
     const tab = tabs.find((candidate) => candidate.id === activeId)
     if (tab?.kind !== 'pdf' || !tab.bytes?.length) throw new Error('No exported PDF in the active tab')
@@ -392,7 +425,7 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
       for (const [index, info] of pages.entries()) {
         const runs = await call('text', info.key)
         const hits = {}
-        for (const phrase of [...(expected[index] ?? []), ...absent]) {
+        for (const phrase of [...(expected[index] ?? []), ...searchEverywhere, ...absent]) {
           const matches = await call('search', info.key, phrase, true)
           hits[phrase] = matches.some((boxes) => boxes.some(({ w, h }) => w > 0 && h > 0))
         }
@@ -431,7 +464,7 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
     } finally {
       engine.destroy()
     }
-  }, { expected, absent, annotations, zoom })
+  }, { expected, absent, annotations, zoom, searchEverywhere })
   const bytes = Buffer.from(result.bytes)
   const binary = inspectBinary(bytes, sizes, imageCount, smaskCount, imageBound)
   assert.deepEqual(result.details.map(({ info }) => [info.width, info.height]), sizes, 'PDFium page dimensions and count')
@@ -620,6 +653,15 @@ try {
           const found = pages.flatMap((text, page) => text.includes(tallLabel(n)) ? [page + 1] : [])
           assert.equal(found.length, 1, `${tallLabel(n)} is on pages ${JSON.stringify(found)}`)
         }
+      },
+    },
+    {
+      name: 'Excel merged cell text is searchable once across pages', file: 'merged.xlsx', source: mergedWorkbook(),
+      sizes: [landscape, landscape], expected: [[mergedFirst, mergedSecond], [mergedLower, afterMerged]], searchEverywhere: [mergedFirst, mergedSecond, mergedLower],
+      check({ details }) {
+        assert.equal(details[1].hits[mergedFirst], false, 'Merged first line searched on the clipped continuation page')
+        assert.equal(details[1].hits[mergedSecond], false, 'Merged second line searched on the clipped continuation page')
+        assert.equal(details[0].hits[mergedLower], false, 'Merged lower line searched on the preceding page')
       },
     },
     {
