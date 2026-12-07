@@ -209,6 +209,26 @@ fn paragraph_styles_on_empty_paragraphs_and_unknown_styles() {
 }
 
 #[test]
+fn style_nexts_cover_offered_and_unlisted_styles() {
+    let v = WordView::blank();
+    let nexts = v.style_nexts();
+    assert_eq!(nexts.get("Heading1").map(String::as_str), Some("Normal"));
+    assert_eq!(nexts.get("Quote").map(String::as_str), Some("Normal"));
+    // A style that isn't a quick style still chains, as Enter would.
+    let mut v = WordView::blank();
+    let w = crate::word_mut(&mut v.doc);
+    let mut body = w.styles.styles.iter().find(|s| s.kind == crate::StyleKind::Paragraph && s.default).unwrap().clone();
+    body.id = "HeadingBody".into();
+    body.name = "Heading Body".into();
+    body.next = Some("Normal".into());
+    body.default = false;
+    body.quick = false;
+    w.styles.styles.push(body);
+    assert!(!v.style_options().iter().any(|o| o.style_id == "HeadingBody"));
+    assert_eq!(v.style_nexts().get("HeadingBody").map(String::as_str), Some("Normal"));
+}
+
+#[test]
 fn many_paragraphs_make_pages() {
     let mut host = FixedMeasurer::default();
     let lines: Vec<String> = (0..200).map(|i| format!("Paragraph number {i}")).collect();
