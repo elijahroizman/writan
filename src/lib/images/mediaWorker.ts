@@ -1,6 +1,10 @@
 /// <reference lib="webworker" />
 // Off-main-thread media decoding and raster conversion: TIFF (UTIF.js, loaded on demand),
 // EMF/WMF metafiles (emf-converter, loaded on demand), and native raster-to-PNG/JPEG conversion.
+// Small TIFFs and metafiles skip it (see tiff.ts and metafile.ts).
+
+import { convertMetafile } from './metafileSvg'
+import { decodeTiffPixels } from './tiffPixels'
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04
 const ALPHA_MASK = IS_LITTLE_ENDIAN ? 0xff000000 : 0x000000ff
@@ -13,28 +17,51 @@ function isOpaquePixels(data: Uint8ClampedArray): boolean {
   return true
 }
 
-function metafileSize(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.length < 22) return null
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  if (view.getUint32(0, true) === 1 && bytes.length >= 40) {
-    const width = ((view.getInt32(32, true) - view.getInt32(24, true)) / 2540) * 96
-    const height = ((view.getInt32(36, true) - view.getInt32(28, true)) / 2540) * 96
-    return width > 0 && height > 0 ? { width, height } : null
+/** Bytes of pixels the opacity check reads at once: 4 MB is about 170 rows of a 24 MP photo. */
+const OPACITY_BAND_BYTES = 4 * 1024 * 1024
+
+/**
+ * Whether every pixel on the canvas is opaque. It reads a band of rows at a time, so it never holds
+ * a second full-size copy of the picture (96 MB for a 24 MP photo), and stops at the first band
+ * with a see-through pixel.
+ */
+function isOpaqueCanvas(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number): boolean {
+  const rows = Math.max(1, Math.floor(OPACITY_BAND_BYTES / (width * 4)))
+  for (let y = 0; y < height; y += rows) {
+    if (!isOpaquePixels(ctx.getImageData(0, y, width, Math.min(rows, height - y)).data)) return false
   }
-  if (view.getUint32(0, true) === 0x9ac6cdd7) {
-    const inch = view.getUint16(14, true) || 1440
-    const width = (Math.abs(view.getInt16(10, true) - view.getInt16(6, true)) / inch) * 96
-    const height = (Math.abs(view.getInt16(12, true) - view.getInt16(8, true)) / inch) * 96
-    return width > 0 && height > 0 ? { width, height } : null
-  }
-  return null
+  return true
 }
 
-const MAX_NATURAL = 1600
-const textEncoder = new TextEncoder()
+/** The bytes' own buffer when they fill it (as a transferred copy does), so nothing is copied again. */
+function ownBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer
+}
+
+/** Pixels no bigger than `maxSize` along the longer side, or null when this worker can't shrink them. */
+async function shrink(data: Uint8ClampedArray<ArrayBuffer>, width: number, height: number, maxSize: number): Promise<ImageData | null> {
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null
+  const scale = maxSize / Math.max(width, height)
+  const w = Math.max(1, Math.round(width * scale))
+  const h = Math.max(1, Math.round(height * scale))
+  try {
+    const bitmap = await createImageBitmap(new ImageData(data, width, height), { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    try {
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(bitmap, 0, 0)
+      return ctx.getImageData(0, 0, bitmap.width, bitmap.height)
+    } finally {
+      bitmap.close()
+      canvas.width = canvas.height = 0
+    }
+  } catch {
+    return null
+  }
+}
 
 export type MediaWorkerReq =
-  | { id: number; kind: 'tiff'; bytes: Uint8Array }
+  | { id: number; kind: 'tiff'; bytes: Uint8Array; maxSize?: number }
   | { id: number; kind: 'metafile'; bytes: Uint8Array }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array; mime: string; photo: boolean }
 
@@ -49,44 +76,19 @@ self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
   try {
     switch (msg.kind) {
       case 'tiff': {
-        const { default: UTIF } = await import('utif')
-        const buffer = msg.bytes.slice().buffer
-        const pages = UTIF.decode(buffer)
-        for (const page of pages) {
-          UTIF.decodeImage(buffer, page, pages)
-          if (!page.width || !page.height) continue
-          const rgba = UTIF.toRGBA8(page)
-          const data = new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, page.width * page.height * 4)
-          const owned = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : new Uint8ClampedArray(data)
-          const res: MediaWorkerRes = { id: msg.id, kind: 'tiff', data: owned, width: page.width, height: page.height }
-          self.postMessage(res, [owned.buffer])
-          return
-        }
-        throw new Error('This TIFF file has no picture in it.')
+        const decoded = await decodeTiffPixels(ownBuffer(msg.bytes))
+        const small = msg.maxSize && Math.max(decoded.width, decoded.height) > msg.maxSize ? await shrink(decoded.data, decoded.width, decoded.height, msg.maxSize) : null
+        const { data, width, height } = small ?? decoded
+        const owned = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : new Uint8ClampedArray(data)
+        const res: MediaWorkerRes = { id: msg.id, kind: 'tiff', data: owned, width, height }
+        self.postMessage(res, [owned.buffer])
+        return
       }
       case 'metafile': {
-        const { convertMetafileToSvg } = await import('emf-converter')
-        const markup = await convertMetafileToSvg(msg.bytes.slice())
-        const root = markup && /^<svg\b[^>]*>/.exec(markup)?.[0]
-        if (!markup || !root) {
-          const res: MediaWorkerRes = { id: msg.id, kind: 'metafile', svg: null, width: 0, height: 0 }
-          self.postMessage(res)
-          return
-        }
-        let size = metafileSize(msg.bytes)
-        if (!size) {
-          const w = Number(/\swidth="([\d.]+)"/.exec(root)?.[1]) || 400
-          const h = Number(/\sheight="([\d.]+)"/.exec(root)?.[1]) || 300
-          const scale = Math.min(1, MAX_NATURAL / Math.max(w, h))
-          size = { width: w * scale, height: h * scale }
-        }
-        const width = Math.max(1, Math.round(size.width))
-        const height = Math.max(1, Math.round(size.height))
-        const sized = root.replace(/\s(width|height)="[^"]*"/g, '').replace(/^<svg\b/, `<svg width="${width}" height="${height}" preserveAspectRatio="none"`)
-        const encoded = textEncoder.encode(sized + markup.slice(root.length))
-        const owned = encoded.byteOffset === 0 && encoded.byteLength === encoded.buffer.byteLength ? (encoded as Uint8Array<ArrayBuffer>) : new Uint8Array(encoded)
-        const res: MediaWorkerRes = { id: msg.id, kind: 'metafile', svg: owned, width, height }
-        self.postMessage(res, [owned.buffer])
+        // The bytes were transferred here, so emf-converter can read them as they are.
+        const drawn = await convertMetafile(msg.bytes)
+        const res: MediaWorkerRes = drawn ? { id: msg.id, kind: 'metafile', ...drawn } : { id: msg.id, kind: 'metafile', svg: null, width: 0, height: 0 }
+        self.postMessage(res, drawn ? [drawn.svg.buffer] : [])
         return
       }
       case 'convertRaster': {
@@ -101,11 +103,9 @@ self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
           const ctx = canvas.getContext('2d')
           if (!ctx) throw new Error('2D context unavailable in worker.')
           ctx.drawImage(bitmap, 0, 0)
-          let outMime: 'image/png' | 'image/jpeg' = 'image/png'
-          if (msg.photo) {
-            const rgba = ctx.getImageData(0, 0, width, height)
-            if (isOpaquePixels(rgba.data)) outMime = 'image/jpeg'
-          }
+          // The canvas has the pixels now: let the decoded picture go before encoding.
+          bitmap.close()
+          const outMime: 'image/png' | 'image/jpeg' = msg.photo && isOpaqueCanvas(ctx, width, height) ? 'image/jpeg' : 'image/png'
           const blob = await canvas.convertToBlob({ type: outMime, quality: outMime === 'image/jpeg' ? 0.92 : undefined })
           const outBytes = new Uint8Array(await blob.arrayBuffer())
           const res: MediaWorkerRes = { id: msg.id, kind: 'convertRaster', bytes: outBytes, mime: outMime, width, height }
