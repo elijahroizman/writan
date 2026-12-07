@@ -156,16 +156,6 @@ function preloadOfficeEditors() {
 const SettingsPanel = preloadable(() => import('./components/Settings'))
 const SetupScreen = lazy(() => import('./components/Setup'))
 
-/**
- * Loads Settings, the command palette, the new-file picker and the folder sidebar once the app
- * is idle, so their shortcuts open them at once (lib/preloadable.tsx says why a lazy panel came
- * up late).
- */
-function preloadPanels() {
-  const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 4000 }) : globalThis.setTimeout(f, 2000))
-  idle(() => void Promise.all([SettingsPanel.preload(), CommandPalette.preload(), NewFilePicker.preload(), Explorer.preload()]).catch(() => {}))
-}
-
 
 /**
  * Pictures opened together: a sidebar listing them and, beside it, the one in front in its own
@@ -746,10 +736,7 @@ export default function App() {
         restored.current = true
         if (platform.isWindows) openRequested()
         else await drainPending()
-      })().finally(() => {
-        preloadPanels()
-        preloadOfficeEditors()
-      })
+      })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
     unlisteners.push(platform.listen('open-requested', openRequested))
@@ -828,6 +815,11 @@ export default function App() {
   useEffect(() => {
     const menuOwnsShortcuts = platform.isTauri && platform.isMac
     const onKey = (e: KeyboardEvent) => {
+      // ⌘ (Ctrl) comes down before the ⌘, or ⌘K it starts: fetch Settings and the palette then.
+      if (e.key === (platform.isMac ? 'Meta' : 'Control')) {
+        void SettingsPanel.preload().catch(() => {})
+        void CommandPalette.preload().catch(() => {})
+      }
       if (useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || useVersionHistory.getState().tabId || useSharePanel.getState().joining) return
       // The palette answers its own keys; its shortcut still closes it.
       if (usePalette.getState().open && keysFromEvent(e) !== keysFor('command-palette')) return

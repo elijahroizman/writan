@@ -637,8 +637,11 @@ button {
 
 .update-release > h3 {
   margin: 8px 0 0;
-  color: var(--fg-faint);
   font-weight: 400;
+}
+
+.update-notes .update-release > h3 a {
+  color: var(--fg-faint);
 }
 
 .update-release-link {
