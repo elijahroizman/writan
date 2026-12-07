@@ -33,7 +33,7 @@ These need two people to do the same rare thing within the time a change takes t
 - **Compaction.** The relay keeps every change since the opening bytes, and a late joiner applies them all. Replacing them with fresh bytes needs every copy's document to equal what it reads back from those bytes, which hasn't been checked.
 - **Message size.** The relay refuses frames over 64 MiB. A change that big (a huge picture, a whole deck changed at once) shows only on the copy that made it. Changes aren't size-checked before they're sent.
 - **Slow peers.** Each connection's outgoing queue has no limit, so a guest that stops reading grows the host's memory until a write times out (30 s).
-- **Big welcomes.** A late joiner gets the opening bytes and every change as one Tauri event, as JSON. A `tauri::ipc::Channel` would be faster for large documents.
+- **Big welcomes.** In the desktop app, a late joiner's welcome is a JSON header that holds the change log, sent through a `tauri::ipc::Channel`. The opening bytes are base64 text in that header, unless the copy asks for `binary`. Then they follow the header as raw bytes. A long change log, or a copy without `binary`, still means a large JSON header.
 - **Finding addresses.** The invite uses the first LAN address found by opening UDP sockets toward a few private and public addresses. Machines with several adapters may need another address from the list the panel shows.
 - **`wss://`** is compiled in (native TLS) but untested, since nothing serves it yet.
 

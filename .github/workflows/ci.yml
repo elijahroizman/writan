@@ -30,6 +30,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       web: ${{ steps.filter.outputs.web }}
       packaging: ${{ steps.filter.outputs.packaging }}
+      windows-hooks: ${{ steps.filter.outputs.windows-hooks }}
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
       properties: ${{ steps.filter.outputs.properties }}
@@ -81,6 +82,11 @@ jobs:
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
               - '.github/workflows/ci.yml'
+            windows-hooks:
+              - 'src-tauri/windows/hooks.nsh'
+              - 'scripts/check-windows-hooks.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/apt-install/**'
             release:
               - 'scripts/nightly.mjs'
               - 'scripts/check-nightly.mjs'
@@ -541,6 +547,22 @@ jobs:
       # original, which once kept shared documents from connecting at all.
       - run: cargo test --lib collab
 
+  windows-hooks:
+    name: Windows installer hooks
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.windows-hooks == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: NSIS
+        uses: ./.github/actions/apt-install
+        with:
+          name: nsis
+          run: sudo apt-get install -y --no-install-recommends nsis
+      - run: python3 scripts/check-windows-hooks.py
+
   frontend:
     # The browser tests in six shards at once. The document engine comes from cache (or from the
     # single `engine-wasm` job on a miss), and licenses come from cache when inputs are unchanged.
@@ -807,12 +829,12 @@ jobs:
           path: src/collab/wasm
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
-  perf-compare:
-    # Runs the performance corpus on main's build and on this pull request's build on the same
-    # runner, and fails when the change makes the app slower or heavier (scripts/perf-compare.mjs).
-    name: Performance against main
+  perf-builds:
+    # Builds main and this pull request once, for the performance comparisons below. The builds
+    # are plain web files, so the macOS job uses them too.
+    name: Builds for the performance check
     needs: [changes, engine-wasm]
-    if: ${{ always() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       # main's build first, at the commit this pull request is measured against. Its node modules
@@ -894,7 +916,7 @@ jobs:
           set -euo pipefail
           if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
           node scripts/engine.mjs
-          npx vite build --outDir "$RUNNER_TEMP/main-dist" --emptyOutDir
+          npx vite build --outDir "$RUNNER_TEMP/perf-dists/main" --emptyOutDir
       # Then this pull request's build. Checking out again removes main's files.
       - name: Check out this pull request
         uses: actions/checkout@v4
@@ -931,7 +953,40 @@ jobs:
           set -euo pipefail
           touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
           node scripts/engine.mjs
-          npx vite build
+          npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perf-dists
+          path: ${{ runner.temp }}/perf-dists
+          # Long enough to rerun one comparison job the next week.
+          retention-days: 7
+
+  perf-compare:
+    # Runs the performance corpus on main's build and on this pull request's build on the same
+    # runner, and fails when the change makes the app slower or heavier (scripts/perf-compare.mjs).
+    name: Performance against main
+    needs: perf-builds
+    if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Node modules
+        id: nm
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-dists
+          path: ${{ runner.temp }}/perf-dists
       - name: Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -958,7 +1013,49 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs "$RUNNER_TEMP/main-dist" dist
+        run: node scripts/perf-compare.mjs "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+
+  perf-compare-webkit:
+    # The same comparison in WebKit on macOS, which is what the Mac app renders with.
+    name: Performance against main (WebKit on macOS)
+    needs: perf-builds
+    if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Node modules cache
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      # Playwright downloads a different WebKit for each macOS version.
+      - name: Playwright and macOS versions
+        id: playwright
+        run: |
+          echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "macos=$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright WebKit
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}${{ steps.playwright.outputs.macos }}-${{ runner.arch }}-playwright-webkit-${{ steps.playwright.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install webkit
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-dists
+          path: ${{ runner.temp }}/perf-dists
+      - name: Compare with main
+        run: node scripts/perf-compare.mjs --webkit "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
@@ -1040,7 +1137,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, frontend, perf-compare, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:
