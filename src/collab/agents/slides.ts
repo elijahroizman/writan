@@ -550,6 +550,7 @@ async function cropPicture(e: SlidesEngine, args: Args): Promise<Answer> {
   let to = { x, y, w, h }
   if (fit === 'fill' || fit === 'fit') {
     const size = await naturalSize(e.media, el.media)
+    if (e.disposed) throw new ToolError('The document closed.')
     if (!size) throw new ToolError('Writan can’t read that picture’s size, so it can’t fit it. Give left, top, right and bottom instead.')
     // Another call may have made another slide active meanwhile, or someone changed this one.
     i = slideIndex(e, int(args, 'slide'))
