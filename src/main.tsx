@@ -39,7 +39,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },
     __updates: { useUpdate, setUpdateChannel },
     __loadPdfOcrTestApi: async () => {
-      const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, pdfEngine] =
+      const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, convertClient, pdfToDocx, pdfEngine] =
         await Promise.all([
           import('./lib/ocr/pdfOcr'),
           import('./lib/ocr/packs'),
@@ -50,6 +50,8 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
           import('./lib/ocr/preprocess'),
           import('./lib/ocr/catalog'),
           import('./lib/convert'),
+          import('./lib/convertClient'),
+          import('./lib/pdfToDocx'),
           import('./editors/pdf/engine/client'),
         ])
       return {
@@ -62,6 +64,8 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
         preprocess,
         catalog,
         convert,
+        convertClient,
+        pdfToDocx,
         PdfEngine: pdfEngine.PdfEngine,
       }
     },
