@@ -22,11 +22,13 @@ function setup(saved, files = {}) {
         }
         if (cmd === 'agents_installed') {
           const has = window.agentFiles[args.agent] ?? {}
-          return { mcp: !!has.mcp, skill: !!has.skill, present: args.agent === 'claude' || args.agent === 'codex' }
+          return { mcp: !!has.mcp, skill: !!has.skill, present: args.agent === 'claude' || args.agent === 'codex', stale: !!has.stale, custom: !!has.custom }
         }
         if (cmd === 'agents_install_mcp' || cmd === 'agents_install_skill') {
           const what = cmd === 'agents_install_mcp' ? 'mcp' : 'skill'
-          ;(window.agentFiles[args.agent] ??= {})[what] = what === 'mcp' ? args.url : true
+          const files = (window.agentFiles[args.agent] ??= {})
+          files[what] = what === 'mcp' ? args.url : true
+          if (what === 'mcp') files.stale = files.custom = false
           return 'Added.'
         }
         return invoke(cmd, args, opts)
@@ -162,6 +164,48 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.waitForFunction(() => window.__workspace)
     await page.waitForTimeout(600)
     check('the upgrader sees it once', (await page.locator('.welcome').count()) === 0)
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// The agents step after agents_sync (src/collab/agents/status.ts): an agent whose address the sync
+// is still fixing shows it's busy, a failure shows even when Claude Code's server is gone, Connect
+// clears a whole-sync error for that agent only, and a server set up by hand isn't called Connected.
+{
+  const local = 'http://127.0.0.1:47800/mcp/test'
+  const { browser, page, logs } = await open(
+    { 'workspace.ai': JSON.stringify({ agents: true, token: 'test-token-0123456789', messages: true }) },
+    { codex: { mcp: 'http://127.0.0.1:47800/mcp/old?agent=codex', skill: true, stale: true }, claude: { skill: true }, pi: { mcp: 'node writan.js', skill: true, custom: true } },
+  )
+  const status = (sync) => page.evaluate(([local, sync]) => window.__ai.useAgentsStatus.setState({ state: 'on', local, network: [], message: null, sync: { running: false, failed: {}, error: null, repaired: [], ...sync } }), [local, sync])
+  try {
+    await dialog(page).waitFor()
+    await next(page)
+    await next(page)
+    // Starting agents fails in a browser; stand in once it has.
+    await page.waitForTimeout(600)
+    const row = (name) => page.locator('.welcome-agent', { hasText: name })
+    const codex = row('Codex')
+    await status({ running: true })
+    await codex.getByRole('status', { name: 'Updating Codex' }).waitFor()
+    check('while the sync runs, an agent it is updating shows it is busy, not Connect', (await codex.getByRole('button').count()) === 0)
+
+    await status({ failed: { claude: 'Claude Code’s command didn’t work.' } })
+    await codex.getByText('old address').waitFor()
+    check('after the sync, an old address offers Connect', (await codex.getByRole('button', { name: 'Connect Codex' }).count()) === 1)
+    check('a failed Claude Code sync shows even with its server gone', (await row('Claude Code').getByText('command didn’t work').count()) === 1)
+
+    await status({ error: 'No home folder.' })
+    await codex.getByText('No home folder.').waitFor()
+    await codex.getByRole('button', { name: 'Connect Codex' }).click()
+    await codex.getByText('Connected').waitFor()
+    check('Connect clears the whole-sync error for that agent', (await codex.getByText('No home folder.').count()) === 0)
+    check('the error stays on the other agents with a server', (await row('Pi').getByText('No home folder.').count()) === 1)
+
+    await status({})
+    await row('Pi').getByText('Set up by hand').waitFor()
+    check('a server set up by hand is not called Connected', (await row('Pi').getByText('Connected').count()) === 0)
   } finally {
     await done(browser, logs)
   }

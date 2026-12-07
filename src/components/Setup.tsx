@@ -19,7 +19,7 @@ import { useTex } from '../state/tex'
 import type { UpdateChannel } from '../state/updateChannel'
 import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
 import { useWorkspace } from '../state/workspace'
-import { useAgentSetup } from './AiSettings'
+import { UNVERIFIED, useAgentSetup } from './AiSettings'
 import { disablePlugin } from './PluginList'
 import { ModePicker, ThemeGrid } from './ThemePicker'
 import { Button, LinkButton, Logo, Modal, Segmented, Spinner, StepDots, Switch } from './ui'
@@ -210,7 +210,7 @@ function Done({ children = 'Done' }: { children?: ReactNode }) {
 }
 
 function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
-  const { agent, installed, connected: configured, problem, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
+  const { agent, installed, connected: configured, updating, problem, unverified, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
   const [waking, setWaking] = useState(false)
@@ -240,9 +240,15 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
         {note?.error ? <span className="welcome-hint error">{note.text}</span> : problem && <span className="welcome-hint error">{problem}</span>}
         {wakeError && <span className="welcome-hint error">{wakeError}</span>}
         {configured && !agentsOn && !wakeError && <span className="welcome-hint">Set up, but agents are turned off.</span>}
-        {installed && !installed.present && !configured && !note && <span className="welcome-hint">Not installed</span>}
+        {unverified && !note?.error && <span className="welcome-hint">{UNVERIFIED}</span>}
+        {installed && !installed.present && !configured && !unverified && !note && <span className="welcome-hint">Not installed</span>}
       </span>
-      {configured && agentsOn ? (
+      {updating ? (
+        // The startup sync is bringing its address up to date: Connect would race it.
+        <span role="status" aria-label={`Updating ${agent.product}`}>
+          <Spinner size={14} />
+        </span>
+      ) : configured && agentsOn ? (
         <Done>Connected</Done>
       ) : configured ? (
         <Button disabled={!isTauri || waking} onClick={() => void turnOn()} aria-label={`Turn on agents for ${agent.product}`}>

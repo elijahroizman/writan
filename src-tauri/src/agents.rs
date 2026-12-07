@@ -99,7 +99,7 @@ fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "Couldn't find your home folder.".to_owned())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct Installed {
     pub mcp: bool,
     pub skill: bool,
@@ -108,6 +108,9 @@ pub struct Installed {
     /// Writan's server is there but points at another address than the one asked about, so the
     /// agent can't reach Writan until it's set up again.
     pub stale: bool,
+    /// A `writan` server is there that Writan didn't write, such as a command set up by hand.
+    /// Writan leaves it alone, so it can't say whether it reaches Writan.
+    pub custom: bool,
 }
 
 /// Whether Writan's MCP server and skill are set up in `agent`, and whether the agent is there.
@@ -122,32 +125,55 @@ pub async fn agents_installed(agent: String, url: Option<String>) -> Result<Inst
 
 fn installed(home: &Path, agent: &str, url: Option<&str>) -> Result<Installed, String> {
     let s = spec(agent)?;
-    let mcp = has_mcp(home, s.config);
+    let server = server(home, s.config);
     Ok(Installed {
-        mcp,
+        mcp: server != Server::Missing,
         skill: home.join(s.skills).join(NAME).join("SKILL.md").is_file(),
         present: home.join(s.own_folder).is_dir(),
-        stale: mcp && url.is_some_and(|want| mcp_url(home, s.config).as_deref() != Some(want)),
+        stale: matches!((&server, url), (Server::Ours(have), Some(want)) if have != want),
+        custom: server == Server::Custom,
     })
 }
 
-/// Whether the agent whose MCP config is `config` has Writan's server.
-fn has_mcp(home: &Path, config: Option<&str>) -> bool {
+/// The `writan` server in an agent's MCP config, as far as Writan can tell.
+#[derive(PartialEq, Debug)]
+enum Server {
+    Missing,
+    /// The shape Writan writes: a server with this HTTP address and no command.
+    Ours(String),
+    /// One Writan didn't write: a command (a stdio server or a wrapper), or one with no address.
+    /// Writan doesn't rewrite it.
+    Custom,
+}
+
+/// The `writan` server in the agent whose MCP config is `config`. Claude Code keeps it in
+/// `~/.claude.json`, where `claude mcp add --transport http` puts it.
+fn server(home: &Path, config: Option<&str>) -> Server {
     match config {
-        Some(file) => std::fs::read_to_string(home.join(file)).is_ok_and(|t| has_server(file, &t)),
-        None => claude_json(home).is_some_and(|v| v["mcpServers"].get(NAME).is_some()),
+        Some(file) => match std::fs::read_to_string(home.join(file)) {
+            Ok(t) if has_server(file, &t) => match server_url(file, &t) {
+                Some(url) if !server_has_command(file, &t) => Server::Ours(url),
+                _ => Server::Custom,
+            },
+            _ => Server::Missing,
+        },
+        None => {
+            let Some(v) = claude_json(home) else {
+                return Server::Missing;
+            };
+            let entry = &v["mcpServers"][NAME];
+            match entry["url"].as_str() {
+                _ if entry.is_null() => Server::Missing,
+                Some(url) if entry.get("command").is_none() => Server::Ours(url.into()),
+                _ => Server::Custom,
+            }
+        }
     }
 }
 
-/// The address Writan's server points at in the agent whose MCP config is `config`. Claude Code
-/// keeps it in `~/.claude.json`, where `claude mcp add --transport http` puts it.
-fn mcp_url(home: &Path, config: Option<&str>) -> Option<String> {
-    match config {
-        Some(file) => server_url(file, &std::fs::read_to_string(home.join(file)).ok()?),
-        None => claude_json(home)?["mcpServers"][NAME]["url"]
-            .as_str()
-            .map(String::from),
-    }
+/// Whether the agent whose MCP config is `config` has a `writan` server, Writan's or not.
+fn has_mcp(home: &Path, config: Option<&str>) -> bool {
+    server(home, config) != Server::Missing
 }
 
 fn claude_json(home: &Path) -> Option<serde_json::Value> {
@@ -331,7 +357,8 @@ fn sync(
     let mut out = Synced::default();
     for s in SPECS {
         let want = format!("{url}?agent={}", s.id);
-        if has_mcp(home, s.config) && mcp_url(home, s.config).as_deref() != Some(want.as_str()) {
+        // Only a server Writan wrote: one set up by hand, such as a command, stays as it is.
+        if matches!(server(home, s.config), Server::Ours(have) if have != want) {
             match install(s.id, &want) {
                 Ok(_) => out.updated.push(format!("{}:mcp", s.id)),
                 Err(message) => out.failed.push(SyncFailure {
@@ -481,6 +508,32 @@ pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
                 .strip_prefix("url:")
                 .map(|v| unquote(v.trim()).to_owned())
         })
+    }
+}
+
+/// Whether our server entry runs a command (a stdio server or a wrapper), which Writan never
+/// writes.
+fn server_has_command(file: &str, text: &str) -> bool {
+    if file.ends_with(".toml") {
+        text.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
+            doc.get("mcp_servers")
+                .and_then(|s| s.as_table_like())
+                .and_then(|t| t.get(NAME))
+                .and_then(|w| w.as_table_like())
+                .is_some_and(|w| w.contains_key("command"))
+        })
+    } else if file.ends_with(".json") {
+        serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+            .is_ok_and(|v| v["mcpServers"][NAME].get("command").is_some())
+    } else {
+        yaml_entry(text)
+            .and_then(|e| e.found)
+            .is_some_and(|(start, stop)| {
+                text.lines()
+                    .take(stop)
+                    .skip(start + 1)
+                    .any(|l| l.trim_start().starts_with("command:"))
+            })
     }
 }
 
@@ -1103,23 +1156,40 @@ mod tests {
     }
 
     #[test]
-    fn sync_rewrites_a_server_whose_address_is_missing() {
+    fn sync_leaves_a_server_set_up_by_hand_alone() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        write(&home.join(".codex/config.toml"), "[mcp_servers.writan]\n").unwrap();
+        let codex = "[mcp_servers.writan]\ncommand = \"npx\"\nargs = [\"writan-mcp\"]\n";
+        write(&home.join(".codex/config.toml"), codex).unwrap();
+        let grok = "[mcp_servers.writan]\n";
+        write(&home.join(".grok/config.toml"), grok).unwrap();
+        let pi = "{\"mcpServers\":{\"writan\":{\"command\":\"writan-mcp\",\"url\":\"http://x\"}}}";
+        write(&home.join(PI), pi).unwrap();
+        let hermes = "mcp_servers:\n  writan:\n    command: writan-mcp\n";
+        write(&home.join(".hermes/config.yaml"), hermes).unwrap();
+        let claude = "{\"mcpServers\":{\"writan\":{\"type\":\"stdio\",\"command\":\"wrap\"}}}";
+        write(&home.join(".claude.json"), claude).unwrap();
         let now = "http://127.0.0.1:2/mcp/new";
-        let done = sync(home, now, "skill", |agent, url| {
-            assert_eq!(agent, "codex");
-            write(&home.join(".codex/config.toml"), &set_toml_server("", url))?;
-            Ok(String::new())
+        let done = sync(home, now, "skill", |agent, _| {
+            panic!("{agent}'s server was set up by hand, so sync leaves it alone")
         })
         .unwrap();
-        assert_eq!(done.updated, ["codex:mcp"]);
-        assert!(done.failed.is_empty());
-        assert!(
-            !installed(home, "codex", Some(&format!("{now}?agent=codex")))
-                .unwrap()
-                .stale
+        assert!(done.updated.is_empty() && done.failed.is_empty());
+        for agent in ["codex", "grok", "pi", "hermes", "claude"] {
+            let got = installed(home, agent, Some(&format!("{now}?agent={agent}"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{agent}: {got:?}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
+            codex
         );
+        assert_eq!(
+            std::fs::read_to_string(home.join(".claude.json")).unwrap(),
+            claude
+        );
+        // What Writan writes is its own, including Pi's with settings changed in it.
+        let pi = "{\"mcpServers\":{\"writan\":{\"url\":\"http://x\",\"exposure\":\"eager\"}}}";
+        write(&home.join(PI), pi).unwrap();
+        assert!(!installed(home, "pi", None).unwrap().custom);
     }
 }

@@ -4,7 +4,7 @@
 import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
-import { agentState, useAgentsStatus, type AgentInstalled } from '../collab/agents/status'
+import { agentState, markRepaired, useAgentsStatus, type AgentInstalled } from '../collab/agents/status'
 import SKILL from '../collab/agents/SKILL.md?raw'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
@@ -157,12 +157,8 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       setNote({ text: await job(invoke), error: false })
-      // Set up again: what the last sync couldn't do for it no longer applies.
-      const { sync } = useAgentsStatus.getState()
-      if (sync.failed[id]) {
-        const { [id]: _, ...failed } = sync.failed
-        useAgentsStatus.setState({ sync: { ...sync, failed } })
-      }
+      // Set up again at the current address: what the last sync said about it no longer applies.
+      markRepaired(id)
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
     } finally {
@@ -195,6 +191,9 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   }
 }
 
+/** An agent whose `writan` server someone set up by hand: Writan leaves it alone. */
+export const UNVERIFIED = 'Set up by hand. Writan can’t check it.'
+
 /**
  * One agent: Connect adds Writan's MCP server and skill to it, and then it says Connected. There's
  * nothing to update by hand: each time agents start, Writan brings an agent's address and skill
@@ -202,8 +201,8 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
  * Connect sets it up again.
  */
 function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; changes: number; onChange: () => void }) {
-  const { agent, installed, connected, partly, updating, problem, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
-  const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected && !partly ? 'Not installed' : null
+  const { agent, installed, connected, partly, updating, problem, unverified, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
+  const hint = !isTauri ? 'Set up agents in the app.' : unverified ? UNVERIFIED : installed && !installed.present && !connected && !partly ? 'Not installed' : null
 
   return (
     <div className="plugin-row">

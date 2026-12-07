@@ -679,27 +679,47 @@ test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent b
 
 // ── collab/agents/status.ts
 
-const { agentState, NO_SYNC } = await load('collab/agents/status.ts')
+const { agentState, markRepaired, NO_SYNC, useAgentsStatus } = await load('collab/agents/status.ts')
 
 test('an agent with an old address or a failed sync isn’t called connected', () => {
   const ok = { mcp: true, skill: true, present: true, stale: false }
   const stale = { ...ok, stale: true }
-  assert.deepEqual(agentState(ok, NO_SYNC, 'codex'), { connected: true, partly: false, updating: false, problem: null })
+  const settled = (more) => ({ ...NO_SYNC, ...more })
+  const fine = { connected: true, partly: false, updating: false, problem: null, unverified: false }
+  assert.deepEqual(agentState(ok, NO_SYNC, 'codex'), fine)
   // While the sync that would fix it runs, it's neither connected nor broken yet.
-  assert.deepEqual(agentState(stale, { ...NO_SYNC, running: true }, 'codex'), { connected: false, partly: false, updating: true, problem: null })
+  assert.deepEqual(agentState(stale, settled({ running: true }), 'codex'), { connected: false, partly: false, updating: true, problem: null, unverified: false })
   // After it, still old: broken, with the reason the sync gave.
-  const after = agentState(stale, { running: false, failed: { codex: 'Couldn’t write config.toml' }, error: null }, 'codex')
+  const after = agentState(stale, settled({ failed: { codex: 'Couldn’t write config.toml' } }), 'codex')
   assert.equal(after.connected, false)
   assert.equal(after.partly, true)
   assert.equal(after.problem, 'Couldn’t write config.toml')
-  assert.equal(agentState(stale, { running: false, failed: {}, error: 'No home folder.' }, 'codex').problem, 'No home folder.')
-  assert.equal(agentState(ok, { running: false, failed: {}, error: 'No home folder.' }, 'codex').connected, false)
+  assert.equal(agentState(stale, settled({ error: 'No home folder.' }), 'codex').problem, 'No home folder.')
+  assert.equal(agentState(ok, settled({ error: 'No home folder.' }), 'codex').connected, false)
   assert.match(agentState(stale, NO_SYNC, 'codex').problem, /old address/)
   // A failure for one agent leaves the others connected.
-  assert.equal(agentState(ok, { running: false, failed: { claude: 'x' }, error: null }, 'codex').connected, true)
-  assert.equal(agentState(ok, { running: false, failed: { claude: 'x' }, error: null }, 'claude').connected, false)
-  // Nothing set up: no problem to show, even after a failed sync.
+  assert.equal(agentState(ok, settled({ failed: { claude: 'x' } }), 'codex').connected, true)
+  assert.equal(agentState(ok, settled({ failed: { claude: 'x' } }), 'claude').connected, false)
+  // Nothing set up and nothing failed for it: no problem to show, even after a failed sync.
   const none = { mcp: false, skill: false, present: true, stale: false }
-  assert.deepEqual(agentState(none, { running: false, failed: {}, error: 'x' }, 'codex'), { connected: false, partly: false, updating: false, problem: null })
-  assert.deepEqual(agentState(null, NO_SYNC, 'codex'), { connected: false, partly: false, updating: false, problem: null })
+  assert.deepEqual(agentState(none, settled({ error: 'x' }), 'codex'), { connected: false, partly: false, updating: false, problem: null, unverified: false })
+  assert.deepEqual(agentState(null, NO_SYNC, 'codex'), { connected: false, partly: false, updating: false, problem: null, unverified: false })
+  // Claude Code's remove worked and its add failed: no server left, but the failure still shows.
+  const gone = { mcp: false, skill: true, present: true, stale: false }
+  assert.equal(agentState(gone, settled({ failed: { claude: 'Claude Code’s command didn’t work.' } }), 'claude').problem, 'Claude Code’s command didn’t work.')
+  // Connect worked after the sync failed as a whole: that agent is connected, the others still show it.
+  const fixed = settled({ error: 'No home folder.', repaired: ['codex'] })
+  assert.deepEqual(agentState(ok, fixed, 'codex'), fine)
+  assert.equal(agentState(ok, fixed, 'claude').problem, 'No home folder.')
+  assert.deepEqual(agentState(ok, settled({ failed: { codex: 'x' }, repaired: ['codex'] }), 'codex'), fine)
+  // A server set up by hand isn't checked: neither connected nor an error.
+  assert.deepEqual(agentState({ ...ok, custom: true }, NO_SYNC, 'codex'), { connected: false, partly: true, updating: false, problem: null, unverified: true })
+})
+
+test('markRepaired drops the agent’s sync failure and remembers it was set up again', () => {
+  useAgentsStatus.setState({ sync: { ...NO_SYNC, failed: { codex: 'x', claude: 'y' }, error: 'z' } })
+  markRepaired('codex')
+  markRepaired('codex')
+  assert.deepEqual(useAgentsStatus.getState().sync, { running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'] })
+  useAgentsStatus.setState({ sync: NO_SYNC })
 })
