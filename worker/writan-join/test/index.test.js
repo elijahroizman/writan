@@ -547,7 +547,11 @@ test("after a failed alarm, the next request puts one back", async () => {
   const shard = createEnv();
   await create(shard.env);
   shard.faults.failOn = /DELETE FROM rooms WHERE expires_at/;
-  await assert.rejects(shard.fireAlarm());
+  // An early failure leaves Cloudflare's retry alone.
+  const dir = await shard.live();
+  await assert.rejects(dir.alarm({ retryCount: 0, isRetry: false }));
+  assert.equal(dir.alarmFailed, false);
+  await assert.rejects(dir.alarm({ retryCount: 6, isRetry: true }));
   shard.faults.failOn = null;
   // Cloudflare's retries ran out: no alarm stored.
   shard.setAlarmDirect(null);
@@ -646,4 +650,32 @@ test("wrong codes write no rows, and a flood of addresses fails closed", async (
   } finally {
     Date.now = realNow;
   }
+});
+
+test("a failed alarm write is tried again by the next request", async () => {
+  const shard = createEnv();
+  let failures = 2;
+  const dir = await shard.live();
+  const realSet = dir.ctx.storage.setAlarm;
+  dir.ctx.storage.setAlarm = async (when) => {
+    if (failures > 0) {
+      failures--;
+      throw new Error("write refused");
+    }
+    return realSet(when);
+  };
+  const created = await create(shard.env);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dir.alarmAt, null);
+  assert.equal(dir.alarmFailed, true);
+  // The next request tries again, and fails again.
+  await worker.fetch(req(`/rooms/${created.code}`), shard.env);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dir.alarmAt, null);
+  // Writes work again: a lookup puts the alarm back.
+  const before = Date.now();
+  await worker.fetch(req(`/rooms/${created.code}`), shard.env);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  assert.equal(dir.alarmAt, shard.alarmAt);
 });
