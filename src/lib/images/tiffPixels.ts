@@ -186,8 +186,9 @@ const NESTED_TAGS = new Set([330, 34665, 34853, 37500, 50740])
  * Whether UTIF.js's work on this TIFF is bounded by the picture itself, so it's safe to run on the
  * main thread. It has one directory and nothing nested; every value lies inside the file (UTIF.js
  * allocates what a tag's count says); every strip lies inside the file; RowsPerStrip is no more
- * than the height (UTIF.js loops over it for predictors and 16-bit byte swaps); and no sample is
- * over 8 bits.
+ * than the height (UTIF.js loops over it for predictors and 16-bit byte swaps); there are as many
+ * strips as the rows need and they add up to no more than the file; and there are 1 to 4 samples
+ * of at most 8 bits each.
  */
 export function tiffInlineSafe(bytes: Uint8Array): boolean {
   const head = header(bytes)
@@ -202,6 +203,7 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
   let height = 0
   let rowsPerStrip: number[] | null = null
   let bits: number[] | null = [1]
+  let samples = 1
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12
     if (entry + 12 > bytes.length) return false
@@ -214,11 +216,20 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
     else if (tag === 257) height = entryValues(bytes, view, le, entry)?.[0] ?? 0
     else if (tag === 278) rowsPerStrip = entryValues(bytes, view, le, entry) ?? [Infinity]
     else if (tag === 258) bits = entryValues(bytes, view, le, entry)
+    else if (tag === 277) samples = entryValues(bytes, view, le, entry)?.[0] ?? 0
   }
   if (!offsets || !lengths || offsets.length !== lengths.length || !offsets.length) return false
-  if (rowsPerStrip && !(rowsPerStrip[0] >= 1 && rowsPerStrip[0] <= height)) return false
-  if (!bits?.length || bits.some((b) => b > 8)) return false
-  return offsets.every((off, i) => off + lengths[i] <= bytes.length)
+  const rows = rowsPerStrip ? rowsPerStrip[0] : height
+  if (!(rows >= 1 && rows <= height)) return false
+  // UTIF.js sizes its predictor loop by SamplesPerPixel, and copies every strip listed.
+  if (!(samples >= 1 && samples <= 4) || !bits?.length || (bits.length !== 1 && bits.length !== samples) || bits.some((b) => b > 8)) return false
+  if (offsets.length !== Math.ceil(height / rows)) return false
+  let total = 0
+  for (let i = 0; i < offsets.length; i++) {
+    if (offsets[i] + lengths[i] > bytes.length) return false
+    total += lengths[i]
+  }
+  return total <= bytes.length
 }
 
 /** The TAGS a directory has, when it fits in the file. Null when it doesn't. */
