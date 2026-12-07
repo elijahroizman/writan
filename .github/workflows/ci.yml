@@ -854,6 +854,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: node --test worker/writan-report/test/index.test.js
+      - run: node --test worker/writan-join/test/index.test.js
 
   packaging:
     name: Linux packages

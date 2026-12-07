@@ -1,38 +1,32 @@
 // Writan 6-digit code directory for internet sharing.
 //
-// Maps six-digit join codes (100000..999999) to a host's iroh address and session id across
-// prefix-sharded SQLite Durable Objects (`room:10`..`room:99`), with per-IP rate limiting
-// sharded across fixed IP-hash buckets (`rl:00`..`rl:63`) so global per-IP limits still apply
-// across all 90 room shards. A code lasts ten minutes unless the host renews it, which Writan
-// does every couple of minutes while it shares, so a code ends soon after the host stops.
-// Expired rows are filtered at read time and pruned asynchronously by Durable Object alarms.
-// Documents and edits never pass through here; it only introduces the apps to each other.
+// Maps six-digit join codes to a host's iroh address and session id, in one SQLite-backed Durable
+// Object, so codes are unique and rate limited per address. A code lasts ten minutes unless the
+// host renews it, which Writan does every couple of minutes while it shares, so a code ends soon
+// after the host stops. Documents and edits never pass through here; it only introduces the apps
+// to each other.
+//
+// Each request is one RPC call to the object. Every RPC method runs without awaiting, so the
+// object's one-request-at-a-time guarantee makes each check and change atomic. Old rows are
+// deleted by the object's alarm, which is set for when the oldest row may go.
 
 import { DurableObject } from "cloudflare:workers";
 
 const ROOM_TTL_MS = 10 * 60 * 1000;
 const RETENTION_MS = 24 * 60 * 60 * 1000;
-const ALARM_INTERVAL_MS = 10 * 60 * 1000;
 const MISS_WINDOW_MS = 60 * 1000;
 const MAX_MISSES_PER_IP = 5;
 const CREATE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_CREATES_PER_IP = 30;
 const MAX_ADDR_BYTES = 8192;
 const MAX_BODY_BYTES = 2 * MAX_ADDR_BYTES;
-
-const ROOM_SHARD_COUNT = 90;
-const RATE_LIMIT_SHARD_COUNT = 64;
-const LEGACY_SHARD = "global";
+// The alarm time is rounded up to this, so rows that may go within the same hour go in one alarm.
+const PRUNE_ROUND_MS = 60 * 60 * 1000;
 
 const CODE_RE = /^\d{6}$/;
-const PREFIX_RE = /^[1-9]\d$/;
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
-
-// Tracks namespaces whose legacy `"global"` DO has already drained to 0 rooms so normal traffic
-// stops touching `"global"` completely after cutover.
-const drainedLegacyNamespaces = new WeakSet();
 
 function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
@@ -45,23 +39,18 @@ function json(body, status = 200, extraHeaders = {}) {
   });
 }
 
-// Uniformly sample an integer in [0, bound) without modulo bias.
-function randomUint(bound) {
-  const limit = Math.floor(0x1_0000_0000 / bound) * bound;
+// 100000 to 999999: codes starting with 0 are for the local network, which the app never asks
+// about here.
+function randomCode() {
+  // Rejection-sample to avoid modulo bias on 900_000.
+  const limit = 4_294_800_000;
   const buf = new Uint32Array(1);
   for (;;) {
     crypto.getRandomValues(buf);
-    if (buf[0] < limit) return buf[0] % bound;
+    if (buf[0] < limit) {
+      return String(100_000 + (buf[0] % 900_000));
+    }
   }
-}
-
-// 10..99: codes starting with 0 are for the local network, which the app never asks about here.
-function randomPrefix() {
-  return String(10 + randomUint(ROOM_SHARD_COUNT));
-}
-
-function randomCodeWithPrefix(prefix) {
-  return prefix + String(randomUint(10_000)).padStart(4, "0");
 }
 
 function randomSecret() {
@@ -97,20 +86,6 @@ function clientKey(request) {
   const t = tail ? tail.split(":") : [];
   const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
   return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
-}
-
-function roomShardName(code) {
-  return `room:${code.slice(0, 2)}`;
-}
-
-function rateLimitShardName(ip) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < ip.length; i++) {
-    hash ^= ip.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  const bucket = (hash >>> 0) % RATE_LIMIT_SHARD_COUNT;
-  return `rl:${String(bucket).padStart(2, "0")}`;
 }
 
 // The body as text, reading at most `max` bytes: null when it's longer.
@@ -159,6 +134,8 @@ function parseAddr(text, optional = false) {
   return { addr };
 }
 
+// Reads the body once, here, and no more than an address needs, so the object never holds a big
+// body and gets the address as an RPC argument.
 async function readValidatedAddr(request, optional = false) {
   const cl = Number(request.headers.get("content-length") || 0);
   if (cl > MAX_BODY_BYTES) return { error: json({ error: "Request too large." }, 413) };
@@ -167,19 +144,13 @@ async function readValidatedAddr(request, optional = false) {
   return parseAddr(text, optional);
 }
 
-function shard(env, name) {
-  return env.ROOMS.get(env.ROOMS.idFromName(name));
-}
-
 export class RoomDirectory extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.ctx = ctx;
-    this.env = env;
     this.sql = ctx.storage.sql;
-    this.nextAlarmAt = null;
-    this.ipQueues = new Map();
-    this.codeQueues = new Map();
+    // The alarm's time as stored, kept here so a write doesn't have to ask storage.
+    this.alarmAt = null;
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`
         CREATE TABLE IF NOT EXISTS rooms (
@@ -201,69 +172,50 @@ export class RoomDirectory extends DurableObject {
         CREATE INDEX IF NOT EXISTS idx_rate_limits_ts
           ON rate_limits (ts);
       `);
+      this.alarmAt = await ctx.storage.getAlarm();
+      // Rows from before alarms existed, or after a lost alarm, still get an alarm.
+      if (this.alarmAt === null) this.scheduleNextPrune();
     });
   }
 
+  // Keeps expired rooms a day so a host that slept can still renew or rotate with its hostSecret;
+  // lookups only see rooms that haven't run out.
   prune(now) {
-    // Keep expired rows briefly so the host can still rotate or renew with its hostSecret,
-    // while lookupRoom enforces expires_at > now.
     this.sql.exec("DELETE FROM rooms WHERE expires_at < ?", now - RETENTION_MS);
     this.sql.exec("DELETE FROM rate_limits WHERE ts < ?", now - CREATE_WINDOW_MS);
   }
 
-  async ensureAlarm(now) {
-    if (!this.ctx.storage?.setAlarm) return;
-    if (this.nextAlarmAt !== null && this.nextAlarmAt > now) return;
-    try {
-      if (this.ctx.storage.getAlarm) {
-        const existing = await this.ctx.storage.getAlarm();
-        // Preserve any existing persisted alarm (future or overdue waiting to run) so writes
-        // after a cold start never push back pruning.
-        if (existing !== null) {
-          this.nextAlarmAt = existing;
-          return;
-        }
-      }
-      const when = now + ALARM_INTERVAL_MS;
-      await this.ctx.storage.setAlarm(when);
-      this.nextAlarmAt = when;
-    } catch {
-      // Never fail a committed write if alarm scheduling blips; the next write will retry.
+  setAlarmAt(due) {
+    const when = Math.ceil(due / PRUNE_ROUND_MS) * PRUNE_ROUND_MS;
+    if (this.alarmAt !== null && this.alarmAt <= when) return;
+    this.alarmAt = when;
+    // Not awaited: the output gate holds the response until the alarm is stored.
+    this.ctx.storage.setAlarm(when);
+  }
+
+  // After a write: the alarm only has to exist, since each alarm sets the next one from what's
+  // left. So one alarm covers every row written before it fires.
+  noteWrite(due) {
+    if (this.alarmAt === null) this.setAlarmAt(due);
+  }
+
+  // Sets the alarm for when the oldest room may go, or with no rooms, the oldest rate-limit event.
+  // Rate-limit events wait for the rooms' alarm: deleting them sooner gains nothing, since the
+  // checks only count recent ones.
+  scheduleNextPrune() {
+    const room = this.sql.exec("SELECT MIN(expires_at) AS t FROM rooms").toArray()[0]?.t;
+    if (room !== null && room !== undefined) {
+      this.setAlarmAt(Number(room) + RETENTION_MS);
+      return;
     }
+    const event = this.sql.exec("SELECT MIN(ts) AS t FROM rate_limits").toArray()[0]?.t;
+    if (event !== null && event !== undefined) this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
   }
 
   async alarm() {
-    this.nextAlarmAt = null;
-    const now = Date.now();
-    this.prune(now);
-    const hasRooms = this.sql.exec("SELECT 1 FROM rooms LIMIT 1").toArray().length > 0;
-    const hasLimits = this.sql.exec("SELECT 1 FROM rate_limits LIMIT 1").toArray().length > 0;
-    if (hasRooms || hasLimits) {
-      await this.ensureAlarm(now);
-    }
-  }
-
-  enqueueKey(map, key, fn) {
-    const prev = map.get(key) || Promise.resolve();
-    const run = prev.then(fn, fn);
-    const cleanup = () => {
-      if (map.get(key) === tail) map.delete(key);
-    };
-    const tail = run.then(cleanup, cleanup);
-    map.set(key, tail);
-    return run;
-  }
-
-  enqueueIp(ip, fn) {
-    return this.enqueueKey(this.ipQueues, ip, fn);
-  }
-
-  enqueueCode(code, fn) {
-    return this.enqueueKey(this.codeQueues, code, fn);
-  }
-
-  hasAnyRooms(now) {
-    return this.sql.exec("SELECT 1 FROM rooms WHERE expires_at >= ? LIMIT 1", now - RETENTION_MS).toArray().length > 0;
+    this.alarmAt = null;
+    this.prune(Date.now());
+    this.scheduleNextPrune();
   }
 
   countRecent(ip, kind, since) {
@@ -278,10 +230,15 @@ export class RoomDirectory extends DurableObject {
     return Number(rows[0]?.c ?? 0);
   }
 
-  allocateCode(now, prefix, excluded = null) {
+  recordEvent(ip, kind, now) {
+    this.sql.exec("INSERT INTO rate_limits (ip, kind, ts) VALUES (?, ?, ?)", ip, kind, now);
+    this.noteWrite(now + CREATE_WINDOW_MS);
+  }
+
+  allocateCode(now, except = null) {
     for (let attempt = 0; attempt < 32; attempt++) {
-      const code = randomCodeWithPrefix(prefix);
-      if (excluded && excluded.has(code)) continue;
+      const code = randomCode();
+      if (code === except) continue;
       const existing = this.sql
         .exec("SELECT expires_at FROM rooms WHERE code = ?", code)
         .toArray();
@@ -295,82 +252,7 @@ export class RoomDirectory extends DurableObject {
     return null;
   }
 
-  // Rate-limit RPCs (on `rl:00`..`rl:63`).
-  async consumeRateLimit(ip, kind, windowMs, limit) {
-    const now = Date.now();
-    if (this.countRecent(ip, kind, now - windowMs) >= limit) {
-      return { allowed: false };
-    }
-    this.sql.exec("INSERT INTO rate_limits (ip, kind, ts) VALUES (?, ?, ?)", ip, kind, now);
-    await this.ensureAlarm(now);
-    return { allowed: true };
-  }
-
-  // Serializes lookup admission and miss accounting per IP so concurrent misses cannot bypass the
-  // 5/min cap while valid lookups never consume miss quota.
-  lookupWithRateLimit(ip, code, checkLegacy) {
-    return this.enqueueIp(ip, async () => {
-      const start = Date.now();
-      if (this.countRecent(ip, "miss", start - MISS_WINDOW_MS) >= MAX_MISSES_PER_IP) {
-        return { status: 429 };
-      }
-
-      let found = null;
-      let legacyEmpty = false;
-      if (PREFIX_RE.test(code.slice(0, 2))) {
-        const hit = await shard(this.env, roomShardName(code)).lookupRoom(code);
-        if (hit.found) {
-          found = hit;
-        } else if (checkLegacy) {
-          const legacy = await shard(this.env, LEGACY_SHARD).lookupRoom(code, true);
-          if (legacy.empty) legacyEmpty = true;
-          if (legacy.found) found = legacy;
-        }
-      }
-
-      if (found) {
-        return {
-          status: 200,
-          endpointAddr: found.endpointAddr,
-          expiresAt: found.expiresAt,
-          legacyEmpty,
-        };
-      }
-
-      const now = Date.now();
-      this.sql.exec("INSERT INTO rate_limits (ip, kind, ts) VALUES (?, ?, ?)", ip, "miss", now);
-      await this.ensureAlarm(now);
-      return { status: 404, legacyEmpty };
-    });
-  }
-
-  // Room RPCs (on `room:10`..`room:99`, and fallback reads/rotations on `"global"`).
-  async createRoom(prefix, addr, excludedCodes = []) {
-    if (!PREFIX_RE.test(prefix)) return { status: 400, error: "Invalid shard prefix." };
-    const now = Date.now();
-    const excluded = excludedCodes.length ? new Set(excludedCodes) : null;
-    const code = this.allocateCode(now, prefix, excluded);
-    if (!code) return { status: 503, error: "Could not allocate a join code. Try again." };
-    const hostSecret = randomSecret();
-    const expiresAt = now + ROOM_TTL_MS;
-    this.sql.exec(
-      "INSERT INTO rooms (code, endpoint_addr, host_secret, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
-      code,
-      addr,
-      hostSecret,
-      expiresAt,
-      now,
-    );
-    await this.ensureAlarm(now);
-    return { status: 201, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000, hostSecret };
-  }
-
-  async insertRoom(prefix, secret, addr, excludedCodes = []) {
-    if (!PREFIX_RE.test(prefix)) return { status: 400, error: "Invalid shard prefix." };
-    const now = Date.now();
-    const excluded = excludedCodes.length ? new Set(excludedCodes) : null;
-    const code = this.allocateCode(now, prefix, excluded);
-    if (!code) return { status: 503, error: "Could not allocate a join code. Try again." };
+  insertRoom(code, addr, secret, now) {
     const expiresAt = now + ROOM_TTL_MS;
     this.sql.exec(
       "INSERT INTO rooms (code, endpoint_addr, host_secret, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -380,12 +262,41 @@ export class RoomDirectory extends DurableObject {
       expiresAt,
       now,
     );
-    await this.ensureAlarm(now);
-    return { status: 200, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
+    this.noteWrite(expiresAt + RETENTION_MS);
+    return expiresAt;
   }
 
-  async lookupRoom(code, reportEmpty = false) {
+  // The host's secret for a room the directory still keeps, or null when it's wrong or gone.
+  hostRow(code, secret, now) {
+    const rows = this.sql
+      .exec(
+        "SELECT endpoint_addr, host_secret FROM rooms WHERE code = ? AND expires_at >= ?",
+        code,
+        now - RETENTION_MS,
+      )
+      .toArray();
+    if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) return null;
+    return rows[0];
+  }
+
+  create(ip, addr) {
     const now = Date.now();
+    if (this.countRecent(ip, "create", now - CREATE_WINDOW_MS) >= MAX_CREATES_PER_IP) {
+      return { status: 429 };
+    }
+    const code = this.allocateCode(now);
+    if (!code) return { status: 503 };
+    const hostSecret = randomSecret();
+    const expiresAt = this.insertRoom(code, addr, hostSecret, now);
+    this.recordEvent(ip, "create", now);
+    return { status: 201, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000, hostSecret };
+  }
+
+  lookup(ip, code) {
+    const now = Date.now();
+    if (this.countRecent(ip, "miss", now - MISS_WINDOW_MS) >= MAX_MISSES_PER_IP) {
+      return { status: 429 };
+    }
     const rows = this.sql
       .exec(
         "SELECT endpoint_addr, expires_at FROM rooms WHERE code = ? AND expires_at > ?",
@@ -394,187 +305,41 @@ export class RoomDirectory extends DurableObject {
       )
       .toArray();
     if (rows.length === 0) {
-      if (reportEmpty) {
-        const hasRooms = this.hasAnyRooms(now);
-        if (hasRooms) {
-          await this.ensureAlarm(now);
-        } else {
-          this.prune(now);
-        }
-        return { found: false, empty: !hasRooms };
-      }
-      return { found: false };
+      this.recordEvent(ip, "miss", now);
+      return { status: 404 };
     }
-    if (reportEmpty) await this.ensureAlarm(now);
     return {
-      found: true,
+      status: 200,
       endpointAddr: JSON.parse(String(rows[0].endpoint_addr)),
       expiresAt: Number(rows[0].expires_at),
     };
   }
 
-  // Atomic in-shard rotation: verifies hostSecret, deletes oldCode, and inserts newCode in one turn.
-  async rotateRoom(oldCode, secret, newAddr = null, excludedCodes = []) {
+  rotate(oldCode, secret, addr) {
     const now = Date.now();
-    const rows = this.sql
-      .exec(
-        "SELECT endpoint_addr, host_secret FROM rooms WHERE code = ? AND expires_at >= ?",
-        oldCode,
-        now - RETENTION_MS,
-      )
-      .toArray();
-    if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
-      return { status: 404, error: "Room not found or unauthorized." };
-    }
-    const excluded = new Set(excludedCodes);
-    excluded.add(oldCode);
-    const newCode = this.allocateCode(now, oldCode.slice(0, 2), excluded);
-    if (!newCode) return { status: 503, error: "Could not allocate a join code. Try again." };
-    const expiresAt = now + ROOM_TTL_MS;
+    const row = this.hostRow(oldCode, secret, now);
+    if (!row) return { status: 404 };
+    const code = this.allocateCode(now, oldCode);
+    if (!code) return { status: 503 };
     this.sql.exec("DELETE FROM rooms WHERE code = ?", oldCode);
-    this.sql.exec(
-      "INSERT INTO rooms (code, endpoint_addr, host_secret, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
-      newCode,
-      newAddr ?? String(rows[0].endpoint_addr),
-      secret,
-      expiresAt,
-      now,
-    );
-    await this.ensureAlarm(now);
-    return { status: 200, code: newCode, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
+    const expiresAt = this.insertRoom(code, addr ?? String(row.endpoint_addr), secret, now);
+    return { status: 200, code, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
   }
 
-  // Serialized cutover rotation for a legacy room in `"global"`: keeps `oldCode` intact until the
-  // destination prefix shard (the single allocator for all new codes in that prefix) commits the
-  // replacement, so concurrent rotations cannot both succeed, concurrent creates cannot collide,
-  // and destination RPC failures leave `oldCode` intact and retryable.
-  migrateLegacyRotate(oldCode, secret, newAddr = null) {
-    return this.enqueueCode(oldCode, async () => {
-      const now = Date.now();
-      const rows = this.sql
-        .exec(
-          "SELECT endpoint_addr, host_secret FROM rooms WHERE code = ? AND expires_at >= ?",
-          oldCode,
-          now - RETENTION_MS,
-        )
-        .toArray();
-      if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
-        const empty = !this.hasAnyRooms(now);
-        if (empty) this.prune(now);
-        else await this.ensureAlarm(now);
-        return { status: 404, error: "Room not found or unauthorized.", empty };
-      }
-      const prefix = oldCode.slice(0, 2);
-      const legacyCodes = this.sql
-        .exec(
-          "SELECT code FROM rooms WHERE code >= ? AND code <= ? AND expires_at >= ?",
-          `${prefix}0000`,
-          `${prefix}9999`,
-          now - RETENTION_MS,
-        )
-        .toArray()
-        .map((r) => String(r.code));
-      const inserted = await shard(this.env, `room:${prefix}`).insertRoom(
-        prefix,
-        secret,
-        newAddr ?? String(rows[0].endpoint_addr),
-        legacyCodes,
-      );
-      if (inserted.status !== 200) {
-        return { status: inserted.status, error: inserted.error, empty: false };
-      }
-      this.sql.exec("DELETE FROM rooms WHERE code = ?", oldCode);
-      const empty = !this.hasAnyRooms(Date.now());
-      if (empty) this.prune(Date.now());
-      else await this.ensureAlarm(Date.now());
-      return {
-        status: 200,
-        code: inserted.code,
-        expiresAt: inserted.expiresAt,
-        ttlSecs: inserted.ttlSecs,
-        empty,
-      };
-    });
-  }
-
-  // Lists retained codes in this shard for one 2-digit prefix using inclusive 6-digit bounds so
-  // prefix `"99"` (`"990000"`..`"999999"`) is included accurately.
-  async prefixCodes(prefix, reportEmpty = false) {
+  // Another ten minutes for the same code. A code that ran out comes back while the directory
+  // still has it, since nobody else can have it then: a host that slept keeps its code.
+  renew(code, secret) {
     const now = Date.now();
-    if (reportEmpty) {
-      const hasRooms = this.hasAnyRooms(now);
-      if (!hasRooms) {
-        this.prune(now);
-        return { codes: [], empty: true };
-      }
-      await this.ensureAlarm(now);
-    }
-    const rows = this.sql
-      .exec(
-        "SELECT code FROM rooms WHERE code >= ? AND code <= ? AND expires_at >= ?",
-        `${prefix}0000`,
-        `${prefix}9999`,
-        now - RETENTION_MS,
-      )
-      .toArray();
-    return { codes: rows.map((r) => String(r.code)), empty: false };
+    if (!this.hostRow(code, secret, now)) return { status: 404 };
+    const expiresAt = now + ROOM_TTL_MS;
+    this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
+    return { status: 200, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
   }
 
-  renewRoom(code, secret, reportEmpty = false) {
-    const run = async () => {
-      const now = Date.now();
-      const rows = this.sql
-        .exec(
-          "SELECT host_secret FROM rooms WHERE code = ? AND expires_at >= ?",
-          code,
-          now - RETENTION_MS,
-        )
-        .toArray();
-      if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
-        if (reportEmpty) {
-          const empty = !this.hasAnyRooms(now);
-          if (empty) this.prune(now);
-          else await this.ensureAlarm(now);
-          return { status: 404, empty };
-        }
-        return { status: 404 };
-      }
-      const expiresAt = now + ROOM_TTL_MS;
-      this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
-      await this.ensureAlarm(now);
-      return { status: 200, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
-    };
-    return reportEmpty ? this.enqueueCode(code, run) : run();
-  }
-
-  deleteRoom(code, secret, reportEmpty = false) {
-    const run = async () => {
-      const now = Date.now();
-      const rows = this.sql
-        .exec(
-          "SELECT host_secret FROM rooms WHERE code = ? AND expires_at >= ?",
-          code,
-          now - RETENTION_MS,
-        )
-        .toArray();
-      if (rows.length === 0 || !constantTimeEqual(String(rows[0].host_secret), secret)) {
-        if (reportEmpty) {
-          const empty = !this.hasAnyRooms(now);
-          if (empty) this.prune(now);
-          else await this.ensureAlarm(now);
-          return { status: 404, empty };
-        }
-        return { status: 404 };
-      }
-      this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
-      if (reportEmpty) {
-        const empty = !this.hasAnyRooms(now);
-        if (empty) this.prune(now);
-        return { status: 204, empty };
-      }
-      return { status: 204 };
-    };
-    return reportEmpty ? this.enqueueCode(code, run) : run();
+  remove(code, secret) {
+    if (!this.hostRow(code, secret, Date.now())) return { status: 404 };
+    this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
+    return { status: 204 };
   }
 }
 
@@ -592,180 +357,95 @@ function withCors(request, response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
-function legacyActive(env) {
-  return !drainedLegacyNamespaces.has(env.ROOMS);
+const NOT_FOUND_OR_UNAUTHORIZED = "Room not found or unauthorized.";
+const NO_CODE = "Could not allocate a join code. Try again.";
+
+// The one object every request goes to. Its name is the one the first version used, so its rooms
+// carry over.
+function directory(env) {
+  return env.ROOMS.get(env.ROOMS.idFromName("global"));
 }
 
-function noteLegacyEmpty(env, empty) {
-  if (empty) drainedLegacyNamespaces.add(env.ROOMS);
-}
-
-async function legacyExcluded(env, prefix) {
-  if (!legacyActive(env)) return [];
-  const res = await shard(env, LEGACY_SHARD).prefixCodes(prefix, true);
-  noteLegacyEmpty(env, res.empty);
-  return res.codes;
-}
-
-async function consumeRateLimit(env, ip, kind, windowMs, limit) {
-  try {
-    const res = await shard(env, rateLimitShardName(ip)).consumeRateLimit(ip, kind, windowMs, limit);
-    if (res && res.allowed === true) return { ok: true, allowed: true };
-    if (res && res.allowed === false) return { ok: true, allowed: false };
-    return { ok: false, allowed: false };
-  } catch {
-    return { ok: false, allowed: false };
+async function handle(request, env) {
+  const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/health") {
+    return json({ ok: true });
   }
+
+  const ip = clientKey(request);
+
+  if (request.method === "POST" && url.pathname === "/rooms") {
+    const body = await readValidatedAddr(request);
+    if (body.error) return body.error;
+    const res = await directory(env).create(ip, body.addr);
+    if (res.status === 429) {
+      return json({ error: "Too many share rooms created. Try again shortly." }, 429, {
+        "retry-after": "60",
+      });
+    }
+    if (res.status !== 201) return json({ error: NO_CODE }, res.status);
+    return json(
+      { code: res.code, expiresAt: res.expiresAt, ttlSecs: res.ttlSecs, hostSecret: res.hostSecret },
+      201,
+    );
+  }
+
+  const rotateMatch = url.pathname.match(/^\/rooms\/(\d{6})\/rotate$/);
+  if (request.method === "POST" && rotateMatch) {
+    const secret = bearerToken(request);
+    const body = await readValidatedAddr(request, true);
+    if (!secret) return json({ error: "Missing host authorization." }, 401);
+    if (body.error) return body.error;
+    const res = await directory(env).rotate(rotateMatch[1], secret, body.addr);
+    if (res.status === 404) return json({ error: NOT_FOUND_OR_UNAUTHORIZED }, 404);
+    if (res.status !== 200) return json({ error: NO_CODE }, res.status);
+    return json({ code: res.code, expiresAt: res.expiresAt, ttlSecs: res.ttlSecs });
+  }
+
+  const renewMatch = url.pathname.match(/^\/rooms\/(\d{6})\/renew$/);
+  if (request.method === "POST" && renewMatch) {
+    const secret = bearerToken(request);
+    if (!secret) return json({ error: "Missing host authorization." }, 401);
+    const res = await directory(env).renew(renewMatch[1], secret);
+    if (res.status !== 200) return json({ error: NOT_FOUND_OR_UNAUTHORIZED }, 404);
+    return json({ expiresAt: res.expiresAt, ttlSecs: res.ttlSecs });
+  }
+
+  const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
+  if (roomMatch) {
+    const code = roomMatch[1];
+    if (request.method === "GET") {
+      if (!CODE_RE.test(code)) return json({ error: "Code must be six digits." }, 400);
+      const res = await directory(env).lookup(ip, code);
+      if (res.status === 429) {
+        return json({ error: "Too many wrong codes. Wait a minute and try again." }, 429, {
+          "retry-after": "60",
+        });
+      }
+      if (res.status !== 200) return json({ error: "No active share for that code." }, 404);
+      return json({ endpointAddr: res.endpointAddr, expiresAt: res.expiresAt });
+    }
+    if (request.method === "DELETE") {
+      if (!CODE_RE.test(code)) return json({ error: "Code must be six digits." }, 400);
+      const secret = bearerToken(request);
+      if (!secret) return json({ error: "Missing host authorization." }, 401);
+      const res = await directory(env).remove(code, secret);
+      if (res.status !== 204) return json({ error: NOT_FOUND_OR_UNAUTHORIZED }, 404);
+      return new Response(null, { status: 204 });
+    }
+  }
+
+  return json({ error: "Not found." }, 404);
 }
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true });
+    let response;
+    try {
+      response = await handle(request, env);
+    } catch {
+      response = json({ error: "The code directory is unavailable. Try again shortly." }, 503);
     }
-
-    const ip = clientKey(request);
-
-    if (request.method === "POST" && url.pathname === "/rooms") {
-      const body = await readValidatedAddr(request, false);
-      if (body.error) return body.error;
-      const rl = await consumeRateLimit(env, ip, "create", CREATE_WINDOW_MS, MAX_CREATES_PER_IP);
-      if (!rl.ok) return json({ error: "Rate limiter unavailable. Try again shortly." }, 503);
-      if (!rl.allowed) {
-        return json({ error: "Too many share rooms created. Try again shortly." }, 429, {
-          "retry-after": "60",
-        });
-      }
-      const prefix = randomPrefix();
-      const excluded = await legacyExcluded(env, prefix);
-      const res = await shard(env, `room:${prefix}`).createRoom(prefix, body.addr, excluded);
-      if (res.status !== 201) return json({ error: res.error }, res.status);
-      return json(
-        { code: res.code, expiresAt: res.expiresAt, ttlSecs: res.ttlSecs, hostSecret: res.hostSecret },
-        201,
-      );
-    }
-
-    const rotateMatch = url.pathname.match(/^\/rooms\/(\d{6})\/rotate$/);
-    if (request.method === "POST" && rotateMatch) {
-      const oldCode = rotateMatch[1];
-      const secret = bearerToken(request);
-      if (!secret) return json({ error: "Missing host authorization." }, 401);
-      const body = await readValidatedAddr(request, true);
-      if (body.error) return body.error;
-      const oldPrefix = oldCode.slice(0, 2);
-      if (!PREFIX_RE.test(oldPrefix)) {
-        return json({ error: "Room not found or unauthorized." }, 404);
-      }
-      const excluded = await legacyExcluded(env, oldPrefix);
-      const rotated = await shard(env, `room:${oldPrefix}`).rotateRoom(
-        oldCode,
-        secret,
-        body.addr,
-        excluded,
-      );
-      if (rotated.status === 200) {
-        return json({ code: rotated.code, expiresAt: rotated.expiresAt, ttlSecs: rotated.ttlSecs }, 200);
-      }
-      if (rotated.status !== 404 || !legacyActive(env)) {
-        return json({ error: rotated.error }, rotated.status);
-      }
-      // Cutover fallback: serialize on `"global"` and allocate the replacement on `room:<oldPrefix>`
-      // (the single allocator for `oldPrefix`) before deleting `oldCode` from `"global"`.
-      const legacy = await shard(env, LEGACY_SHARD).migrateLegacyRotate(
-        oldCode,
-        secret,
-        body.addr,
-      );
-      noteLegacyEmpty(env, legacy.empty);
-      if (legacy.status !== 200) return json({ error: legacy.error }, legacy.status);
-      return json({ code: legacy.code, expiresAt: legacy.expiresAt, ttlSecs: legacy.ttlSecs }, 200);
-    }
-
-    const renewMatch = url.pathname.match(/^\/rooms\/(\d{6})\/renew$/);
-    if (request.method === "POST" && renewMatch) {
-      const code = renewMatch[1];
-      const secret = bearerToken(request);
-      if (!secret) return json({ error: "Missing host authorization." }, 401);
-      if (!PREFIX_RE.test(code.slice(0, 2))) {
-        return json({ error: "Room not found or unauthorized." }, 404);
-      }
-      const res = await shard(env, roomShardName(code)).renewRoom(code, secret);
-      if (res.status === 200) return json({ expiresAt: res.expiresAt, ttlSecs: res.ttlSecs }, 200);
-      if (legacyActive(env)) {
-        const legacy = await shard(env, LEGACY_SHARD).renewRoom(code, secret, true);
-        noteLegacyEmpty(env, legacy.empty);
-        if (legacy.status === 200) {
-          return json({ expiresAt: legacy.expiresAt, ttlSecs: legacy.ttlSecs }, 200);
-        }
-      }
-      return json({ error: "Room not found or unauthorized." }, 404);
-    }
-
-    const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
-    if (roomMatch) {
-      const code = roomMatch[1];
-      if (!CODE_RE.test(code)) {
-        const res = json({ error: "Code must be six digits." }, 400);
-        return request.method === "GET" ? withCors(request, res) : res;
-      }
-
-      if (request.method === "GET") {
-        let result;
-        try {
-          result = await shard(env, rateLimitShardName(ip)).lookupWithRateLimit(
-            ip,
-            code,
-            legacyActive(env),
-          );
-        } catch {
-          return withCors(
-            request,
-            json({ error: "Rate limiter unavailable. Try again shortly." }, 503),
-          );
-        }
-        if (!result || typeof result.status !== "number") {
-          return withCors(
-            request,
-            json({ error: "Rate limiter unavailable. Try again shortly." }, 503),
-          );
-        }
-        noteLegacyEmpty(env, result.legacyEmpty);
-        if (result.status === 429) {
-          return withCors(
-            request,
-            json({ error: "Too many wrong codes. Wait a minute and try again." }, 429, {
-              "retry-after": "60",
-            }),
-          );
-        }
-        if (result.status === 200) {
-          return withCors(
-            request,
-            json({ endpointAddr: result.endpointAddr, expiresAt: result.expiresAt }, 200),
-          );
-        }
-        return withCors(request, json({ error: "No active share for that code." }, 404));
-      }
-
-      if (request.method === "DELETE") {
-        const secret = bearerToken(request);
-        if (!secret) return json({ error: "Missing host authorization." }, 401);
-        if (!PREFIX_RE.test(code.slice(0, 2))) {
-          return json({ error: "Room not found or unauthorized." }, 404);
-        }
-        const res = await shard(env, roomShardName(code)).deleteRoom(code, secret);
-        if (res.status === 204) return new Response(null, { status: 204 });
-        if (legacyActive(env)) {
-          const legacy = await shard(env, LEGACY_SHARD).deleteRoom(code, secret, true);
-          noteLegacyEmpty(env, legacy.empty);
-          if (legacy.status === 204) return new Response(null, { status: 204 });
-        }
-        return json({ error: "Room not found or unauthorized." }, 404);
-      }
-    }
-
-    return json({ error: "Not found." }, 404);
+    return request.method === "GET" ? withCors(request, response) : response;
   },
 };

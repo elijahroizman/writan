@@ -385,7 +385,6 @@ const ERRORS: Record<string, string> = {
   'no-session': 'This document isn’t being shared any more.',
   'not-ready': 'This document isn’t being shared any more.',
   'resync-required': 'Too many changes happened while you were disconnected. Rejoin to catch up.',
-  'stale-base': 'Your copy fell behind a document checkpoint. Rejoin to catch up.',
   version: 'The person sharing has a different version of Writan.',
 }
 
