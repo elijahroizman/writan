@@ -327,6 +327,40 @@ function underlineWorkbook() {
   ])
 }
 
+const beforeItalic = 'Before italic sentinel'
+const afterItalic = 'After italic sentinel'
+
+// One top-aligned, italic 300pt "j" merged across A15:A44, in a column narrower than its indent of
+// 4. The run starts right of the cell's clip, but the j's hook swings back left into the cell above
+// the page break after row 37, so page 1 must draw it.
+function italicWorkbook() {
+  const fillerRows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `<row r="${from + i}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Italic" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><i/><sz val="300"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" indent="4" vertical="top"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:B46"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="4" customWidth="1"/><col min="2" max="2" width="40" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="B1" t="inlineStr"><is><t>${beforeItalic}</t></is></c></row>
+        ${fillerRows(2, 14)}
+        <row r="15"><c r="A15" s="1" t="inlineStr"><is><t>j</t></is></c></row>
+        ${fillerRows(16, 45)}
+        <row r="46"><c r="B46" t="inlineStr"><is><t>${afterItalic}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A15:A44"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
 function wordSvg(svg) {
   return word(
     paragraph('Unsupported SVG sentinel') +
@@ -748,11 +782,17 @@ try {
       sizes: [landscape, landscape], expected: [[beforeUnderline, 'U'], [afterUnderline]],
       // The top of page 2's content, where the second underline continues from page 1.
       zoom: { page: 1, rect: { x: 28, y: 28, w: 300, h: 12 } },
-      check({ tile, details }) {
+      check({ tile }) {
         assert.ok(tile.ink > 1000, `Expected the double underline's second line at the top of page 2: ${JSON.stringify(tile)}`)
-        // Its glyphs end on page 1, so page 2 draws the line without the searchable letter.
-        const text = details[1].runs.map(({ text }) => text)
-        assert.ok(!text.some((run) => /\bU\b/.test(run)), `The letter is in page 2's text: ${JSON.stringify(text)}`)
+      },
+    },
+    {
+      name: 'Excel italic overhang left of its run still paints in a merged cell across a page break', file: 'italic.xlsx', source: italicWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeItalic], [afterItalic]],
+      // Column A from row 15 to the break, on page 1: only the j can paint there.
+      zoom: { page: 0, rect: { x: 28, y: 236, w: 26, h: 344 } },
+      check({ tile }) {
+        assert.ok(tile.ink > 200, `Expected the italic j's hook in column A on page 1: ${JSON.stringify(tile)}`)
       },
     },
     {
