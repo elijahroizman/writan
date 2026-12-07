@@ -5,9 +5,9 @@
 //
 // Serve a VITE_TEST_HOOKS build, run tests/stress/perf/generate.py once, then:
 //   WRITAN_URL=http://127.0.0.1:4173/ [ENGINE=webkit] node tests/stress/perf/memory.mjs
-import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
+import { pageMemoryMb } from './pss.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const docx = `${root}generated/large-document.docx`
@@ -16,46 +16,6 @@ const IDLE_WAIT_MS = Number(process.env.IDLE_WAIT_MS) || 40_000
 
 const { browser, context, page, logs } = await launch({ tauri: true })
 const cdp = process.env.ENGINE === 'webkit' ? null : await context.newCDPSession(page)
-
-/** Every process under the browser's, by pid. */
-function descendants(pid) {
-  const children = new Map()
-  for (const entry of readdirSync('/proc')) {
-    if (!/^\d+$/.test(entry)) continue
-    try {
-      const ppid = Number(readFileSync(`/proc/${entry}/stat`, 'utf8').split(') ')[1].split(' ')[1])
-      if (!children.has(ppid)) children.set(ppid, [])
-      children.get(ppid).push(Number(entry))
-    } catch {}
-  }
-  const out = []
-  const walk = (p) => {
-    for (const c of children.get(p) ?? []) {
-      out.push(c)
-      walk(c)
-    }
-  }
-  walk(pid)
-  return out
-}
-
-/** PSS in MB of the processes that run the page: Chromium's renderers, or WebKit's web process. */
-function pageMemoryMb() {
-  let kb = 0
-  for (const pid of descendants(process.pid)) {
-    let cmd = ''
-    try {
-      cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-    } catch {
-      continue
-    }
-    if (!/--type=renderer|WebProcess/.test(cmd)) continue
-    try {
-      kb += Number(/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))?.[1] ?? 0)
-    } catch {}
-  }
-  return Math.round(kb / 1024)
-}
 
 async function settle() {
   // A full collection, so what's measured is what's still referenced.
