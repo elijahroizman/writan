@@ -4,9 +4,127 @@
 
 /// <reference path="./utif.d.ts" />
 
+type Utif = typeof import('utif').default
+type LzwTables = [Uint32Array, Uint16Array, Uint8Array]
+type UtifDecode = { _decodeLZW: (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => void; _lzwTab: LzwTables | null }
+
+/** UTIF.js's `UTIF.decode._copyData`. */
+function copyData(src: Uint8Array, so: number, dst: Uint8Array, to: number, l: number) {
+  for (let i = 0; i < l; i += 4) {
+    dst[to + i] = src[so + i]
+    dst[to + i + 1] = src[so + i + 1]
+    dst[to + i + 2] = src[so + i + 2]
+    dst[to + i + 3] = src[so + i + 3]
+  }
+}
+
+/**
+ * UTIF.js's LZW decoder with one change: it also stops at the end of the file. UTIF.js's own reads
+ * until an end-of-information code, so a strip without one (a TIFF cut short in a download) never
+ * finishes. Otherwise the same as UTIF.js 3.1.0's `UTIF.decode._decodeLZW`.
+ */
+function boundedLzw(decoder: UtifDecode) {
+  return (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => {
+    if (decoder._lzwTab == null) {
+      const tb = new Uint32Array(0xffff)
+      const tn = new Uint16Array(0xffff)
+      const chr = new Uint8Array(2e6)
+      for (let i = 0; i < 256; i++) {
+        chr[i << 2] = i
+        tb[i] = i << 2
+        tn[i] = 1
+      }
+      decoder._lzwTab = [tb, tn, chr]
+    }
+    const copy = copyData
+    const [tab, tln, chr] = decoder._lzwTab
+    const endBits = data.length * 8
+    let totl = 258
+    let chrl = 258 << 2
+    let bits = 9
+    let boff = off * 8
+    let OldCode = 0
+    let v = 0
+    let Code = 0
+    while (boff < endBits) {
+      v = (data[boff >>> 3] << 16) | (data[(boff + 8) >>> 3] << 8) | data[(boff + 16) >>> 3]
+      Code = (v >> (24 - (boff & 7) - bits)) & ((1 << bits) - 1)
+      boff += bits
+      if (Code === 257) break
+      if (Code === 256) {
+        bits = 9
+        totl = 258
+        chrl = 258 << 2
+        v = (data[boff >>> 3] << 16) | (data[(boff + 8) >>> 3] << 8) | data[(boff + 16) >>> 3]
+        Code = (v >> (24 - (boff & 7) - bits)) & ((1 << bits) - 1)
+        boff += bits
+        if (Code === 257) break
+        tgt[toff] = Code
+        toff++
+      } else if (Code < totl) {
+        const cd = tab[Code]
+        const cl = tln[Code]
+        copy(chr, cd, tgt, toff, cl)
+        toff += cl
+        if (OldCode >= totl) {
+          tab[totl] = chrl
+          // UTIF.js writes `cd[0]` here, and cd is a number, so that's 0.
+          chr[tab[totl]] = 0
+          tln[totl] = 1
+          chrl = (chrl + 1 + 3) & ~0x03
+          totl++
+        } else {
+          tab[totl] = chrl
+          const nit = tab[OldCode]
+          let nil = tln[OldCode]
+          copy(chr, nit, chr, chrl, nil)
+          chr[chrl + nil] = chr[cd]
+          nil++
+          tln[totl] = nil
+          totl++
+          chrl = (chrl + nil + 3) & ~0x03
+        }
+        if (totl + 1 === 1 << bits) bits++
+      } else {
+        if (OldCode >= totl) {
+          tab[totl] = chrl
+          tln[totl] = 0
+          totl++
+        } else {
+          tab[totl] = chrl
+          const nit = tab[OldCode]
+          let nil = tln[OldCode]
+          copy(chr, nit, chr, chrl, nil)
+          chr[chrl + nil] = chr[chrl]
+          nil++
+          tln[totl] = nil
+          totl++
+          copy(chr, chrl, tgt, toff, nil)
+          toff += nil
+          chrl = (chrl + nil + 3) & ~0x03
+        }
+        if (totl + 1 === 1 << bits) bits++
+      }
+      OldCode = Code
+    }
+  }
+}
+
+let utif: Promise<Utif> | null = null
+
+/** UTIF.js, with its LZW decoder bounded by the file's end. */
+function loadUtif(): Promise<Utif> {
+  utif ??= import('utif').then(({ default: UTIF }) => {
+    const decoder = (UTIF as unknown as { decode: UtifDecode }).decode
+    decoder._decodeLZW = boundedLzw(decoder)
+    return UTIF
+  })
+  return utif
+}
+
 /** The first page of a TIFF, as RGBA pixels. `buffer` must hold only the TIFF. */
 export async function decodeTiffPixels(buffer: ArrayBuffer): Promise<{ data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }> {
-  const { default: UTIF } = await import('utif')
+  const UTIF = await loadUtif()
   const pages = UTIF.decode(buffer)
   for (const page of pages) {
     UTIF.decodeImage(buffer, page, pages)
@@ -21,55 +139,65 @@ export async function decodeTiffPixels(buffer: ArrayBuffer): Promise<{ data: Uin
 /** More directories than this is a damaged file, not a document with that many pages. */
 const MAX_DIRECTORIES = 65_536
 
-/**
- * Whether the chain of directories ends: each next offset inside the file, none seen twice. UTIF.js
- * follows the chain without checking, so on a damaged TIFF whose chain loops it fills memory until
- * the tab crashes, in a worker as on the main thread.
- */
-export function tiffChainEnds(bytes: Uint8Array): boolean {
-  if (bytes.length < 8) return false
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
-  if (le === null) return false
-  const seen = new Set<number>()
-  let ifd = view.getUint32(4, le)
-  while (ifd !== 0) {
-    if (seen.has(ifd) || seen.size >= MAX_DIRECTORIES || ifd + 2 > bytes.length) return false
-    seen.add(ifd)
-    const next = ifd + 2 + view.getUint16(ifd, le) * 12
-    if (next + 4 > bytes.length) return false
-    ifd = view.getUint32(next, le)
-  }
-  return true
-}
+/** The tags tiff.ts checks: width, height, compression, tile width and tile height. */
+const TAGS = [256, 257, 259, 322, 323]
 
-/**
- * The width and height its first directory gives, without decoding anything, and its tiles' size
- * when it's stored in tiles. Null when the header doesn't say, or the first directory is a
- * thumbnail's without a size.
- */
-export function tiffSize(bytes: Uint8Array): { width: number; height: number; tile?: { width: number; height: number } } | null {
-  if (bytes.length < 8) return null
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
-  if (le === null || view.getUint16(2, le) !== 42) return null
-  const ifd = view.getUint32(4, le)
+/** The TAGS a directory has, when it fits in the file. Null when it doesn't. */
+function readDirectory(bytes: Uint8Array, view: DataView, le: boolean, ifd: number): Map<number, number> | null {
   if (ifd + 2 > bytes.length) return null
   const count = view.getUint16(ifd, le)
-  // Width (256), height (257), tile width (322) and tile height (323).
+  if (ifd + 2 + count * 12 + 4 > bytes.length) return null
   const values = new Map<number, number>()
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12
-    if (entry + 12 > bytes.length) break
     const tag = view.getUint16(entry, le)
-    if (tag !== 256 && tag !== 257 && tag !== 322 && tag !== 323) continue
+    if (!TAGS.includes(tag)) continue
     // SHORT (3) or LONG (4), held in the entry itself.
     const type = view.getUint16(entry + 2, le)
     values.set(tag, type === 3 ? view.getUint16(entry + 8, le) : type === 4 ? view.getUint32(entry + 8, le) : 0)
   }
-  const width = values.get(256) ?? 0
-  const height = values.get(257) ?? 0
-  if (!(width > 0 && height > 0)) return null
-  const tiled = values.has(322) || values.has(323)
-  return tiled ? { width, height, tile: { width: values.get(322) ?? 0, height: values.get(323) ?? 0 } } : { width, height }
+  return values
+}
+
+function header(bytes: Uint8Array): { view: DataView; le: boolean } | null {
+  if (bytes.length < 8) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
+  return le === null || view.getUint16(2, le) !== 42 ? null : { view, le }
+}
+
+/**
+ * Whether UTIF.js would run forever or fill memory on this TIFF: its chain of directories loops or
+ * points past the end, or a directory has tiles with no size. UTIF.js trusts both, in a worker as
+ * on the main thread.
+ */
+export function tiffDamaged(bytes: Uint8Array): boolean {
+  const head = header(bytes)
+  if (!head) return true
+  const seen = new Set<number>()
+  let ifd = head.view.getUint32(4, head.le)
+  while (ifd !== 0) {
+    if (seen.has(ifd) || seen.size >= MAX_DIRECTORIES) return true
+    seen.add(ifd)
+    const tags = readDirectory(bytes, head.view, head.le, ifd)
+    if (!tags) return true
+    if ((tags.has(322) || tags.has(323)) && !((tags.get(322) ?? 0) > 0 && (tags.get(323) ?? 0) > 0)) return true
+    ifd = head.view.getUint32(ifd + 2 + head.view.getUint16(ifd, head.le) * 12, head.le)
+  }
+  return false
+}
+
+/**
+ * What the first directory says, without decoding anything: the size, whether it's in tiles, and
+ * the compression (1, none, when it doesn't say). Null when it has no size (a thumbnail's
+ * directory, say) or can't be read.
+ */
+export function tiffSize(bytes: Uint8Array): { width: number; height: number; tiled: boolean; compression: number } | null {
+  const head = header(bytes)
+  if (!head) return null
+  const tags = readDirectory(bytes, head.view, head.le, head.view.getUint32(4, head.le))
+  const width = tags?.get(256) ?? 0
+  const height = tags?.get(257) ?? 0
+  if (!tags || !(width > 0 && height > 0)) return null
+  return { width, height, tiled: tags.has(322) || tags.has(323), compression: tags.get(259) ?? 1 }
 }

@@ -5,7 +5,7 @@
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker, yieldToMain } from './mediaClient'
-import { decodeTiffPixels, tiffChainEnds, tiffSize } from './tiffPixels'
+import { decodeTiffPixels, tiffDamaged, tiffSize } from './tiffPixels'
 
 /**
  * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
@@ -17,15 +17,21 @@ import { decodeTiffPixels, tiffChainEnds, tiffSize } from './tiffPixels'
 export const MAIN_THREAD_TIFF_PIXELS = 500_000
 export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
 
+/**
+ * Compressions whose UTIF.js decoder can't run past the end of the data: none (1), CCITT fax
+ * (3, 4), LZW (5, bounded in tiffPixels.ts), Deflate (8, 32946) and PackBits (32773).
+ */
+const INLINE_COMPRESSIONS = new Set([1, 3, 4, 5, 8, 32946, 32773])
+
 /** Whether a TIFF is small enough to decode on the main thread. */
 export function tiffDecodesInline(bytes: Uint8Array): boolean {
   if (bytes.length > MAIN_THREAD_TIFF_BYTES) return false
   // A TIFF whose first directory has no size could hold a page of any size after it: a fax page
   // of a few KB can be 8 MP. It goes to the worker.
   const size = tiffSize(bytes)
-  // A tiled TIFF goes to the worker: UTIF.js trusts the tile size, and a damaged one can keep it
-  // looping, which the worker's timeout ends.
-  return !!size && !size.tile && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
+  // Only stripped TIFFs whose decoder stops at the end of the data (see INLINE_COMPRESSIONS) decode
+  // here. Anything else goes to the worker, whose timeout ends a decode a damaged file keeps going.
+  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
 }
 
 /**
@@ -33,9 +39,7 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
  * bigger than that along its longer side, so a thumbnail doesn't carry the full-size pixels back.
  */
 export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
-  const tile = tiffSize(bytes)?.tile
-  // A loop in the directory chain, or tiles with no size, would keep UTIF.js running forever.
-  if (!tiffChainEnds(bytes) || (tile && !(tile.width > 0 && tile.height > 0))) throw new Error('This picture is damaged, or in a form Writan can’t read.')
+  if (tiffDamaged(bytes)) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
     await yieldToMain()
     options.signal?.throwIfAborted()
