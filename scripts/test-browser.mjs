@@ -55,6 +55,7 @@ const all = [
   'tests/stress/ui/themes-folder.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
+  'tests/stress/ui/slides-empty-bullet-output.mjs',
   'tests/stress/ui/updater-linux.mjs',
   'tests/stress/native/pdf-page-select.mjs',
   'tests/stress/ui/sheet-rename.mjs',
