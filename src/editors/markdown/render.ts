@@ -172,9 +172,10 @@ export function patchMarkdownArticle(
 // ── Lazy Web Worker for parsing and highlighting large documents off the main thread.
 
 /**
- * Documents up to this many characters render on the main thread, on first mount and on every
- * edit: markdown-it and highlight.js take a few milliseconds for them, less than starting the
- * worker (its own copy of both libraries) and copying the text and result across.
+ * Documents up to this many characters render on the main thread, on first mount and on edits:
+ * markdown-it and highlight.js take a few milliseconds for them, less than starting the worker
+ * (its own copy of both libraries) and copying the text and result across. MarkdownEditor sends a
+ * shorter note's edits to the worker too once a render of it is slow (a large code block).
  */
 export const SYNC_RENDER_LIMIT = 20_000
 /** The worker shuts down after this long without a request, so a session of small notes doesn't keep it. */

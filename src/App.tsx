@@ -122,9 +122,16 @@ function preloadOfficeEditors() {
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
     const { tabs, recents } = useWorkspace.getState()
-    // Open tabs first, then recent files, in recency order.
-    let kind: EngineKind | null = null
-    for (const k of [...tabs.map((t) => t.kind), ...recents.slice(0, 12).map((r) => kindFromPath(r.path))]) {
+    // An open Office tab first, the one opened most recently (its place in the recent files;
+    // tab-strip order says nothing about use), then the most recent Office file.
+    const rank = (path: string | null) => {
+      const i = path ? recents.findIndex((r) => r.path === path) : -1
+      return i === -1 ? Infinity : i
+    }
+    const openOffice = tabs.filter((t) => engineKindOf(t.kind)).sort((a, b) => rank(a.path) - rank(b.path))
+    let kind: EngineKind | null = openOffice.length ? engineKindOf(openOffice[0].kind) : null
+    for (const r of kind ? [] : recents.slice(0, 12)) {
+      const k = kindFromPath(r.path)
       kind = (k && engineKindOf(k)) || null
       if (kind) break
     }
