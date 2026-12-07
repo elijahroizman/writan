@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // On a Mac, the native menu bar (src-tauri/src/menu.rs) runs every app-wide shortcut: App.tsx leaves
 // those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
-// nothing there. Every app-scope shortcut with default keys needs a menu Item with the same id and
-// the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
+// nothing there. Every remappable app-scope shortcut needs a menu Item with the same id. When the
+// shortcut has default keys, the item needs the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
 //
 // Usage: node scripts/check-menu-shortcuts.mjs [repo]
 import { readFileSync } from 'node:fs'
@@ -11,16 +11,19 @@ import { pathToFileURL } from 'node:url'
 
 const unescape = (s) => s.replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\\\/g, '\\')
 
+const WITHOUT_CUSTOM_ITEM = new Set(['tab-number', 'fullscreen-mac', 'undo', 'redo', 'cut', 'copy', 'paste', 'select-all'])
+
 /** App-scope shortcuts that need a menu item: [{ id, keys (literal or null when computed), line }]. */
 export function shortcutsNeedingMenu(source) {
   const out = []
   source.split('\n').forEach((line, i) => {
     const id = /\{\s*id:\s*'([^']+)'/.exec(line)?.[1]
     if (!id || !/scope:\s*'app'/.test(line)) return
+    if (WITHOUT_CUSTOM_ITEM.has(id)) return
     // The system or the editor owns fixed keys; F11 and the like are Windows-only and the menu there only labels keys.
     if (/fixed:\s*true/.test(line) || /platform:\s*'windows'/.test(line)) return
     const expr = /keys:\s*(.+?)\s*(?:,\s*(?:builtIn|engineKeys|fixed|platform)\b|\s*\})/.exec(line)?.[1]
-    if (!expr || expr === "''") return
+    if (!expr) return
     const literal = /^'((?:[^'\\]|\\.)*)'$/.exec(expr)
     out.push({ id, keys: literal ? unescape(literal[1]) : null, line: i + 1 })
   })
@@ -70,7 +73,15 @@ export function check(repo) {
     const where = `src/state/shortcuts.ts:${s.line}`
     const accels = menu.get(s.id)
     if (!accels) {
-      problems.push(`${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one.`)
+      const problem =
+        s.keys === ''
+          ? `${where}: "${s.id}" can be given keys in Settings but has no menu item with that id in src-tauri/src/menu.rs, so they do nothing on a Mac. Add one.`
+          : `${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one.`
+      problems.push(problem)
+    } else if (s.keys === '') {
+      if (!accels.some((a) => a === undefined || a === null)) {
+        problems.push(`${where}: "${s.id}" has no default keys here but ${accels.filter(Boolean).join(' or ')} in src-tauri/src/menu.rs. Make the accelerator None.`)
+      }
     } else if (accels.every((a) => a === undefined)) {
       problems.push(`${where}: "${s.id}" has keys but its menu item has no accelerator (None). Give it Some("…") in src-tauri/src/menu.rs.`)
     } else if (s.keys !== null && !accels.some((a) => a === null || (typeof a === 'string' && normalize(a) === normalize(s.keys)))) {
