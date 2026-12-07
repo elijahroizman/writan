@@ -736,12 +736,21 @@ export default function App() {
     // arrive one by one, the first even before Writan has started: wait for the rest, so they open
     // as one group.
     let drainTimer: ReturnType<typeof setTimeout> | undefined
+    // Resolves when the next debounced drain has opened its files (startup waits on it).
+    let drained: (() => void) | null = null
     const openRequested = () => {
       // Startup opens what's waiting once the session is back.
       if (!restored.current) return
       if (!platform.isWindows) return void drainPending()
       clearTimeout(drainTimer)
-      drainTimer = setTimeout(() => void drainPending(), 300)
+      drainTimer = setTimeout(
+        () =>
+          void drainPending().finally(() => {
+            drained?.()
+            drained = null
+          }),
+        300,
+      )
     }
     let disposed = false
     let stopRecovery: (() => void) | undefined
@@ -760,10 +769,14 @@ export default function App() {
         await restoreSession()
         appLaunched()
         restored.current = true
-        // On Windows, files picked together arrive over a short window: wait it out once here,
-        // so the warm-up below starts after the launch files open, not alongside them.
-        if (platform.isWindows) await new Promise((r) => setTimeout(r, 300))
-        await drainPending()
+        // On Windows, files picked together arrive one by one: the same debounce as later
+        // arrivals groups them, and the warm-up below starts after they open, not alongside them.
+        if (platform.isWindows) {
+          await new Promise<void>((resolve) => {
+            drained = resolve
+            openRequested()
+          })
+        } else await drainPending()
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
@@ -825,6 +838,8 @@ export default function App() {
     return () => {
       disposed = true
       clearTimeout(drainTimer)
+      // A startup waiting on that drain goes on rather than waiting for ever.
+      drained?.()
       window.clearInterval(pruneTimer)
       stopLastOffice()
       stopPruneOnChange()

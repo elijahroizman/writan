@@ -122,6 +122,7 @@ pub fn write_file<R: tauri::Runtime>(
     })?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
+        crate::history::note_written(&path, disk);
         // Pin an already-stored object under history's lock so GC cannot delete it while queued,
         // allowing us to skip cloning the full file buffer safely.
         let pin = crate::history::try_pin_existing_object(&root, &digest);
