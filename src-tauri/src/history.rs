@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,10 +78,45 @@ pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
 const COMPRESSED_MAGIC: &[u8; 8] = b"WRHISTZ1";
 const MIN_COMPRESS_BYTES: usize = 256;
 const ZSTD_LEVEL: i32 = 3;
-/// Larger objects compress only if their first `PROBE_BYTES` shrink by at least 8%. Many PDFs and
-/// media files hold already-compressed streams: probing costs about 1 ms, compressing all of a
-/// 40 MB file that saves 5% costs about 150 ms.
+/// Larger objects compress only if a `PROBE_BYTES` sample of them shrinks by at least 8%. Many
+/// PDFs and media files hold already-compressed streams: probing costs about 1 ms, compressing
+/// all of a 40 MB file that saves 5% costs about 150 ms. The sample is four chunks spread through
+/// the file, so a compressed cover image at the start doesn't decide for a text-heavy rest.
 const PROBE_BYTES: usize = 256 * 1024;
+const PROBE_CHUNK: usize = PROBE_BYTES / 4;
+
+/// Where the probe's chunks start in an object of `len` bytes (more than `PROBE_BYTES`).
+fn probe_offsets(len: u64) -> [u64; 4] {
+    let chunk = PROBE_CHUNK as u64;
+    [0, len / 3, len * 2 / 3, len - chunk]
+}
+
+fn probe_sample(bytes: &[u8]) -> Vec<u8> {
+    let mut sample = Vec::with_capacity(PROBE_BYTES);
+    for at in probe_offsets(bytes.len() as u64) {
+        let at = at as usize;
+        sample.extend_from_slice(&bytes[at..at + PROBE_CHUNK]);
+    }
+    sample
+}
+
+/// The probe sample of `file`, whose first `PROBE_BYTES` are `first`; `None` if it can't be read.
+fn probe_sample_file(file: &Path, first: &[u8]) -> Option<Vec<u8>> {
+    let mut input = fs::File::open(file).ok()?;
+    let len = input.metadata().ok()?.len();
+    if len <= PROBE_BYTES as u64 {
+        return None;
+    }
+    let mut sample = Vec::with_capacity(PROBE_BYTES);
+    sample.extend_from_slice(&first[..PROBE_CHUNK]);
+    let mut chunk = vec![0u8; PROBE_CHUNK];
+    for at in &probe_offsets(len)[1..] {
+        input.seek(std::io::SeekFrom::Start(*at)).ok()?;
+        input.read_exact(&mut chunk).ok()?;
+        sample.extend_from_slice(&chunk);
+    }
+    Some(sample)
+}
 
 /// Whether zstd shrinks `sample` by at least 8%.
 fn worth_compressing(sample: &[u8]) -> bool {
@@ -220,7 +255,7 @@ fn encode_object(bytes: &[u8]) -> Option<Vec<u8>> {
     if !must_wrap
         && (bytes.len() < MIN_COMPRESS_BYTES
             || is_incompressible_header(bytes)
-            || (bytes.len() > PROBE_BYTES && !worth_compressing(&bytes[..PROBE_BYTES])))
+            || (bytes.len() > PROBE_BYTES && !worth_compressing(&probe_sample(bytes))))
     {
         return None;
     }
@@ -341,7 +376,8 @@ fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)>
         hasher.update(first);
         let mut total = first_len as u64;
         let compress = first.starts_with(COMPRESSED_MAGIC)
-            || (!is_incompressible_header(first) && worth_compressing(first));
+            || (!is_incompressible_header(first)
+                && worth_compressing(probe_sample_file(file, first).as_deref().unwrap_or(first)));
         if compress {
             tmp.write_all(COMPRESSED_MAGIC)?;
             let mut encoder = zstd::stream::write::Encoder::new(&mut tmp, ZSTD_LEVEL)?;
@@ -857,10 +893,15 @@ mod tests {
         // A PDF with uncompressed content streams.
         let plain = b"%PDF-1.4\nBT /F1 12 Tf 72 712 Td (Plain text stream) Tj ET\n".repeat(20_000);
         assert!(plain.len() > PROBE_BYTES);
+        // A compressed cover image filling the first PROBE_BYTES, then a long uncompressed report.
+        let mut covered = packed[..PROBE_BYTES + 1024].to_vec();
+        covered.extend_from_slice(&plain[..plain.len() / 2].repeat(4));
 
-        for (name, bytes, compressed) in
-            [("packed.pdf", &packed, false), ("plain.pdf", &plain, true)]
-        {
+        for (name, bytes, compressed) in [
+            ("packed.pdf", &packed, false),
+            ("plain.pdf", &plain, true),
+            ("covered.pdf", &covered, true),
+        ] {
             // Saved bytes (the history thread's path).
             let file = root.join(name);
             record(&root, &file, bytes, None, None).unwrap();

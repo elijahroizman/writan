@@ -43,7 +43,7 @@ import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
-import type { DocTab } from './state/workspace'
+import type { DocTab, RecentFile } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
@@ -116,12 +116,16 @@ const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx
  * when its file is opened or hovered. A session whose files are all Markdown or text warms none,
  * and a new install, with no files, warms Word's. Called after the startup opens so it doesn't
  * compete with them.
+ *
+ * Restoring the session moves its tabs to the top of the recent files in tab order, so recency
+ * comes from `savedRecents`, the list before the restore, after any file opened later than `restoredAt`.
  */
-function preloadOfficeEditors() {
+function preloadOfficeEditors(savedRecents: readonly RecentFile[], restoredAt: number) {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
-    const { tabs, recents } = useWorkspace.getState()
+    const { tabs, recents: current } = useWorkspace.getState()
+    const recents = [...current.filter((r) => r.openedAt > restoredAt), ...savedRecents]
     // An open Office tab first, the one opened most recently (its place in the recent files;
     // tab-strip order says nothing about use), then the most recent Office file.
     const rank = (path: string | null) => {
@@ -136,7 +140,7 @@ function preloadOfficeEditors() {
       if (kind) break
     }
     // Nothing to go on (a new install): a first file is most often a Word document.
-    if (!kind && !tabs.length && !recents.length) kind = 'word'
+    if (!kind && !tabs.length && !current.length) kind = 'word'
     if (!kind) return
     const warm = kind
     const noActiveOffice = () => {
@@ -730,15 +734,18 @@ export default function App() {
       })
     if (!started.current) {
       started.current = true
+      const savedRecents = useWorkspace.getState().recents
+      let restoredAt = Infinity
       void (async () => {
         // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
         await Promise.all([startPlugins(), recoveryReady])
         await restoreSession()
+        restoredAt = Date.now()
         appLaunched()
         restored.current = true
         if (platform.isWindows) openRequested()
         else await drainPending()
-      })().finally(preloadOfficeEditors)
+      })().finally(() => preloadOfficeEditors(savedRecents, restoredAt))
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
     unlisteners.push(platform.listen('open-requested', openRequested))

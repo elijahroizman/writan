@@ -342,14 +342,17 @@ fn read_lossy(path: &Path) -> String {
 }
 
 // rerunfilecheck reports a changed file as a warning ("File `x.out' has changed.") and an
-// unchanged one as info. Matching its "(rerunfilecheck)" line prefix, which both use, made every
+// unchanged one as info. Its other warnings (an ignored option) appear on every run. Matching its "(rerunfilecheck)" line prefix, which both use, made every
 // hyperref document run LaTeX the maximum number of times.
 fn needs_rerun(log: &str) -> bool {
     log.contains("Rerun to get")
         || log.contains("Label(s) may have changed")
         || log.contains("Please rerun LaTeX")
         || log.contains("Rerun LaTeX")
-        || log.contains("Package rerunfilecheck Warning")
+        || log.lines().any(|line| {
+            line.starts_with("Package rerunfilecheck Warning: File ")
+                && line.contains("has changed")
+        })
 }
 
 /// Whether a first compile of `source` (no `.aux` yet) will likely run LaTeX more than once:
@@ -520,7 +523,8 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
                 continue;
             };
             let path = entry.path();
-            if ft.is_symlink() {
+            let linked = ft.is_symlink();
+            if linked {
                 // A linked package must count by its target's size and time, or editing it
                 // leaves a stale `.fmt`. A linked folder could loop: freshness is then unknown.
                 let Ok(target) = fs::metadata(&path) else {
@@ -551,11 +555,19 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
             let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
-            let rel = path
+            let mut rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .into_owned();
+            if linked {
+                // Pointing the link at another package of the same size and time changes the key.
+                let Ok(target) = fs::canonicalize(&path) else {
+                    return None;
+                };
+                rel.push_str(" -> ");
+                rel.push_str(&target.to_string_lossy());
+            }
             let mtime = meta
                 .modified()
                 .ok()
@@ -2290,6 +2302,17 @@ mod tests {
             before, after,
             "editing a linked package changes the .fmt key"
         );
+        // Another package with the same size and time: retargeting the link still changes the key.
+        let other = shared.path().join("other.sty");
+        fs::write(&other, b"% version TWO").unwrap();
+        let file = fs::File::options().write(true).open(&other).unwrap();
+        file.set_modified(fs::metadata(&sty).unwrap().modified().unwrap())
+            .unwrap();
+        fs::remove_file(doc.path().join("local.sty")).unwrap();
+        std::os::unix::fs::symlink(&other, doc.path().join("local.sty")).unwrap();
+        let retargeted = local_tex_files(doc.path()).unwrap();
+        assert_eq!((retargeted[0].1, retargeted[0].2), (after[0].1, after[0].2));
+        assert_ne!(after, retargeted, "retargeting a link changes the .fmt key");
         // A linked folder makes freshness unknown.
         std::os::unix::fs::symlink(shared.path(), doc.path().join("pkgs")).unwrap();
         assert!(local_tex_files(doc.path()).is_none());
@@ -2306,6 +2329,9 @@ mod tests {
         ));
         assert!(needs_rerun(
             "Package rerunfilecheck Warning: File `doc.toc' has changed.\n(rerunfilecheck)                Rerun.\n"
+        ));
+        assert!(!needs_rerun(
+            "Package rerunfilecheck Warning: Option `index' ignored,\n(rerunfilecheck)                because \\makeindex has already been called.\n"
         ));
         assert!(!needs_rerun(
             "Package rerunfilecheck Info: File `doc.out' has not changed.\n(rerunfilecheck)             Checksum: B9837CBC;68.\n"
