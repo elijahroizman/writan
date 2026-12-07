@@ -676,3 +676,30 @@ test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent b
   translucent[7] = 254
   assert.equal(isOpaqueRgba(translucent), false)
 })
+
+// ── collab/agents/status.ts
+
+const { agentState, NO_SYNC } = await load('collab/agents/status.ts')
+
+test('an agent with an old address or a failed sync isn’t called connected', () => {
+  const ok = { mcp: true, skill: true, present: true, stale: false }
+  const stale = { ...ok, stale: true }
+  assert.deepEqual(agentState(ok, NO_SYNC, 'codex'), { connected: true, partly: false, updating: false, problem: null })
+  // While the sync that would fix it runs, it's neither connected nor broken yet.
+  assert.deepEqual(agentState(stale, { ...NO_SYNC, running: true }, 'codex'), { connected: false, partly: false, updating: true, problem: null })
+  // After it, still old: broken, with the reason the sync gave.
+  const after = agentState(stale, { running: false, failed: { codex: 'Couldn’t write config.toml' }, error: null }, 'codex')
+  assert.equal(after.connected, false)
+  assert.equal(after.partly, true)
+  assert.equal(after.problem, 'Couldn’t write config.toml')
+  assert.equal(agentState(stale, { running: false, failed: {}, error: 'No home folder.' }, 'codex').problem, 'No home folder.')
+  assert.equal(agentState(ok, { running: false, failed: {}, error: 'No home folder.' }, 'codex').connected, false)
+  assert.match(agentState(stale, NO_SYNC, 'codex').problem, /old address/)
+  // A failure for one agent leaves the others connected.
+  assert.equal(agentState(ok, { running: false, failed: { claude: 'x' }, error: null }, 'codex').connected, true)
+  assert.equal(agentState(ok, { running: false, failed: { claude: 'x' }, error: null }, 'claude').connected, false)
+  // Nothing set up: no problem to show, even after a failed sync.
+  const none = { mcp: false, skill: false, present: true, stale: false }
+  assert.deepEqual(agentState(none, { running: false, failed: {}, error: 'x' }, 'codex'), { connected: false, partly: false, updating: false, problem: null })
+  assert.deepEqual(agentState(null, NO_SYNC, 'codex'), { connected: false, partly: false, updating: false, problem: null })
+})

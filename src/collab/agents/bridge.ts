@@ -8,7 +8,7 @@ import { browserRelay, connect, type Transport } from '../connect'
 import { resetNative } from '../state'
 import { track } from '../../state/analytics'
 import { agentOf } from '../../lib/analytics/events'
-import { useAgentsStatus, type AgentsStatus } from './status'
+import { NO_SYNC, useAgentsStatus, type AgentsStatus } from './status'
 import type { AgentSession } from './tools'
 
 export { useAgentsStatus, type AgentsStatus }
@@ -82,7 +82,7 @@ function onMessage(data: string, from: () => Transport | null) {
 export async function startAgents(token: string): Promise<void> {
   stopBridge()
   const mine = generation
-  useAgentsStatus.setState({ state: 'starting', message: null })
+  useAgentsStatus.setState({ state: 'starting', message: null, sync: NO_SYNC })
   try {
     let base: string
     let key: string
@@ -115,17 +115,24 @@ export async function startAgents(token: string): Promise<void> {
       return
     }
     bridge = t
-    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null })
+    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null, sync: { ...NO_SYNC, running: isTauri } })
     if (isTauri) {
       // After an update (or a new address or port), an agent set up before may hold an older
-      // address or skill: bring the ones that have one up to date.
+      // address or skill: bring the ones that have one up to date. Settings › AI shows the ones
+      // that couldn't be, rather than calling them connected.
       const [{ invoke }, { default: skill }] = await Promise.all([
         import('@tauri-apps/api/core'),
         import('./SKILL.md?raw'),
       ])
-      void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
-        .then((updated) => updated.length && console.info(`Agents updated: ${updated.join(', ')}`))
-        .catch(() => {})
+      void invoke<{ updated: string[]; failed: { agent: string; message: string }[] }>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
+        .then(({ updated, failed }) => {
+          if (updated.length) console.info(`Agents updated: ${updated.join(', ')}`)
+          return { running: false, failed: Object.fromEntries(failed.map((f) => [f.agent, f.message])), error: null }
+        })
+        .catch((err) => ({ running: false, failed: {}, error: String((err as Error)?.message ?? err) }))
+        .then((sync) => {
+          if (mine === generation) useAgentsStatus.setState({ sync })
+        })
     }
   } catch (err) {
     if (mine === generation) useAgentsStatus.setState({ state: 'error', message: String((err as Error)?.message ?? err) })
@@ -147,7 +154,7 @@ function stopBridge() {
 /** Stops letting agents in; the ones in documents leave them. */
 export async function stopAgents(): Promise<void> {
   stopBridge()
-  useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
+  useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null, sync: NO_SYNC })
   if (isTauri) {
     const { invoke } = await import('@tauri-apps/api/core')
     await invoke('agents_disable').catch(() => {})
