@@ -145,10 +145,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       <>
         <header className="share-head">
           <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
-          <p>
-            {state?.message ??
-              `${isTauri ? 'People you give the code to and let in' : 'People on your network'} edit “${tab?.title ?? 'this document'}” with you while it’s open here.${tab?.path ? '' : ' It’s saved first.'}`}
-          </p>
+          {state?.message && <p>{state.message}</p>}
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
         {(!state || state.role === 'host') && (

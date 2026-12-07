@@ -539,7 +539,9 @@ button {
   z-index: 101;
   display: flex;
   flex-direction: column;
-  width: min(380px, calc(100vw - 16px));
+  gap: 6px;
+  width: min(340px, calc(100vw - 16px));
+  padding: 6px;
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--shadow-pop);
@@ -548,86 +550,114 @@ button {
 
 .update-panel-head {
   flex: none;
-  padding: 14px 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 6px 2px;
 }
 
 .update-panel-head h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .update-panel-head p {
-  margin: 3px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
   color: var(--fg-muted);
   font-size: 12px;
+  line-height: 16px;
 }
 
+.update-panel-head p svg {
+  flex: none;
+}
+
+/* The release notes, in a soft block that scrolls on its own. */
 .update-notes {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 2px 16px 12px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: var(--block);
   color: var(--fg-muted);
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
   user-select: text;
   -webkit-user-select: text;
 }
 
 .update-notes-empty {
-  margin: 8px 0;
+  margin: 6px 0;
   color: var(--fg-faint);
 }
 
 .update-notes :is(h1, h2, h3, h4) {
-  margin: 12px 0 4px;
+  margin: 10px 0 2px;
   color: var(--fg);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .update-notes :is(p, ul, ol) {
-  margin: 6px 0;
+  margin: 4px 0;
 }
 
 .update-notes ul,
 .update-notes ol {
-  padding-left: 18px;
+  padding-left: 14px;
+}
+
+.update-notes li::marker {
+  color: var(--fg-faint);
 }
 
 .update-notes a {
-  color: var(--accent);
+  color: var(--fg);
+  text-decoration: none;
 }
 
+.update-notes a:hover {
+  text-decoration: underline;
+}
+
+/* Each missed version, newest first, under its number. */
 .update-release + .update-release {
-  margin-top: 10px;
-  padding-top: 4px;
+  margin-top: 8px;
+  padding-top: 2px;
   border-top: 1px solid var(--line);
 }
 
+.update-release > h3 {
+  margin: 8px 0 0;
+  color: var(--fg-faint);
+  font-weight: 400;
+}
+
 .update-release-link {
-  margin: 6px 0 0;
+  margin: 8px 0 6px;
 }
 
 .update-release-link a {
   color: var(--fg-muted);
 }
 
-.update-release-link a:hover {
-  color: var(--fg);
-}
-
 .update-notes code {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .update-notes pre {
   overflow: auto;
-  margin: 8px 0;
-  padding: 8px 10px;
+  margin: 6px 0;
+  padding: 6px 8px;
   border-radius: 6px;
   background: var(--field);
 }
@@ -637,40 +667,13 @@ button {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--line);
+  gap: 6px;
 }
 
-.update-link {
+.update-panel-foot .update-link {
   margin-right: auto;
-  border: 0;
-  background: transparent;
+  gap: 4px;
   color: var(--fg-muted);
-  font-size: 12px;
-}
-
-.update-link:hover {
-  color: var(--fg);
-}
-
-.update-go {
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.update-go:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-
-.update-go:disabled {
-  opacity: 0.55;
 }
 
 .autosave-chip {
@@ -2221,7 +2224,7 @@ button.section-title:hover {
   color: #fff;
 }
 
-/* Focus mode (⌥⌘F): the document and nothing else. Typewriter scrolling (⌥⌘T).
+/* Focus mode (⌘.): the document and nothing else. Typewriter scrolling (⌥⌘T).
    The tab bar floats over the top of the document, hidden until the pointer goes there. */
 .app[data-focus] .titlebar {
   position: absolute;
@@ -2238,8 +2241,11 @@ button.section-title:hover {
   opacity: 1;
 }
 
+/* Sidebars, a slide's speaker notes and a sheet's formula bar go too: cells still edit in place. */
 .app[data-focus] .pane,
-.app[data-focus] .split-head {
+.app[data-focus] .split-head,
+.app[data-focus] .notes-pane,
+.app[data-focus] .formula-bar {
   display: none;
 }
 

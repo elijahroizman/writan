@@ -27,7 +27,7 @@
 .tex-status {
   font-size: 12px;
   color: var(--fg-muted);
-  padding: 0;
+  padding: 0 6px;
 }
 
 .tex-status.busy::before {
@@ -52,6 +52,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-left: 6px;
   font-size: 12px;
   color: var(--fg-muted);
 }

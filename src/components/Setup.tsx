@@ -1,29 +1,27 @@
 import './settings.css'
 import './setup.css'
 import { AppWindow, ChartColumn, Check, RefreshCw, Sigma, SquareTerminal } from 'lucide-react'
-import type { CSSProperties, ReactNode } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AGENT_IDS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
 import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
-import type { Appearance, ThemeDef } from '../lib/themeRuntime'
-import { DEFAULT_THEME_ID, PRESET_THEMES, themeVars } from '../lib/themeRuntime'
+import { PRESET_THEMES } from '../lib/themeRuntime'
 import { PLUGINS } from '../plugins/catalog'
 import { useAi } from '../state/ai'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
-import { useAppearance } from '../state/appearance'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSetup } from '../state/setup'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import type { UpdateChannel } from '../state/updateChannel'
 import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
-import type { ThemeMode } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { useAgentSetup } from './AiSettings'
 import { disablePlugin } from './PluginList'
+import { ModePicker, ThemeGrid } from './ThemePicker'
 import { Button, LinkButton, Logo, Modal, Segmented, Spinner, StepDots, Switch } from './ui'
 
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
@@ -42,8 +40,8 @@ interface Progress {
  * The first run (state/setup.ts), and again from Settings › General › Show the tour again. Four
  * steps in the panel under the tabs: welcome, a look, AI agents, and the last details (default
  * apps, the terminal command, LaTeX, the update channel and usage data). Back and Continue move
- * between them, Enter continues, and Skip or Esc finishes with what's shown. The update channel
- * and the usage data choice are recorded when it finishes, so it can't be dismissed.
+ * between them and Enter continues. There's no skipping: the last step asks about usage data,
+ * and the update channel and that choice are recorded when it finishes.
  */
 export default function SetupScreen() {
   const progress = useRef<Progress>({ connected: new Set(), cli: false, seen: 0 })
@@ -54,12 +52,11 @@ export default function SetupScreen() {
   const root = useRef<HTMLDivElement>(null)
   const last = step === STEPS.length - 1
 
-  const finish = (skipped: boolean) => {
+  const finish = () => {
     setAnalytics(analytics)
     setUpdateChannel(channel)
     const p = progress.current
     track('onboarding_finished', {
-      skipped,
       steps_seen: p.seen + 1,
       steps_total: STEPS.length,
       agents_connected: p.connected.size,
@@ -74,23 +71,20 @@ export default function SetupScreen() {
     progress.current.seen = Math.max(progress.current.seen, next)
     setStep(next)
   }
-  const next = () => (last ? finish(false) : show(step + 1))
+  const next = () => (last ? finish() : show(step + 1))
 
   // Each step starts on Continue, so Enter moves on.
   useEffect(() => root.current?.querySelector<HTMLButtonElement>('.welcome-go')?.focus(), [step])
 
-  // Enter continues and Esc skips, unless a control or another dialog has the key.
-  const keys = useRef({ next, skip: () => finish(!last) })
-  keys.current = { next, skip: () => finish(!last) }
+  // Enter continues, unless a control or another dialog has the key.
+  const keys = useRef({ next })
+  keys.current = { next }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target as HTMLElement | null
       if (target && target !== document.body && !root.current?.contains(target)) return
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        keys.current.skip()
-      } else if (e.key === 'Enter' && !target?.closest('button, a, input, select, textarea, [role="switch"], [role="radio"]')) {
+      if (e.key === 'Enter' && !target?.closest('button, a, input, select, textarea, [role="switch"], [role="radio"]')) {
         e.preventDefault()
         keys.current.next()
       }
@@ -106,20 +100,14 @@ export default function SetupScreen() {
           <div className="welcome-page" key={step}>
             {STEPS[step] === 'welcome' && <WelcomeStep />}
             {STEPS[step] === 'look' && <LookStep />}
-            {STEPS[step] === 'agents' && <AgentsStep shown={agents} onConnected={(id) => progress.current.connected.add(id)} />}
+            {STEPS[step] === 'agents' && <AgentsStep found={agents} onConnected={(id) => progress.current.connected.add(id)} />}
             {STEPS[step] === 'details' && (
               <DetailsStep channel={channel} onChannel={setChannel} analytics={analytics} onAnalytics={setAnalyticsOn} onCliInstalled={() => (progress.current.cli = true)} />
             )}
           </div>
 
           <div className="welcome-nav">
-            <span className="welcome-nav-start">
-              {!last && (
-                <Button variant="quiet" onClick={() => finish(true)}>
-                  Skip
-                </Button>
-              )}
-            </span>
+            <span className="welcome-nav-start" />
             <StepDots count={STEPS.length} current={step} onPick={(i) => i <= progress.current.seen && show(i)} />
             <span className="welcome-nav-end">
               {step > 0 && (
@@ -162,81 +150,13 @@ function WelcomeStep() {
 
 /* ───────────────────────── Look ───────────────────────── */
 
-/** How many built-in themes to offer after System, Light and Dark, in their order (Tokyo Night first). */
-const OFFERED = 3
-
-/** A theme's colors for one appearance, as custom properties for a preview. Writan's own is
- * worked out like any other's, since app.css only holds the appearance in use. */
-function previewVars(theme: ThemeDef, mode: Appearance): CSSProperties {
-  const vars = themeVars(theme.id === DEFAULT_THEME_ID ? { ...theme, id: 'preview' } : theme, mode)
-  const keep = ['--chrome', '--panel', '--block', '--raised', '--fg', '--line', '--accent']
-  return Object.fromEntries(keep.filter((k) => vars[k]).map((k) => [k, vars[k]])) as CSSProperties
-}
-
-/** A small window in a theme's colors: the title bar with a tab, a sidebar and a page. */
-function Preview({ theme, mode }: { theme: ThemeDef; mode: Appearance }) {
-  const style = useMemo(() => previewVars(theme, mode), [theme, mode])
-  return (
-    <span className="look-pv" style={style} aria-hidden>
-      <span className="look-pv-bar">
-        <i />
-      </span>
-      <span className="look-pv-panel">
-        <span className="look-pv-side">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span className="look-pv-doc">
-          <i className="accent" />
-          <i />
-          <i />
-          <i className="short" />
-        </span>
-      </span>
-    </span>
-  )
-}
-
 function LookStep() {
-  const mode = useWorkspace((s) => s.themeMode)
-  const appearance = useWorkspace((s) => s.theme)
-  const light = useAppearance((s) => s.light)
-  const dark = useAppearance((s) => s.dark)
-  const writan = PRESET_THEMES[0]
-  const plain = light === DEFAULT_THEME_ID && dark === DEFAULT_THEME_ID
-  const themes = PRESET_THEMES.filter((t) => t.id !== DEFAULT_THEME_ID).slice(0, OFFERED)
-
-  const pickMode = (m: ThemeMode) => {
-    useWorkspace.getState().setThemeMode(m)
-    useAppearance.getState().use(DEFAULT_THEME_ID)
-  }
-  const pickTheme = (t: ThemeDef) => useAppearance.getState().use(t.id)
-
-  const card = (key: string, name: string, on: boolean, pick: () => void, preview: ReactNode) => (
-    <button key={key} type="button" role="radio" aria-checked={on} className={`look ${on ? 'on' : ''}`} onClick={pick}>
-      {preview}
-      <span className="look-name">{name}</span>
-    </button>
-  )
-
   return (
     <>
       <Head title="Pick a look" line="You can change it any time in Settings." />
-      <div className="look-grid" role="radiogroup" aria-label="Look">
-        {card(
-          'system',
-          'System',
-          plain && mode === 'system',
-          () => pickMode('system'),
-          <span className="look-pv-split">
-            <Preview theme={writan} mode="light" />
-            <Preview theme={writan} mode="dark" />
-          </span>,
-        )}
-        {card('light', 'Light', plain && mode === 'light', () => pickMode('light'), <Preview theme={writan} mode="light" />)}
-        {card('dark', 'Dark', plain && mode === 'dark', () => pickMode('dark'), <Preview theme={writan} mode="dark" />)}
-        {themes.map((t) => card(t.id, t.name, light === t.id && dark === t.id, () => pickTheme(t), <Preview theme={t} mode={appearance} />))}
+      <div className="welcome-look">
+        <ModePicker />
+        <ThemeGrid themes={PRESET_THEMES} />
       </div>
     </>
   )
@@ -244,9 +164,9 @@ function LookStep() {
 
 /* ───────────────────────── AI agents ───────────────────────── */
 
-/** The agents on this computer: every one in a browser, where there's nothing to find, and null
- * while looking. Looked for when the onboarding opens, so the list is ready on its step. */
-function useFoundAgents(): AgentId[] | null {
+/** Which agents have run on this computer, or null while looking (and in a browser, where there's
+ * nothing to find). Looked for when the onboarding opens, so the answer is ready on its step. */
+function useFoundAgents(): Record<AgentId, boolean> | null {
   const [present, setPresent] = useState<Record<AgentId, boolean> | null>(null)
   useEffect(() => {
     if (!isTauri) return
@@ -256,7 +176,7 @@ function useFoundAgents(): AgentId[] | null {
       setPresent(Object.fromEntries(AGENT_IDS.map((id, i) => [id, found[i]])) as Record<AgentId, boolean>)
     })()
   }, [])
-  return !isTauri ? [...AGENT_IDS] : present ? AGENT_IDS.filter((id) => present[id]) : null
+  return present
 }
 
 /** The MCP address, turning agents on first if someone had turned them off. */
@@ -280,26 +200,19 @@ async function agentsAddress(): Promise<string> {
   return settled
 }
 
-/** Each agent Writan found on this computer, with a button that connects it. */
-function AgentsStep({ shown, onConnected }: { shown: AgentId[] | null; onConnected: (id: AgentId) => void }) {
+/** Every agent Writan sets up, with a button that connects it. One that hasn't run here yet can
+ * still be connected, ready for when it's installed. */
+function AgentsStep({ found, onConnected }: { found: Record<AgentId, boolean> | null; onConnected: (id: AgentId) => void }) {
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
   return (
     <>
       <Head title="AI agents" line="They edit beside you. Connect one now or later in Settings." />
-      {!shown ? (
-        <div className="welcome-empty">
-          <Spinner size={16} /> Looking for agents on this computer…
-        </div>
-      ) : shown.length === 0 ? (
-        <div className="welcome-empty">None found here. Once you install one, connect it from Settings › AI agents.</div>
-      ) : (
-        <div className={`welcome-agents ${shown.length === 1 ? 'one' : ''}`}>
-          {shown.map((id) => (
-            <AgentConnect key={id} id={id} changes={changes} onChange={changed} onConnected={onConnected} />
-          ))}
-        </div>
-      )}
+      <div className="welcome-agents">
+        {AGENT_IDS.map((id) => (
+          <AgentConnect key={id} id={id} missing={!!found && !found[id]} changes={changes} onChange={changed} onConnected={onConnected} />
+        ))}
+      </div>
     </>
   )
 }
@@ -312,7 +225,7 @@ function Done({ children = 'Done' }: { children?: ReactNode }) {
   )
 }
 
-function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
+function AgentConnect({ id, missing, changes, onChange, onConnected }: { id: AgentId; missing: boolean; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
   const { agent, installed, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
@@ -344,6 +257,7 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
         {note?.error && <span className="welcome-hint error">{note.text}</span>}
         {wakeError && <span className="welcome-hint error">{wakeError}</span>}
         {configured && !agentsOn && !wakeError && <span className="welcome-hint">Set up, but agents are turned off.</span>}
+        {missing && !configured && !note && <span className="welcome-hint">Not installed</span>}
       </span>
       {configured && agentsOn ? (
         <Done>Connected</Done>
@@ -447,7 +361,8 @@ function DefaultsRow() {
     }
   }
 
-  const exts = kinds.flatMap((k) => k.extensions.slice(0, 1).map((e) => `.${e}`))
+  // Each type by its extension, except pictures, which come in many and go last: “.tex and image files”.
+  const exts = [...kinds.filter((k) => k.id !== 'image').map((k) => `.${k.extensions[0]}`), ...(kinds.some((k) => k.id === 'image') ? ['image'] : [])]
   return (
     <Row
       icon={<AppWindow size={16} strokeWidth={1.75} />}

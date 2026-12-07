@@ -45,12 +45,13 @@ import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
 import type { DocTab } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { preloadable } from './lib/preloadable'
 
-const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
-const Explorer = lazy(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
+const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
 const ThemeEditorHost = lazy(() => import('./components/ThemeEditor').then((m) => ({ default: m.ThemeEditorHost })))
 const VersionHistory = lazy(() => import('./components/VersionHistory').then((m) => ({ default: m.VersionHistory })))
-const NewFilePicker = lazy(() => import('./components/NewFile').then((m) => ({ default: m.NewFilePicker })))
+const NewFilePicker = preloadable(() => import('./components/NewFile').then((m) => ({ default: m.NewFilePicker })))
 const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) => ({ default: m.ConvertModal })))
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
@@ -152,8 +153,18 @@ function preloadOfficeEditors() {
   })
 }
 
-const SettingsPanel = lazy(() => import('./components/Settings'))
+const SettingsPanel = preloadable(() => import('./components/Settings'))
 const SetupScreen = lazy(() => import('./components/Setup'))
+
+/**
+ * Loads Settings, the command palette, the new-file picker and the folder sidebar once the app
+ * is idle, so their shortcuts open them at once (lib/preloadable.tsx says why a lazy panel came
+ * up late).
+ */
+function preloadPanels() {
+  const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 4000 }) : globalThis.setTimeout(f, 2000))
+  idle(() => void Promise.all([SettingsPanel.preload(), CommandPalette.preload(), NewFilePicker.preload(), Explorer.preload()]).catch(() => {}))
+}
 
 
 /**
@@ -735,7 +746,10 @@ export default function App() {
         restored.current = true
         if (platform.isWindows) openRequested()
         else await drainPending()
-      })().finally(preloadOfficeEditors)
+      })().finally(() => {
+        preloadPanels()
+        preloadOfficeEditors()
+      })
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
     unlisteners.push(platform.listen('open-requested', openRequested))

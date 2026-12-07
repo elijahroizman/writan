@@ -1,16 +1,20 @@
-/* The layout Markdown uses (src/editors/markdown/markdown.css), for plugins. Writan's own
-   variables (--fg, --line, --accent, --font-mono…) apply, since plugins render in its page. */
+/* The layout Markdown uses (src/editors/markdown/markdown.css), for plugins: source and preview
+   in soft blocks, side by side. Writan's own variables (--fg, --block, --radius, --font-mono…)
+   apply, since plugins render in its page. */
 
 .sp-split {
   position: absolute;
   inset: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  --sp-paper: #141414;
+  gap: 8px;
+  padding: 8px 8px 0;
+  --sp-paper: var(--block);
 }
 
-:root[data-theme='light'] .sp-split {
-  --sp-paper: #ffffff;
+.sp-split.mode-read,
+.sp-split.mode-write {
+  gap: 0;
 }
 
 .sp-split.mode-read {
@@ -31,11 +35,9 @@
   min-width: 0;
   min-height: 0;
   display: flex;
+  border-radius: var(--radius);
+  overflow: hidden;
   background: var(--sp-paper);
-}
-
-.sp-split.mode-split .sp-source {
-  border-right: 1px solid var(--line);
 }
 
 .sp-source .cm-editor {
@@ -95,6 +97,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--sp-paper);
   display: flex;
   flex-direction: column;
 }

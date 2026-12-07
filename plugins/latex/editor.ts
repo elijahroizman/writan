@@ -16,22 +16,8 @@ import { parseLog } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 
 const BLANK = `\\documentclass{article}
-\\usepackage{amsmath}
-
-\\title{Untitled}
-\\author{}
-\\date{\\today}
 
 \\begin{document}
-\\maketitle
-
-\\section{Introduction}
-
-Write here. The PDF on the right updates a few seconds after you stop typing.
-
-\\begin{equation}
-  e^{i\\pi} + 1 = 0
-\\end{equation}
 
 \\end{document}
 `
