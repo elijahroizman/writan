@@ -163,9 +163,15 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       compiledAt = Date.now()
       problems = parseLog(result.log, result.file)
       // A new document's body is empty, which makes no pages: nothing has gone wrong yet.
-      const empty = !result.pdf && /No pages of output/.test(result.log)
+      const empty = !result.pdf && /no pages of output/i.test(result.log)
+      if (empty) {
+        // Emptied after a compile: the old PDF goes too, so it isn't shown or saved as this one.
+        pdf = null
+        pdfHost.style.visibility = 'hidden'
+      }
       if (result.pdf) {
         pdf = result.pdf
+        pdfHost.style.visibility = ''
         setEmpty(null)
         // A copy of the PDF in its own tab follows along; it stops once that tab is closed or edited.
         if (pdfTab) pdfTab = context.updateDocument?.({ bytes: result.pdf, name: `${context.title}.pdf` }) ?? false
