@@ -6,8 +6,7 @@
 // Build both with VITE_TEST_HOOKS=1, then:
 //   node scripts/perf-compare.mjs <main's dist> <this dist>
 //
-// PERF_BUDGET_* limits apply to this build only. PERF_ACCEPT=1 reports regressions without
-// failing; CI sets it from the `perf-ok` label.
+// PERF_BUDGET_* limits apply to this build only.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, existsSync } from 'node:fs'
@@ -158,17 +157,12 @@ try {
   lines.push('')
   if (failures.length) lines.push('This build failed scenarios:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
   if (regressions.length) {
-    lines.push('Worse than main:', '', ...regressions.map((r) => `- ${r}`), '')
-    lines.push(
-      process.env.PERF_ACCEPT === '1'
-        ? 'The `perf-ok` label accepts these.'
-        : 'Fix these, or ask the maintainer to add the `perf-ok` label if the cost is worth it, then re-run this job.',
-    )
+    lines.push('Worse than main:', '', ...regressions.map((r) => `- ${r}`))
   } else if (!failures.length) lines.push('Nothing is worse than main.')
   const report = lines.join('\n') + '\n'
   console.log(report)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report)
-  process.exitCode = failures.length || (regressions.length && process.env.PERF_ACCEPT !== '1') ? 1 : 0
+  process.exitCode = failures.length || regressions.length ? 1 : 0
 } finally {
   for (const s of servers) s.stop()
 }

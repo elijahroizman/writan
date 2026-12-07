@@ -800,15 +800,10 @@ jobs:
   perf-compare:
     # Runs the performance corpus on main's build and on this pull request's build on the same
     # runner, and fails when the change makes the app slower or heavier (scripts/perf-compare.mjs).
-    # The `perf-ok` label accepts a regression; only the maintainer adds it.
     name: Performance against main
     needs: [changes, engine-wasm]
     if: ${{ always() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
     steps:
       # main's build first, at the commit this pull request is measured against. Its node modules
       # and document engine come from the caches main's own runs saved.
@@ -920,17 +915,12 @@ jobs:
         run: npx playwright install --only-shell chromium
       - name: Compare with main
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
           # Hard limits for this build alone. The startup byte budget guards the first download.
           PERF_BUDGET_STARTUP_BYTES: "600000"
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: |
-          set -euo pipefail
-          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx perf-ok; then export PERF_ACCEPT=1; fi
-          node scripts/perf-compare.mjs "$RUNNER_TEMP/main-dist" dist
+        run: node scripts/perf-compare.mjs "$RUNNER_TEMP/main-dist" dist
 
   workers:
     name: Worker tests
