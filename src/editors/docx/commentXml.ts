@@ -54,6 +54,16 @@ const serialize = (doc: Document) =>
 const els = (root: Document | Element, name: string, ns = W) => Array.from(root.getElementsByTagNameNS(ns, name))
 const attr = (el: Element, name: string, ns = W) => el.getAttributeNS(ns, name) ?? ''
 
+/**
+ * Text that XML 1.0 can hold. A form feed or vertical tab, as a page or line break pasted from
+ * elsewhere, becomes a new line, a carriage return becomes a new line too, and the other control
+ * characters XML 1.0 forbids, unpaired surrogates and U+FFFE and U+FFFF are dropped. Tabs stay.
+ */
+export const xmlSafe = (text: string) =>
+  text
+    .replace(/\r\n?|[\v\f]/g, '\n')
+    .replace(/[\0-\x08\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+
 export function initialsOf(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean)
   return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : (parts[0] ?? '?').slice(0, 2)).toUpperCase()
@@ -358,7 +368,7 @@ function commentElement(doc: Document, note: Note) {
   c.setAttributeNS(W, 'w:author', note.author)
   c.setAttributeNS(W, 'w:date', note.date)
   c.setAttributeNS(W, 'w:initials', initialsOf(note.author))
-  const lines = note.text.split('\n')
+  const lines = xmlSafe(note.text).split('\n')
   lines.forEach((line, i) => {
     const p = doc.createElementNS(W, 'w:p')
     if (i === lines.length - 1) p.setAttributeNS(W14, 'w14:paraId', note.paraId)
@@ -382,8 +392,11 @@ function commentElement(doc: Document, note: Note) {
 const isW = (el: Element, ...names: string[]) => el.namespaceURI === W && names.includes(el.localName)
 const kids = (el: Element, ...names: string[]) => Array.from(el.children).filter((c) => isW(c, ...names))
 
+/** A key for a run's properties, the same only when every property, spelling settings included, is. */
+const runKey = (props: Element | undefined) => (props ? new XMLSerializer().serializeToString(props) : '')
+
 /**
- * A key for a run's or paragraph's properties that two pieces of text share when they look the same.
+ * A key for a paragraph's properties that two paragraphs share when they look the same.
  * Properties that only say how to check spelling don't change the look, so they are left out, and
  * properties left empty without them count as none.
  */
@@ -401,7 +414,7 @@ const TRACKED = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrCh
 
 /**
  * Whether a comment from the file is only words that share one look: paragraphs of plain runs, with
- * no pictures, tables, links, line breaks, tracked changes or mixed formatting. Only those can be
+ * no pictures, tables, links, line breaks, tracked changes, or runs with different properties. Only those can be
  * edited, because saving writes back everything but the words exactly only for them. So tabs,
  * special hyphens, symbols, carriage returns, spaces at either end of the text and Word's mark
  * anywhere but before all the words also keep a comment from being edited.
@@ -430,7 +443,9 @@ export function isPlainComment(comment: Element) {
       const content = Array.from(child.children).filter((c) => !isW(c, 'rPr', 'lastRenderedPageBreak'))
       if (content.some((c) => !isW(c, 't', 'annotationRef'))) return false
       if (!content.some((c) => isW(c, 't'))) continue
-      const key = lookKey(kids(child, 'rPr')[0])
+      // Saving gives the words one run's properties, so every run must have the same ones, down
+      // to the spelling language.
+      const key = runKey(kids(child, 'rPr')[0])
       if (look !== undefined && key !== look) return false
       look = key
     }
@@ -454,8 +469,8 @@ function putText(run: Element, text: string) {
 /**
  * Put new words into a plain comment from the file (see isPlainComment). Its paragraphs stay, with
  * their attributes and style, and only their runs are replaced: Word's mark in front keeps its own
- * look, and the words take the look of the old ones. The last paragraph keeps the id
- * commentsExtended.xml knows the comment by.
+ * look, and the words take the look of the old ones. The last paragraph stays last, with the id
+ * commentsExtended.xml and commentsIds.xml know the comment by.
  */
 function rewriteComment(el: Element, note: Note) {
   const doc = el.ownerDocument
@@ -466,10 +481,13 @@ function rewriteComment(el: Element, note: Note) {
   const markRPr = markRun && kids(markRun, 'rPr')[0]
   const wordsRun = runs.find((r) => kids(r, 't').length)
   const wordsRPr = wordsRun && kids(wordsRun, 'rPr')[0]
-  const lines = note.text.split('\n')
+  const lines = xmlSafe(note.text).split('\n')
   const last = old.at(-1)
+  // The first lines keep the first paragraphs and the last line keeps the last paragraph, so every
+  // paragraph that stays keeps its own ids, and the last one keeps the id the thread is known by.
+  const kept = old.slice(0, Math.min(lines.length, old.length) - 1)
   const paragraphs = lines.map((line, i) => {
-    let p = old[i]
+    let p = i === lines.length - 1 ? last : kept[i]
     if (!p) {
       // A new line: a paragraph like the last one, without the ids that must stay unique.
       p = last ? (last.cloneNode(false) as Element) : doc.createElementNS(W, 'w:p')
@@ -490,11 +508,10 @@ function rewriteComment(el: Element, note: Note) {
     p.appendChild(words)
     return p
   })
-  for (const p of old.slice(lines.length)) p.remove()
-  for (const p of paragraphs) {
-    if (!p.parentNode) el.appendChild(p)
-    if (attr(p, 'paraId', W14) === note.paraId) p.removeAttributeNS(W14, 'paraId')
-  }
+  for (const p of old) if (!paragraphs.includes(p)) p.remove()
+  // New paragraphs go before the last one.
+  for (const p of paragraphs) if (!p.parentNode) last ? el.insertBefore(p, last) : el.appendChild(p)
+  for (const p of paragraphs.slice(0, -1)) if (attr(p, 'paraId', W14) === note.paraId) p.removeAttributeNS(W14, 'paraId')
   paragraphs.at(-1)!.setAttributeNS(W14, 'w14:paraId', note.paraId)
 }
 
@@ -562,22 +579,48 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
     }
   }
 
-  // commentsExtended.xml: replies point at their thread, resolved threads are done.
-  // Only entries for comments this save writes or deletes are replaced; the rest stay as they were.
+  // commentsExtended.xml: replies point at their thread, resolved threads are done. Only what this
+  // save changes is written: entries of deleted comments go, new comments get one, a reply whose
+  // parent is gone points at its thread, and a thread resolved or reopened marks all its entries.
+  // Every other entry, and the part itself when nothing changed, stays as it was.
   const exRoot = ex.documentElement
-  const managed = new Set(notes.map((n) => n.paraId))
-  for (const [id, el] of existing) if (deleted.has(id)) for (const p of els(el, 'p')) managed.add(attr(p, 'paraId', W14))
-  for (const c of els(ex, 'commentEx', W15)) if (managed.has(attr(c, 'paraId', W15))) c.remove()
-  for (const t of threads) {
-    const entry = (note: Note, parent?: string) => {
-      const c = ex.createElementNS(W15, 'w15:commentEx')
-      c.setAttributeNS(W15, 'w15:paraId', note.paraId)
-      if (parent) c.setAttributeNS(W15, 'w15:paraIdParent', parent)
-      c.setAttributeNS(W15, 'w15:done', t.resolved ? '1' : '0')
-      exRoot.appendChild(c)
+  let exChanged = false
+  const entries = new Map(els(ex, 'commentEx', W15).map((c) => [attr(c, 'paraId', W15), c]))
+  for (const [id, el] of existing) {
+    if (!deleted.has(id)) continue
+    for (const p of els(el, 'p')) {
+      const c = entries.get(attr(p, 'paraId', W14))
+      if (!c) continue
+      c.remove()
+      entries.delete(attr(p, 'paraId', W14))
+      exChanged = true
     }
-    entry(t)
-    for (const r of t.replies) entry(r, t.paraId)
+  }
+  const set = (c: Element, name: string, value: string) => {
+    if (c.getAttributeNS(W15, name) === value) return
+    c.setAttributeNS(W15, `w15:${name}`, value)
+    exChanged = true
+  }
+  for (const t of threads) {
+    const done = t.resolved ? '1' : '0'
+    const root = entries.get(t.paraId)
+    const resolving = (root ? attr(root, 'done', W15) === '1' : false) !== t.resolved
+    const inThread = new Set([t.paraId, ...t.replies.map((r) => r.paraId)])
+    for (const note of [t as Note, ...t.replies]) {
+      let c = entries.get(note.paraId)
+      // A thread from the file that is open and has no entry needs none.
+      if (!c && note === t && note.inFile && !t.resolved) continue
+      if (!c) {
+        c = ex.createElementNS(W15, 'w15:commentEx')
+        c.setAttributeNS(W15, 'w15:paraId', note.paraId)
+        c.setAttributeNS(W15, 'w15:done', done)
+        exRoot.appendChild(c)
+        entries.set(note.paraId, c)
+        exChanged = true
+      } else if (resolving) set(c, 'done', done)
+      const parent = attr(c, 'paraIdParent', W15)
+      if (note !== t && (!parent || !inThread.has(parent) || parent === note.paraId)) set(c, 'paraIdParent', t.paraId)
+    }
   }
 
   // Word 2016+ also keeps durable ids per comment; drop the entries of deleted ones.
@@ -586,14 +629,18 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
   if (idsPath && deleted.size) {
     const ids = (await readPart(zip, idsPath))!
     const durable = new Set<string>()
+    let idsChanged = false
     for (const c of Array.from(ids.documentElement.children)) {
       const paraId = Array.from(c.attributes).find((a) => a.localName === 'paraId')?.value ?? ''
       if (kept.has(paraId)) durable.add(Array.from(c.attributes).find((a) => a.localName === 'durableId')?.value ?? '')
-      else c.remove()
+      else {
+        c.remove()
+        idsChanged = true
+      }
     }
-    zip.file(idsPath, serialize(ids))
     const extensiblePath = Object.keys(zip.files).find((f) => /^word\/commentsExtensible\.xml$/i.test(f))
-    const extensible = extensiblePath ? await readPart(zip, extensiblePath) : null
+    const extensible = idsChanged && extensiblePath ? await readPart(zip, extensiblePath) : null
+    if (idsChanged) zip.file(idsPath, serialize(ids))
     if (extensiblePath && extensible) {
       for (const c of Array.from(extensible.documentElement.children)) {
         const id = Array.from(c.attributes).find((a) => a.localName === 'durableId')?.value
@@ -604,10 +651,10 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
   }
 
   ensurePart(rels, types, COMMENTS_TYPE, commentsPath.replace(/^word\//, ''), COMMENTS_CT)
-  ensurePart(rels, types, COMMENTS_EX_TYPE, exPath.replace(/^word\//, ''), COMMENTS_EX_CT)
+  if (exChanged) ensurePart(rels, types, COMMENTS_EX_TYPE, exPath.replace(/^word\//, ''), COMMENTS_EX_CT)
   zip.file('word/document.xml', serialize(doc))
   zip.file(commentsPath, serialize(comments))
-  zip.file(exPath, serialize(ex))
+  if (exChanged) zip.file(exPath, serialize(ex))
   zip.file('word/_rels/document.xml.rels', serialize(rels))
   zip.file('[Content_Types].xml', serialize(types))
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
