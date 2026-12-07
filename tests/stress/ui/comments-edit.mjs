@@ -15,6 +15,12 @@ const R = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const comment = (id, author, paraId, text) =>
   `<w:comment w:id="${id}" w:author="${author}" w:date="2025-03-04T05:06:07Z" w:initials="X"><w:p w14:paraId="${paraId}"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>${text}</w:t></w:r></w:p></w:comment>`
+const raw = (id, author, paraId, runs) =>
+  `<w:comment w:id="${id}" w:author="${author}" w:date="2025-03-04T05:06:07Z" w:initials="X"><w:p w14:paraId="${paraId}"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr>${runs}</w:p></w:comment>`
+// Word's mark and the words in one run.
+const shared = raw(2, 'Ada Lovelace', '1A000003', '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/><w:t>Shared remark</w:t></w:r>')
+// Bold in the middle and a line break: editing as plain text would lose them.
+const rich = raw(3, 'Ada Lovelace', '1A000004', '<w:r><w:annotationRef/></w:r><w:r><w:t xml:space="preserve">Rich </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:br/><w:t>remark</w:t></w:r>')
 const zip = new JSZip()
 zip.file(
   '[Content_Types].xml',
@@ -27,10 +33,10 @@ zip.file(
 )
 zip.file(
   'word/document.xml',
-  `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`,
+  `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:p w14:paraId="0A000002"><w:commentRangeStart w:id="2"/><w:r><w:t>Second paragraph</w:t></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p w14:paraId="0A000003"><w:commentRangeStart w:id="3"/><w:r><w:t>Third paragraph</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p><w:sectPr/></w:body></w:document>`,
 )
-zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}</w:comments>`)
-zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/></w15:commentsEx>`)
+zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}</w:comments>`)
+zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/></w15:commentsEx>`)
 writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
 
 const { browser, page, logs } = await launch({
@@ -108,6 +114,29 @@ try {
   await page.keyboard.press(redoKey)
   await text('Edited reply').waitFor()
 
+  // A comment whose mark and words share one run.
+  const sharedCard = page.locator('.comment', { hasText: 'Second paragraph' })
+  await sharedCard.click()
+  await sharedCard.getByRole('button', { name: 'Edit comment' }).click()
+  await box.fill('Edited shared')
+  await page.keyboard.press(submitKey)
+  await text('Edited shared').waitFor()
+
+  // A rich comment can't be edited, and says why.
+  const richCard = page.locator('.comment', { hasText: 'Third paragraph' })
+  await richCard.click()
+  const richEdit = richCard.getByRole('button', { name: 'Edit comment' })
+  check('a comment with mixed formatting or a line break can’t be edited', await richEdit.isDisabled())
+  check('its edit button says why', /mixed formatting/.test((await richEdit.getAttribute('title')) ?? ''), await richEdit.getAttribute('title'))
+
+  // Leaving a thread closes its edit box.
+  await card.click()
+  await card.getByRole('button', { name: 'Edit comment' }).click()
+  await box.waitFor()
+  await sharedCard.click()
+  await card.click()
+  check('an edit box closes when its thread stops being active', (await box.count()) === 0)
+
   // Saved into the comments that were already in the file.
   const saved = await bytes()
   const { document, comments, ex } = await parts(saved)
@@ -119,14 +148,21 @@ try {
   check('edited comments keep their style and Word’s comment mark', /CommentText/.test(first) && /<w:annotationRef\/>/.test(first) && /CommentReference/.test(first) && /<w:i\/>/.test(first))
   check('the last paragraph keeps the id its thread is known by', /w14:paraId="1A000001"/.test(first) && /w14:paraId="1A000002"/.test(reply.slice(reply.lastIndexOf('<w:p '))))
   check('the reply still answers the comment', /w15:paraId="1A000002"[^>]*w15:paraIdParent="1A000001"|w15:paraIdParent="1A000001"[^>]*w15:paraId="1A000002"/.test(ex), ex)
-  check('there are still exactly two comments', (comments.match(/<w:comment /g) ?? []).length === 2)
+  check('there are still exactly four comments', (comments.match(/<w:comment /g) ?? []).length === 4)
+  const sharedXml = commentXml(comments, 2)
+  check(
+    'a mark sharing its run with the words keeps only the mark, so the old words don’t come back',
+    sharedXml.includes('Edited shared') && !comments.includes('Shared remark') && (sharedXml.match(/<w:annotationRef\/>/g) ?? []).length === 1 && /CommentReference/.test(sharedXml),
+    sharedXml,
+  )
+  check('a rich comment is saved as it was', commentXml(comments, 3) === rich, commentXml(comments, 3))
   check('the document’s markers are not doubled', (document.match(/<w:commentRangeStart w:id="0"\/>/g) ?? []).length === 1 && (document.match(/<w:commentReference w:id="1"\/>/g) ?? []).length === 1)
 
   writeFileSync(savedCopy, Buffer.from(saved))
   await open(page, savedCopy)
   const visible = (t) => page.locator('.comment-text:visible', { hasText: t })
   await visible('Edited remark').waitFor()
-  check('the saved file reopens with the edited comment and reply', (await visible('Edited reply').count()) === 1 && (await page.locator('.comment:visible').count()) === 1)
+  check('the saved file reopens with the edited comment and reply', (await visible('Edited reply').count()) === 1 && (await page.locator('.comment:visible').count()) === 3)
   await page.screenshot({ path: join(TMP, 'comments-edit.png') })
 
   // Editing again after a save, then saving again, doesn't pile up text.

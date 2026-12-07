@@ -28,6 +28,8 @@ export interface Note {
   paraId: string
   /** Whether the engine's copy of the document holds this comment's markers (it came from the file). */
   inFile: boolean
+  /** A comment from the file with pictures, tables, links, line breaks or mixed formatting, which can't be edited as plain text. */
+  rich?: true
 }
 
 /** Where a thread's text is: a paragraph, an offset into its text, and the text itself. */
@@ -167,6 +169,7 @@ export async function readComments(bytes: Uint8Array): Promise<Thread[]> {
       text: noteText(c),
       paraId: (lastP && attr(lastP, 'paraId', W14)) || newParaId(takenParaIds),
       inFile: true,
+      ...(isPlainComment(c) ? {} : { rich: true as const }),
     }
   })
   return buildThreads(notes, parentOf, done, anchorOf)
@@ -369,29 +372,98 @@ function commentElement(doc: Document, note: Note) {
   return c
 }
 
+const isW = (el: Element, ...names: string[]) => el.namespaceURI === W && names.includes(el.localName)
+const kids = (el: Element, ...names: string[]) => Array.from(el.children).filter((c) => isW(c, ...names))
+
+/** Run properties that only say how to check spelling, which don't change how words look. */
+const rPrKey = (rPr: Element | undefined) => {
+  if (!rPr) return ''
+  const copy = rPr.cloneNode(true) as Element
+  for (const c of kids(copy, 'lang', 'noProof')) c.remove()
+  return new XMLSerializer().serializeToString(copy)
+}
+
 /**
- * Put new words into a comment from the file, keeping its author, date and paragraph style. The
- * last paragraph keeps the id commentsExtended.xml knows the comment by.
+ * Whether a comment from the file is only words that share one look: paragraphs of plain runs, with
+ * no pictures, tables, links, line breaks, tracked changes or mixed formatting. Only those can be
+ * edited, because the editor shows and changes plain text and the rest would be lost.
+ */
+export function isPlainComment(comment: Element) {
+  let look: string | undefined
+  for (const p of Array.from(comment.children)) {
+    if (!isW(p, 'p')) return false
+    for (const child of Array.from(p.children)) {
+      if (isW(child, 'pPr', 'proofErr')) continue
+      if (!isW(child, 'r')) return false
+      const content = Array.from(child.children).filter((c) => !isW(c, 'rPr', 'lastRenderedPageBreak'))
+      if (content.some((c) => !isW(c, 't', 'tab', 'annotationRef'))) return false
+      if (!content.some((c) => isW(c, 't', 'tab'))) continue
+      const key = rPrKey(kids(child, 'rPr')[0])
+      if (look !== undefined && key !== look) return false
+      look = key
+    }
+  }
+  return true
+}
+
+/** Fill `run` with `text`, tabs as Word's tab elements. */
+function putText(run: Element, text: string) {
+  const doc = run.ownerDocument
+  text.split('\t').forEach((part, i) => {
+    if (i > 0) run.appendChild(doc.createElementNS(W, 'w:tab'))
+    if (!part) return
+    const t = doc.createElementNS(W, 'w:t')
+    t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve')
+    t.textContent = part
+    run.appendChild(t)
+  })
+}
+
+/**
+ * Put new words into a plain comment from the file (see isPlainComment). Its paragraphs stay, with
+ * their attributes and style, and only their runs are replaced: Word's mark in front keeps its own
+ * look, and the words take the look of the old ones. The last paragraph keeps the id
+ * commentsExtended.xml knows the comment by.
  */
 function rewriteComment(el: Element, note: Note) {
-  const first = Array.from(el.children).find((c) => c.namespaceURI === W && c.localName === 'p')
-  const pPr = first && Array.from(first.children).find((c) => c.namespaceURI === W && c.localName === 'pPr')
-  // The run with Word's mark in front of the comment, as styled in the file.
-  const mark = els(el, 'annotationRef')[0]?.parentElement
-  // The formatting of the comment's first words, for the new ones.
-  const run = first && segments(first)[0]?.run
-  const rPr = run && Array.from(run.children).find((c) => c.namespaceURI === W && c.localName === 'rPr')
-  const fresh = commentElement(el.ownerDocument, note)
-  // Tables and pictures go too: the new words are plain text, as Writan shows them.
-  while (el.firstChild) el.removeChild(el.firstChild)
-  els(fresh, 'p').forEach((p, i) => {
-    if (pPr) p.insertBefore(pPr.cloneNode(true), p.firstChild)
-    const runs = Array.from(p.children).filter((c) => c.localName === 'r')
-    if (i === 0 && mark) p.replaceChild(mark.cloneNode(true), runs[0])
-    const words = runs.at(-1)!
-    if (rPr) words.insertBefore(rPr.cloneNode(true), words.firstChild)
-    el.appendChild(p)
+  const doc = el.ownerDocument
+  const old = kids(el, 'p')
+  const runs = old.flatMap((p) => kids(p, 'r'))
+  // Word's mark: only the reference and its run's look, even when the run also holds words.
+  const markRun = runs.find((r) => kids(r, 'annotationRef').length)
+  const markRPr = markRun && kids(markRun, 'rPr')[0]
+  const wordsRun = runs.find((r) => kids(r, 't', 'tab').length)
+  const wordsRPr = wordsRun && kids(wordsRun, 'rPr')[0]
+  const lines = note.text.split('\n')
+  const last = old.at(-1)
+  const paragraphs = lines.map((line, i) => {
+    let p = old[i]
+    if (!p) {
+      // A new line: a paragraph like the last one, without the ids that must stay unique.
+      p = last ? (last.cloneNode(false) as Element) : doc.createElementNS(W, 'w:p')
+      for (const a of ['paraId', 'textId']) p.removeAttributeNS(W14, a)
+      const pPr = last && kids(last, 'pPr')[0]
+      if (pPr) p.appendChild(pPr.cloneNode(true))
+    }
+    for (const c of kids(p, 'r', 'proofErr')) c.remove()
+    if (i === 0 && markRun) {
+      const mark = markRun.cloneNode(false) as Element
+      if (markRPr) mark.appendChild(markRPr.cloneNode(true))
+      mark.appendChild(doc.createElementNS(W, 'w:annotationRef'))
+      p.appendChild(mark)
+    }
+    const words = wordsRun ? (wordsRun.cloneNode(false) as Element) : doc.createElementNS(W, 'w:r')
+    if (wordsRPr) words.appendChild(wordsRPr.cloneNode(true))
+    putText(words, line)
+    p.appendChild(words)
+    return p
   })
+  for (const p of old.slice(lines.length)) p.remove()
+  for (const p of paragraphs) {
+    if (!p.parentNode) el.appendChild(p)
+    if (attr(p, 'paraId', W14) === note.paraId) p.removeAttributeNS(W14, 'paraId')
+  }
+  paragraphs.at(-1)!.setAttributeNS(W14, 'w14:paraId', note.paraId)
 }
 
 const EMPTY_COMMENTS = `<w:comments xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="${MC}" mc:Ignorable="w14"/>`
@@ -450,7 +522,7 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
     const el = existing.get(note.id)
     if (el && !deleted.has(note.id)) {
       // A comment from an older file gets the paragraph id it was given when read.
-      if (noteText(el) !== note.text) rewriteComment(el, note)
+      if (noteText(el) !== note.text && isPlainComment(el)) rewriteComment(el, note)
       const lastP = els(el, 'p').at(-1)
       if (lastP && !attr(lastP, 'paraId', W14)) lastP.setAttributeNS(W14, 'w14:paraId', note.paraId)
     } else if (!el) {

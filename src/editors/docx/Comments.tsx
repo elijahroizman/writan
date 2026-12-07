@@ -569,6 +569,7 @@ function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Ed
   const [editing, setEditing] = useState<string | null>(null)
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest' })
+    else setEditing(null)
   }, [active])
   // Undo can take away the reply being changed.
   const editingNote = editing === thread.id ? thread : thread.replies.find((r) => r.id === editing)
@@ -586,7 +587,14 @@ function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Ed
       <div className="comment-text">{note.text}</div>
     )
   const editButton = (note: Note, label: string) => (
-    <IconButton label={label} size="sm" onClick={() => setEditing(note.id)}>
+    <IconButton
+      label={label}
+      size="sm"
+      disabled={note.rich}
+      // Editing would lose what plain text can't hold.
+      {...(note.rich && { title: "Can't edit: it has pictures, tables, links, line breaks or mixed formatting" })}
+      onClick={() => setEditing(note.id)}
+    >
       <Pencil size={13} />
     </IconButton>
   )
