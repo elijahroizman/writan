@@ -1741,7 +1741,7 @@ async function boot({ module, wasmUrl }: Boot) {
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
   internals = engine as unknown as NativeInternals
-  // Open pages keep their decoded images; let them go soon after use. Enough stay open for the
-  // pages on screen and either side, so scrolling back and forth doesn't parse them again.
-  internals.cache.updateConfig({ maxPagesPerDocument: 12, pageTtl: 3500 })
+  // Open pages keep their decoded images; let them go soon after use. Six cover the pages on screen
+  // and one either side at the usual zooms.
+  internals.cache.updateConfig({ maxPagesPerDocument: 6, pageTtl: 2000 })
 }
