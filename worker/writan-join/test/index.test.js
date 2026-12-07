@@ -533,12 +533,29 @@ test("a delete reads no whole table, and puts back a lost alarm", async () => {
   assert.equal(shard.alarmAt, alarm, "a room is left, so the alarm stays");
   assert.equal(shard.counts.minScans, scans);
 
-  // Cloudflare gave up on the alarm; the next delete puts one back for the events left.
+  // Cloudflare gave up on the alarm; the next delete puts one back, for the next hour, without
+  // looking for the oldest row.
   (await shard.live()).alarmAt = null;
   shard.setAlarmDirect(null);
+  const before = Date.now();
   assert.equal((await del(b)).status, 204);
-  const ts = shard.db.prepare("SELECT MIN(ts) AS t FROM rate_limits").get().t;
-  assert.equal(shard.alarmAt, alarmFor(ts + 10 * 60 * 1000));
+  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  assert.equal(shard.counts.minScans, scans);
+});
+
+test("after a failed alarm, the next request puts one back", async () => {
+  const shard = createEnv();
+  await create(shard.env);
+  shard.faults.failOn = /DELETE FROM rooms WHERE expires_at/;
+  await assert.rejects(shard.fireAlarm());
+  shard.faults.failOn = null;
+  // Cloudflare's retries ran out: no alarm stored.
+  shard.setAlarmDirect(null);
+  assert.equal(shard.alarmAt, null);
+  const before = Date.now();
+  const res = await worker.fetch(req("/rooms/100000", { ip: "198.51.100.50" }), shard.env);
+  assert.equal(res.status, 404);
+  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
 });
 
 test("a renewal puts back a lost alarm", async () => {

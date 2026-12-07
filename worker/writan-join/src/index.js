@@ -154,6 +154,9 @@ export class RoomDirectory extends DurableObject {
     this.sql = ctx.storage.sql;
     // The alarm's time as stored, kept here so a write doesn't have to ask storage.
     this.alarmAt = null;
+    // Set when an alarm failed. Cloudflare retries an alarm six times, then drops it, so the next
+    // request puts one back.
+    this.alarmFailed = false;
     // Each address's wrong codes in the last minute, oldest first, and the addresses in the order
     // of their last wrong code. Kept in memory, not SQLite, so a wrong code writes no row. A timer
     // stays set until the newest one is a minute old, which keeps the object from hibernating and
@@ -226,8 +229,29 @@ export class RoomDirectory extends DurableObject {
 
   async alarm() {
     this.alarmAt = null;
-    this.prune(Date.now());
-    this.scheduleNextPrune();
+    try {
+      this.prune(Date.now());
+      this.scheduleNextPrune();
+      this.alarmFailed = false;
+    } catch (e) {
+      this.alarmFailed = true;
+      throw e;
+    }
+  }
+
+  // With no alarm but rows left (Cloudflare gave up retrying it), sets one for the next hour. It
+  // only checks whether a row exists: finding the oldest reads the whole table, so the alarm does
+  // that.
+  repairAlarm(now) {
+    if (this.alarmAt !== null) return;
+    if (this.hasRow("rooms") || this.hasRow("rate_limits")) this.setAlarmAt(now);
+  }
+
+  // Before each request: after a failed alarm, put one back.
+  checkAlarm(now) {
+    if (!this.alarmFailed) return;
+    this.alarmFailed = false;
+    this.repairAlarm(now);
   }
 
   countRecentCreates(ip, now) {
@@ -323,6 +347,7 @@ export class RoomDirectory extends DurableObject {
 
   create(ip, addr) {
     const now = Date.now();
+    this.checkAlarm(now);
     if (this.countRecentCreates(ip, now) >= MAX_CREATES_PER_IP) return { status: 429 };
     // All or nothing: a failed write can't leave a room without its create event.
     const res = this.ctx.storage.transactionSync(() => {
@@ -339,6 +364,7 @@ export class RoomDirectory extends DurableObject {
 
   lookup(ip, code) {
     const now = Date.now();
+    this.checkAlarm(now);
     const misses = this.recentMisses(ip, now);
     if (misses >= MAX_MISSES_PER_IP) return { status: 429, retryAfter: 60 };
     // Too many addresses guessing at once to track: only those already tracked may look up, until
@@ -367,6 +393,7 @@ export class RoomDirectory extends DurableObject {
 
   rotate(oldCode, secret, addr) {
     const now = Date.now();
+    this.checkAlarm(now);
     // All or nothing: a failed insert can't leave the old code deleted.
     const res = this.ctx.storage.transactionSync(() => {
       const row = this.hostRow(oldCode, secret, now);
@@ -385,21 +412,21 @@ export class RoomDirectory extends DurableObject {
   // still has it, since nobody else can have it then: a host that slept keeps its code.
   renew(code, secret) {
     const now = Date.now();
+    this.checkAlarm(now);
     if (!this.hostRow(code, secret, now)) return { status: 404 };
     const expiresAt = now + ROOM_TTL_MS;
     this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
-    // Puts back an alarm lost after Cloudflare gave up retrying it.
     this.noteWrite(expiresAt + RETENTION_MS);
     return { status: 200, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
   }
 
   remove(code, secret) {
     const now = Date.now();
+    this.checkAlarm(now);
     if (!this.hostRow(code, secret, now)) return { status: 404 };
     this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
     if (this.alarmAt === null) {
-      // Cloudflare gave up retrying the alarm: put it back.
-      this.scheduleNextPrune();
+      this.repairAlarm(now);
     } else if (!this.hasRow("rooms")) {
       // The last room gone: the create events can go when their window ends, not a day later, and
       // with nothing left there's nothing to wake for. Checks for any row rather than the oldest,
