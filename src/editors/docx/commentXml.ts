@@ -375,13 +375,22 @@ function commentElement(doc: Document, note: Note) {
 const isW = (el: Element, ...names: string[]) => el.namespaceURI === W && names.includes(el.localName)
 const kids = (el: Element, ...names: string[]) => Array.from(el.children).filter((c) => isW(c, ...names))
 
-/** Run properties that only say how to check spelling, which don't change how words look. */
-const rPrKey = (rPr: Element | undefined) => {
-  if (!rPr) return ''
-  const copy = rPr.cloneNode(true) as Element
-  for (const c of kids(copy, 'lang', 'noProof')) c.remove()
+/**
+ * A key for a run's or paragraph's properties that two pieces of text share when they look the same.
+ * Properties that only say how to check spelling don't change the look, so they are left out, and
+ * properties left empty without them count as none.
+ */
+const lookKey = (props: Element | undefined) => {
+  if (!props) return ''
+  const copy = props.cloneNode(true) as Element
+  for (const rPr of [copy, ...kids(copy, 'rPr')]) for (const c of kids(rPr, 'lang', 'noProof')) c.remove()
+  for (const rPr of kids(copy, 'rPr')) if (!rPr.children.length && !rPr.attributes.length) rPr.remove()
+  if (!copy.children.length && !copy.attributes.length) return ''
   return new XMLSerializer().serializeToString(copy)
 }
+
+/** Elements that record a tracked change, including changes to formatting. */
+const TRACKED = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'tblGridChange', 'trPrChange', 'tcPrChange', 'numberingChange'])
 
 /**
  * Whether a comment from the file is only words that share one look: paragraphs of plain runs, with
@@ -389,16 +398,22 @@ const rPrKey = (rPr: Element | undefined) => {
  * edited, because the editor shows and changes plain text and the rest would be lost.
  */
 export function isPlainComment(comment: Element) {
+  if (Array.from(comment.getElementsByTagNameNS(W, '*')).some((el) => TRACKED.has(el.localName))) return false
   let look: string | undefined
+  let paragraph: string | undefined
   for (const p of Array.from(comment.children)) {
     if (!isW(p, 'p')) return false
+    // Saving can merge, split or drop paragraphs, so they all need the same properties too.
+    const pKey = lookKey(kids(p, 'pPr')[0])
+    if (paragraph !== undefined && pKey !== paragraph) return false
+    paragraph = pKey
     for (const child of Array.from(p.children)) {
       if (isW(child, 'pPr', 'proofErr')) continue
       if (!isW(child, 'r')) return false
       const content = Array.from(child.children).filter((c) => !isW(c, 'rPr', 'lastRenderedPageBreak'))
       if (content.some((c) => !isW(c, 't', 'tab', 'annotationRef'))) return false
       if (!content.some((c) => isW(c, 't', 'tab'))) continue
-      const key = rPrKey(kids(child, 'rPr')[0])
+      const key = lookKey(kids(child, 'rPr')[0])
       if (look !== undefined && key !== look) return false
       look = key
     }
