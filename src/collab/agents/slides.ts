@@ -4,7 +4,7 @@
 // answers with the shape or slide as it is once everyone has the change.
 
 import type { Element, SlidesEngine } from '../../engine/slides/engine'
-import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
+import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -549,8 +549,7 @@ async function cropPicture(e: SlidesEngine, args: Args): Promise<Answer> {
   let crop: [number, number, number, number]
   let to = { x, y, w, h }
   if (fit === 'fill' || fit === 'fit') {
-    const size = await naturalSize(e.media, el.media)
-    if (e.disposed) throw new ToolError('The document closed.')
+    const size = await whileOpen(e, naturalSize(e.media, el.media))
     if (!size) throw new ToolError('Writan can’t read that picture’s size, so it can’t fit it. Give left, top, right and bottom instead.')
     // Another call may have made another slide active meanwhile, or someone changed this one.
     i = slideIndex(e, int(args, 'slide'))
@@ -699,12 +698,10 @@ function addShape(e: SlidesEngine, args: Args): Answer {
 async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
   slideIndex(e, int(args, 'slide'))
   checkSize(args)
-  const got = await pictureBytes(args, local)
-  if (e.disposed) throw new ToolError('The document closed.')
+  const got = await whileOpen(e, pictureBytes(args, local))
   const type = pictureType(got.bytes)
   if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide.')
-  const pic = await scaledPicture(got.bytes, type, e.width * 2, e.height * 2)
-  if (e.disposed) throw new ToolError('The document closed.')
+  const pic = await whileOpen(e, scaledPicture(got.bytes, type, e.width * 2, e.height * 2))
   // The slide is found once the picture has loaded, as when any edit starts.
   const i = slideIndex(e, int(args, 'slide'))
   e.run({ cmd: 'setActive', index: i })
