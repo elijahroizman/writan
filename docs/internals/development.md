@@ -4,7 +4,7 @@ AI agents: also read [AGENTS.md](../../AGENTS.md). It has the rules for pull req
 
 ## Setup
 
-You need [Node.js](https://nodejs.org) 20.19+ or 22.12+ (every job in `.github/workflows/ci.yml` uses Node 24), [Rust](https://rustup.rs), and your system's build tools:
+You need [Node.js](https://nodejs.org) 20.19+ or 22.12+ (CI sets up Node 24), [Rust](https://rustup.rs), and your system's build tools:
 
 - Mac: `xcode-select --install`
 - Windows: [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++". WebView2 already comes with Windows 10 and 11.
