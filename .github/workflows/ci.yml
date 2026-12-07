@@ -837,6 +837,7 @@ jobs:
       - name: Main's wasm-bindgen version
         id: base-wb
         run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      # Under the same rustc key as this pull request's engine, so both use the same compiler.
       - name: Main's document engine
         id: base-engine
         uses: actions/cache/restore@v4
@@ -845,39 +846,31 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      # The preinstalled rustc can lag the stable one main's run cached the engine under.
-      - id: base-toolchain
-        uses: dtolnay/rust-toolchain@stable
-        if: steps.base-engine.outputs.cache-hit != 'true'
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      # On a miss, main's engine is built with that compiler: stable if this run built the pull
+      # request's engine, or else the runner's own rustc.
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.base-engine.outputs.cache-hit != 'true' && needs.engine-wasm.result == 'success'
         with:
           targets: wasm32-unknown-unknown
-      - name: Main's document engine, under stable's key
-        id: base-engine-stable
-        if: steps.base-engine.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            src/engine/wasm
-            src/lib/pdf/wasm
-            src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.base-toolchain.outputs.cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - if: steps.base-engine.outputs.cache-hit != 'true' && needs.engine-wasm.result != 'success'
+        run: rustup target add wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
-        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true'
         with:
           workspaces: crates
       - uses: taiki-e/install-action@v2
-        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ steps.base-wb.outputs.version }}
       - name: Install Binaryen wasm-opt
-        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-binaryen
       - name: Build main
         env:
           VITE_TEST_HOOKS: "1"
           WRITAN_REQUIRE_WASM_OPT: "1"
-          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit == 'true' || steps.base-engine-stable.outputs.cache-hit == 'true' }}
+          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit }}
         run: |
           set -euo pipefail
           if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi

@@ -5,20 +5,21 @@
 // always gets the warmer machine. Every scenario gets 2 pairs. One where a metric looks worse in
 // either pair gets 4 more. A metric is worse only when it is past its threshold in at least 2 of
 // every 3 pairs, so one slow run on a shared machine can't fail the job or hide a regression.
-// Memory is the PSS of the page's renderer processes (Linux only): what they still hold after
+// Memory is the PSS of the page's renderer processes, on Linux only: what they still hold after
 // full collections at the end of the scenario, and their peak, sampled every 100 ms. The peak
 // depends on when the collector runs, so it only catches large spikes.
 //
 // Build both with VITE_TEST_HOOKS=1, then:
 //   node scripts/perf-compare.mjs <main's dist> <this dist>
 //
-// PERF_BUDGET_* limits apply to this build only.
+// PERF_BUDGET_* limits apply to this build only. Elsewhere than Linux it compares timings and
+// bytes only.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { appendFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { pageMemoryMb } from '../tests/stress/perf/pss.mjs'
+import { descendants, pageMemoryMb } from '../tests/stress/perf/pss.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const dirs = process.argv.slice(2).map((d) => resolve(d))
@@ -28,14 +29,18 @@ const fixtures = `${root}tests/stress/perf/generated/`
 const HOST = '127.0.0.1'
 const FIRST_PAIRS = 2
 const MORE_PAIRS = 4
+const RUN_TIMEOUT_MS = 180_000
+const linux = process.platform === 'linux'
 
 // In one pair, a metric is worse when this build's value is over `ratio` times main's and more
 // than `floor` above it. The floor is the smallest change a person could notice.
 const ms = (key, floor, ratio = 1.25) => ({ key, unit: 'ms', ratio, floor })
-const mem = [
-  { key: 'retainedMb', unit: 'MB', ratio: 1.1, floor: 10 },
-  { key: 'peakMb', unit: 'MB', ratio: 1.25, floor: 40 },
-]
+const mem = linux
+  ? [
+      { key: 'retainedMb', unit: 'MB', ratio: 1.1, floor: 10 },
+      { key: 'peakMb', unit: 'MB', ratio: 1.25, floor: 40 },
+    ]
+  : []
 const SCENARIOS = [
   { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('saveMs', 10), ...mem] },
@@ -51,8 +56,23 @@ const SCENARIOS = [
 ]
 
 const children = new Set()
-const stopAll = () => {
-  for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL')
+/** Stops a child and the browser under it. */
+function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const tree = linux ? descendants(child.pid) : []
+  child.kill('SIGKILL')
+  for (const pid of tree) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+  }
+}
+const stopAll = () => children.forEach(stop)
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    stopAll()
+    process.exit(128 + (sig === 'SIGINT' ? 2 : 15))
+  })
 }
 
 /** Serves one build with Vite's preview server, once that server says it is listening. */
@@ -96,11 +116,18 @@ async function bench(url, scenario, isHead) {
   child.stdout.on('data', (c) => (out += c))
   child.stderr.on('data', (c) => (err += c))
   let peakMb = 0
-  const sampler = setInterval(() => (peakMb = Math.max(peakMb, pageMemoryMb(child.pid))), 100)
+  const sampler = linux ? setInterval(() => (peakMb = Math.max(peakMb, pageMemoryMb(child.pid))), 100) : null
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    stop(child)
+  }, RUN_TIMEOUT_MS)
   // 'close' waits for the pipes too, so the output is complete.
   const [code, signal] = await once(child, 'close')
+  clearTimeout(timer)
   clearInterval(sampler)
   children.delete(child)
+  if (timedOut) return { problem: `timed out after ${RUN_TIMEOUT_MS / 1000} s` }
   const tail = () => (out + err).trim().split('\n').slice(-15).join('\n')
   if (code !== 0 || signal) {
     let failures = null
@@ -131,7 +158,10 @@ const median = (xs) => {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
-/** Per metric: the medians, and in how many complete pairs this build was past the threshold. */
+/**
+ * Per metric: the medians, the median change across pairs, and how many pairs were past the
+ * threshold. It votes only when at least 2 of every 3 attempted pairs have the metric.
+ */
 function compare(r) {
   return r.metrics.map((m) => {
     const pairs = r.pairs.map(([b, h]) => [value(b, m.key), value(h, m.key)]).filter(([b, h]) => b !== null && h !== null)
@@ -139,8 +169,10 @@ function compare(r) {
     const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
     const base = median(pairs.map(([b]) => b))
     const head = median(pairs.map(([, h]) => h))
-    const enough = pairs.length > 0 && pairs.length * 3 >= r.pairs.length * 2
-    return { ...m, base, head, pairs: pairs.length, missing: !enough, worse: enough && worsePairs * 3 >= pairs.length * 2, suspect: worsePairs > 0, better: enough && betterPairs * 3 >= pairs.length * 2 }
+    const change = median(pairs.filter(([b]) => b > 0).map(([b, h]) => (h - b) / b))
+    const enough = pairs.length > 0 && pairs.length * 3 >= r.runs * 2
+    const vote = (n) => enough && n * 3 >= r.runs * 2
+    return { ...m, base, head, change, pairs: pairs.length, worsePairs, missing: !enough, worse: vote(worsePairs), suspect: worsePairs > 0, better: vote(betterPairs) }
   })
 }
 
@@ -153,7 +185,7 @@ try {
   // One unmeasured start on each build, so the first scenario doesn't pay for cold caches.
   for (const url of [mainUrl, headUrl]) await bench(url, SCENARIOS[0], false)
 
-  const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0 }))
+  const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0, retries: 0 }))
   const pair = async (r) => {
     const headFirst = r.runs++ % 2 === 1
     const got = {}
@@ -163,18 +195,28 @@ try {
       got[isHead ? 'head' : 'base'] = json
     }
     if (got.base && got.head) r.pairs.push([got.base, got.head])
+    return !!(got.base && got.head)
+  }
+  // A pair main's build failed is tried again, twice at most per scenario. A scenario this pull
+  // request adds can't run on main, so it fails every time and is reported as not compared.
+  const measure = async (r) => {
+    if (!(await pair(r)) && !r.problems.length && r.retries < 2) {
+      r.retries++
+      r.runs--
+      await pair(r)
+    }
   }
   for (const r of results) {
     console.log(`Measuring ${r.name}`)
-    for (let i = 0; i < FIRST_PAIRS; i++) await pair(r)
+    for (let i = 0; i < FIRST_PAIRS; i++) await measure(r)
   }
   for (const r of results.filter((r) => !r.problems.length && compare(r).some((m) => m.suspect))) {
     console.log(`Measuring ${r.name} ${MORE_PAIRS} more times`)
-    for (let i = 0; i < MORE_PAIRS; i++) await pair(r)
+    for (let i = 0; i < MORE_PAIRS; i++) await measure(r)
   }
 
   const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
-  const lines = ['## Performance against main', '', '| Scenario | Metric | main | this PR | Change | Runs |', '| --- | --- | ---: | ---: | --- | ---: |']
+  const lines = ['## Performance against main', '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
   const regressions = []
   const failures = []
   const notCompared = []
@@ -184,13 +226,13 @@ try {
     else if (!r.pairs.length) notCompared.push(`${r.name}: main's build failed every run: ${r.baseProblems[0]}`)
     for (const m of compare(r)) {
       if (r.pairs.length && m.missing) failures.push(`${r.name}: ${m.key} is missing from too many runs`)
-      const pct = m.base && m.head !== null ? Math.round(((m.head - m.base) / m.base) * 100) : null
-      const change = m.worse ? `**${pct}% worse**` : m.better ? `${pct}% better` : pct === null ? '' : `${pct}%, within noise`
+      const pct = m.change === null ? null : `${m.change > 0 ? '+' : ''}${Math.round(m.change * 100)}%`
+      const change = m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
       if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here`)
-      lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${m.pairs} |`)
+      lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${m.worsePairs} of ${r.runs} |`)
     }
   }
-  lines.push('', 'retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 100 ms.', '')
+  lines.push('', 'Change is the median change across pairs. retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 100 ms.', '')
   if (notCompared.length === results.length) failures.push('main’s build failed every scenario')
   if (notCompared.length) lines.push('Not compared:', '', ...notCompared.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
   if (failures.length) lines.push('Measurement failed:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
