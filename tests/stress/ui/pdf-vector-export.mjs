@@ -294,6 +294,39 @@ function overflowWorkbook() {
   ])
 }
 
+const beforeUnderline = 'Before underline sentinel'
+const afterUnderline = 'After underline sentinel'
+
+// One top-aligned, double-underlined 300pt letter merged across A15:A44. Its glyphs end above the
+// page break after row 37, and its second underline crosses it, so page 2 must still draw that line.
+function underlineWorkbook() {
+  const fillerRows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `<row r="${from + i}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Underline" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><u val="double"/><sz val="300"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A46"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="60" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>${beforeUnderline}</t></is></c></row>
+        ${fillerRows(2, 14)}
+        <row r="15"><c r="A15" s="1" t="inlineStr"><is><t>U</t></is></c></row>
+        ${fillerRows(16, 45)}
+        <row r="46"><c r="A46" t="inlineStr"><is><t>${afterUnderline}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A15:A44"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
 function wordSvg(svg) {
   return word(
     paragraph('Unsupported SVG sentinel') +
@@ -470,8 +503,8 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
       }
       let tile
       if (zoom) {
-        const rect = { x: 36, y: 36, w: 440, h: 92 }
-        const { width, height, bands } = await call('render', pages[0].key, 4, rect)
+        const { page = 0, rect = { x: 36, y: 36, w: 440, h: 92 } } = zoom === true ? {} : zoom
+        const { width, height, bands } = await call('render', pages[page].key, 4, rect)
         const canvas = new OffscreenCanvas(width, height)
         const ctx = canvas.getContext('2d', { willReadFrequently: true })
         for (const { y, height: rows, image, data } of bands) {
@@ -708,6 +741,18 @@ try {
           const text = runs.map(({ text }) => text).join('\n')
           assert.ok(!text.includes(overflowTop), `The clipped top line is in page ${i + 1}'s text`)
         }
+      },
+    },
+    {
+      name: 'Excel underline below a merged cell\'s glyphs still paints across a page break', file: 'underline.xlsx', source: underlineWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeUnderline, 'U'], [afterUnderline]],
+      // The top of page 2's content, where the second underline continues from page 1.
+      zoom: { page: 1, rect: { x: 28, y: 28, w: 300, h: 12 } },
+      check({ tile, details }) {
+        assert.ok(tile.ink > 1000, `Expected the double underline's second line at the top of page 2: ${JSON.stringify(tile)}`)
+        // Its glyphs end on page 1, so page 2 draws the line without the searchable letter.
+        const text = details[1].runs.map(({ text }) => text)
+        assert.ok(!text.some((run) => /\bU\b/.test(run)), `The letter is in page 2's text: ${JSON.stringify(text)}`)
       },
     },
     {
