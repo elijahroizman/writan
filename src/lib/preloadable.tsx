@@ -24,7 +24,8 @@ export function preloadable<T extends ComponentType<any>>(load: () => Promise<{ 
     const [, setReady] = useState(false)
     const [error, setError] = useState<unknown>(null)
     useEffect(() => {
-      if (loaded) return
+      // In between this render and now, the chunk may have come in: render again with it.
+      if (loaded) return setReady(true)
       let live = true
       preload().then(
         () => live && setReady(true),
