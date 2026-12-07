@@ -30,6 +30,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       web: ${{ steps.filter.outputs.web }}
       packaging: ${{ steps.filter.outputs.packaging }}
+      windows-hooks: ${{ steps.filter.outputs.windows-hooks }}
       release: ${{ steps.filter.outputs.release }}
       workers: ${{ steps.filter.outputs.workers }}
       properties: ${{ steps.filter.outputs.properties }}
@@ -81,6 +82,11 @@ jobs:
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
               - '.github/workflows/ci.yml'
+            windows-hooks:
+              - 'src-tauri/windows/hooks.nsh'
+              - 'scripts/check-windows-hooks.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/apt-install/**'
             release:
               - 'scripts/nightly.mjs'
               - 'scripts/check-nightly.mjs'
@@ -540,6 +546,22 @@ jobs:
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
       # original, which once kept shared documents from connecting at all.
       - run: cargo test --lib collab
+
+  windows-hooks:
+    name: Windows installer hooks
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.windows-hooks == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: NSIS
+        uses: ./.github/actions/apt-install
+        with:
+          name: nsis
+          run: sudo apt-get install -y --no-install-recommends nsis
+      - run: python3 scripts/check-windows-hooks.py
 
   frontend:
     # The browser tests in six shards at once. The document engine comes from cache (or from the
@@ -1040,7 +1062,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, frontend, perf-compare, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-compare, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:
