@@ -284,8 +284,9 @@ function readDirectory(bytes: Uint8Array, view: DataView, le: boolean, ifd: numb
   return values
 }
 
+/** The byte order, from "II" or "MM" exactly, as UTIF.js reads it. */
 function header(bytes: Uint8Array): { view: DataView; le: boolean } | null {
-  if (bytes.length < 8) return null
+  if (bytes.length < 8 || bytes[0] !== bytes[1]) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
   return le === null || view.getUint16(2, le) !== 42 ? null : { view, le }
@@ -300,10 +301,16 @@ export function tiffDamaged(bytes: Uint8Array): boolean {
   const head = header(bytes)
   if (!head) return true
   const seen = new Set<number>()
+  // Directories that don't overlap hold no more entries than the file has room for, so more means
+  // damage, and the walk stays in proportion to the file.
+  let entries = 0
   let ifd = head.view.getUint32(4, head.le)
   while (ifd !== 0) {
     if (seen.has(ifd) || seen.size >= MAX_DIRECTORIES) return true
     seen.add(ifd)
+    if (ifd + 2 > bytes.length) return true
+    entries += head.view.getUint16(ifd, head.le)
+    if (entries * 12 > bytes.length) return true
     const tags = readDirectory(bytes, head.view, head.le, ifd)
     if (!tags) return true
     if ((tags.has(322) || tags.has(323)) && !((tags.get(322) ?? 0) > 0 && (tags.get(323) ?? 0) > 0)) return true
