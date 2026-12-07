@@ -189,13 +189,16 @@ function entryValues(bytes: Uint8Array, view: DataView, le: boolean, entry: numb
 
 /** Bytes per value of each TIFF field type, by type number. */
 const TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]
+/** Width, height, compression, photometric, samples, rows per strip, planar config, tile size. */
+const SINGLE_TAGS = new Set([256, 257, 259, 262, 277, 278, 284, 322, 323])
 /** Tags UTIF.js follows to more directories: SubIFDs, EXIF, GPS, maker notes and DNG private data. */
 const NESTED_TAGS = new Set([330, 34665, 34853, 37500, 50740])
 
 /**
  * Whether UTIF.js's work on this TIFF is bounded by the picture itself, so it's safe to run on the
- * main thread. It has one directory and nothing nested; every value lies inside the file (UTIF.js
- * allocates what a tag's count says); every strip lies inside the file; RowsPerStrip is no more
+ * main thread. It has one directory and nothing nested; its tags are in order and their values
+ * lie inside the file (UTIF.js allocates what a tag's count says); it's a plain grayscale, RGB or
+ * palette picture; every strip lies inside the file; RowsPerStrip is no more
  * than the height (UTIF.js loops over it for predictors and 16-bit byte swaps); there are as many
  * strips as the rows need and they add up to no more than the file; all tags' values together fit
  * in the file; and there are 1 to 4 samples of at most 8 bits each.
@@ -208,36 +211,53 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
   if (ifd + 2 > bytes.length) return false
   const count = view.getUint16(ifd, le)
   if (ifd + 2 + count * 12 + 4 > bytes.length || view.getUint32(ifd + 2 + count * 12, le) !== 0) return false
+  // First every entry, before any values are read: tags in ascending order (as the TIFF spec says,
+  // so none repeats), each tag's values inside the file, and all of them together no more bytes than
+  // the file, as UTIF.js reads every tag's values into an array of its own.
+  let valueBytes = 0
+  let lastTag = -1
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12
+    const tag = view.getUint16(entry, le)
+    const size = TYPE_SIZES[view.getUint16(entry + 2, le)] ?? 0
+    const values = view.getUint32(entry + 4, le)
+    const bytesOf = size * values
+    if (tag <= lastTag || !size || NESTED_TAGS.has(tag) || bytesOf > bytes.length || (bytesOf > 4 && view.getUint32(entry + 8, le) + bytesOf > bytes.length)) return false
+    // Fields UTIF.js reads as one number must hold one.
+    if (SINGLE_TAGS.has(tag) && values !== 1) return false
+    lastTag = tag
+    valueBytes += bytesOf
+  }
+  if (valueBytes > bytes.length) return false
   let offsets: number[] | null = null
   let lengths: number[] | null = null
   let height = 0
   let rowsPerStrip: number[] | null = null
   let bits: number[] | null = [1]
   let samples = 1
-  // UTIF.js reads every tag's values into an array of its own, so together they're kept to the file's size.
-  let valueBytes = 0
+  let photometric = -1
+  let planar = 1
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12
-    if (entry + 12 > bytes.length) return false
     const tag = view.getUint16(entry, le)
-    const size = TYPE_SIZES[view.getUint16(entry + 2, le)] ?? 0
-    const bytesOf = size * view.getUint32(entry + 4, le)
-    if (!size || NESTED_TAGS.has(tag) || bytesOf > bytes.length || (bytesOf > 4 && view.getUint32(entry + 8, le) + bytesOf > bytes.length)) return false
-    valueBytes += bytesOf
     if (tag === 273) offsets = entryValues(bytes, view, le, entry)
     else if (tag === 279) lengths = entryValues(bytes, view, le, entry)
     else if (tag === 257) height = entryValues(bytes, view, le, entry)?.[0] ?? 0
     else if (tag === 278) rowsPerStrip = entryValues(bytes, view, le, entry) ?? [Infinity]
     else if (tag === 258) bits = entryValues(bytes, view, le, entry)
     else if (tag === 277) samples = entryValues(bytes, view, le, entry)?.[0] ?? 0
+    else if (tag === 262) photometric = entryValues(bytes, view, le, entry)?.[0] ?? -1
+    else if (tag === 284) planar = entryValues(bytes, view, le, entry)?.[0] ?? 0
   }
+  // Only plain pictures: white- or black-is-zero, RGB or palette, with samples side by side. UTIF.js
+  // lays out others (CFA, YCbCr, separate planes) from other fields.
+  if (!(photometric >= 0 && photometric <= 3) || planar !== 1) return false
   if (!offsets || !lengths || offsets.length !== lengths.length || !offsets.length) return false
   const rows = rowsPerStrip ? rowsPerStrip[0] : height
   if (!(rows >= 1 && rows <= height)) return false
   // UTIF.js sizes its predictor loop by SamplesPerPixel, and copies every strip listed.
   if (!(samples >= 1 && samples <= 4) || !bits?.length || (bits.length !== 1 && bits.length !== samples) || bits.some((b) => b > 8)) return false
   if (offsets.length !== Math.ceil(height / rows)) return false
-  if (valueBytes > bytes.length) return false
   let total = 0
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] + lengths[i] > bytes.length) return false
@@ -256,9 +276,10 @@ function readDirectory(bytes: Uint8Array, view: DataView, le: boolean, ifd: numb
     const entry = ifd + 2 + i * 12
     const tag = view.getUint16(entry, le)
     if (!TAGS.includes(tag)) continue
-    // SHORT (3) or LONG (4), held in the entry itself.
+    // One SHORT (3) or LONG (4), held in the entry itself. Anything else counts as 0: not a size.
     const type = view.getUint16(entry + 2, le)
-    values.set(tag, type === 3 ? view.getUint16(entry + 8, le) : type === 4 ? view.getUint32(entry + 8, le) : 0)
+    const one = view.getUint32(entry + 4, le) === 1
+    values.set(tag, !one ? 0 : type === 3 ? view.getUint16(entry + 8, le) : type === 4 ? view.getUint32(entry + 8, le) : 0)
   }
   return values
 }
