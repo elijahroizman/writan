@@ -56,16 +56,19 @@ const SCENARIOS = [
 ]
 
 const children = new Set()
-/** Stops a child and the browser under it. */
+// Every process seen under a child, so the browser can be stopped even after the child exits.
+const seen = new Map()
+const watch = (child) => linux && descendants(child.pid).forEach((pid) => seen.get(child)?.add(pid))
+/** Stops a child and every process seen under it. */
 function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) return
-  const tree = linux ? descendants(child.pid) : []
-  child.kill('SIGKILL')
-  for (const pid of tree) {
+  watch(child)
+  const pids = [child.pid, ...(seen.get(child) ?? [])]
+  for (const pid of pids) {
     try {
       process.kill(pid, 'SIGKILL')
     } catch {}
   }
+  seen.delete(child)
 }
 const stopAll = () => children.forEach(stop)
 for (const sig of ['SIGINT', 'SIGTERM']) {
@@ -82,6 +85,7 @@ async function serve(dir, port) {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   children.add(server)
+  seen.set(server, new Set())
   let log = ''
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Vite preview for ${dir} did not start\n${log}`)), 30_000)
@@ -111,23 +115,33 @@ async function bench(url, scenario, isHead) {
   if (scenario.file) args.push(fixtures + scenario.file)
   const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
   children.add(child)
+  seen.set(child, new Set())
   let out = ''
   let err = ''
   child.stdout.on('data', (c) => (out += c))
   child.stderr.on('data', (c) => (err += c))
   let peakMb = 0
-  const sampler = linux ? setInterval(() => (peakMb = Math.max(peakMb, pageMemoryMb(child.pid))), 100) : null
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    stop(child)
-  }, RUN_TIMEOUT_MS)
-  // 'close' waits for the pipes too, so the output is complete.
-  const [code, signal] = await once(child, 'close')
+  const sampler = linux
+    ? setInterval(() => {
+        watch(child)
+        peakMb = Math.max(peakMb, pageMemoryMb(child.pid))
+      }, 100)
+    : null
+  // 'close' waits for the pipes too, so the output is complete. A process left holding the pipes
+  // can delay it forever, so the deadline doesn't wait for it.
+  let timer
+  const deadline = new Promise((resolve) => (timer = setTimeout(() => resolve(null), RUN_TIMEOUT_MS)))
+  const closed = await Promise.race([once(child, 'close'), deadline])
   clearTimeout(timer)
   clearInterval(sampler)
+  stop(child)
   children.delete(child)
-  if (timedOut) return { problem: `timed out after ${RUN_TIMEOUT_MS / 1000} s` }
+  if (!closed) {
+    child.stdout.destroy()
+    child.stderr.destroy()
+    return { problem: `timed out after ${RUN_TIMEOUT_MS / 1000} s` }
+  }
+  const [code, signal] = closed
   const tail = () => (out + err).trim().split('\n').slice(-15).join('\n')
   if (code !== 0 || signal) {
     let failures = null
@@ -170,9 +184,10 @@ function compare(r) {
     const base = median(pairs.map(([b]) => b))
     const head = median(pairs.map(([, h]) => h))
     const change = median(pairs.filter(([b]) => b > 0).map(([b, h]) => (h - b) / b))
+    const diff = median(pairs.map(([b, h]) => h - b))
     const enough = pairs.length > 0 && pairs.length * 3 >= r.runs * 2
     const vote = (n) => enough && n * 3 >= r.runs * 2
-    return { ...m, base, head, change, pairs: pairs.length, worsePairs, missing: !enough, worse: vote(worsePairs), suspect: worsePairs > 0, better: vote(betterPairs) }
+    return { ...m, base, head, change, diff, pairs: pairs.length, worsePairs, missing: !enough, worse: vote(worsePairs), suspect: worsePairs > 0, better: vote(betterPairs) }
   })
 }
 
@@ -197,12 +212,11 @@ try {
     if (got.base && got.head) r.pairs.push([got.base, got.head])
     return !!(got.base && got.head)
   }
-  // A pair main's build failed is tried again, twice at most per scenario. A scenario this pull
-  // request adds can't run on main, so it fails every time and is reported as not compared.
+  // A pair main's build failed is tried again, twice at most per scenario. Retries count as
+  // attempts, so they can't shrink the vote.
   const measure = async (r) => {
     if (!(await pair(r)) && !r.problems.length && r.retries < 2) {
       r.retries++
-      r.runs--
       await pair(r)
     }
   }
@@ -219,22 +233,21 @@ try {
   const lines = ['## Performance against main', '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
   const regressions = []
   const failures = []
-  const notCompared = []
   for (const r of results) {
     if (r.problems.length) failures.push(`${r.name}: ${r.problems[0]}`)
-    // A scenario this pull request adds can't run on main's build.
-    else if (!r.pairs.length) notCompared.push(`${r.name}: main's build failed every run: ${r.baseProblems[0]}`)
+    // Main's build couldn't run it. If this pull request adds the scenario, the maintainer can
+    // merge past this.
+    else if (!r.pairs.length) failures.push(`${r.name}: main's build failed every run: ${r.baseProblems[0]}`)
     for (const m of compare(r)) {
       if (r.pairs.length && m.missing) failures.push(`${r.name}: ${m.key} is missing from too many runs`)
-      const pct = m.change === null ? null : `${m.change > 0 ? '+' : ''}${Math.round(m.change * 100)}%`
+      const signed = (v, text) => `${v > 0 ? '+' : ''}${text}`
+      const pct = m.change !== null ? signed(m.change, `${Math.round(m.change * 100)}%`) : m.diff !== null ? signed(m.diff, fmt(m.diff, m.unit)) : null
       const change = m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
       if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here`)
       lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${m.worsePairs} of ${r.runs} |`)
     }
   }
   lines.push('', 'Change is the median change across pairs. retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 100 ms.', '')
-  if (notCompared.length === results.length) failures.push('main’s build failed every scenario')
-  if (notCompared.length) lines.push('Not compared:', '', ...notCompared.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
   if (failures.length) lines.push('Measurement failed:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
   if (regressions.length) lines.push('Worse than main:', '', ...regressions.map((r) => `- ${r}`), '')
   else if (!failures.length) lines.push('Nothing measured is worse than main.')
