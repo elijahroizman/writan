@@ -40,6 +40,11 @@ export function extractTexInstallerUrls(source) {
     /_\s*=>\s*"(MacTeX\.pkg)"/g,
     'the MacTeX installer name',
   )
+  const basictexName = captureOne(
+    source,
+    /"basictex"\s*=>\s*"(BasicTeX\.pkg)"/g,
+    'the BasicTeX installer name',
+  )
   const mactexTemplate = captureOne(
     source,
     /&format!\("(https:[^"]*\{name\}[^"]*)"\)/g,
@@ -48,6 +53,7 @@ export function extractTexInstallerUrls(source) {
   return [
     { id: 'miktex', label: 'MiKTeX installer', url: miktexTemplate.replaceAll('{name}', miktexName) },
     { id: 'mactex', label: 'MacTeX installer', url: mactexTemplate.replaceAll('{name}', mactexName) },
+    { id: 'basictex', label: 'BasicTeX installer', url: mactexTemplate.replaceAll('{name}', basictexName) },
   ]
 }
 
