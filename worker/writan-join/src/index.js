@@ -23,6 +23,8 @@ const MAX_ADDR_BYTES = 8192;
 const MAX_BODY_BYTES = 2 * MAX_ADDR_BYTES;
 // The alarm time is rounded up to this, so rows that may go within the same hour go in one alarm.
 const PRUNE_ROUND_MS = 60 * 60 * 1000;
+// An alarm this late is taken to be gone, and the next request asks storage about it.
+const ALARM_LATE_MS = 10 * 60 * 1000;
 // At most this many addresses' wrong codes are tracked at once (a few MB).
 const MAX_TRACKED_ADDRESSES = 20_000;
 
@@ -267,6 +269,9 @@ export class RoomDirectory extends DurableObject {
   // left. The failure is forgotten only then, or when an alarm succeeds. Runs beside the request,
   // once at a time; on SQLite storage `getAlarm` reads local state and costs nothing.
   checkAlarm() {
+    // An alarm long past its time should have run and cleared this: Cloudflare dropped it, maybe
+    // while the object restarted, so ask storage too.
+    if (this.alarmAt !== null && this.alarmAt < Date.now() - ALARM_LATE_MS) this.alarmFailed = true;
     if (!this.alarmFailed || this.alarmCheck) return;
     this.alarmCheck = this.ctx.storage
       .getAlarm()

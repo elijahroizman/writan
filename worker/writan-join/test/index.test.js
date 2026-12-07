@@ -769,3 +769,20 @@ test("a repair that fails is tried again, including a setAlarm that throws at on
   assert.ok(shard.alarmAt !== null);
   assert.equal(dir.alarmAt, shard.alarmAt);
 });
+
+test("an alarm long past its time is asked about again", async () => {
+  const shard = createEnv();
+  await create(shard.env);
+  // A restart cached the last retry's time; then Cloudflare dropped it.
+  const stale = Date.now() - 11 * 60 * 1000;
+  shard.setAlarmDirect(stale);
+  shard.evict();
+  const dir = await shard.live();
+  assert.equal(dir.alarmAt, stale);
+  shard.setAlarmDirect(null);
+  const before = Date.now();
+  await worker.fetch(req("/rooms/100000", { ip: "198.51.100.62" }), shard.env);
+  await settle();
+  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  assert.equal(dir.alarmFailed, false);
+});
