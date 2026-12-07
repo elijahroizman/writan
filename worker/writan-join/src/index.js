@@ -23,6 +23,8 @@ const MAX_ADDR_BYTES = 8192;
 const MAX_BODY_BYTES = 2 * MAX_ADDR_BYTES;
 // The alarm time is rounded up to this, so rows that may go within the same hour go in one alarm.
 const PRUNE_ROUND_MS = 60 * 60 * 1000;
+// From this retry of a failed alarm on, the next request puts back an alarm if Cloudflare drops it.
+const ALARM_LAST_RETRIES = 5;
 // At most this many addresses' wrong codes are tracked at once (a few MB).
 const MAX_TRACKED_ADDRESSES = 20_000;
 
@@ -154,8 +156,8 @@ export class RoomDirectory extends DurableObject {
     this.sql = ctx.storage.sql;
     // The alarm's time as stored, kept here so a write doesn't have to ask storage.
     this.alarmAt = null;
-    // Set when an alarm failed. Cloudflare retries an alarm six times, then drops it, so the next
-    // request puts one back.
+    // Set when the alarm is gone with rows left: Cloudflare dropped it after its last retry, or
+    // storing it failed. The next request puts one back.
     this.alarmFailed = false;
     // Each address's wrong codes in the last minute, oldest first, and the addresses in the order
     // of their last wrong code. Kept in memory, not SQLite, so a wrong code writes no row. A timer
@@ -203,8 +205,13 @@ export class RoomDirectory extends DurableObject {
     const when = Math.ceil((keepUntil + 1) / PRUNE_ROUND_MS) * PRUNE_ROUND_MS;
     if (this.alarmAt !== null && this.alarmAt <= when) return;
     this.alarmAt = when;
-    // Not awaited: the output gate holds the response until the alarm is stored.
-    this.ctx.storage.setAlarm(when);
+    // Not awaited: the output gate holds the response until the alarm is stored. If storing it
+    // fails, the next request tries again.
+    Promise.resolve(this.ctx.storage.setAlarm(when)).catch(() => {
+      if (this.alarmAt !== when) return;
+      this.alarmAt = null;
+      this.alarmFailed = true;
+    });
   }
 
   // After a write: the alarm only has to exist, since each alarm sets the next one from what's
@@ -227,14 +234,17 @@ export class RoomDirectory extends DurableObject {
     if (event !== null && event !== undefined) this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
   }
 
-  async alarm() {
+  // Cloudflare retries a failed alarm up to six times, then drops it.
+  async alarm(info) {
     this.alarmAt = null;
     try {
       this.prune(Date.now());
       this.scheduleNextPrune();
       this.alarmFailed = false;
     } catch (e) {
-      this.alarmFailed = true;
+      // Before the last retries, Cloudflare's own retry is still to come; a request mustn't
+      // replace it with a later alarm.
+      if ((info?.retryCount ?? 0) >= ALARM_LAST_RETRIES) this.alarmFailed = true;
       throw e;
     }
   }
