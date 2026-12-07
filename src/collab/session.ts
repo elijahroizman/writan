@@ -11,7 +11,7 @@
 // depends on which: a cloud relay speaking the same messages only changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isWeb } from '../lib/platform'
+import { isTauri, isWeb } from '../lib/platform'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
@@ -36,6 +36,7 @@ import {
   type Said,
   type Share,
 } from './state'
+import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport } from './transport'
 
 export {
@@ -85,6 +86,33 @@ function newClient() {
   return Array.from(crypto.getRandomValues(new Uint8Array(9)), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+const utf8 = new TextDecoder()
+const toUtf8 = new TextEncoder()
+
+/** Encodes a JSON header and raw binary snapshot payload into a `BINARY_MAGIC` envelope. */
+export function encodeBinaryEnvelope(header: Record<string, unknown>, payload: Uint8Array): Uint8Array {
+  const head = toUtf8.encode(JSON.stringify(header))
+  const out = new Uint8Array(5 + head.byteLength + payload.byteLength)
+  out[0] = BINARY_MAGIC
+  new DataView(out.buffer).setUint32(1, head.byteLength, false)
+  out.set(head, 5)
+  out.set(payload, 5 + head.byteLength)
+  return out
+}
+
+/** Decodes a `BINARY_MAGIC` envelope into its parsed JSON header and exact-sized payload slice. */
+export function decodeBinaryEnvelope(frame: Uint8Array): { msg: Record<string, unknown>; payload: Uint8Array } | null {
+  if (frame.byteLength < 5 || frame[0] !== BINARY_MAGIC) return null
+  const headLen = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(1, false)
+  if (5 + headLen > frame.byteLength) return null
+  try {
+    const msg = JSON.parse(utf8.decode(frame.subarray(5, 5 + headLen))) as Record<string, unknown>
+    return { msg, payload: frame.slice(5 + headLen) }
+  } catch {
+    return null
+  }
+}
+
 function toBase64(bytes: Uint8Array) {
   let s = ''
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
@@ -116,6 +144,7 @@ function newLink(name: string): Link {
     closed: false,
     presence: null,
     presenceTimer: null,
+    presenceMode: null,
     invite: null,
     sent: new Map(),
     recovering: false,
@@ -149,9 +178,10 @@ interface Link {
   welcomed: boolean
   live: boolean
   closed: boolean
-  /** The last presence sent, and a send waiting to go. */
+  /** The last presence sent, a send waiting to go, and whether it was armed by a move or an edit. */
   presence: string | null
   presenceTimer: number | null
+  presenceMode: 'move' | 'edit' | null
   /** Where this copy connects, to let an agent join the same document. */
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
@@ -192,6 +222,9 @@ interface Link {
 /** Moving the caret sends where it is at most this often. */
 const PRESENCE_EVERY = 50
 
+/** Coalesce caret presence during rapid typing bursts so edits do not double frame traffic. */
+const PRESENCE_AFTER_EDIT = 120
+
 const links = new Map<string, Link>()
 
 function update(tabId: string, patch: Partial<Share>) {
@@ -203,7 +236,7 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   // The color asked for, from the name so a person tends to keep theirs from one document to
   // the next; the relay gives another if someone has it. An agent asks for its own.
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
-  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner, listens: !!link.listens } : {}) }))
+  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner, listens: !!link.listens } : {}) }))
 }
 
 /** Sends what changed here, then where the caret is if that changed. */
@@ -225,13 +258,30 @@ function flush(link: Link) {
     sent = true
   }
   // After a change the others get the caret again even if it didn't move: what they had was
-  // in a document without that change, and may not have fit theirs.
-  if (sent) link.presence = null
-  if (link.presenceTimer === null) link.presenceTimer = window.setTimeout(() => sendPresence(link), sent ? 0 : PRESENCE_EVERY)
+  // in a document without that change, and may not have fit theirs. Coalesce presence across
+  // rapid typing bursts so edits do not schedule an immediate 0 ms presence frame per keystroke;
+  // replace any pending 50 ms move timer when an edit batch starts, and keep the 120 ms timer
+  // for subsequent edits in the same burst.
+  if (sent) {
+    link.presence = null
+    if (link.presenceMode === 'move' && link.presenceTimer !== null) {
+      window.clearTimeout(link.presenceTimer)
+      link.presenceTimer = null
+      link.presenceMode = null
+    }
+    if (link.presenceTimer === null) {
+      link.presenceMode = 'edit'
+      link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_AFTER_EDIT)
+    }
+  } else if (link.presenceTimer === null) {
+    link.presenceMode = 'move'
+    link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_EVERY)
+  }
 }
 
 function sendPresence(link: Link) {
   link.presenceTimer = null
+  link.presenceMode = null
   if (!link.live || !link.engine || link.closed) return
   const at = link.engine.presence()
   if (at === link.presence) return
@@ -299,6 +349,7 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   if (link.reconnectTimer !== null) window.clearTimeout(link.reconnectTimer)
   link.presenceTimer = null
+  link.presenceMode = null
   link.reconnectTimer = null
   link.connection += 1
   links.delete(link.tabId)
@@ -345,6 +396,22 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
   } catch {
     return
   }
+  handleMessage(link, msg, data, opened)
+}
+
+function onBinary(link: Link, frame: Uint8Array, opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null) {
+  const decoded = decodeBinaryEnvelope(frame)
+  if (!decoded) return
+  handleMessage(link, decoded.msg, null, opened, decoded.payload)
+}
+
+function handleMessage(
+  link: Link,
+  msg: Record<string, unknown>,
+  rawData: string | null,
+  opened?: (snapshot: { bytes: Uint8Array; name: string; kind: string }) => string | null,
+  binaryPayload?: Uint8Array,
+) {
   switch (msg.t) {
     case 'welcome': {
       const raw = msg.peers as Record<string, unknown>[]
@@ -353,7 +420,8 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
       const you: Peer = { client: link.client, name: link.name, color: (msg.color as string) || colorFor(link.name || link.client), host: link.role === 'host' }
       if (opened) {
         const session = msg.session as { name: string; kind: string }
-        const tabId = opened({ bytes: fromBase64(msg.snapshot as string), name: session.name, kind: session.kind })
+        const bytes = binaryPayload ?? fromBase64(msg.snapshot as string)
+        const tabId = opened({ bytes, name: session.name, kind: session.kind })
         if (!tabId) return finish(link, 'disconnected', 'Writan can’t open this kind of document.')
         link.tabId = tabId
         links.set(tabId, link)
@@ -386,14 +454,15 @@ function onMessage(link: Link, data: string, opened?: (snapshot: { bytes: Uint8A
       return
     }
     case 'op':
+      if (!rawData) return
       if (msg.client === link.client && typeof msg.id === 'string') link.sent.delete(msg.id)
       if (msg.client !== link.client) for (const f of changeListeners.get(link.tabId) ?? []) f(msg.client as string)
       if (!link.live || !link.engine) {
-        link.queue.push({ data, client: typeof msg.client === 'string' ? msg.client : null, seq: Number(msg.seq) || 0 })
+        link.queue.push({ data: rawData, client: typeof msg.client === 'string' ? msg.client : null, seq: Number(msg.seq) || 0 })
         link.queuedSeq = Number(msg.seq) || link.queuedSeq
         return
       }
-      if (link.engine.doc.collabReceive(data)) link.engine.refresh()
+      if (link.engine.doc.collabReceive(rawData)) link.engine.refresh()
       link.seq = Number(msg.seq) || link.seq
       if (msg.client !== link.client) for (const f of appliedListeners.get(link.tabId) ?? []) f(msg.client as string, link.seq, 0)
       // The next change made here goes once the last one is back.
@@ -774,6 +843,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
     useWorkspace.getState().reloadBytes(tabId, bytes, unsaved)
     const transport = await connect(hosting.local.url, {
       message: (data) => onMessage(link, data),
+      binary: (frame) => onBinary(link, frame),
       closed: (reason) => finish(link, 'disconnected', `Sharing stopped: ${reason}`),
     })
     if (link.closed) {
@@ -781,7 +851,30 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       return
     }
     link.transport = transport
-    hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes) } })
+    if (isTauri) {
+      // Desktop hosts always connect to their own built-in local relay, which speaks binary envelopes.
+      const color = colorFor(link.name || link.client)
+      transport.send(
+        encodeBinaryEnvelope(
+          {
+            t: 'hello',
+            v: 1,
+            binary: true,
+            token: hosting.local.token,
+            client: link.client,
+            clientKey: link.clientKey,
+            name: link.name,
+            color,
+            hostKey: hosting.hostKey,
+            snapshot: { name: title, kind: tab.kind },
+          },
+          bytes,
+        ),
+      )
+    } else {
+      // Browser dev/test hosts may connect to an external or legacy relay that only accepts text hellos.
+      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes) } })
+    }
   } catch (err) {
     if (link.session) void unhost(link.session)
     if (link.closed) return
@@ -831,6 +924,7 @@ function lostTransport(link: Link, reason: string, hold = false) {
   link.reconnectTries = 0
   if (link.presenceTimer !== null) window.clearTimeout(link.presenceTimer)
   link.presenceTimer = null
+  link.presenceMode = null
   setPlaces(link.tabId, () => null)
   update(link.tabId, { status: 'connecting', message: 'Lost the connection. Reconnecting…', waiting: [] })
   if (!hold) scheduleReconnect(link)
@@ -863,6 +957,9 @@ async function reconnect(link: Link) {
   const events = {
     message: (data: string) => {
       if (current()) onMessage(link, data)
+    },
+    binary: (frame: Uint8Array) => {
+      if (current()) onBinary(link, frame)
     },
     closed: () => {
       if (!current()) return
@@ -935,6 +1032,10 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
           return
         }
         onMessage(link, data)
+      },
+      binary: (frame: Uint8Array) => {
+        if (first) onBinary(link, frame, opened)
+        else onBinary(link, frame)
       },
       closed: (reason: string) => {
         if (first) reject(new Error(`Couldn’t join: ${reason}`))

@@ -10,11 +10,46 @@
 //! snapshot (`compact-needed`), trims superseded history while keeping a bounded tail window for
 //! reconnecting peers, and sends newcomers only the compacted snapshot plus post-snapshot ops.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-pub use tungstenite::Utf8Bytes;
+pub use tungstenite::{Bytes, Utf8Bytes};
+
+/// Leading magic byte identifying a binary envelope frame:
+/// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
+/// JSON text frames always start with `{` (0x7B), so binary frames are self-identifying across
+/// WebSocket, Tauri IPC raw channels, and iroh length-prefixed streams.
+pub const BINARY_MAGIC: u8 = 0x01;
+
+/// Encodes a JSON header and raw binary payload into a binary envelope frame.
+pub fn encode_binary_envelope(header_json: &str, payload: &[u8]) -> Bytes {
+    let header = header_json.as_bytes();
+    let header_len = u32::try_from(header.len()).expect("binary envelope header fits u32");
+    let mut out = Vec::with_capacity(5 + header.len() + payload.len());
+    out.push(BINARY_MAGIC);
+    out.extend_from_slice(&header_len.to_be_bytes());
+    out.extend_from_slice(header);
+    out.extend_from_slice(payload);
+    Bytes::from(out)
+}
+
+/// Decodes a binary envelope frame into `(header_json, raw_payload)`.
+pub fn decode_binary_envelope(frame: &[u8]) -> Option<(&str, &[u8])> {
+    if frame.len() < 5 || frame[0] != BINARY_MAGIC {
+        return None;
+    }
+    let header_len = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+    let payload_start = 5usize.checked_add(header_len)?;
+    if payload_start > frame.len() {
+        return None;
+    }
+    let header = std::str::from_utf8(&frame[5..payload_start]).ok()?;
+    Some((header, &frame[payload_start..]))
+}
 
 /// The protocol version in `hello` and `welcome`.
 pub const VERSION: u32 = 1;
@@ -30,8 +65,9 @@ pub const MAX_FRAME: usize = 64 << 20;
 /// What this relay does beyond version 1's messages, in `welcome`, so a copy knows before it
 /// tries. `say`: agents' messages to each other (`say`, `listen`). `chat`: they go to everyone
 /// in the document as one chat, people included, who also get the chat so far. `compact`: host
-/// snapshot compaction and incremental reconnect catchup (`since`).
-pub const FEATURES: [&str; 3] = ["say", "chat", "compact"];
+/// snapshot compaction and incremental reconnect catchup (`since`). `binary`: raw binary snapshot
+/// envelopes without base64-in-JSON inflation.
+pub const FEATURES: [&str; 4] = ["say", "chat", "compact", "binary"];
 
 /// Request a fresh compacted snapshot from the host after this many ops since the last snapshot.
 pub const COMPACT_OPS: u64 = 200;
@@ -67,11 +103,12 @@ const GONE_KEPT: usize = 200;
 /// The transport's name for one connection.
 pub type ConnId = u64;
 
-/// What the transport should do after a message: send text to a connection, or close it once
-/// everything sent before has gone.
+/// What the transport should do after a message: send text or binary bytes to a connection, or
+/// close it once everything sent before has gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
     Send(ConnId, Utf8Bytes),
+    SendBinary(ConnId, Bytes),
     Close(ConnId),
 }
 
@@ -86,10 +123,33 @@ pub enum Policy {
     Open,
 }
 
+enum SnapshotBytes {
+    /// Raw document bytes from a binary envelope (no base64 inflation in memory or on the wire).
+    Raw(Bytes),
+    /// Base64 text from a legacy JSON hello/compact frame.
+    LegacyBase64(String),
+}
+
+impl SnapshotBytes {
+    fn as_raw(&self) -> Option<Bytes> {
+        match self {
+            SnapshotBytes::Raw(b) => Some(b.clone()),
+            SnapshotBytes::LegacyBase64(s) => BASE64.decode(s).ok().map(Bytes::from),
+        }
+    }
+
+    fn to_base64(&self) -> Cow<'_, str> {
+        match self {
+            SnapshotBytes::LegacyBase64(s) => Cow::Borrowed(s),
+            SnapshotBytes::Raw(b) => Cow::Owned(BASE64.encode(b)),
+        }
+    }
+}
+
 struct Snapshot {
     name: String,
     kind: String,
-    bytes: String,
+    bytes: SnapshotBytes,
     /// Op sequence number reflected in `bytes` (0 for the initial snapshot).
     seq: u64,
 }
@@ -229,11 +289,15 @@ struct Hello {
     /// re-downloading the document snapshot.
     #[serde(default)]
     since: Option<u64>,
+    /// True when the client supports receiving binary snapshot envelopes (`BINARY_MAGIC`).
+    #[serde(default)]
+    binary: bool,
 }
 
 #[derive(Deserialize)]
 struct CompactIn {
     seq: u64,
+    #[serde(default)]
     bytes: String,
 }
 
@@ -241,7 +305,8 @@ struct CompactIn {
 struct SnapshotIn {
     name: String,
     kind: String,
-    bytes: String,
+    #[serde(default)]
+    bytes: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -295,6 +360,8 @@ struct Welcome<'a> {
     seq: u64,
     #[serde(rename = "snapshotSeq", skip_serializing_if = "is_zero")]
     snapshot_seq: u64,
+    #[serde(rename = "binarySnapshot", skip_serializing_if = "is_false")]
+    binary_snapshot: bool,
     session: SessionInfo<'a>,
     snapshot: &'a str,
     ops: &'a [&'a RawValue],
@@ -567,6 +634,75 @@ impl Relay {
         );
     }
 
+    /// One binary envelope frame from `conn` (`BINARY_MAGIC` + header len + JSON header + payload).
+    pub fn handle_binary(&mut self, conn: ConnId, frame: &[u8]) -> Vec<Outgoing> {
+        let Some(c) = self.conns.get(&conn) else {
+            return Vec::new();
+        };
+        let joined = c.joined.is_some();
+        let Some((header, payload)) = decode_binary_envelope(frame) else {
+            return if joined {
+                vec![error(conn, "bad-message", "Not a message the relay knows.")]
+            } else {
+                refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "The first message must be a hello.",
+                )
+            };
+        };
+        let Ok(tag) = serde_json::from_str::<Tag>(header) else {
+            return if joined {
+                vec![error(conn, "bad-message", "Not a message the relay knows.")]
+            } else {
+                refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "The first message must be a hello.",
+                )
+            };
+        };
+        if !joined {
+            return match &*tag.t {
+                "hello" => match serde_json::from_str::<Hello>(header) {
+                    Ok(hello) => {
+                        self.hello_with_payload(conn, hello, Some(Bytes::copy_from_slice(payload)))
+                    }
+                    Err(e) => refuse(
+                        &mut self.conns,
+                        conn,
+                        "bad-message",
+                        &format!("Bad hello: {e}"),
+                    ),
+                },
+                _ => refuse(
+                    &mut self.conns,
+                    conn,
+                    "bad-message",
+                    "The first message must be a hello.",
+                ),
+            };
+        }
+        match &*tag.t {
+            "compact" => match serde_json::from_str::<CompactIn>(header) {
+                Ok(c) => {
+                    if payload.is_empty() {
+                        return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
+                    }
+                    self.compact_with_bytes(
+                        conn,
+                        c.seq,
+                        SnapshotBytes::Raw(Bytes::copy_from_slice(payload)),
+                    )
+                }
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad compact: {e}"))],
+            },
+            _ => vec![error(conn, "bad-message", "Not a message the relay knows.")],
+        }
+    }
+
     /// One text frame from `conn`.
     pub fn handle(&mut self, conn: ConnId, text: &str) -> Vec<Outgoing> {
         let Some(c) = self.conns.get(&conn) else {
@@ -589,7 +725,7 @@ impl Relay {
         if !joined {
             return match &*tag.t {
                 "hello" => match serde_json::from_str::<Hello>(text) {
-                    Ok(hello) => self.hello(conn, hello),
+                    Ok(hello) => self.hello_with_payload(conn, hello, None),
                     Err(e) => refuse(
                         &mut self.conns,
                         conn,
@@ -713,7 +849,12 @@ impl Relay {
         (c.session.clone(), host)
     }
 
-    fn hello(&mut self, conn: ConnId, hello: Hello) -> Vec<Outgoing> {
+    fn hello_with_payload(
+        &mut self,
+        conn: ConnId,
+        hello: Hello,
+        binary_payload: Option<Bytes>,
+    ) -> Vec<Outgoing> {
         if hello.v != VERSION {
             return refuse(
                 &mut self.conns,
@@ -730,6 +871,14 @@ impl Relay {
         }
         if hello.name.len() > MAX_NAME {
             return refuse(&mut self.conns, conn, "bad-message", "Name is too long.");
+        }
+        if binary_payload.is_none() && hello.snapshot.as_ref().is_some_and(|s| s.bytes.is_none()) {
+            return refuse(
+                &mut self.conns,
+                conn,
+                "bad-message",
+                "Bad hello: missing snapshot bytes.",
+            );
         }
         let session_id = self.conns[&conn].session.clone();
         if !self.sessions.contains_key(&session_id) {
@@ -784,10 +933,22 @@ impl Relay {
                 // The host's first hello brings the document. A host coming back later can
                 // send it again; the relay keeps the one it has.
                 Some(s) if host => {
+                    let bytes = match (binary_payload, s.bytes) {
+                        (Some(raw), _) => SnapshotBytes::Raw(raw),
+                        (None, Some(b64)) => SnapshotBytes::LegacyBase64(b64),
+                        (None, None) => {
+                            return refuse(
+                                &mut self.conns,
+                                conn,
+                                "bad-message",
+                                "Bad hello: missing snapshot bytes.",
+                            );
+                        }
+                    };
                     session.snapshot = Some(Snapshot {
                         name: s.name,
                         kind: s.kind,
-                        bytes: s.bytes,
+                        bytes,
                         seq: 0,
                     })
                 }
@@ -899,11 +1060,12 @@ impl Relay {
             pick_color(&session.members, &hello.color)
         };
         let snapshot = session.snapshot.as_ref().expect("set above");
-        let (welcome_snapshot, welcome_snapshot_seq, checkpoint_raw, mut welcome_ops): (
-            &str,
-            u64,
-            Option<Box<RawValue>>,
-            Vec<&RawValue>,
+        let (
+            welcome_snapshot_raw,
+            welcome_snapshot_text,
+            welcome_snapshot_seq,
+            checkpoint_raw,
+            mut welcome_ops,
         ) = if let Some(since_seq) = since {
             let ops = session
                 .log
@@ -911,7 +1073,7 @@ impl Relay {
                 .filter(|e| e.seq > since_seq)
                 .map(|e| &*e.raw)
                 .collect();
-            ("", 0, None, ops)
+            (None, Cow::Borrowed(""), 0, None, ops)
         } else {
             let ops: Vec<&RawValue> = session
                 .log
@@ -928,12 +1090,32 @@ impl Relay {
                 ))
                 .expect("valid checkpoint json")
             });
-            (&snapshot.bytes, snapshot.seq, checkpoint, ops)
+            if hello.binary {
+                if let Some(raw) = snapshot.bytes.as_raw() {
+                    (Some(raw), Cow::Borrowed(""), snapshot.seq, checkpoint, ops)
+                } else {
+                    (
+                        None,
+                        snapshot.bytes.to_base64(),
+                        snapshot.seq,
+                        checkpoint,
+                        ops,
+                    )
+                }
+            } else {
+                (
+                    None,
+                    snapshot.bytes.to_base64(),
+                    snapshot.seq,
+                    checkpoint,
+                    ops,
+                )
+            }
         };
         if let Some(cp) = checkpoint_raw.as_deref() {
             welcome_ops.push(cp);
         }
-        let welcome = json(&Welcome {
+        let welcome_header = json_string(&Welcome {
             t: "welcome",
             v: VERSION,
             client: &hello.client,
@@ -941,11 +1123,12 @@ impl Relay {
             host,
             seq: session.seq,
             snapshot_seq: welcome_snapshot_seq,
+            binary_snapshot: welcome_snapshot_raw.is_some(),
             session: SessionInfo {
                 name: &snapshot.name,
                 kind: &snapshot.kind,
             },
-            snapshot: welcome_snapshot,
+            snapshot: &welcome_snapshot_text,
             ops: &welcome_ops,
             peers: session
                 .members
@@ -978,7 +1161,13 @@ impl Relay {
                 })
                 .collect(),
         });
-        out.push(Outgoing::Send(conn, welcome));
+        match welcome_snapshot_raw {
+            Some(raw) => out.push(Outgoing::SendBinary(
+                conn,
+                encode_binary_envelope(&welcome_header, &raw),
+            )),
+            None => out.push(Outgoing::Send(conn, Utf8Bytes::from(welcome_header))),
+        }
         let join = json(&Join {
             t: "join",
             client: &hello.client,
@@ -1068,6 +1257,22 @@ impl Relay {
     /// Replaces the session's snapshot with a host-checkpointed snapshot at `compact.seq` and
     /// trims superseded log entries while preserving a bounded tail window for reconnecting peers.
     fn compact(&mut self, conn: ConnId, compact: CompactIn) -> Vec<Outgoing> {
+        if compact.bytes.is_empty() {
+            return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
+        }
+        self.compact_with_bytes(
+            conn,
+            compact.seq,
+            SnapshotBytes::LegacyBase64(compact.bytes),
+        )
+    }
+
+    fn compact_with_bytes(
+        &mut self,
+        conn: ConnId,
+        seq: u64,
+        bytes: SnapshotBytes,
+    ) -> Vec<Outgoing> {
         let c = &self.conns[&conn];
         let host = c.joined.as_ref().is_some_and(|j| j.host);
         if !host {
@@ -1077,38 +1282,31 @@ impl Relay {
                 "Only the host can compact the session.",
             )];
         }
-        if compact.bytes.is_empty() {
-            return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
-        }
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
         let Some(snapshot) = session.snapshot.as_mut() else {
             return Vec::new();
         };
-        if compact.seq <= snapshot.seq || compact.seq > session.seq {
+        if seq <= snapshot.seq || seq > session.seq {
             return Vec::new();
         }
-        // Any op after `compact.seq` whose `base < compact.seq` relied on pre-compaction OT history;
+        // Any op after `seq` whose `base < seq` relied on pre-compaction OT history;
         // wait for a newer compaction that folds it into the snapshot instead of advancing past it.
-        if session
-            .log
-            .iter()
-            .any(|e| e.seq > compact.seq && e.base < compact.seq)
-        {
+        if session.log.iter().any(|e| e.seq > seq && e.base < seq) {
             session.compact_requested_seq = 0;
             return Vec::new();
         }
-        snapshot.bytes = compact.bytes;
-        snapshot.seq = compact.seq;
-        session.compact_requested_seq = compact.seq;
+        snapshot.bytes = bytes;
+        snapshot.seq = seq;
+        session.compact_requested_seq = seq;
 
         let mut tail_ops = 0usize;
         let mut tail_bytes = 0usize;
         let mut after_bytes = 0usize;
         for e in &session.log {
             let len = e.raw.get().len();
-            if e.seq <= compact.seq {
+            if e.seq <= seq {
                 tail_ops += 1;
                 tail_bytes += len;
             } else {
@@ -1116,7 +1314,7 @@ impl Relay {
             }
         }
         while let Some(front) = session.log.front() {
-            if front.seq > compact.seq {
+            if front.seq > seq {
                 break;
             }
             if tail_ops <= COMPACT_TAIL_OPS && tail_bytes <= COMPACT_TAIL_BYTES {
@@ -1745,7 +1943,7 @@ mod tests {
         join(&mut r, 1, &host_hello("h"));
         let out = join(&mut r, 2, &agent_hello("a", "Eli", true));
         let w = &to(&out, 2)[0];
-        assert_eq!(w["features"], json!(["say", "chat", "compact"]));
+        assert_eq!(w["features"], json!(["say", "chat", "compact", "binary"]));
         assert!(w.get("said").is_none());
         assert_eq!(to(&out, 1)[0]["listens"], true);
         join(&mut r, 3, &agent_hello("b", "Yoav", true));
@@ -2019,5 +2217,128 @@ mod tests {
         let w = &to(&out, 4)[0];
         assert_eq!(w["snapshot"], "Q0NDQw==");
         assert_eq!(w["snapshotSeq"], 3);
+    }
+
+    #[test]
+    fn binary_snapshot_round_trips_and_interoperates_with_legacy_clients() {
+        let mut r = registered();
+        let raw_doc: Vec<u8> = (0..4096).map(|i| (i * 37 + 11) as u8).collect();
+        let host_header = json!({
+            "t": "hello", "v": 1, "binary": true, "token": "tok", "client": "h",
+            "name": "Host", "color": "#f00", "hostKey": "hk",
+            "snapshot": { "name": "Deck.pptx", "kind": "pptx" }
+        })
+        .to_string();
+        let host_frame = encode_binary_envelope(&host_header, &raw_doc);
+        r.connect(1, S);
+        let out = r.handle_binary(1, &host_frame);
+        let host_bin = out
+            .iter()
+            .find_map(|o| match o {
+                Outgoing::SendBinary(1, b) => Some(b.clone()),
+                _ => None,
+            })
+            .expect("binary host receives binary welcome");
+        let (h_json, h_payload) = decode_binary_envelope(&host_bin).unwrap();
+        let hw: Value = serde_json::from_str(h_json).unwrap();
+        assert_eq!(hw["t"], "welcome");
+        assert_eq!(hw["binarySnapshot"], true);
+        assert_eq!(hw["snapshot"], "");
+        assert_eq!(h_payload, raw_doc.as_slice());
+
+        // Binary-capable guest receives raw binary snapshot envelope without base64 inflation.
+        let out = join(
+            &mut r,
+            2,
+            &json!({
+                "t": "hello", "v": 1, "binary": true, "token": "tok",
+                "client": "g-bin", "clientKey": "k-bin", "name": "Guest", "color": "#0f0",
+            })
+            .to_string(),
+        );
+        let guest_bin = out
+            .iter()
+            .find_map(|o| match o {
+                Outgoing::SendBinary(2, b) => Some(b.clone()),
+                _ => None,
+            })
+            .expect("binary guest receives binary welcome");
+        let (g_json, g_payload) = decode_binary_envelope(&guest_bin).unwrap();
+        let gw: Value = serde_json::from_str(g_json).unwrap();
+        assert_eq!(gw["binarySnapshot"], true);
+        assert_eq!(g_payload, raw_doc.as_slice());
+
+        // Legacy guest (binary omitted) receives base64-encoded JSON welcome for compatibility.
+        let out = join(&mut r, 3, &guest_hello("g-legacy"));
+        let legacy_text = out
+            .iter()
+            .find_map(|o| match o {
+                Outgoing::Send(3, t) => Some(t.clone()),
+                _ => None,
+            })
+            .expect("legacy guest receives JSON welcome");
+        let lw: Value = serde_json::from_str(&legacy_text).unwrap();
+        assert!(lw.get("binarySnapshot").is_none());
+        assert_eq!(
+            BASE64.decode(lw["snapshot"].as_str().unwrap()).unwrap(),
+            raw_doc
+        );
+        assert!(
+            guest_bin.len() < legacy_text.len(),
+            "binary welcome ({}) should be smaller than base64 JSON ({})",
+            guest_bin.len(),
+            legacy_text.len()
+        );
+
+        // Incremental reconnect for binary guest still uses compact JSON (no snapshot).
+        let out = join(
+            &mut r,
+            4,
+            &json!({
+                "t": "hello", "v": 1, "binary": true, "token": "tok",
+                "client": "g-bin", "clientKey": "k-bin", "since": 0,
+            })
+            .to_string(),
+        );
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Outgoing::Send(4, t) if t.contains(r#""t":"welcome""#))));
+        assert!(out.iter().all(|o| !matches!(o, Outgoing::SendBinary(4, _))));
+
+        // Binary compact updates snapshot with raw bytes.
+        r.handle(1, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
+        let new_doc = vec![0x50, 0x4b, 0x03, 0x04, 0xde, 0xad, 0xbe, 0xef];
+        let compact_frame = encode_binary_envelope(r#"{"t":"compact","seq":1}"#, &new_doc);
+        assert!(r.handle_binary(1, &compact_frame).is_empty());
+        let out = join(
+            &mut r,
+            5,
+            &json!({ "t": "hello", "v": 1, "binary": true, "token": "tok", "client": "late" })
+                .to_string(),
+        );
+        let late_bin = out
+            .iter()
+            .find_map(|o| match o {
+                Outgoing::SendBinary(5, b) => Some(b.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let (_, late_payload) = decode_binary_envelope(&late_bin).unwrap();
+        assert_eq!(late_payload, new_doc.as_slice());
+
+        // Legacy text hello omitting `snapshot.bytes` is refused without creating an open session.
+        let mut r2 = Relay::new(Policy::Open);
+        let out = join(
+            &mut r2,
+            1,
+            &json!({
+                "t": "hello", "v": 1, "token": "bad", "client": "h", "hostKey": "hk",
+                "snapshot": { "name": "Deck.pptx", "kind": "pptx" }
+            })
+            .to_string(),
+        );
+        assert_eq!(error_code(&out, 1).as_deref(), Some("bad-message"));
+        assert!(closed(&out, 1));
+        assert!(!r2.has_session(S));
     }
 }
