@@ -23,7 +23,9 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
   // A TIFF whose first directory has no size could hold a page of any size after it: a fax page
   // of a few KB can be 8 MP. It goes to the worker.
   const size = tiffSize(bytes)
-  return !!size && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
+  // A tiled TIFF goes to the worker: UTIF.js trusts the tile size, and a damaged one can keep it
+  // looping, which the worker's timeout ends.
+  return !!size && !size.tile && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
 }
 
 /**
@@ -31,7 +33,9 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
  * bigger than that along its longer side, so a thumbnail doesn't carry the full-size pixels back.
  */
 export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
-  if (!tiffChainEnds(bytes)) throw new Error('This picture is damaged, or in a form Writan can’t read.')
+  const tile = tiffSize(bytes)?.tile
+  // A loop in the directory chain, or tiles with no size, would keep UTIF.js running forever.
+  if (!tiffChainEnds(bytes) || (tile && !(tile.width > 0 && tile.height > 0))) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
     // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.
     const { data, width, height } = await decodeTiffPixels(bytes.slice().buffer)
