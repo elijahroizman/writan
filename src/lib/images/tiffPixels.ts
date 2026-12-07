@@ -6,7 +6,8 @@
 
 type Utif = typeof import('utif').default
 type LzwTables = [Uint32Array, Uint16Array, Uint8Array]
-type Decompress = (img: unknown, ifds: unknown, data: Uint8Array, off: number, len: number, cmpr: number, tgt: Uint8Array, toff: number, fo: number) => void
+type StripImage = { width: number; height: number; t258?: number[]; t277?: number[]; t278?: number[]; t322?: number[] }
+type Decompress = (img: StripImage, ifds: unknown, data: Uint8Array, off: number, len: number, cmpr: number, tgt: Uint8Array, toff: number, fo: number) => void
 type UtifDecode = {
   _decodeLZW: (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => void
   _decompress: Decompress
@@ -25,13 +26,13 @@ function copyData(src: Uint8Array, so: number, dst: Uint8Array, to: number, l: n
 
 /**
  * UTIF.js's LZW decoder with one change: it also stops at `end` (the strip's end, or the file's),
- * and when the output is full.
+ * and at `outEnd`, when the strip's rows are full.
  * UTIF.js's own reads until an end-of-information code, so a strip without one (a TIFF cut short in
  * a download) runs into the strips after it and on forever. A valid strip ends with that code
  * inside it, so its pixels are the same. Otherwise UTIF.js 3.1.0's `UTIF.decode._decodeLZW`.
  */
 function boundedLzw(decoder: UtifDecode) {
-  return (data: Uint8Array, off: number, tgt: Uint8Array, toff: number, end: number) => {
+  return (data: Uint8Array, off: number, tgt: Uint8Array, toff: number, end: number, outEnd: number) => {
     if (decoder._lzwTab == null) {
       const tb = new Uint32Array(0xffff)
       const tn = new Uint16Array(0xffff)
@@ -53,8 +54,8 @@ function boundedLzw(decoder: UtifDecode) {
     let OldCode = 0
     let v = 0
     let Code = 0
-    // Also stops once the output is full: a crafted strip can expand thousands of times over.
-    const endOut = tgt.length
+    // Also stops once the strip's own rows are full: a crafted strip can expand thousands of times over.
+    const endOut = Math.min(outEnd, tgt.length)
     while (boff < endBits && toff < endOut) {
       v = (data[boff >>> 3] << 16) | (data[(boff + 8) >>> 3] << 8) | data[(boff + 16) >>> 3]
       Code = (v >> (24 - (boff & 7) - bits)) & ((1 << bits) - 1)
@@ -130,13 +131,22 @@ export function loadUtif(): Promise<Utif> {
     // UTIF.js's _decompress gives _decodeLZW no length, so the strip's end is passed beside it.
     // Decoding is synchronous, so no other strip can start in between.
     let stripEnd = Infinity
-    decoder._decodeLZW = (data, off, tgt, toff) => lzw(data, off, tgt, toff, stripEnd)
+    let stripOut = Infinity
+    decoder._decodeLZW = (data, off, tgt, toff) => lzw(data, off, tgt, toff, stripEnd, stripOut)
     decoder._decompress = (img, ifds, data, off, len, cmpr, tgt, toff, fo) => {
       stripEnd = off + len
+      // A strip's output is its rows: RowsPerStrip lines of the picture's width, as UTIF.js lays
+      // them out. A tile goes into a buffer of its own size, which bounds it already.
+      if (!img.t322) {
+        const bits = Math.min(32, img.t258?.[0] ?? 1) * (img.t277?.[0] ?? 1)
+        const rows = Math.min(img.t278?.[0] ?? img.height, img.height)
+        stripOut = toff + rows * Math.ceil((bits * img.width) / 8)
+      }
       try {
         decompress(img, ifds, data, off, len, cmpr, tgt, toff, fo)
       } finally {
         stripEnd = Infinity
+        stripOut = Infinity
       }
     }
     return UTIF
@@ -187,8 +197,8 @@ const NESTED_TAGS = new Set([330, 34665, 34853, 37500, 50740])
  * main thread. It has one directory and nothing nested; every value lies inside the file (UTIF.js
  * allocates what a tag's count says); every strip lies inside the file; RowsPerStrip is no more
  * than the height (UTIF.js loops over it for predictors and 16-bit byte swaps); there are as many
- * strips as the rows need and they add up to no more than the file; and there are 1 to 4 samples
- * of at most 8 bits each.
+ * strips as the rows need and they add up to no more than the file; all tags' values together fit
+ * in the file; and there are 1 to 4 samples of at most 8 bits each.
  */
 export function tiffInlineSafe(bytes: Uint8Array): boolean {
   const head = header(bytes)
@@ -204,6 +214,8 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
   let rowsPerStrip: number[] | null = null
   let bits: number[] | null = [1]
   let samples = 1
+  // UTIF.js reads every tag's values into an array of its own, so together they're kept to the file's size.
+  let valueBytes = 0
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12
     if (entry + 12 > bytes.length) return false
@@ -211,6 +223,7 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
     const size = TYPE_SIZES[view.getUint16(entry + 2, le)] ?? 0
     const bytesOf = size * view.getUint32(entry + 4, le)
     if (!size || NESTED_TAGS.has(tag) || bytesOf > bytes.length || (bytesOf > 4 && view.getUint32(entry + 8, le) + bytesOf > bytes.length)) return false
+    valueBytes += bytesOf
     if (tag === 273) offsets = entryValues(bytes, view, le, entry)
     else if (tag === 279) lengths = entryValues(bytes, view, le, entry)
     else if (tag === 257) height = entryValues(bytes, view, le, entry)?.[0] ?? 0
@@ -224,6 +237,7 @@ export function tiffInlineSafe(bytes: Uint8Array): boolean {
   // UTIF.js sizes its predictor loop by SamplesPerPixel, and copies every strip listed.
   if (!(samples >= 1 && samples <= 4) || !bits?.length || (bits.length !== 1 && bits.length !== samples) || bits.some((b) => b > 8)) return false
   if (offsets.length !== Math.ceil(height / rows)) return false
+  if (valueBytes > bytes.length) return false
   let total = 0
   for (let i = 0; i < offsets.length; i++) {
     if (offsets[i] + lengths[i] > bytes.length) return false
