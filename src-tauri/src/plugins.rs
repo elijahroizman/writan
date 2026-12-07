@@ -54,6 +54,9 @@ fn read_manifest(dir: &Path) -> Option<InstalledPlugin> {
 
 #[tauri::command]
 pub async fn installed_plugins<R: Runtime>(app: AppHandle<R>) -> Vec<InstalledPlugin> {
+    if crate::is_perf_startup_mode() {
+        return Vec::new();
+    }
     let Ok(dir) = plugins_dir(&app) else {
         return Vec::new();
     };
