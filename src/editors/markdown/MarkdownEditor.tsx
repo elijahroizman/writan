@@ -130,8 +130,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const renderedRevRef = useRef(-1)
   const renderTimerRef = useRef(0)
   const renderEpochRef = useRef(0)
-  /** A worker render is running (its result may be stale: the epoch decides whether it applies). */
-  const renderInFlightRef = useRef(false)
+  /**
+   * The running worker job's epoch, or 0. Only that job frees the slot, so a job left over from
+   * an unmount (React Strict Mode) can't start another beside its replacement.
+   */
+  const renderInFlightRef = useRef(0)
   const queuedRenderRef = useRef(false)
   /** The length at which main-thread renders went over budget; 0 while they are fast. */
   const slowSyncLenRef = useRef(0)
@@ -381,11 +384,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     }
     const src = view?.state.doc.toString() ?? initial
     const epoch = ++renderEpochRef.current
-    renderInFlightRef.current = true
+    renderInFlightRef.current = epoch
     queuedRenderRef.current = false
     void renderMarkdownAsync(src).then((payload) => {
-      if (!aliveRef.current) return
-      renderInFlightRef.current = false
+      if (!aliveRef.current || renderInFlightRef.current !== epoch) return
+      renderInFlightRef.current = 0
       if (epoch === renderEpochRef.current) applyRenderPayload(payload, rev)
       if (queuedRenderRef.current && needsPreviewRef.current) {
         queuedRenderRef.current = false
@@ -420,7 +423,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       aliveRef.current = false
       window.clearTimeout(renderTimerRef.current)
       renderEpochRef.current++
-      renderInFlightRef.current = false
+      renderInFlightRef.current = 0
       queuedRenderRef.current = false
       imageGenerationRef.current++
       for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
