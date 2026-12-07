@@ -139,6 +139,39 @@ try {
   restored = await reload(2)
   check('a saved split of one file twice opens that file once, unsplit', restored.split === null && restored.tabs.filter((t) => t.path === docx).length === 1 && restored.activePath === docx, JSON.stringify(restored))
 
+  // A duplicated Word tab beside a PDF: the session can't tell the copies apart by file, so it leaves
+  // the split out, and the restart opens the tabs without one.
+  const original = await tabOf(docx)
+  await ws((w, id) => w.activate(id), original)
+  // The only Word editor open is the original's.
+  await page.waitForFunction((id) => window.__docxEditor && window.__workspace.getEditor(id), original, { timeout: 30000 })
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'ORIGINAL_COPY ' }))
+  await page.evaluate(() => (window.__docxEditor = undefined))
+  await ws((w, id) => w.duplicateTab(id), original)
+  await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.path === p).length === 2, docx, { timeout: 15000 })
+  const duplicate = (await state()).tabs.filter((t) => t.path === docx && t.id !== original)[0].id
+  await ws((w, id) => w.activate(id), duplicate)
+  // The duplicate's editor is the one that gets ready now.
+  await page.waitForFunction((id) => window.__docxEditor && window.__workspace.getEditor(id), duplicate, { timeout: 30000 })
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'DUPLICATE_COPY ' }))
+  await ws((w, id) => w.splitWith(id), await tabOf(pdf))
+  const dupState = await state()
+  check('setup: the duplicate beside the PDF', dupState.split?.[0] === duplicate && dupState.splitPaths?.[1] === pdf, JSON.stringify(dupState))
+  check('setup: the copies differ', (await wordText(duplicate)).includes('DUPLICATE_COPY') && !(await wordText(original)).includes('DUPLICATE_COPY'))
+  await savedWhen((s) => s && !('split' in s) && s.paths.filter((p) => p.endsWith('Contract.docx')).length === 2, 'the session leaves out a split whose file is open in two tabs')
+  await page.reload()
+  await restoredSession()
+  restored = await state()
+  check('a duplicated Word tab beside a PDF comes back with no split', restored.split === null, JSON.stringify(restored))
+  // Throw the changes away and start again from one tab per file.
+  await page.evaluate(() => {
+    const w = window.__workspace.useWorkspace
+    w.setState({ tabs: w.getState().tabs.map((t) => ({ ...t, dirty: false, recovered: false })) })
+  })
+  for (const t of (await state()).tabs.filter((x) => x.path === docx)) await ws((w, id) => w.closeTab(id), t.id)
+  check('closing the copies drops their stored changes', await recoveryWhen((docs) => docs.length === 0), JSON.stringify(await recoveryDocs()))
+  await open(page, docx)
+
   // A pane whose file is gone: the other pane opens on its own.
   await ws((w, id) => w.activate(id), await tabOf(docx))
   await ws((w, id) => w.splitWith(id), await tabOf(pdf))
