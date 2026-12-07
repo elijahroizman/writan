@@ -5,14 +5,18 @@ import { isTauri } from '../lib/platform'
 import { resetNative } from './state'
 
 export interface Transport {
-  send(data: string): void
+  send(data: string | Uint8Array): void
   close(): void
 }
 
 export interface TransportEvents {
   message(data: string): void
+  binary?(data: Uint8Array): void
   closed(reason: string): void
 }
+
+/** Leading magic byte for binary snapshot envelopes (`BINARY_MAGIC` in relay.rs). */
+export const BINARY_MAGIC = 0x01
 
 /** The relay a browser shares through. */
 export function browserRelay(): string {
@@ -47,10 +51,13 @@ export async function native(open: (channel: unknown) => Promise<number>, events
   }
   const channel = new Channel<Frame>((frame) => {
     if (done) return
-    if (frame instanceof ArrayBuffer) events.message(utf8.decode(frame))
-    else if (ArrayBuffer.isView(frame)) events.message(utf8.decode(frame))
-    else if (Array.isArray(frame)) events.message(utf8.decode(new Uint8Array(frame)))
-    else end(frame.closed)
+    let bytes: Uint8Array
+    if (frame instanceof ArrayBuffer) bytes = new Uint8Array(frame)
+    else if (ArrayBuffer.isView(frame)) bytes = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)
+    else if (Array.isArray(frame)) bytes = new Uint8Array(frame)
+    else return end(frame.closed)
+    if (bytes[0] === BINARY_MAGIC) events.binary?.(bytes)
+    else events.message(utf8.decode(bytes))
   })
   const conn = await open(channel)
   const fail = (err: unknown) => {
@@ -61,8 +68,11 @@ export async function native(open: (channel: unknown) => Promise<number>, events
   return {
     conn,
     transport: {
-      // As bytes, so a big change isn't escaped into JSON here and read back out of it in Rust.
-      send: (data) => void invoke('collab_send', toUtf8.encode(data), { headers: { 'x-conn': String(conn) } }).catch(fail),
+      // As bytes, so a big change or binary snapshot isn't escaped into JSON here and read back out in Rust.
+      send: (data) => {
+        const body = typeof data === 'string' ? toUtf8.encode(data) : data
+        void invoke('collab_send', body, { headers: { 'x-conn': String(conn) } }).catch(fail)
+      },
       close: () => {
         done = true
         void invoke('collab_close', { conn }).catch(() => {})
@@ -79,19 +89,23 @@ export async function connect(url: string, events: TransportEvents): Promise<Tra
     return (await native((channel) => invoke<number>('collab_connect', { url, events: channel }), events)).transport
   }
   const ws = new WebSocket(url)
+  ws.binaryType = 'arraybuffer'
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => resolve()
     ws.onerror = () => reject(new Error(`Couldn’t reach ${new URL(url).host}.`))
   })
   let done = false
-  ws.onmessage = (e) => typeof e.data === 'string' && events.message(e.data)
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') events.message(e.data)
+    else if (e.data instanceof ArrayBuffer) events.binary?.(new Uint8Array(e.data))
+  }
   ws.onclose = (e) => {
     if (done) return
     done = true
     events.closed(e.reason || 'closed')
   }
   return {
-    send: (data) => ws.readyState === WebSocket.OPEN && ws.send(data),
+    send: (data) => ws.readyState === WebSocket.OPEN && ws.send(typeof data === 'string' ? data : (data as Uint8Array<ArrayBuffer>)),
     close: () => {
       done = true
       // A close frame must not pass text already sent (the host's `end`, most importantly):
