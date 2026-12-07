@@ -45,12 +45,13 @@ import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
 import type { DocTab } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { preloadable } from './lib/preloadable'
 
-const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
-const Explorer = lazy(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
+const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
 const ThemeEditorHost = lazy(() => import('./components/ThemeEditor').then((m) => ({ default: m.ThemeEditorHost })))
 const VersionHistory = lazy(() => import('./components/VersionHistory').then((m) => ({ default: m.VersionHistory })))
-const NewFilePicker = lazy(() => import('./components/NewFile').then((m) => ({ default: m.NewFilePicker })))
+const NewFilePicker = preloadable(() => import('./components/NewFile').then((m) => ({ default: m.NewFilePicker })))
 const ConvertModal = lazy(() => import('./components/ConvertDialog').then((m) => ({ default: m.ConvertModal })))
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
@@ -152,7 +153,7 @@ function preloadOfficeEditors() {
   })
 }
 
-const SettingsPanel = lazy(() => import('./components/Settings'))
+const SettingsPanel = preloadable(() => import('./components/Settings'))
 const SetupScreen = lazy(() => import('./components/Setup'))
 
 
@@ -814,6 +815,11 @@ export default function App() {
   useEffect(() => {
     const menuOwnsShortcuts = platform.isTauri && platform.isMac
     const onKey = (e: KeyboardEvent) => {
+      // ⌘ (Ctrl) comes down before the ⌘, or ⌘K it starts: fetch Settings and the palette then.
+      if (e.key === (platform.isMac ? 'Meta' : 'Control')) {
+        void SettingsPanel.preload().catch(() => {})
+        void CommandPalette.preload().catch(() => {})
+      }
       if (useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || useVersionHistory.getState().tabId || useSharePanel.getState().joining) return
       // The palette answers its own keys; its shortcut still closes it.
       if (usePalette.getState().open && keysFromEvent(e) !== keysFor('command-palette')) return

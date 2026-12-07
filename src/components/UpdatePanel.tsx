@@ -3,6 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { ArrowUpRight, Check } from 'lucide-react'
 import { isLinux, isMac, openExternal } from '../lib/platform'
 import { checkForUpdates, packageManager, RELEASES_PAGE } from '../lib/updater'
 import { displayVersion, isNightlyVersion, newer } from '../lib/versions'
@@ -10,6 +11,7 @@ import { closeUpdatePanel, updatesInstallable, useUpdate, type LinuxPackage, typ
 import { useUpdateChannel, type UpdateChannel } from '../state/updateChannel'
 import { runCommand } from '../App'
 import { buttonLabel } from './UpdateButton'
+import { Button, Spinner } from './ui'
 
 /** The check finished and found nothing newer than this copy. */
 const onLatest = (phase: UpdatePhase, version: string | null) => phase === 'current' && !(version && newer(version, __APP_VERSION__))
@@ -17,7 +19,7 @@ const onLatest = (phase: UpdatePhase, version: string | null) => phase === 'curr
 function heading(phase: UpdatePhase, version: string | null): string {
   if (phase === 'error' && !version) return "Couldn't check for updates"
   if (phase === 'checking' && !version) return 'Checking for updates'
-  if (onLatest(phase, version)) return "You're on the latest version"
+  if (onLatest(phase, version)) return `Writan ${displayVersion(__APP_VERSION__)}`
   return version ? `Writan ${displayVersion(version)}` : 'Updates'
 }
 
@@ -41,7 +43,7 @@ function detail(phase: UpdatePhase, error: string | null, publishedAt: string | 
   if (channel === 'stable' && isNightlyVersion(__APP_VERSION__)) {
     return 'This copy is a nightly. Writan moves to stable at the next stable release newer than it.'
   }
-  if (onLatest(phase, version)) return `Writan ${displayVersion(__APP_VERSION__)}`
+  if (onLatest(phase, version)) return 'You’re on the latest version'
   if (!updatesInstallable) return date ? `Latest GitHub release · ${date}` : 'Latest GitHub release'
   return date ? `This is the newest release · ${date}` : 'This is the newest release'
 }
@@ -172,7 +174,9 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
     void checkForUpdates()
   }
 
-  const action = phase === 'error' ? 'Try again' : busy || phase === 'ready' ? buttonLabel(phase) : 'Check again'
+  // The one thing to do here: install a downloaded update, or look again.
+  const action = phase === 'ready' ? (isLinux ? 'Install' : 'Install and restart') : phase === 'error' ? 'Try again' : busy ? buttonLabel(phase) : 'Check again'
+  const link = url && (!latest || ownNotes) ? (latest ? 'What’s new' : 'View on GitHub') : null
 
   return createPortal(
     <div
@@ -184,7 +188,11 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
     >
       <header className="update-panel-head">
         <h2 id="update-title">{heading(phase, version)}</h2>
-        <p>{detail(phase, error, publishedAt, version, linux, channel)}</p>
+        <p>
+          {busy && <Spinner size={11} />}
+          {latest && <Check size={12} strokeWidth={2} />}
+          {detail(phase, error, publishedAt, version, linux, channel)}
+        </p>
       </header>
       {!latest && (
         <div
@@ -203,11 +211,12 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
             <>
               {sections.releases.map((release, i) => (
                 <section key={release.version} className="update-release">
-                  <h3>Changes in {displayVersion(release.version)}</h3>
+                  {sections.releases.length > 1 && (
+                    <h3>
+                      <a href={release.url}>{displayVersion(release.version)}</a>
+                    </h3>
+                  )}
                   <div dangerouslySetInnerHTML={{ __html: sections.html[i] ?? '' }} />
-                  <p className="update-release-link">
-                    <a href={release.url}>View on GitHub</a>
-                  </p>
                 </section>
               ))}
               {truncated && (
@@ -224,14 +233,15 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
         </div>
       )}
       <footer className="update-panel-foot">
-        {url && !sections && (!latest || ownNotes) && (
-          <button type="button" className="update-link" onClick={() => void openExternal(url)}>
-            {latest ? 'What’s new in this version' : 'View on GitHub'}
-          </button>
+        {link && (
+          <Button variant="quiet" className="update-link" onClick={() => void openExternal(url!)}>
+            {link}
+            <ArrowUpRight size={13} />
+          </Button>
         )}
-        <button type="button" className="update-go" disabled={busy} onClick={primary}>
+        <Button variant={phase === 'ready' ? 'primary' : 'default'} className="update-go" disabled={busy} onClick={primary}>
           {action}
-        </button>
+        </Button>
       </footer>
     </div>,
     document.body,

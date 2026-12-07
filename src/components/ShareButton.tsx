@@ -7,8 +7,10 @@ import { useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { toggleAgentsView, useAgentsShown, useHasChat, useUnseen } from './AgentChat'
 import { LazyBoundary } from './LazyBoundary'
+import { preloadable } from '../lib/preloadable'
 
-const SharePanel = lazy(() => import('./Share').then((m) => ({ default: m.SharePanel })))
+// Loaded when the pointer comes near the button, so the panel opens at once (lib/preloadable.tsx).
+const SharePanel = preloadable(() => import('./Share').then((m) => ({ default: m.SharePanel })))
 
 let loadedAvatar: typeof PeerAvatarType | null = null
 let avatarPromise: Promise<{ default: typeof PeerAvatarType }> | null = null
@@ -57,6 +59,8 @@ export function ShareButton() {
         aria-expanded={openFor === activeId}
         aria-label={label}
         title={label}
+        onPointerEnter={() => void SharePanel.preload().catch(() => {})}
+        onFocus={() => void SharePanel.preload().catch(() => {})}
         onClick={() => useSharePanel.setState({ tabId: openFor === activeId ? null : activeId })}
       >
         Share

@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Monitor, Moon, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Sun, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
@@ -8,8 +8,8 @@ import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/cata
 import { useOcrPacks } from '../lib/ocr/packs'
 import type { CliStatus } from '../lib/platform'
 import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
-import type { Appearance, ThemeDef } from '../lib/themes'
-import { orbBackground, themeFile } from '../lib/themes'
+import type { ThemeDef } from '../lib/themes'
+import { themeFile } from '../lib/themes'
 import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
 import { PLUGINS, isBuiltIn } from '../plugins/catalog'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
@@ -28,6 +28,7 @@ import { isNightlyVersion } from '../lib/versions'
 import { useWorkspace } from '../state/workspace'
 import { formatVersionSize as formatVersionSize, useThemeEditor } from '../state/modals'
 import { AddTheme } from './AddTheme'
+import { ModePicker, ThemeGrid } from './ThemePicker'
 import { AiPage } from './AiSettings'
 import { disablePlugin, PluginRow } from './PluginList'
 import type { MenuEntry } from './ui'
@@ -411,7 +412,6 @@ function UpdatesPage() {
           onChange={setUpdateChannel}
         />
       </SettingsRow>
-      <SettingsRow label="Version" hint={`Writan ${__APP_VERSION__}`} />
     </SettingsSection>
   )
 }
@@ -951,13 +951,11 @@ function SidebarsPage() {
 function AppearancePage() {
   const appIcon = useSettings((s) => s.appIcon)
   const setAppIcon = useSettings((s) => s.setAppIcon)
-  const mode = useWorkspace((s) => s.themeMode)
   const appearance = useWorkspace((s) => s.theme)
-  const setThemeMode = useWorkspace((s) => s.setThemeMode)
   const light = useAppearance((s) => s.light)
   const dark = useAppearance((s) => s.dark)
   const custom = useAppearance((s) => s.custom)
-  const { use, remove } = useAppearance.getState()
+  const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
   const themesDir = useAppearance((s) => s.themesDir)
   const [adding, setAdding] = useState(false)
@@ -968,15 +966,7 @@ function AppearancePage() {
     <>
       <SettingsSection title="Appearance">
         <SettingsRow label="Light and dark" hint={shortcut(keysFor('toggle-theme') ? `System follows your computer. ${keysFor('toggle-theme')} switches.` : 'System follows your computer.')}>
-          <Segmented
-            value={mode}
-            onChange={setThemeMode}
-            options={[
-              { value: 'system', label: 'System', icon: <Monitor size={14} /> },
-              { value: 'light', label: 'Light', icon: <Sun size={14} /> },
-              { value: 'dark', label: 'Dark', icon: <Moon size={14} /> },
-            ]}
-          />
+          <ModePicker />
         </SettingsRow>
 
         <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'The Dock icon while Writan is open.' : 'The window and taskbar icon while Writan is open.'}>
@@ -1008,45 +998,37 @@ function AppearancePage() {
         }
       >
         {adding && <AddTheme onClose={() => setAdding(false)} />}
-        <div className="theme-grid">
-          {themes.map((t) => (
-            <div key={t.id} className="theme-card">
-              <div className="theme-orbs">
-                <Orb theme={t} mode="light" selected={light === t.id} onSelect={() => use(t.id, 'light')} />
-                <Orb theme={t} mode="dark" selected={dark === t.id} onSelect={() => use(t.id, 'dark')} />
-              </div>
-              <div className="theme-card-foot">
-                <button type="button" className="theme-name" title="Use for light and dark" onClick={() => use(t.id)}>
-                  {t.name}
-                </button>
-                {t.published && isTauri && themesDir && (
-                  <IconButton label={`From the themes folder. ${revealLabel}`} size="sm" onClick={() => void revealTheme(themesDir, t)}>
-                    <FolderOpen size={13} />
-                  </IconButton>
-                )}
-                <ThemeMenu
-                  name={t.name}
-                  items={[
-                    ...(t.custom ? [{ label: 'Edit…', icon: <Pencil size={14} />, onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
-                    { label: 'Duplicate and edit…', icon: <Copy size={14} />, onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
-                    { label: 'Export…', icon: <Share size={14} />, onSelect: () => void exportTheme(t) },
-                    ...(t.published && isTauri && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
-                    ...(t.custom || (t.published && isTauri)
-                      ? [
-                          {
-                            label: 'Delete',
-                            icon: <Trash2 size={14} />,
-                            danger: true,
-                            onSelect: () => void deleteTheme(t, remove),
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
+        <ThemeGrid
+          themes={themes}
+          extra={(t) => (
+            <>
+              {t.published && isTauri && themesDir && (
+                <IconButton label={`From the themes folder. ${revealLabel}`} size="sm" onClick={() => void revealTheme(themesDir, t)}>
+                  <FolderOpen size={13} />
+                </IconButton>
+              )}
+              <ThemeMenu
+                name={t.name}
+                items={[
+                  ...(t.custom ? [{ label: 'Edit…', icon: <Pencil size={14} />, onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
+                  { label: 'Duplicate and edit…', icon: <Copy size={14} />, onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
+                  { label: 'Export…', icon: <Share size={14} />, onSelect: () => void exportTheme(t) },
+                  ...(t.published && isTauri && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
+                  ...(t.custom || (t.published && isTauri)
+                    ? [
+                        {
+                          label: 'Delete',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          onSelect: () => void deleteTheme(t, remove),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </>
+          )}
+        />
         {isTauri && themesDir && (
           <SettingsRow
             label="Themes folder"
@@ -1118,23 +1100,6 @@ function ThemeMenu({ name, items }: { name: string; items: MenuEntry[] }) {
       </IconButton>
       {at && <PopoverMenu anchor={{ x: at.x, y: at.y, align: 'end' }} items={items} opener={at.opener} onClose={() => setAt(null)} />}
     </>
-  )
-}
-
-/** Two orbs per theme: how it looks in light and in dark. Click one to use the theme for just that appearance. */
-function Orb({ theme, mode, selected, onSelect }: { theme: ThemeDef; mode: Appearance; selected: boolean; onSelect: () => void }) {
-  return (
-    <button
-      type="button"
-      className={`theme-orb ${selected ? 'on' : ''}`}
-      title={`Use for ${mode} mode only`}
-      aria-label={`${theme.name}: use for ${mode} mode only`}
-      aria-pressed={selected}
-      onClick={onSelect}
-    >
-      <span className="theme-orb-ball" style={{ background: orbBackground(theme, mode) }} />
-      {selected && <span className="theme-orb-badge">{mode === 'light' ? <Sun size={11} /> : <Moon size={11} />}</span>}
-    </button>
   )
 }
 

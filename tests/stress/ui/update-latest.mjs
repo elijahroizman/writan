@@ -43,7 +43,7 @@ async function panel(latest) {
   const { browser, logs, text, notes } = await panel(current)
   check('latest: says so', text.includes('You’re on the latest version') || text.includes("You're on the latest version"), text)
   check('latest: no release notes', notes === 0 && !text.includes('Release note text'), text)
-  check('latest: notes are a link away', text.includes('What’s new in this version'), text)
+  check('latest: notes are a link away', text.includes('What’s new'), text)
   await done(browser, logs)
 }
 
@@ -51,8 +51,8 @@ async function panel(latest) {
 // release: still the latest, but that older release's notes aren't this version's.
 {
   const { browser, logs, text, notes } = await panel('0.0.1')
-  check('older release: says latest', text.includes("You're on the latest version"), text)
-  check('older release: no notes and no link to them', notes === 0 && !text.includes('What’s new in this version') && !text.includes('Release note text'), text)
+  check('older release: says latest', text.includes('You’re on the latest version'), text)
+  check('older release: no notes and no link to them', notes === 0 && !text.includes('What’s new') && !text.includes('Release note text'), text)
   await done(browser, logs)
 }
 
@@ -93,7 +93,7 @@ async function panel(latest) {
   const changes = await page.locator('.update-release h3').allInnerTexts()
   check(
     'nightly: missed versions in order, named like their releases',
-    JSON.stringify(changes) === JSON.stringify(['Changes in Nightly v99.1.0 2099-01-02 10:15 UTC', 'Changes in Nightly v99.1.0 2099-01-01 09:30 UTC', 'Changes in 99.0.0']),
+    JSON.stringify(changes) === JSON.stringify(['Nightly v99.1.0 2099-01-02 10:15 UTC', 'Nightly v99.1.0 2099-01-01 09:30 UTC', '99.0.0']),
     JSON.stringify(changes),
   )
   const text = await page.locator('.update-panel').innerText()
@@ -158,7 +158,7 @@ const releaseList = (version, notes, releases = []) => ({ version, name: `Writan
       ]),
     JSON.stringify(state.releases),
   )
-  check('feed ahead: the panel shows the feed\'s notes under the update', text.includes('Changes in Nightly v99.1.0 2099-01-02 10:15 UTC') && text.includes('Feed note'), text)
+  check('feed ahead: the panel shows the feed\'s notes under the update', text.includes('Nightly v99.1.0 2099-01-02 10:15 UTC\n') && text.includes('Feed note'), text)
   await done(browser, logs)
 }
 
