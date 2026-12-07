@@ -12,7 +12,7 @@ The onboarding keeps the name and the usage-data answer in cookies shared by eve
 
 The link's hash is the code the person sharing sees. The page joins with it through the same stack as the app ([editing together](collaboration.md#over-the-internet)), except that a browser has no UDP, so it always dials the host through n0's relays, with the guest's half of `p2p.rs` compiled to WebAssembly (`crates/collab-wasm`, loaded from `src/collab/webJoin.ts`).
 
-The host's app does nothing new for the first join: a browser guest asks to be let in and shows in the share panel like anyone else. A browser has no agents, so the seat the host gives it is instead its way back in: after a connection drop the page connects again with the same client id and `resume` in its `Join`, which needs no new approval. The relay treats the same client id as a replacement and answers with the snapshot and whole log. `session.ts` applies only what this copy hasn't seen, sends again the changes the relay never took, then sends what was typed while offline.
+The host's app does nothing new for the first join: a browser guest asks to be let in and shows in the share panel like anyone else. A browser has no agents, so the seat the host gives it is instead its way back in: after a connection drop the page connects again with the same client id and `resume` in its `Join`, which needs no new approval. The relay treats the same client id as a replacement. Its hello carries `since`, the last change this copy has, so the relay answers with only the changes after it. `session.ts` applies only what this copy hasn't seen, sends again the changes the relay never took, then sends what was typed while offline.
 
 ## One build per version
 

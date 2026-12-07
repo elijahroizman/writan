@@ -6,9 +6,9 @@
 //! to send (or which connection to close) comes back as `Outgoing`. The LAN server in `server.rs`
 //! drives it today; a cloud server can drive the same code later.
 //!
-//! Once the log grows past `COMPACT_OPS` or `COMPACT_BYTES`, the relay asks the host for a fresh
-//! snapshot (`compact-needed`), trims superseded history while keeping a bounded tail window for
-//! reconnecting peers, and sends newcomers only the compacted snapshot plus post-snapshot ops.
+//! The whole log stays in memory for as long as the session lasts, and every newcomer gets all of
+//! it. A returning client that sends `since` gets only the ops after it. Compacting the log into a
+//! fresh snapshot is a later step.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -64,23 +64,9 @@ pub const MAX_FRAME: usize = 64 << 20;
 
 /// What this relay does beyond version 1's messages, in `welcome`, so a copy knows before it
 /// tries. `say`: agents' messages to each other (`say`, `listen`). `chat`: they go to everyone
-/// in the document as one chat, people included, who also get the chat so far. `compact`: host
-/// snapshot compaction and incremental reconnect catchup (`since`). `binary`: raw binary snapshot
-/// envelopes without base64-in-JSON inflation.
-pub const FEATURES: [&str; 4] = ["say", "chat", "compact", "binary"];
-
-/// Request a fresh compacted snapshot from the host after this many ops since the last snapshot.
-pub const COMPACT_OPS: u64 = 200;
-
-/// Or after uncompacted op payloads reach this many bytes (for example, pasted images).
-pub const COMPACT_BYTES: usize = 2 << 20;
-
-/// Maximum superseded ops retained before `snapshot.seq` so reconnecting peers can catch up
-/// incrementally without re-downloading the full document snapshot.
-pub const COMPACT_TAIL_OPS: usize = 256;
-
-/// Maximum serialized bytes retained in the pre-snapshot reconnect tail window.
-pub const COMPACT_TAIL_BYTES: usize = 4 << 20;
+/// in the document as one chat, people included, who also get the chat so far. `binary`: raw
+/// binary snapshot envelopes without base64-in-JSON inflation.
+pub const FEATURES: [&str; 3] = ["say", "chat", "binary"];
 
 /// A message between agents is at most this many characters.
 pub const MAX_SAY: usize = 8000;
@@ -126,7 +112,7 @@ pub enum Policy {
 enum SnapshotBytes {
     /// Raw document bytes from a binary envelope (no base64 inflation in memory or on the wire).
     Raw(Bytes),
-    /// Base64 text from a legacy JSON hello/compact frame.
+    /// Base64 text from a legacy JSON hello frame.
     LegacyBase64(String),
 }
 
@@ -150,14 +136,6 @@ struct Snapshot {
     name: String,
     kind: String,
     bytes: SnapshotBytes,
-    /// Op sequence number reflected in `bytes` (0 for the initial snapshot).
-    seq: u64,
-}
-
-struct LogEntry {
-    seq: u64,
-    base: u64,
-    raw: Box<RawValue>,
 }
 
 struct Member {
@@ -191,13 +169,8 @@ struct Session {
     host_client: Option<String>,
     snapshot: Option<Snapshot>,
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
-    /// kept as text so it's serialized once. Superseded entries before `snapshot.seq` are trimmed
-    /// to a bounded tail window for reconnecting clients.
-    log: VecDeque<LogEntry>,
-    /// Serialized bytes of ops strictly after `snapshot.seq`.
-    bytes_since_snapshot: usize,
-    /// Highest `seq` at which `compact-needed` was sent to the host.
-    compact_requested_seq: u64,
+    /// kept as text so it's serialized once. Entry `i` has `seq` `i + 1`.
+    log: Vec<Box<RawValue>>,
     seq: u64,
     /// In the order they joined.
     members: Vec<Member>,
@@ -225,9 +198,7 @@ impl Session {
             host_key,
             host_client: None,
             snapshot: None,
-            log: VecDeque::new(),
-            bytes_since_snapshot: 0,
-            compact_requested_seq: 0,
+            log: Vec::new(),
             seq: 0,
             members: Vec::new(),
             said: VecDeque::new(),
@@ -295,13 +266,6 @@ struct Hello {
 }
 
 #[derive(Deserialize)]
-struct CompactIn {
-    seq: u64,
-    #[serde(default)]
-    bytes: String,
-}
-
-#[derive(Deserialize)]
 struct SnapshotIn {
     name: String,
     kind: String,
@@ -358,13 +322,11 @@ struct Welcome<'a> {
     color: &'a str,
     host: bool,
     seq: u64,
-    #[serde(rename = "snapshotSeq", skip_serializing_if = "is_zero")]
-    snapshot_seq: u64,
     #[serde(rename = "binarySnapshot", skip_serializing_if = "is_false")]
     binary_snapshot: bool,
     session: SessionInfo<'a>,
     snapshot: &'a str,
-    ops: &'a [&'a RawValue],
+    ops: &'a [Box<RawValue>],
     peers: Vec<Peer<'a>>,
     features: &'static [&'static str],
     /// For an agent that listens, and a person: the chat so far, oldest first.
@@ -373,12 +335,6 @@ struct Welcome<'a> {
     /// Who was here and left, so the log's changes can be put to names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone: Vec<GonePeer<'a>>,
-}
-
-#[derive(Serialize)]
-struct CompactNeededOut {
-    t: &'static str,
-    seq: u64,
 }
 
 #[derive(Serialize)]
@@ -473,10 +429,6 @@ struct ErrorOut<'a> {
 
 fn is_false(b: &bool) -> bool {
     !*b
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
 }
 
 /// An agent's owner as others see it: only an agent has one, and a name is short.
@@ -685,22 +637,8 @@ impl Relay {
                 ),
             };
         }
-        match &*tag.t {
-            "compact" => match serde_json::from_str::<CompactIn>(header) {
-                Ok(c) => {
-                    if payload.is_empty() {
-                        return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
-                    }
-                    self.compact_with_bytes(
-                        conn,
-                        c.seq,
-                        SnapshotBytes::Raw(Bytes::copy_from_slice(payload)),
-                    )
-                }
-                Err(e) => vec![error(conn, "bad-message", &format!("Bad compact: {e}"))],
-            },
-            _ => vec![error(conn, "bad-message", "Not a message the relay knows.")],
-        }
+        // After the hello, every message is text.
+        vec![error(conn, "bad-message", "Not a message the relay knows.")]
     }
 
     /// One text frame from `conn`.
@@ -761,10 +699,6 @@ impl Relay {
             "listen" => match serde_json::from_str::<ListenIn>(text) {
                 Ok(l) => self.listen(conn, l.on),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad listen: {e}"))],
-            },
-            "compact" => match serde_json::from_str::<CompactIn>(text) {
-                Ok(c) => self.compact(conn, c),
-                Err(e) => vec![error(conn, "bad-message", &format!("Bad compact: {e}"))],
             },
             "end" => {
                 let (session, host) = self.place(conn);
@@ -949,7 +883,6 @@ impl Relay {
                         name: s.name,
                         kind: s.kind,
                         bytes,
-                        seq: 0,
                     })
                 }
                 _ => {
@@ -1000,22 +933,11 @@ impl Relay {
                 );
             }
         }
-        // Incremental reconnect catchup: only honored for an authenticated returning client.
-        // If compaction already trimmed ops past `since`, or an older returning client omitted
-        // `since` once a checkpoint exists, refuse with `resync-required` so it never diverges.
-        let snap_seq = session.snapshot.as_ref().map_or(0, |s| s.seq);
-        if returning && snap_seq > 0 && hello.since.is_none() {
-            return refuse(
-                &mut self.conns,
-                conn,
-                "resync-required",
-                "Too many changes happened while you were disconnected. Rejoin to catch up.",
-            );
-        }
+        // Incremental reconnect catchup: only honored for an authenticated returning client. A
+        // `since` past the log means this copy saw a session the relay no longer has.
         let since = if returning { hello.since } else { None };
         if let Some(since_seq) = since {
-            let log_floor = session.log.front().map_or(session.seq, |e| e.seq - 1);
-            if since_seq < log_floor || since_seq > session.seq {
+            if since_seq > session.seq {
                 return refuse(
                     &mut self.conns,
                     conn,
@@ -1060,61 +982,14 @@ impl Relay {
             pick_color(&session.members, &hello.color)
         };
         let snapshot = session.snapshot.as_ref().expect("set above");
-        let (
-            welcome_snapshot_raw,
-            welcome_snapshot_text,
-            welcome_snapshot_seq,
-            checkpoint_raw,
-            mut welcome_ops,
-        ) = if let Some(since_seq) = since {
-            let ops = session
-                .log
-                .iter()
-                .filter(|e| e.seq > since_seq)
-                .map(|e| &*e.raw)
-                .collect();
-            (None, Cow::Borrowed(""), 0, None, ops)
-        } else {
-            let ops: Vec<&RawValue> = session
-                .log
-                .iter()
-                .filter(|e| e.seq > snapshot.seq)
-                .map(|e| &*e.raw)
-                .collect();
-            // When the compacted snapshot already reaches `session.seq`, emit a single empty
-            // checkpoint op so a fresh replica advances `r.seq` to `snapshot.seq` before editing.
-            let checkpoint = (snapshot.seq > 0 && ops.is_empty()).then(|| {
-                let s = snapshot.seq;
-                RawValue::from_string(format!(
-                    r#"{{"seq":{s},"client":"","id":"compact:{s}","base":{s},"steps":{{"steps":[],"media":[],"extra":null}}}}"#
-                ))
-                .expect("valid checkpoint json")
-            });
-            if hello.binary {
-                if let Some(raw) = snapshot.bytes.as_raw() {
-                    (Some(raw), Cow::Borrowed(""), snapshot.seq, checkpoint, ops)
-                } else {
-                    (
-                        None,
-                        snapshot.bytes.to_base64(),
-                        snapshot.seq,
-                        checkpoint,
-                        ops,
-                    )
-                }
-            } else {
-                (
-                    None,
-                    snapshot.bytes.to_base64(),
-                    snapshot.seq,
-                    checkpoint,
-                    ops,
-                )
-            }
+        // `since` is at most `session.seq`, the log's length (checked above).
+        let (welcome_snapshot_raw, welcome_snapshot_text, welcome_ops) = match since {
+            Some(since_seq) => (None, Cow::Borrowed(""), &session.log[since_seq as usize..]),
+            None => match hello.binary.then(|| snapshot.bytes.as_raw()).flatten() {
+                Some(raw) => (Some(raw), Cow::Borrowed(""), &session.log[..]),
+                None => (None, snapshot.bytes.to_base64(), &session.log[..]),
+            },
         };
-        if let Some(cp) = checkpoint_raw.as_deref() {
-            welcome_ops.push(cp);
-        }
         let welcome_header = json_string(&Welcome {
             t: "welcome",
             v: VERSION,
@@ -1122,14 +997,13 @@ impl Relay {
             color: &color,
             host,
             seq: session.seq,
-            snapshot_seq: welcome_snapshot_seq,
             binary_snapshot: welcome_snapshot_raw.is_some(),
             session: SessionInfo {
                 name: &snapshot.name,
                 kind: &snapshot.kind,
             },
             snapshot: &welcome_snapshot_text,
-            ops: &welcome_ops,
+            ops: welcome_ops,
             peers: session
                 .members
                 .iter()
@@ -1203,14 +1077,6 @@ impl Relay {
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
-        let snap_seq = session.snapshot.as_ref().map_or(0, |s| s.seq);
-        if snap_seq > 0 && op.base < snap_seq {
-            return vec![error(
-                conn,
-                "stale-base",
-                "Your edit was based on an older checkpoint. Rejoin to catch up.",
-            )];
-        }
         session.seq += 1;
         let entry = json_string(&OpEntry {
             seq: session.seq,
@@ -1226,107 +1092,10 @@ impl Relay {
         let frame = Utf8Bytes::from(frame_str);
         let mut out = Vec::with_capacity(session.members.len());
         broadcast(session, None, &frame, &mut out);
-        let entry_len = entry.len();
-        session.log.push_back(LogEntry {
-            seq: session.seq,
-            base: op.base,
-            raw: RawValue::from_string(entry).expect("serialized above"),
-        });
-        session.bytes_since_snapshot += entry_len;
-
-        let ops_since = session.seq.saturating_sub(snap_seq);
-        let over_threshold =
-            ops_since >= COMPACT_OPS || session.bytes_since_snapshot >= COMPACT_BYTES;
-        let cooldown_elapsed = session.compact_requested_seq <= snap_seq
-            || session.seq.saturating_sub(session.compact_requested_seq) >= COMPACT_OPS / 4;
-        if over_threshold && cooldown_elapsed {
-            if let Some(host) = session.members.iter().find(|m| m.host) {
-                session.compact_requested_seq = session.seq;
-                out.push(Outgoing::Send(
-                    host.conn,
-                    json(&CompactNeededOut {
-                        t: "compact-needed",
-                        seq: session.seq,
-                    }),
-                ));
-            }
-        }
+        session
+            .log
+            .push(RawValue::from_string(entry).expect("serialized above"));
         out
-    }
-
-    /// Replaces the session's snapshot with a host-checkpointed snapshot at `compact.seq` and
-    /// trims superseded log entries while preserving a bounded tail window for reconnecting peers.
-    fn compact(&mut self, conn: ConnId, compact: CompactIn) -> Vec<Outgoing> {
-        if compact.bytes.is_empty() {
-            return vec![error(conn, "bad-message", "Compact snapshot is empty.")];
-        }
-        self.compact_with_bytes(
-            conn,
-            compact.seq,
-            SnapshotBytes::LegacyBase64(compact.bytes),
-        )
-    }
-
-    fn compact_with_bytes(
-        &mut self,
-        conn: ConnId,
-        seq: u64,
-        bytes: SnapshotBytes,
-    ) -> Vec<Outgoing> {
-        let c = &self.conns[&conn];
-        let host = c.joined.as_ref().is_some_and(|j| j.host);
-        if !host {
-            return vec![error(
-                conn,
-                "not-host",
-                "Only the host can compact the session.",
-            )];
-        }
-        let Some(session) = self.sessions.get_mut(&c.session) else {
-            return vec![error(conn, "no-session", "The session has ended.")];
-        };
-        let Some(snapshot) = session.snapshot.as_mut() else {
-            return Vec::new();
-        };
-        if seq <= snapshot.seq || seq > session.seq {
-            return Vec::new();
-        }
-        // Any op after `seq` whose `base < seq` relied on pre-compaction OT history;
-        // wait for a newer compaction that folds it into the snapshot instead of advancing past it.
-        if session.log.iter().any(|e| e.seq > seq && e.base < seq) {
-            session.compact_requested_seq = 0;
-            return Vec::new();
-        }
-        snapshot.bytes = bytes;
-        snapshot.seq = seq;
-        session.compact_requested_seq = seq;
-
-        let mut tail_ops = 0usize;
-        let mut tail_bytes = 0usize;
-        let mut after_bytes = 0usize;
-        for e in &session.log {
-            let len = e.raw.get().len();
-            if e.seq <= seq {
-                tail_ops += 1;
-                tail_bytes += len;
-            } else {
-                after_bytes += len;
-            }
-        }
-        while let Some(front) = session.log.front() {
-            if front.seq > seq {
-                break;
-            }
-            if tail_ops <= COMPACT_TAIL_OPS && tail_bytes <= COMPACT_TAIL_BYTES {
-                break;
-            }
-            let popped = session.log.pop_front().expect("front checked");
-            let len = popped.raw.get().len();
-            tail_bytes = tail_bytes.saturating_sub(len);
-            tail_ops -= 1;
-        }
-        session.bytes_since_snapshot = after_bytes;
-        Vec::new()
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
@@ -1943,7 +1712,7 @@ mod tests {
         join(&mut r, 1, &host_hello("h"));
         let out = join(&mut r, 2, &agent_hello("a", "Eli", true));
         let w = &to(&out, 2)[0];
-        assert_eq!(w["features"], json!(["say", "chat", "compact", "binary"]));
+        assert_eq!(w["features"], json!(["say", "chat", "binary"]));
         assert!(w.get("said").is_none());
         assert_eq!(to(&out, 1)[0]["listens"], true);
         join(&mut r, 3, &agent_hello("b", "Yoav", true));
@@ -2075,148 +1844,54 @@ mod tests {
     }
 
     #[test]
-    fn compaction_bounds_log_and_supports_late_join_and_incremental_reconnect() {
+    fn returning_client_with_since_gets_only_newer_ops() {
         let mut r = registered();
         join(&mut r, 1, &host_hello("h"));
         let keyed_guest = json!({
             "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
             "color": "#0f0", "clientKey": "gk",
-        })
-        .to_string();
-        join(&mut r, 2, &keyed_guest);
-
-        // Sending COMPACT_OPS ops triggers one `compact-needed` message to the host only.
-        let mut requested = 0usize;
-        for i in 1..=COMPACT_OPS {
-            let out = r.handle(
-                1,
-                &format!(r#"{{"t":"op","id":"o{i}","base":{},"steps":[{i}]}}"#, i - 1),
-            );
-            assert!(to(&out, 2).iter().all(|m| m["t"] != "compact-needed"));
-            if to(&out, 1).iter().any(|m| m["t"] == "compact-needed") {
-                requested += 1;
-            }
-        }
-        assert_eq!(requested, 1);
-
-        // Non-host cannot compact.
-        let out = r.handle(2, r#"{"t":"compact","seq":200,"bytes":"QkJCQg=="}"#);
-        assert_eq!(error_code(&out, 2).as_deref(), Some("not-host"));
-
-        // Send enough more ops so trimming past COMPACT_TAIL_OPS is exercised.
-        let total = COMPACT_OPS + COMPACT_TAIL_OPS as u64 + 100;
-        for i in (COMPACT_OPS + 1)..=total {
+        });
+        join(&mut r, 2, &keyed_guest.to_string());
+        for i in 1..=5u64 {
             r.handle(
                 1,
                 &format!(r#"{{"t":"op","id":"o{i}","base":{},"steps":[{i}]}}"#, i - 1),
             );
         }
-        // Host compacts at `total`.
-        let out = r.handle(
-            1,
-            &json!({ "t": "compact", "seq": total, "bytes": "Q0NDQw==" }).to_string(),
-        );
-        assert!(out.is_empty());
-        let (seq, log_len, _, _) = r.debug_session_state(S).unwrap();
-        assert_eq!(seq, total);
-        assert_eq!(log_len, COMPACT_TAIL_OPS);
 
-        // Fresh late joiner gets the compacted snapshot + single empty checkpoint op (seq == total).
-        let out = join(&mut r, 3, &guest_hello("late"));
+        // Reconnecting with `since` inside the log: no snapshot, only the ops after it.
+        let mut back = keyed_guest.clone();
+        back["since"] = json!(3);
+        let out = join(&mut r, 3, &back.to_string());
         let w = &to(&out, 3)[0];
-        assert_eq!(w["snapshot"], "Q0NDQw==");
-        assert_eq!(w["snapshotSeq"], total);
-        let ops = w["ops"].as_array().unwrap();
-        assert_eq!(ops.len(), 1);
-        assert_eq!(ops[0]["seq"], total);
-        assert_eq!(ops[0]["client"], "");
-
-        // One more op after compaction: fresh joiner gets snapshot + only that 1 op.
-        r.handle(
-            1,
-            &format!(r#"{{"t":"op","id":"after","base":{total},"steps":[999]}}"#),
-        );
-        let out = join(&mut r, 4, &guest_hello("late2"));
-        let w = &to(&out, 4)[0];
-        assert_eq!(w["snapshot"], "Q0NDQw==");
-        let ops = w["ops"].as_array().unwrap();
-        assert_eq!(ops.len(), 1);
-        assert_eq!(ops[0]["seq"], total + 1);
-        assert_eq!(ops[0]["id"], "after");
-
-        // Reconnecting guest with `since` inside the retained tail gets empty snapshot + delta ops.
-        let since_in_tail = total - 5;
-        let out = join(
-            &mut r,
-            5,
-            &json!({
-                "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
-                "color": "#0f0", "clientKey": "gk", "since": since_in_tail,
-            })
-            .to_string(),
-        );
-        let w = &to(&out, 5)[0];
         assert_eq!(w["t"], "welcome");
         assert_eq!(w["snapshot"], "");
         let ops = w["ops"].as_array().unwrap();
-        assert_eq!(ops.len(), 6);
-        assert_eq!(ops[0]["seq"], since_in_tail + 1);
-        assert_eq!(ops[5]["seq"], total + 1);
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0]["seq"], 4);
+        assert_eq!(ops[1]["seq"], 5);
 
-        // Reconnecting guest whose `since` was trimmed gets `resync-required` instead of diverging.
+        // `since` at the end of the log: nothing to catch up on.
+        back["since"] = json!(5);
+        let out = join(&mut r, 4, &back.to_string());
+        assert!(to(&out, 4)[0]["ops"].as_array().unwrap().is_empty());
+
+        // `since` past the log is refused instead of diverging.
+        back["since"] = json!(6);
+        let out = join(&mut r, 5, &back.to_string());
+        assert_eq!(error_code(&out, 5).as_deref(), Some("resync-required"));
+        assert!(closed(&out, 5));
+
+        // A newcomer's `since` is ignored: it gets the snapshot and the whole log.
         let out = join(
             &mut r,
             6,
-            &json!({
-                "t": "hello", "v": 1, "token": "tok", "client": "g", "name": "Guest",
-                "color": "#0f0", "clientKey": "gk", "since": 1,
-            })
-            .to_string(),
+            &json!({ "t": "hello", "v": 1, "token": "tok", "client": "new", "since": 4 })
+                .to_string(),
         );
-        assert_eq!(error_code(&out, 6).as_deref(), Some("resync-required"));
-        assert!(closed(&out, 6));
-
-        // Returning guest omitting `since` after compaction also gets `resync-required`.
-        let out = join(&mut r, 7, &keyed_guest);
-        assert_eq!(error_code(&out, 7).as_deref(), Some("resync-required"));
-        assert!(closed(&out, 7));
-
-        // An op whose `base` predates the active checkpoint is refused without sequencing.
-        let seq_before = r.debug_session_state(S).unwrap().0;
-        let out = r.handle(
-            5,
-            &format!(
-                r#"{{"t":"op","id":"stale","base":{},"steps":[0]}}"#,
-                total - 1
-            ),
-        );
-        assert_eq!(error_code(&out, 5).as_deref(), Some("stale-base"));
-        assert!(to(&out, 1).is_empty());
-        assert_eq!(r.debug_session_state(S).unwrap().0, seq_before);
-    }
-
-    #[test]
-    fn compaction_waits_if_post_compact_op_depends_on_pre_compact_history() {
-        let mut r = registered();
-        join(&mut r, 1, &host_hello("h"));
-        join(&mut r, 2, &guest_hello("g"));
-        r.handle(1, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
-        r.handle(1, r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#);
-        // Guest submits an op based on seq 0 while seq 2 is already committed.
-        r.handle(2, r#"{"t":"op","id":"g1","base":0,"steps":[3]}"#);
-        // Compacting at seq 2 would drop OT context needed to transform seq 3 (base 0).
-        r.handle(1, r#"{"t":"compact","seq":2,"bytes":"QkJCQg=="}"#);
-        let out = join(&mut r, 3, &guest_hello("late"));
-        let w = &to(&out, 3)[0];
+        let w = &to(&out, 6)[0];
         assert_eq!(w["snapshot"], "AAAA");
-        assert_eq!(w["ops"].as_array().unwrap().len(), 3);
-
-        // Compacting at seq 3 folds seq 3 in and succeeds.
-        r.handle(1, r#"{"t":"compact","seq":3,"bytes":"Q0NDQw=="}"#);
-        let out = join(&mut r, 4, &guest_hello("late2"));
-        let w = &to(&out, 4)[0];
-        assert_eq!(w["snapshot"], "Q0NDQw==");
-        assert_eq!(w["snapshotSeq"], 3);
+        assert_eq!(w["ops"].as_array().unwrap().len(), 5);
     }
 
     #[test]
@@ -2305,26 +1980,10 @@ mod tests {
             .any(|o| matches!(o, Outgoing::Send(4, t) if t.contains(r#""t":"welcome""#))));
         assert!(out.iter().all(|o| !matches!(o, Outgoing::SendBinary(4, _))));
 
-        // Binary compact updates snapshot with raw bytes.
-        r.handle(1, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
-        let new_doc = vec![0x50, 0x4b, 0x03, 0x04, 0xde, 0xad, 0xbe, 0xef];
-        let compact_frame = encode_binary_envelope(r#"{"t":"compact","seq":1}"#, &new_doc);
-        assert!(r.handle_binary(1, &compact_frame).is_empty());
-        let out = join(
-            &mut r,
-            5,
-            &json!({ "t": "hello", "v": 1, "binary": true, "token": "tok", "client": "late" })
-                .to_string(),
-        );
-        let late_bin = out
-            .iter()
-            .find_map(|o| match o {
-                Outgoing::SendBinary(5, b) => Some(b.clone()),
-                _ => None,
-            })
-            .unwrap();
-        let (_, late_payload) = decode_binary_envelope(&late_bin).unwrap();
-        assert_eq!(late_payload, new_doc.as_slice());
+        // After the hello, a binary frame is refused.
+        let frame = encode_binary_envelope(r#"{"t":"compact","seq":1}"#, &[1, 2, 3]);
+        let out = r.handle_binary(1, &frame);
+        assert_eq!(error_code(&out, 1).as_deref(), Some("bad-message"));
 
         // Legacy text hello omitting `snapshot.bytes` is refused without creating an open session.
         let mut r2 = Relay::new(Policy::Open);
