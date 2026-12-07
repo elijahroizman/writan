@@ -212,17 +212,16 @@ export class RoomDirectory extends DurableObject {
 
   // Sets the alarm for when the oldest room may go, or with no rooms, the oldest rate-limit event.
   // Rate-limit events wait for the rooms' alarm: deleting them sooner gains nothing, since the
-  // checks only count recent ones. Only ever moves the alarm earlier. False when no rows are left.
+  // checks only count recent ones. Only ever moves the alarm earlier. Reads both tables, since
+  // `expires_at` and `ts` have no index, so it only runs in the alarm and when the alarm is lost.
   scheduleNextPrune() {
     const room = this.sql.exec("SELECT MIN(expires_at) AS t FROM rooms").toArray()[0]?.t;
     if (room !== null && room !== undefined) {
       this.setAlarmAt(Number(room) + RETENTION_MS);
-      return true;
+      return;
     }
     const event = this.sql.exec("SELECT MIN(ts) AS t FROM rate_limits").toArray()[0]?.t;
-    if (event === null || event === undefined) return false;
-    this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
-    return true;
+    if (event !== null && event !== undefined) this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
   }
 
   async alarm() {
@@ -395,15 +394,28 @@ export class RoomDirectory extends DurableObject {
   }
 
   remove(code, secret) {
-    if (!this.hostRow(code, secret, Date.now())) return { status: 404 };
+    const now = Date.now();
+    if (!this.hostRow(code, secret, now)) return { status: 404 };
     this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
-    // The last room gone: the create events can go when their window ends, not a day later, and
-    // with nothing left there's nothing to wake for.
-    if (this.alarmAt !== null && !this.scheduleNextPrune()) {
-      this.alarmAt = null;
-      this.ctx.storage.deleteAlarm();
+    if (this.alarmAt === null) {
+      // Cloudflare gave up retrying the alarm: put it back.
+      this.scheduleNextPrune();
+    } else if (!this.hasRow("rooms")) {
+      // The last room gone: the create events can go when their window ends, not a day later, and
+      // with nothing left there's nothing to wake for. Checks for any row rather than the oldest,
+      // which would read the whole table on every delete.
+      if (this.hasRow("rate_limits")) {
+        this.setAlarmAt(now + CREATE_WINDOW_MS);
+      } else {
+        this.alarmAt = null;
+        this.ctx.storage.deleteAlarm();
+      }
     }
     return { status: 204 };
+  }
+
+  hasRow(table) {
+    return this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0;
   }
 }
 

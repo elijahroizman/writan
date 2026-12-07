@@ -37,7 +37,7 @@ const alarmFor = (keepUntil) => Math.ceil((keepUntil + 1) / HOUR) * HOUR;
 // written and pruning DELETEs. A statement matching `failOn` throws, to test rollbacks.
 function createEnv() {
   const db = new DatabaseSync(":memory:");
-  const counts = { rpc: 0, setAlarm: 0, deleteAlarm: 0, deleteScans: 0, rowsWritten: 0 };
+  const counts = { rpc: 0, setAlarm: 0, deleteAlarm: 0, deleteScans: 0, minScans: 0, rowsWritten: 0 };
   const faults = { failOn: null };
   const names = new Set();
   let alarmAt = null;
@@ -47,6 +47,7 @@ function createEnv() {
   const sql = {
     exec(query, ...params) {
       if (faults.failOn && faults.failOn.test(query)) throw new Error("simulated SQL error");
+      if (/SELECT MIN\(/i.test(query)) counts.minScans++;
       if (/^\s*DELETE\s+FROM\s+(rooms|rate_limits)\s+WHERE\s+(expires_at|ts)/i.test(query)) {
         counts.deleteScans++;
       }
@@ -487,7 +488,8 @@ test("deleting the last room brings the alarm forward to its create event's end"
   );
   assert.equal(del.status, 204);
   const ts = shard.db.prepare("SELECT ts FROM rate_limits").get().ts;
-  assert.equal(shard.alarmAt, alarmFor(ts + 10 * 60 * 1000));
+  assert.ok(shard.alarmAt >= alarmFor(ts + 10 * 60 * 1000));
+  assert.ok(shard.alarmAt <= alarmFor(Date.now() + 10 * 60 * 1000));
   const realNow = Date.now;
   const fireAt = shard.alarmAt;
   try {
@@ -511,6 +513,32 @@ test("deleting the last room brings the alarm forward to its create event's end"
   );
   assert.equal(shard.alarmAt, null);
   assert.equal(shard.counts.deleteAlarm, 1);
+});
+
+test("a delete reads no whole table, and puts back a lost alarm", async () => {
+  const shard = createEnv();
+  const a = await create(shard.env);
+  const b = await create(shard.env, { ip: "198.51.100.40" });
+  const alarm = shard.alarmAt;
+  const scans = shard.counts.minScans;
+  const del = (room) =>
+    worker.fetch(
+      req(`/rooms/${room.code}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${room.hostSecret}` },
+      }),
+      shard.env,
+    );
+  assert.equal((await del(a)).status, 204);
+  assert.equal(shard.alarmAt, alarm, "a room is left, so the alarm stays");
+  assert.equal(shard.counts.minScans, scans);
+
+  // Cloudflare gave up on the alarm; the next delete puts one back for the events left.
+  (await shard.live()).alarmAt = null;
+  shard.setAlarmDirect(null);
+  assert.equal((await del(b)).status, 204);
+  const ts = shard.db.prepare("SELECT MIN(ts) AS t FROM rate_limits").get().t;
+  assert.equal(shard.alarmAt, alarmFor(ts + 10 * 60 * 1000));
 });
 
 test("a renewal puts back a lost alarm", async () => {
