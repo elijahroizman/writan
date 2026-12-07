@@ -1,5 +1,5 @@
 import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
-import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { Check, MessageSquarePlus, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, IconButton, Section, TextField } from '../../components/ui'
@@ -54,6 +54,7 @@ type UndoOp =
   | { kind: 'removeThread'; thread: Thread; index: number; deleted: string[] }
   | { kind: 'removeReply'; threadId: string; reply: Note; index: number; deleted: string[] }
   | { kind: 'resolve'; id: string; resolved: boolean }
+  | { kind: 'edit'; threadId: string; noteId: string; before: string; after: string }
 
 const keyOf = (threads: readonly Thread[], deleted: ReadonlySet<string>) => JSON.stringify({ threads, deleted: [...deleted].sort() })
 
@@ -130,10 +131,12 @@ export class CommentStore {
       const missingIds = paragraphs.some((p) => !p.paraId || p.paraId.startsWith('#'))
       const bytes = missingIds ? new Uint8Array(await editor.save()) : original
       const loaded = await readComments(bytes)
-      this.saved = keyOf(loaded, new Set())
       // Keep anything posted while the file's comments were still being read.
       this.threads = [...loaded, ...this.threads].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
       this.relocate(editor)
+      // After relocating, which moves the file's threads onto the editor's paragraphs: undoing
+      // back to here is unchanged.
+      this.saved = keyOf(loaded, new Set())
     })().catch((error) => console.error('Could not read comments', error))
     this.emit()
   }
@@ -312,6 +315,27 @@ export class CommentStore {
     this.record({ kind: 'resolve', id, resolved })
   }
 
+  /** Change the words of a thread's first comment (`noteId` is the thread's id) or of one of its replies. */
+  edit(editor: Editor | null, threadId: string, noteId: string, text: string) {
+    const after = text.trim()
+    const before = this.noteOf(threadId, noteId)?.text
+    if (before === undefined || !after || after === before) return
+    this.setText(threadId, noteId, after)
+    this.edited(editor)
+    this.record({ kind: 'edit', threadId, noteId, before, after })
+  }
+
+  private noteOf(threadId: string, noteId: string): Note | undefined {
+    const t = this.threads.find((x) => x.id === threadId)
+    return t?.id === noteId ? t : t?.replies.find((r) => r.id === noteId)
+  }
+
+  private setText(threadId: string, noteId: string, text: string) {
+    this.threads = this.threads.map((t) =>
+      t.id !== threadId ? t : t.id === noteId ? { ...t, text } : { ...t, replies: t.replies.map((r) => (r.id === noteId ? { ...r, text } : r)) },
+    )
+  }
+
   remove(editor: Editor | null, id: string, replyId?: string) {
     const t = this.threads.find((x) => x.id === id)
     if (!t) return
@@ -395,6 +419,8 @@ export class CommentStore {
         } else if (op.kind === 'resolve') {
           const resolved = undoing ? !op.resolved : op.resolved
           this.threads = this.threads.map((t) => (t.id === op.id ? { ...t, resolved } : t))
+        } else if (op.kind === 'edit') {
+          this.setText(op.threadId, op.noteId, undoing ? op.before : op.after)
         }
         changed = true
       } catch (error) {
@@ -489,6 +515,40 @@ function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: {
   )
 }
 
+/** A comment's or reply's words, open for changing. ⌘↩ saves, Escape cancels. */
+function NoteEditor({ initial, onSave, onCancel }: { initial: string; onSave: (text: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState(initial)
+  const save = () => (text.trim() ? onSave(text) : undefined)
+  return (
+    <div className="comment-composer" onClick={(e) => e.stopPropagation()}>
+      <textarea
+        className="comment-input"
+        value={text}
+        rows={2}
+        aria-label="Edit comment"
+        autoFocus
+        onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
+        onChange={(e) => setText(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            onCancel()
+          }
+        }}
+      />
+      <div className="row">
+        <Button variant="primary" disabled={!text.trim()} onClick={save}>
+          Save
+        </Button>
+        <Button onClick={onCancel}>Cancel</Button>
+      </div>
+    </div>
+  )
+}
+
 function NoteHead({ note, children }: { note: Note; children?: React.ReactNode }) {
   return (
     <div className="comment-head">
@@ -505,9 +565,31 @@ function NoteHead({ note, children }: { note: Note; children?: React.ReactNode }
 function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Editor | null; thread: Thread }) {
   const ref = useRef<HTMLDivElement>(null)
   const active = store.active === thread.id
+  /** The comment or reply being changed, by id. */
+  const [editing, setEditing] = useState<string | null>(null)
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest' })
   }, [active])
+  // Undo can take away the reply being changed.
+  const editingNote = editing === thread.id ? thread : thread.replies.find((r) => r.id === editing)
+  const body = (note: Note) =>
+    editingNote === note ? (
+      <NoteEditor
+        initial={note.text}
+        onSave={(text) => {
+          store.edit(editor, thread.id, note.id, text)
+          setEditing(null)
+        }}
+        onCancel={() => setEditing(null)}
+      />
+    ) : (
+      <div className="comment-text">{note.text}</div>
+    )
+  const editButton = (note: Note, label: string) => (
+    <IconButton label={label} size="sm" onClick={() => setEditing(note.id)}>
+      <Pencil size={13} />
+    </IconButton>
+  )
   return (
     <div
       ref={ref}
@@ -525,28 +607,30 @@ function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Ed
               <Check size={13} />
             </IconButton>
           )}
+          {active && editButton(thread, 'Edit comment')}
           <IconButton label="Delete thread" size="sm" onClick={() => store.remove(editor, thread.id)}>
             <Trash2 size={13} />
           </IconButton>
         </span>
       </NoteHead>
       {thread.anchor.text && <div className={`comment-quote ${store.lost.has(thread.id) ? 'lost' : ''}`}>{thread.anchor.text}</div>}
-      <div className="comment-text">{thread.text}</div>
+      {body(thread)}
       {thread.replies.map((r) => (
         <div key={r.id} className="comment-reply">
           <NoteHead note={r}>
             {active && (
               <span className="comment-actions" onClick={(e) => e.stopPropagation()}>
+                {editButton(r, 'Edit reply')}
                 <IconButton label="Delete reply" size="sm" onClick={() => store.remove(editor, thread.id, r.id)}>
                   <Trash2 size={13} />
                 </IconButton>
               </span>
             )}
           </NoteHead>
-          <div className="comment-text">{r.text}</div>
+          {body(r)}
         </div>
       ))}
-      {active && !thread.resolved && <Composer placeholder="Reply" submitLabel="Reply" onSubmit={(text, author) => store.reply(editor, thread.id, text, author)} />}
+      {active && !thread.resolved && !editingNote && <Composer placeholder="Reply" submitLabel="Reply" onSubmit={(text, author) => store.reply(editor, thread.id, text, author)} />}
     </div>
   )
 }

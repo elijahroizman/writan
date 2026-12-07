@@ -369,6 +369,31 @@ function commentElement(doc: Document, note: Note) {
   return c
 }
 
+/**
+ * Put new words into a comment from the file, keeping its author, date and paragraph style. The
+ * last paragraph keeps the id commentsExtended.xml knows the comment by.
+ */
+function rewriteComment(el: Element, note: Note) {
+  const first = Array.from(el.children).find((c) => c.namespaceURI === W && c.localName === 'p')
+  const pPr = first && Array.from(first.children).find((c) => c.namespaceURI === W && c.localName === 'pPr')
+  // The run with Word's mark in front of the comment, as styled in the file.
+  const mark = els(el, 'annotationRef')[0]?.parentElement
+  // The formatting of the comment's first words, for the new ones.
+  const run = first && segments(first)[0]?.run
+  const rPr = run && Array.from(run.children).find((c) => c.namespaceURI === W && c.localName === 'rPr')
+  const fresh = commentElement(el.ownerDocument, note)
+  // Tables and pictures go too: the new words are plain text, as Writan shows them.
+  while (el.firstChild) el.removeChild(el.firstChild)
+  els(fresh, 'p').forEach((p, i) => {
+    if (pPr) p.insertBefore(pPr.cloneNode(true), p.firstChild)
+    const runs = Array.from(p.children).filter((c) => c.localName === 'r')
+    if (i === 0 && mark) p.replaceChild(mark.cloneNode(true), runs[0])
+    const words = runs.at(-1)!
+    if (rPr) words.insertBefore(rPr.cloneNode(true), words.firstChild)
+    el.appendChild(p)
+  })
+}
+
 const EMPTY_COMMENTS = `<w:comments xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="${MC}" mc:Ignorable="w14"/>`
 const EMPTY_COMMENTS_EX = `<w15:commentsEx xmlns:w15="${W15}" xmlns:mc="${MC}" mc:Ignorable="w15"/>`
 
@@ -414,7 +439,8 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
   for (const t of threads) if (!t.inFile) placeThread(doc, paragraphs, t)
   for (const t of threads) for (const r of t.replies) if (!r.inFile) placeReply(doc, t.id, r)
 
-  // comments.xml: drop deleted comments, add new ones. Comments from the file stay as they were.
+  // comments.xml: drop deleted comments, add new ones, and rewrite ones from the file whose words
+  // were changed. The rest stay as they were.
   const root = comments.documentElement
   if (!root.lookupNamespaceURI('w14')) root.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:w14', W14)
   const existing = new Map(els(comments, 'comment').map((c) => [attr(c, 'id'), c]))
@@ -424,6 +450,7 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
     const el = existing.get(note.id)
     if (el && !deleted.has(note.id)) {
       // A comment from an older file gets the paragraph id it was given when read.
+      if (noteText(el) !== note.text) rewriteComment(el, note)
       const lastP = els(el, 'p').at(-1)
       if (lastP && !attr(lastP, 'paraId', W14)) lastP.setAttributeNS(W14, 'w14:paraId', note.paraId)
     } else if (!el) {

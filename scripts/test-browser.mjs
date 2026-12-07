@@ -37,6 +37,7 @@ const all = [
   'tests/stress/ui/render-report.mjs',
   'tests/stress/ui/pdf-text-select.mjs',
   'tests/stress/ui/track-changes-recording.mjs',
+  'tests/stress/ui/comments-edit.mjs',
   'tests/stress/ui/image-formats.mjs',
   'tests/stress/ui/pdf-photo-pages.mjs',
   'tests/stress/ui/latex-math.mjs',
