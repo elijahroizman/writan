@@ -395,20 +395,6 @@ const kids = (el: Element, ...names: string[]) => Array.from(el.children).filter
 /** A key for a run's properties, the same only when every property, spelling settings included, is. */
 const runKey = (props: Element | undefined) => (props ? new XMLSerializer().serializeToString(props) : '')
 
-/**
- * A key for a paragraph's properties that two paragraphs share when they look the same.
- * Properties that only say how to check spelling don't change the look, so they are left out, and
- * properties left empty without them count as none.
- */
-const lookKey = (props: Element | undefined) => {
-  if (!props) return ''
-  const copy = props.cloneNode(true) as Element
-  for (const rPr of [copy, ...kids(copy, 'rPr')]) for (const c of kids(rPr, 'lang', 'noProof')) c.remove()
-  for (const rPr of kids(copy, 'rPr')) if (!rPr.children.length && !rPr.attributes.length) rPr.remove()
-  if (!copy.children.length && !copy.attributes.length) return ''
-  return new XMLSerializer().serializeToString(copy)
-}
-
 /** Elements that record a tracked change, including changes to formatting. */
 const TRACKED = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange', 'sectPrChange', 'tblPrChange', 'tblPrExChange', 'tblGridChange', 'trPrChange', 'tcPrChange', 'numberingChange'])
 
@@ -433,8 +419,9 @@ export function isPlainComment(comment: Element) {
   let paragraph: string | undefined
   for (const p of Array.from(comment.children)) {
     if (!isW(p, 'p')) return false
-    // Saving can merge, split or drop paragraphs, so they all need the same properties too.
-    const pKey = lookKey(kids(p, 'pPr')[0])
+    // Saving can merge, split or drop paragraphs, so they all need the same properties too, down to
+    // the paragraph mark's spelling language.
+    const pKey = runKey(kids(p, 'pPr')[0])
     if (paragraph !== undefined && pKey !== paragraph) return false
     paragraph = pKey
     for (const child of Array.from(p.children)) {
@@ -488,6 +475,9 @@ function rewriteComment(el: Element, note: Note) {
   const kept = old.slice(0, Math.min(lines.length, old.length) - 1)
   const paragraphs = lines.map((line, i) => {
     let p = i === lines.length - 1 ? last : kept[i]
+    // A paragraph whose line didn't change, and that holds Word's mark only if it stays first, is
+    // left exactly as it was, proofing marks and all.
+    if (p && (p === old[0]) === (i === 0) && segments(p, true).map((s) => s.text).join('') === line) return p
     if (!p) {
       // A new line: a paragraph like the last one, without the ids that must stay unique.
       p = last ? (last.cloneNode(false) as Element) : doc.createElementNS(W, 'w:p')
