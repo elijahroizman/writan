@@ -1,7 +1,7 @@
 // Split view comes back after a restart (#26). The session keeps each pane's file. A document split
 // with itself comes back as one tab. A reload stands in for the restart: localStorage persists.
 // ENGINE=webkit node tests/stress/ui/split-session.mjs
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
@@ -10,11 +10,30 @@ import { launch, start, open, check, done, TMP } from './harness.mjs'
 const dir = mkdtempSync(join(tmpdir(), 'writan-split-session-'))
 const docx = join(dir, 'Contract.docx')
 const pdf = join(dir, 'Lease.pdf')
-copyFileSync(resolve(import.meta.dirname, '../samples/tracked-contract.docx'), docx)
+const contract = resolve(import.meta.dirname, '../samples/tracked-contract.docx')
+copyFileSync(contract, docx)
 copyFileSync(resolve(import.meta.dirname, '../../../scripts/tour/Lease.pdf'), pdf)
+const notes = join(dir, 'Notes.txt')
 const firstRatio = 0.3333333333333333
 
-const { browser, page, logs } = await launch()
+const { browser, page, logs } = await launch({
+  init: () => {
+    // Autosave would save the unsaved changes recovery is meant to bring back.
+    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 3, kinds: {} } }))
+    // Faults the test sets before a reload: one failed read of a file, and a slow check of whether
+    // a file exists, which holds recovery open while other reads finish.
+    const internals = window.__TAURI_INTERNALS__
+    const invoke = internals.invoke
+    internals.invoke = async (cmd, args, opts) => {
+      if (cmd === 'read_file' && args?.path && args.path === localStorage.getItem('test.failReadOnce')) {
+        localStorage.removeItem('test.failReadOnce')
+        throw 'Resource temporarily unavailable (os error 11)'
+      }
+      if (cmd === 'path_info' && args?.path && args.path === localStorage.getItem('test.slowInfo')) await new Promise((r) => setTimeout(r, 1500))
+      return invoke(cmd, args, opts)
+    }
+  },
+})
 const ws = (fn, arg) => page.evaluate(([f, a]) => new Function('ws', 'a', `return (${f})(ws, a)`)(window.__workspace.useWorkspace.getState(), a), [fn.toString(), arg])
 const state = () =>
   page.evaluate(() => {
@@ -170,6 +189,67 @@ try {
   })
   for (const t of (await state()).tabs.filter((x) => x.path === docx)) await ws((w, id) => w.closeTab(id), t.id)
   check('closing the copies drops their stored changes', await recoveryWhen((docs) => docs.length === 0), JSON.stringify(await recoveryDocs()))
+  await open(page, docx)
+
+  const dialog = page.locator('.dialog')
+  // The pane behind can't be read at the restart: its tab stays, to be read when it shows.
+  await ws((w, id) => w.activate(id), await tabOf(docx))
+  await ws((w, id) => w.splitWith(id), await tabOf(pdf))
+  await savedWhen((s) => s?.split?.paths?.[0]?.endsWith('Contract.docx') && s.split.focus === 1, 'the session keeps Word behind the PDF')
+  await page.evaluate((path) => localStorage.setItem('test.failReadOnce', path), docx)
+  await page.reload()
+  await restoredSession()
+  restored = await state()
+  check('a pane behind whose read fails keeps its tab', restored.tabs.some((t) => t.path === docx) && restored.activePath === pdf, JSON.stringify(restored))
+  check('the read was tried and failed', await page.evaluate(() => localStorage.getItem('test.failReadOnce') === null))
+  check('with that pane unread, nothing is split', restored.split === null, JSON.stringify(restored))
+  await savedWhen((s) => s?.paths?.some((p) => p.endsWith('Contract.docx')), 'the session keeps the tab whose read failed')
+  check('a failed read of the pane behind shows no error', (await dialog.count()) === 0)
+  await ws((w, id) => w.activate(id), await tabOf(docx))
+  check(
+    'showing that tab later reads it',
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p)?.deferred === false, docx, { timeout: 15000 }).then(() => true, () => false),
+  )
+
+  // Unsaved Word changes behind the PDF, and another unsaved file. Before the restart, the Word
+  // file changes on disk and the other file goes. While recovery checks for that file, the Word
+  // pane's read must not replace what its changes started from, so saving them still asks.
+  writeFileSync(notes, 'Notes to keep.\n')
+  await open(page, notes)
+  await page.locator('.view[data-active=true] .cm-content').click()
+  await page.keyboard.insertText('UNSAVED NOTE ')
+  const wordId = await tabOf(docx)
+  await ws((w, id) => w.activate(id), wordId)
+  await page.waitForFunction((id) => window.__docxEditor && window.__workspace.getEditor(id), wordId, { timeout: 30000 })
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'RECOVERED_WORD ' }))
+  await ws((w, id) => w.splitWith(id), await tabOf(pdf))
+  check('setup: Word and the notes are unsaved', (await recoveryWhen((docs) => docs.length === 2)) && JSON.stringify((await state()).splitPaths) === JSON.stringify([docx, pdf]), JSON.stringify(await recoveryDocs()))
+  await savedWhen((s) => s?.split?.paths?.[0]?.endsWith('Contract.docx') && s.split.focus === 1 && s.paths.length === 3, 'the session keeps Word behind the PDF with the notes open')
+  copyFileSync(resolve(import.meta.dirname, '../samples/S2-docx-css-font-names.docx'), docx)
+  rmSync(notes)
+  await page.evaluate((path) => localStorage.setItem('test.slowInfo', path), notes)
+  await page.reload()
+  await restoredSession()
+  restored = await state()
+  check('Word comes back behind the PDF with its changes', JSON.stringify(restored.splitPaths) === JSON.stringify([docx, pdf]) && restored.activePath === pdf, JSON.stringify(restored))
+  const recoveredWord = await tabOf(docx)
+  let wordBack = ''
+  for (const end = Date.now() + 30000; Date.now() < end && !wordBack.includes('RECOVERED_WORD'); await page.waitForTimeout(250)) wordBack = await wordText(recoveredWord).catch(() => '')
+  check('the Word pane has its unsaved changes back', wordBack.includes('RECOVERED_WORD'), wordBack.slice(0, 200))
+  const saving = ws((w, id) => w.save(id), recoveredWord)
+  const asked = await Promise.race([dialog.waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false), saving.then(() => false)])
+  check('saving Word changes over a file changed since the crash asks first', asked && /changed on disk/i.test(await dialog.textContent()), asked ? await dialog.textContent() : 'saved without asking')
+  if (asked) await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  check('Cancel writes nothing', (await saving) === false && (await page.evaluate(() => window.__fake.writes.length)) === 0)
+  // Throw the changes away and start again from one tab per file.
+  await page.evaluate(() => {
+    localStorage.removeItem('test.slowInfo')
+    const w = window.__workspace.useWorkspace
+    w.setState({ split: null, tabs: w.getState().tabs.map((t) => ({ ...t, dirty: false, recovered: false })) })
+  })
+  for (const t of (await state()).tabs.filter((x) => x.path !== pdf)) await ws((w, id) => w.closeTab(id), t.id)
+  check('closing the tabs drops their stored changes', await recoveryWhen((docs) => docs.length === 0), JSON.stringify(await recoveryDocs()))
+  copyFileSync(contract, docx)
   await open(page, docx)
 
   // A pane whose file is gone: the other pane opens on its own.

@@ -169,8 +169,12 @@ const pendingDeferredLoads = new Map<string, Promise<void>>()
  * Reads a restored tab's file the first time anyone shows it. Inactive restored tabs therefore
  * cost no disk read, memory or digest at launch. Deduplicated per tab. A file that went missing
  * is dropped when reached, as a missing file is left out while restoring.
+ *
+ * `keep` is for split view's pane behind, read at launch before it shows: if the read fails, the
+ * tab stays as it was, to be read when someone shows it, and no error shows. That read isn't
+ * shared, so showing the tab meanwhile reads it the usual way.
  */
-export function ensureTabLoaded(tabId: string): Promise<void> {
+export function ensureTabLoaded(tabId: string, keep = false): Promise<void> {
   const inflight = pendingDeferredLoads.get(tabId)
   if (inflight) return inflight
   const initial = useWorkspace.getState().tabs.find((t) => t.id === tabId)
@@ -192,6 +196,7 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
         tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, bytes, deferred: false } : t)),
       }))
     } catch (err) {
+      if (keep) return
       // This read can lose a race with crash recovery, which already replaced the shell with the
       // newer unsaved document: a stale disk failure must not delete that tab.
       // Checked again after every await: recovery can adopt the tab at any of them.
@@ -212,9 +217,11 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
       }))
       await platform.showError(`“${title}” couldn't be opened.\n\n${String(err)}`)
     }
-  })().finally(() => pendingDeferredLoads.delete(tabId))
-  pendingDeferredLoads.set(tabId, job)
-  return job
+  })()
+  if (keep) return job
+  const tracked = job.finally(() => pendingDeferredLoads.delete(tabId))
+  pendingDeferredLoads.set(tabId, tracked)
+  return tracked
 }
 
 /** Counts edits per tab, so a save can tell whether the document changed while it was writing. */
@@ -1259,11 +1266,13 @@ export async function restoreSession() {
     try {
       await recover(initialSession)
     } finally {
-      // Recovery can bring an untitled tab to the front, which split view can't hold.
-      const { split, activeId, tabs } = useWorkspace.getState()
-      if (split && (!split.includes(activeId) || !split.every((id) => tabs.some((t) => t.id === id)))) useWorkspace.setState({ split: null, splitPanels: {} })
-      sessionRestored = true
-      persistSession()
+      try {
+        // Only after recovery, so reading the pane behind can't race recovered changes to its file.
+        await reopenSplit(initialSession.split)
+      } finally {
+        sessionRestored = true
+        persistSession()
+      }
     }
   }
 }
@@ -1291,18 +1300,18 @@ async function reopen(session: Session) {
   const state = useWorkspace.getState()
   const active = state.tabs.find((t) => t.path === session.active)
   useWorkspace.setState({ activeId: active?.id ?? HOME_TAB_ID })
-  reopenSplit(session.split)
 }
 
 /**
- * Put split view back once its files are open. A pane whose file is gone, or whose plugin stayed
- * off, leaves the other pane on its own.
+ * Put split view back once its files are open and recovery is done. A pane whose file is gone, or
+ * whose plugin stayed off, leaves the other pane on its own. The pane behind is read first, as a
+ * tab is when it shows. If that read fails, the tab stays unread, as any tab behind does, and the
+ * split is left out.
  */
-function reopenSplit(saved: Session['split']) {
+async function reopenSplit(saved: Session['split']) {
   const paths = saved?.paths
   if (!Array.isArray(paths) || paths.length !== 2 || !paths.every((p) => typeof p === 'string')) return
-  const { tabs } = useWorkspace.getState()
-  const find = (path: string) => tabs.find((t) => t.path === path && SPLIT_KINDS.has(t.kind))
+  const find = (path: string) => useWorkspace.getState().tabs.find((t) => t.path === path && SPLIT_KINDS.has(t.kind))
   const left = find(paths[0])
   // The same file in both panes comes back as one tab, with no split.
   const right = paths[1] === paths[0] ? undefined : find(paths[1])
@@ -1311,11 +1320,18 @@ function reopenSplit(saved: Session['split']) {
     if (alone && useWorkspace.getState().activeId === HOME_TAB_ID) useWorkspace.setState({ activeId: alone.id })
     return
   }
+  // Recovery can bring another tab, such as an untitled one, to the front. It stays there.
+  let { activeId } = useWorkspace.getState()
+  if (activeId === HOME_TAB_ID) useWorkspace.setState({ activeId: (activeId = saved!.focus === 1 ? right.id : left.id) })
+  if (activeId !== left.id && activeId !== right.id) return
+  const behind = activeId === left.id ? right : left
+  await ensureTabLoaded(behind.id, true)
+  const now = useWorkspace.getState()
+  const tab = (id: string) => now.tabs.find((t) => t.id === id)
+  if (now.activeId !== activeId || now.split || !tab(activeId) || tab(behind.id)?.deferred !== false) return
   const ratio = typeof saved!.ratio === 'number' && Number.isFinite(saved!.ratio) ? saved!.ratio : 0.5
-  useWorkspace.setState({ split: [left.id, right.id], activeId: saved!.focus === 1 ? right.id : left.id, splitPanels: {} })
+  useWorkspace.setState({ split: [left.id, right.id], splitPanels: {} })
   useWorkspace.getState().setSplitRatio(ratio)
-  // Only the tab in front was read upfront; both panes show.
-  for (const tab of [left, right]) if (tab.deferred) void ensureTabLoaded(tab.id)
 }
 
 /**
