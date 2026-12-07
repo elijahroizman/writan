@@ -163,6 +163,9 @@ fn bullet(text: &str) -> String {
 /// past them a number is written in digits, so a huge start value can't make a huge label.
 const MAX_LETTERS: u32 = 32767;
 const MAX_ROMAN: u32 = 3999;
+const MAX_HEBREW: u32 = 392;
+const HEBREW_ALPHABET: [char; 22] =
+    ['א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ', 'ק', 'ר', 'ש', 'ת'];
 
 /// A list number in one of Word's formats.
 pub fn format_number(n: u32, format: &str) -> String {
@@ -188,9 +191,16 @@ pub fn format_number(n: u32, format: &str) -> String {
         "ordinal" => format!("{n}{}", ordinal_suffix(n)),
         "ideographTraditional" => ideograph(n, "甲乙丙丁戊己庚辛壬癸"),
         "ideographZodiac" => ideograph(n, "子丑寅卯辰巳午未申酉戌亥"),
+        "hebrew2" => hebrew_alphabet(n),
         "none" => String::new(),
         _ => n.to_string(),
     }
+}
+
+fn hebrew_alphabet(n: u32) -> String {
+    let n = (n.max(1) - 1) % MAX_HEBREW;
+    let len = HEBREW_ALPHABET.len() as u32;
+    format!("\u{200f}{}{}", "ת".repeat((n / len) as usize), HEBREW_ALPHABET[(n % len) as usize])
 }
 
 fn ideograph(n: u32, sequence: &str) -> String {
@@ -324,6 +334,44 @@ mod tests {
         let got: Vec<&str> = labels.iter().map(|l| l.as_deref().unwrap_or("-")).collect();
         // Level 1 starts again under each new level-0 item; other paragraphs don't break the count.
         assert_eq!(got, ["1.", "a.", "b.", "-", "•", "2.", "a.", "i.", "ii."]);
+    }
+
+    #[test]
+    fn formats_hebrew2() {
+        let expected = [
+            "\u{200f}א",
+            "\u{200f}ב",
+            "\u{200f}ג",
+            "\u{200f}ד",
+            "\u{200f}ה",
+            "\u{200f}ו",
+            "\u{200f}ז",
+            "\u{200f}ח",
+            "\u{200f}ט",
+            "\u{200f}י",
+            "\u{200f}כ",
+            "\u{200f}ל",
+            "\u{200f}מ",
+            "\u{200f}נ",
+            "\u{200f}ס",
+            "\u{200f}ע",
+            "\u{200f}פ",
+            "\u{200f}צ",
+            "\u{200f}ק",
+            "\u{200f}ר",
+            "\u{200f}ש",
+            "\u{200f}ת",
+        ];
+        for (i, expected) in expected.into_iter().enumerate() {
+            assert_eq!(format_number(i as u32 + 1, "hebrew2"), expected);
+        }
+        assert_eq!(format_number(23, "hebrew2"), "\u{200f}תא");
+        assert_eq!(format_number(24, "hebrew2"), "\u{200f}תב");
+        assert_eq!(format_number(44, "hebrew2"), "\u{200f}תת");
+        assert_eq!(format_number(45, "hebrew2"), "\u{200f}תתא");
+        assert_eq!(format_number(123, "hebrew2"), "\u{200f}תתתתתמ");
+        assert_eq!(format_number(392, "hebrew2"), "\u{200f}תתתתתתתתתתתתתתתתתצ");
+        assert_eq!(format_number(393, "hebrew2"), "\u{200f}א");
     }
 
     #[test]
