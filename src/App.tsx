@@ -43,7 +43,7 @@ import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
 import type { Scope } from './state/shortcuts'
 import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
-import type { DocTab, RecentFile } from './state/workspace'
+import type { DocTab } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
@@ -109,38 +109,58 @@ export type { EditorProps } from './components/EditorSlot'
 /** The editor each format's engine module serves (CSV opens in the same editor as Excel). */
 const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx', sheets: 'xlsx' }
 
+/** The Office format of the last Office document in front, kept across launches for the warm-up. */
+const LAST_OFFICE_KEY = 'workspace.lastOfficeEngine'
+
+/** Records the Office format whenever an Office document comes to the front. Returns the unsubscribe. */
+function trackLastOffice() {
+  let last: EngineKind | null = null
+  return useWorkspace.subscribe(({ tabs, activeId }) => {
+    const active = tabs.find((t) => t.id === activeId)
+    const kind = active ? engineKindOf(active.kind) : null
+    if (!kind || kind === last) return
+    last = kind
+    try {
+      localStorage.setItem(LAST_OFFICE_KEY, kind)
+    } catch {
+      /* storage unavailable: the warm-up falls back to the recent files */
+    }
+  })
+}
+
+function lastOffice(): string | null {
+  try {
+    return localStorage.getItem(LAST_OFFICE_KEY)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Warms the office editor and engine module the session most likely needs next, once the app is
- * idle: the format of the most recent open or recent Office file. Each format's module is its own
- * download (about 2.6 MB) and compile, so only that one is warmed; another format starts loading
- * when its file is opened or hovered. A session whose files are all Markdown or text warms none,
- * and a new install, with no files, warms Word's. Called after the startup opens so it doesn't
- * compete with them.
- *
- * Restoring the session moves its tabs to the top of the recent files in tab order, so recency
- * comes from `savedRecents`, the list before the restore, after any file opened later than `restoredAt`.
+ * idle. Each format's module is its own download (about 2.6 MB) and compile, so only one is
+ * warmed; another format starts loading when its file is opened or hovered. The pick is the
+ * format of the last Office document in front, if an open tab or recent file still has it, then
+ * an open Office tab, then the most recent Office file. A session whose files are all Markdown or
+ * text warms none, and a new install, with no files, warms Word's. Called after the startup opens
+ * so it doesn't compete with them, and after expired recent files are pruned.
  */
-function preloadOfficeEditors(savedRecents: readonly RecentFile[], restoredAt: number) {
+function preloadOfficeEditors() {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
-    const { tabs, recents: current } = useWorkspace.getState()
-    const recents = [...current.filter((r) => r.openedAt > restoredAt), ...savedRecents]
-    // An open Office tab first, the one opened most recently (its place in the recent files;
-    // tab-strip order says nothing about use), then the most recent Office file.
-    const rank = (path: string | null) => {
-      const i = path ? recents.findIndex((r) => r.path === path) : -1
-      return i === -1 ? Infinity : i
+    const { tabs, recents } = useWorkspace.getState()
+    // Session restore moves its tabs to the top of the recent files in tab order, so their order
+    // says little; the remembered format decides when it is still around.
+    const candidates: EngineKind[] = []
+    for (const k of [...tabs.map((t) => t.kind), ...recents.slice(0, 12).map((r) => kindFromPath(r.path))]) {
+      const engine = k ? engineKindOf(k) : null
+      if (engine) candidates.push(engine)
     }
-    const openOffice = tabs.filter((t) => engineKindOf(t.kind)).sort((a, b) => rank(a.path) - rank(b.path))
-    let kind: EngineKind | null = openOffice.length ? engineKindOf(openOffice[0].kind) : null
-    for (const r of kind ? [] : recents.slice(0, 12)) {
-      const k = kindFromPath(r.path)
-      kind = (k && engineKindOf(k)) || null
-      if (kind) break
-    }
+    const remembered = candidates.find((k) => k === lastOffice())
+    let kind: EngineKind | null = remembered ?? candidates[0] ?? null
     // Nothing to go on (a new install): a first file is most often a Word document.
-    if (!kind && !tabs.length && !current.length) kind = 'word'
+    if (!kind && !tabs.length && !recents.length) kind = 'word'
     if (!kind) return
     const warm = kind
     const noActiveOffice = () => {
@@ -734,18 +754,15 @@ export default function App() {
       })
     if (!started.current) {
       started.current = true
-      const savedRecents = useWorkspace.getState().recents
-      let restoredAt = Infinity
       void (async () => {
         // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
         await Promise.all([startPlugins(), recoveryReady])
         await restoreSession()
-        restoredAt = Date.now()
         appLaunched()
         restored.current = true
         if (platform.isWindows) openRequested()
         else await drainPending()
-      })().finally(() => preloadOfficeEditors(savedRecents, restoredAt))
+      })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
     unlisteners.push(platform.listen('open-requested', openRequested))
@@ -801,11 +818,13 @@ export default function App() {
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
+    const stopLastOffice = trackLastOffice()
     const stopPruneOnChange = useSettings.subscribe((s, prev) => s.recentDays !== prev.recentDays && pruneRecents())
     return () => {
       disposed = true
       clearTimeout(drainTimer)
       window.clearInterval(pruneTimer)
+      stopLastOffice()
       stopPruneOnChange()
       stopUpdateChecks()
       stopAiWatch?.()
