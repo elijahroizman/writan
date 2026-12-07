@@ -46,13 +46,34 @@ test('passes Item entries, item() calls, computed keys and accelerators', () => 
   assert.deepEqual(check(dir), [])
 })
 
-test('skips shortcuts with no keys, fixed keys, editor scopes and Windows-only ones', () => {
+test('passes a shortcut with no default keys when its menu item has no accelerator', () => {
+  const dir = fixture([line('blank', "''")], 'Item("blank", "Blank", None),')
+  assert.deepEqual(check(dir), [])
+})
+
+test('skips fixed keys, editor scopes and Windows-only ones', () => {
   const dir = fixture(
     [
-      line('blank', "''"),
-      line('undo', "'⌘Z'", ', fixed: true'),
+      line('system-owned', "'⌘X'", ', fixed: true'),
       line('fullscreen', "'F11'", ", platform: 'windows'"),
       "  { id: 'docx.bold', label: 'Bold', group: 'G', scope: 'docx', keys: '⌘B' },",
+    ],
+    '',
+  )
+  assert.deepEqual(check(dir), [])
+})
+
+test('exempts the predefined and specially handled shortcuts without custom menu items', () => {
+  const dir = fixture(
+    [
+      line('tab-number', "'⌘1–9'"),
+      line('fullscreen-mac', "'⌃⌘F'"),
+      line('undo', "'⌘Z'"),
+      line('redo', "'⇧⌘Z'"),
+      line('cut', "'⌘X'"),
+      line('copy', "'⌘C'"),
+      line('paste', "'⌘V'"),
+      line('select-all', "'⌘A'"),
     ],
     '',
   )
@@ -62,6 +83,16 @@ test('skips shortcuts with no keys, fixed keys, editor scopes and Windows-only o
 test('flags a shortcut with no menu item', () => {
   const [problem] = check(fixture([line('copy-path', "'⌥⇧⌘C'")], 'Item("other", "Other", None),'))
   assert.match(problem, /src\/state\/shortcuts\.ts:1: "copy-path" has keys but no menu item.*does nothing on a Mac/)
+})
+
+test('flags a shortcut with no default keys and no menu item', () => {
+  const [problem] = check(fixture([line('share', "''")], 'Item("other", "Other", None),'))
+  assert.match(problem, /src\/state\/shortcuts\.ts:1: "share" can be given keys in Settings but has no menu item.*do nothing on a Mac/)
+})
+
+test('flags a default accelerator where the shortcut has no default keys', () => {
+  const [problem] = check(fixture([line('share', "''")], 'Item("share", "Share", Some("CmdOrCtrl+Alt+S")),'))
+  assert.match(problem, /"share" has no default keys here but CmdOrCtrl\+Alt\+S.*Make the accelerator None/)
 })
 
 test('flags a menu item with no accelerator', () => {
