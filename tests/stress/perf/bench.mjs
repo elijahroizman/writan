@@ -2,6 +2,7 @@
 // the preview server; this file is written so its JSON can also feed a comparison harness.
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
+import { pageMemoryMb } from './pss.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const type = process.argv.find((a) => a.startsWith('--type='))?.slice(7) ?? 'docx'
@@ -769,5 +770,16 @@ try {
     if (failures.length) process.exitCode = 1
   }
 } finally {
+  // For scripts/perf-compare.mjs: the page's memory after full collections, once the scenario is
+  // done. It is steadier than the peak, which depends on when the collector runs.
+  if (process.env.PERF_RETAINED === '1' && process.platform === 'linux' && process.env.ENGINE !== 'webkit') {
+    try {
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('HeapProfiler.collectGarbage')
+      await cdp.send('HeapProfiler.collectGarbage')
+      await page.waitForTimeout(300)
+      console.error(`retainedMb=${pageMemoryMb()}`)
+    } catch {}
+  }
   await browser.close()
 }
