@@ -682,6 +682,16 @@ jobs:
       - run: npm run test:browser -- --shard=${{ matrix.shard }}/6
         env:
           BROWSER_TEST_JOBS: "4"
+      # Pull requests run the corpus against main in `perf-compare`. Main and manual runs check the
+      # same hard budgets here.
+      - name: Performance corpus
+        if: matrix.shard == 5 && github.event_name != 'pull_request'
+        run: npm run perf
+        env:
+          PERF_BUDGET_STARTUP_BYTES: "600000"
+          PERF_BUDGET_OPEN_MS: "8000"
+          PERF_BUDGET_PAINT_MS: "8000"
+          PERF_BUDGET_KEY_MS: "30"
       - name: Run offline OCR accuracy checks
         if: matrix.shard == 4
         run: |
@@ -823,6 +833,10 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - if: steps.base-nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
+      # main's own wasm-bindgen pin, in case this pull request changes it.
+      - name: Main's wasm-bindgen version
+        id: base-wb
+        run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/Cargo.toml)" >> "$GITHUB_OUTPUT"
       - name: Main's document engine
         id: base-engine
         uses: actions/cache/restore@v4
@@ -831,27 +845,39 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      - uses: dtolnay/rust-toolchain@stable
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      # The preinstalled rustc can lag the stable one main's run cached the engine under.
+      - id: base-toolchain
+        uses: dtolnay/rust-toolchain@stable
         if: steps.base-engine.outputs.cache-hit != 'true'
         with:
           targets: wasm32-unknown-unknown
-      - uses: swatinem/rust-cache@v2
+      - name: Main's document engine, under stable's key
+        id: base-engine-stable
         if: steps.base-engine.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.base-toolchain.outputs.cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - uses: swatinem/rust-cache@v2
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
         with:
           workspaces: crates
       - uses: taiki-e/install-action@v2
-        if: steps.base-engine.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
         with:
-          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+          tool: wasm-bindgen@${{ steps.base-wb.outputs.version }}
       - name: Install Binaryen wasm-opt
-        if: steps.base-engine.outputs.cache-hit != 'true'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-engine-stable.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-binaryen
       - name: Build main
         env:
           VITE_TEST_HOOKS: "1"
           WRITAN_REQUIRE_WASM_OPT: "1"
-          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit }}
+          ENGINE_HIT: ${{ steps.base-engine.outputs.cache-hit == 'true' || steps.base-engine-stable.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
           if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
