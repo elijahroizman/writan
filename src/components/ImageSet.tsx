@@ -248,11 +248,20 @@ const THUMB_MAX_SIZE = 480
  */
 const THUMB_DECODE_PIXELS = 1_000_000
 
-/** A GIF, or a WebP whose header says it's animated. */
+/** A GIF, or a WebP or PNG whose header says it's animated. */
 function mayAnimate(bytes: Uint8Array, format: PictureFormat | null): boolean {
   if (format === 'gif') return true
   // An extended WebP (VP8X) has its animation flag in the byte after the chunk's size.
-  return format === 'webp' && bytes.length > 20 && String.fromCharCode(...bytes.subarray(12, 16)) === 'VP8X' && (bytes[20] & 0x02) !== 0
+  if (format === 'webp') return bytes.length > 20 && String.fromCharCode(...bytes.subarray(12, 16)) === 'VP8X' && (bytes[20] & 0x02) !== 0
+  if (format !== 'png') return false
+  // An animated PNG has an acTL chunk before its first IDAT.
+  for (let at = 8; at + 8 <= bytes.length; ) {
+    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8))
+    if (type === 'acTL') return true
+    if (type === 'IDAT') return false
+    at += 12 + (((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0)
+  }
+  return false
 }
 
 /**
@@ -319,7 +328,7 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const name = tab.path ?? tab.title
       const format = pictureFormat(bytes, name)
       const dims = rasterDimensions(bytes, format)
-      // A GIF or animated WebP bigger than a thumbnail gets a still one, so it doesn't play in the sidebar.
+      // An animation bigger than a thumbnail gets a still one, so it doesn't play in the sidebar.
       const big = mayAnimate(bytes, format) ? Math.max(dims?.width ?? 0, dims?.height ?? 0) > THUMB_MAX_SIZE : (dims?.width ?? 0) * (dims?.height ?? 0) > THUMB_DECODE_PIXELS
       if (dims && big) {
         const token = { bytes, decoded: true }

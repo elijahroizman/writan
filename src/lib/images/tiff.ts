@@ -5,7 +5,7 @@
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker, yieldToMain } from './mediaClient'
-import { decodeTiffPixels, loadUtif, tiffDamaged, tiffSize, tiffStripsBounded } from './tiffPixels'
+import { decodeTiffPixels, loadUtif, tiffDamaged, tiffInlineSafe, tiffSize } from './tiffPixels'
 
 /**
  * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
@@ -18,11 +18,11 @@ export const MAIN_THREAD_TIFF_PIXELS = 500_000
 export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
 
 /**
- * Compressions whose UTIF.js decoder takes time in proportion to the data and can't run past its
- * end: none (1), LZW (5, bounded in tiffPixels.ts), Deflate (8, 32946) and PackBits (32773). CCITT
- * fax goes to the worker: a dithered 800x600 page took 453 ms in its decoder.
+ * Compressions whose UTIF.js decoder does work bounded by the picture's size: none (1) and LZW (5,
+ * bounded in tiffPixels.ts). The rest go to the worker: Deflate can inflate far past the picture,
+ * PackBits can expand 64 times, and CCITT fax took 453 ms on a dithered 800x600 page.
  */
-const INLINE_COMPRESSIONS = new Set([1, 5, 8, 32946, 32773])
+const INLINE_COMPRESSIONS = new Set([1, 5])
 
 /** Whether a TIFF is small enough to decode on the main thread. */
 export function tiffDecodesInline(bytes: Uint8Array): boolean {
@@ -32,7 +32,7 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
   const size = tiffSize(bytes)
   // Only stripped TIFFs whose decoder stops at the end of the data (see INLINE_COMPRESSIONS) decode
   // here. Anything else goes to the worker, whose timeout ends a decode a damaged file keeps going.
-  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS && tiffStripsBounded(bytes)
+  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS && tiffInlineSafe(bytes)
 }
 
 /**

@@ -24,7 +24,8 @@ function copyData(src: Uint8Array, so: number, dst: Uint8Array, to: number, l: n
 }
 
 /**
- * UTIF.js's LZW decoder with one change: it also stops at `end` (the strip's end, or the file's).
+ * UTIF.js's LZW decoder with one change: it also stops at `end` (the strip's end, or the file's),
+ * and when the output is full.
  * UTIF.js's own reads until an end-of-information code, so a strip without one (a TIFF cut short in
  * a download) runs into the strips after it and on forever. A valid strip ends with that code
  * inside it, so its pixels are the same. Otherwise UTIF.js 3.1.0's `UTIF.decode._decodeLZW`.
@@ -52,7 +53,9 @@ function boundedLzw(decoder: UtifDecode) {
     let OldCode = 0
     let v = 0
     let Code = 0
-    while (boff < endBits) {
+    // Also stops once the output is full: a crafted strip can expand thousands of times over.
+    const endOut = tgt.length
+    while (boff < endBits && toff < endOut) {
       v = (data[boff >>> 3] << 16) | (data[(boff + 8) >>> 3] << 8) | data[(boff + 16) >>> 3]
       Code = (v >> (24 - (boff & 7) - bits)) & ((1 << bits) - 1)
       boff += bits
@@ -174,18 +177,26 @@ function entryValues(bytes: Uint8Array, view: DataView, le: boolean, entry: numb
   return out
 }
 
+/** Bytes per value of each TIFF field type, by type number. */
+const TYPE_SIZES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]
+/** Tags UTIF.js follows to more directories: SubIFDs, EXIF, GPS, maker notes and DNG private data. */
+const NESTED_TAGS = new Set([330, 34665, 34853, 37500, 50740])
+
 /**
- * Whether UTIF.js's strip loops on the first directory are bounded by the picture itself: every
- * strip lies inside the file, RowsPerStrip is no more than the height (UTIF.js loops over it for
- * predictors and 16-bit byte swaps), and no sample is over 8 bits.
+ * Whether UTIF.js's work on this TIFF is bounded by the picture itself, so it's safe to run on the
+ * main thread. It has one directory and nothing nested; every value lies inside the file (UTIF.js
+ * allocates what a tag's count says); every strip lies inside the file; RowsPerStrip is no more
+ * than the height (UTIF.js loops over it for predictors and 16-bit byte swaps); and no sample is
+ * over 8 bits.
  */
-export function tiffStripsBounded(bytes: Uint8Array): boolean {
+export function tiffInlineSafe(bytes: Uint8Array): boolean {
   const head = header(bytes)
   if (!head) return false
   const { view, le } = head
   const ifd = view.getUint32(4, le)
   if (ifd + 2 > bytes.length) return false
   const count = view.getUint16(ifd, le)
+  if (ifd + 2 + count * 12 + 4 > bytes.length || view.getUint32(ifd + 2 + count * 12, le) !== 0) return false
   let offsets: number[] | null = null
   let lengths: number[] | null = null
   let height = 0
@@ -195,6 +206,9 @@ export function tiffStripsBounded(bytes: Uint8Array): boolean {
     const entry = ifd + 2 + i * 12
     if (entry + 12 > bytes.length) return false
     const tag = view.getUint16(entry, le)
+    const size = TYPE_SIZES[view.getUint16(entry + 2, le)] ?? 0
+    const bytesOf = size * view.getUint32(entry + 4, le)
+    if (!size || NESTED_TAGS.has(tag) || bytesOf > bytes.length || (bytesOf > 4 && view.getUint32(entry + 8, le) + bytesOf > bytes.length)) return false
     if (tag === 273) offsets = entryValues(bytes, view, le, entry)
     else if (tag === 279) lengths = entryValues(bytes, view, le, entry)
     else if (tag === 257) height = entryValues(bytes, view, le, entry)?.[0] ?? 0
