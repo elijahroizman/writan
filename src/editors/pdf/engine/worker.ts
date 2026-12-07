@@ -1160,10 +1160,27 @@ function topFromPdfY(index: number, y: number | undefined) {
   return p.rotation % 2 === 0 ? Math.max(0, point.y) : undefined
 }
 
+/**
+ * embedpdf converts only a rotated rect's origin back to display space and keeps its
+ * unrotated size. Undo that for FreeText notes, so selection, moving and resizing use
+ * the box the user sees.
+ */
+function freeTextDisplayRect(p: PdfPageObject, rect: PdfAnnotationObject['rect']): PdfAnnotationObject['rect'] {
+  const r = ((p.rotation % 4) + 4) % 4
+  const { x, y } = rect.origin
+  const { width, height } = rect.size
+  if (r === 1) return { origin: { x: x - height, y }, size: { width: height, height: width } }
+  if (r === 2) return { origin: { x: x - width, y: y - height }, size: rect.size }
+  if (r === 3) return { origin: { x, y: y - width }, size: { width: height, height: width } }
+  return rect
+}
+
 async function annotations(key: number): Promise<Annot[]> {
-  const list = await task(engine.getPageAnnotations(doc!, page(key)))
+  const p = page(key)
+  const list = await task(engine.getPageAnnotations(doc!, p))
   const out: Annot[] = []
-  for (const raw of list) {
+  for (const read of list) {
+    const raw = read.type === PdfAnnotationSubtype.FREETEXT ? { ...read, rect: freeTextDisplayRect(p, read.rect) } : read
     const a: Annot = { id: raw.id, type: raw.type, box: toBox(raw.rect), raw }
     if (raw.type === PdfAnnotationSubtype.LINK) {
       a.link = linkTarget((raw as { target?: PdfLinkTarget }).target)
@@ -1207,7 +1224,7 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
   forgetPage(key)
   const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
-    rotateFreeTextAppearance(p, annot, id as string)
+    rotateFreeTextAppearance(p, id as string)
   }
   return id
 }
@@ -1220,7 +1237,7 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
  * the way it was typed, restore the correct rect, and rotate the appearance into it
  * with the form's /Matrix.
  */
-function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, id: string) {
+function rotateFreeTextAppearance(p: PdfPageObject, id: string) {
   const r = ((p.rotation % 4) + 4) % 4
   const pc = ctx().acquirePage(p.index)
   try {
@@ -1229,6 +1246,7 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
     const n = mod.FPDFPage_GetAnnotCount(pc.pagePtr)
     for (let i = n - 1; i >= 0; i--) {
       const cand = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!cand) continue
       const len = mod.FPDFAnnot_GetStringValue(cand, 'NM', 0, 0)
       const buf = scratch(Math.max(2, len * 2))
       mod.FPDFAnnot_GetStringValue(cand, 'NM', buf, len * 2)
@@ -1238,39 +1256,50 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
         a = cand
         break
       }
+      mod.FPDFPage_CloseAnnot(cand)
     }
     if (!a) return
     const rect = scratch(16)
-    mod.FPDFAnnot_GetRect(a, rect)
-    const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-    const setRect = (left: number, top: number, right: number, bottom: number) => {
-      mod.pdfium.setValue(rect + 0, left, 'float')
-      mod.pdfium.setValue(rect + 4, top, 'float')
-      mod.pdfium.setValue(rect + 8, right, 'float')
-      mod.pdfium.setValue(rect + 12, bottom, 'float')
-      mod.FPDFAnnot_SetRect(a, rect)
+    try {
+      mod.FPDFAnnot_GetRect(a, rect)
+      const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+      const setRect = (left: number, top: number, right: number, bottom: number) => {
+        mod.pdfium.setValue(rect + 0, left, 'float')
+        mod.pdfium.setValue(rect + 4, top, 'float')
+        mod.pdfium.setValue(rect + 8, right, 'float')
+        mod.pdfium.setValue(rect + 12, bottom, 'float')
+        mod.FPDFAnnot_SetRect(a, rect)
+      }
+      const setMatrix = (m: number[]) => {
+        const mp = scratch(24)
+        m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
+        mod.EPDFAnnot_SetAPMatrix(a, 0, mp)
+        free(mp)
+      }
+      // Annotation objects read through embedpdf keep the unrotated width and height on
+      // quarter-turned pages. Convert the stored rect's corners instead: the box PDFium
+      // briefly gets below must be the box the user sees.
+      const box = displayBox(p, l, b, rr, t)
+      const { x, y, w: dw, h: dh } = box
+      const DH = p.size.height
+      if (r === 2) {
+        mod.EPDFAnnot_GenerateAppearance(a)
+        setMatrix([-1, 0, 0, -1, l + rr, t + b])
+      } else {
+        setRect(x, DH - y, x + dw, DH - y - dh)
+        try {
+          mod.EPDFAnnot_GenerateAppearance(a)
+        } finally {
+          setRect(l, t, rr, b)
+        }
+        if (r === 1) setMatrix([0, 1, -1, 0, l + DH - y, b - x])
+        else setMatrix([0, -1, 1, 0, l - (DH - y - dh), t + x + dw])
+      }
+      mod.FPDFAnnot_UpdateObject(pc.pagePtr, a)
+    } finally {
+      free(rect)
+      mod.FPDFPage_CloseAnnot(a)
     }
-    const setMatrix = (m: number[]) => {
-      const mp = scratch(24)
-      m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
-      mod.EPDFAnnot_SetAPMatrix(a, 0, mp)
-      free(mp)
-    }
-    const { x, y } = annot.rect.origin
-    const { width: dw, height: dh } = annot.rect.size
-    const DH = p.size.height
-    if (r === 2) {
-      mod.EPDFAnnot_GenerateAppearance(a)
-      setMatrix([-1, 0, 0, -1, l + rr, t + b])
-    } else {
-      setRect(x, DH - y, x + dw, DH - y - dh)
-      mod.EPDFAnnot_GenerateAppearance(a)
-      setRect(l, t, rr, b)
-      if (r === 1) setMatrix([0, 1, -1, 0, l + DH - y, b - x])
-      else setMatrix([0, -1, 1, 0, l - (DH - y - dh), t + x + dw])
-    }
-    mod.FPDFAnnot_UpdateObject(pc.pagePtr, a)
-    free(rect)
   } finally {
     pc.release()
   }
@@ -1280,6 +1309,9 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
   forgetPage(key)
   await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
+  if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
+    rotateFreeTextAppearance(p, annot.id)
+  }
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
