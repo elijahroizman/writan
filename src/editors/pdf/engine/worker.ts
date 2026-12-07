@@ -45,7 +45,7 @@ let doc: PdfDocumentObject | null = null
 let trashDoc = 0
 let nextToken = 1
 const deletedPages = new Map<number, { at: number[]; trashIndices: number[] }>()
-/** `turns` is how a deleted FreeText note's text was turned (see freeTextTurns), so undo draws it the same way. */
+/** `turns` is how Writan turned a deleted FreeText note's text (see writanTurns), so undo draws it the same way. */
 const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null; turns: number }>()
 
 const ctx = () => {
@@ -1298,13 +1298,6 @@ function annotName(annot: number) {
   }
 }
 
-const TURNS = [
-  [1, 0, 0, 1],
-  [0, 1, -1, 0],
-  [-1, 0, 0, -1],
-  [0, -1, 1, 0],
-]
-
 /**
  * A FreeText callout: its leader line /CL is stored in page space, so turning the
  * appearance inside a swapped rect drops the leader. Callouts are left as embedpdf draws them.
@@ -1324,12 +1317,23 @@ function isCallout(annot: number) {
   }
 }
 
+/** The /Matrix turnAppearance writes to turn a note's text `turns` quarter turns into its stored rect. */
+function turnMatrix(turns: number, l: number, t: number, r: number, b: number) {
+  if (turns === 1) return [0, 1, -1, 0, r + b, b - l]
+  if (turns === 2) return [-1, 0, 0, -1, l + r, t + b]
+  return [0, -1, 1, 0, l - b, t + l]
+}
+
 /**
- * How many quarter turns a FreeText note's appearance /Matrix turns its text, 0 to 3. It's 0
- * when the note has no appearance, the matrix isn't a plain quarter turn, the note is a
- * callout, or PDFium can't read it. Then embedpdf's own layout along the page is kept.
+ * The page's quarter turns, 1 to 3, when Writan turned this FreeText note's appearance for
+ * the page as it is now: its /Matrix is exactly the one turnAppearance writes for the note's
+ * /Rect. Otherwise 0, and embedpdf redraws the note along the page, as on main. That covers
+ * unturned pages, imported notes, notes made before the page was turned, callouts, and
+ * failed reads.
  */
-function freeTextTurns(p: PdfPageObject, id: string): number {
+function writanTurns(p: PdfPageObject, id: string): number {
+  const turns = quarterTurns(p.rotation)
+  if (!turns) return 0
   try {
     return (
       withAnnot(p.index, id, (annot) => {
@@ -1337,12 +1341,16 @@ function freeTextTurns(p: PdfPageObject, id: string): number {
         const m = scratch(24)
         if (!m) throw new Error('Out of memory')
         try {
-          if (!mod.EPDFAnnot_GetAPMatrix(annot, 0, m)) return 0
-          const [a, b, c, d] = [0, 1, 2, 3].map((i) => getF(m + i * 4))
-          const scale = Math.hypot(a, b)
-          if (!(scale > 0)) return 0
-          const turns = TURNS.findIndex((t) => [a, b, c, d].every((v, i) => Math.abs(v / scale - t[i]) < 0.01))
-          return Math.max(0, turns)
+          const rect = scratch(16)
+          if (!rect) throw new Error('Out of memory')
+          try {
+            if (!mod.EPDFAnnot_GetAPMatrix(annot, 0, m) || !mod.FPDFAnnot_GetRect(annot, rect)) return 0
+            const actual = [0, 1, 2, 3, 4, 5].map((i) => getF(m + i * 4))
+            const [l, t, r, b] = [0, 1, 2, 3].map((i) => getF(rect + i * 4))
+            return turnMatrix(turns, l, t, r, b).every((v, i) => Math.abs(v - actual[i]) < 0.01) ? turns : 0
+          } finally {
+            free(rect)
+          }
         } finally {
           free(m)
         }
@@ -1354,6 +1362,9 @@ function freeTextTurns(p: PdfPageObject, id: string): number {
   }
 }
 
+/** The note's stored /Rect couldn't be put back after a turn, so the change must fail. */
+class RectLost extends Error {}
+
 /**
  * The FreeText /Rect is stored in page space, and PDFium generates the appearance inside it
  * along the page. When the note should read along a turned page, the text then wraps into
@@ -1364,6 +1375,8 @@ function freeTextTurns(p: PdfPageObject, id: string): number {
  *
  * The turn is best-effort. The note is already created or changed, so a failure here leaves
  * it drawn along the page, as embedpdf drew it, and doesn't throw. Undo history stays whole.
+ * The one exception: when the stored rect can't be put back, it throws RectLost, so the
+ * change fails and isn't recorded instead of saving the swapped rect.
  */
 function turnFreeText(p: PdfPageObject, id: string, turns: number) {
   if (!turns) return
@@ -1372,6 +1385,7 @@ function turnFreeText(p: PdfPageObject, id: string, turns: number) {
       if (!isCallout(a)) turnAppearance(a, turns)
     })
   } catch (err) {
+    if (err instanceof RectLost) throw err
     console.warn('Turning a note’s text failed; it is drawn along the page', err)
   }
 }
@@ -1416,12 +1430,10 @@ function turnAppearance(a: number, turns: number) {
         if (!setRect(l, t, rr, b)) throw new Error("Couldn't set the note's box")
         swapped = false
       }
-      if (turns === 2) setMatrix([-1, 0, 0, -1, l + rr, t + b])
-      else if (turns === 1) setMatrix([0, 1, -1, 0, rr + b, b - l])
-      else setMatrix([0, -1, 1, 0, l - b, t + l])
+      setMatrix(turnMatrix(turns, l, t, rr, b))
     } catch (err) {
       // Put the stored rect back and draw the note along the page, as embedpdf did.
-      if (swapped) setRect(l, t, rr, b)
+      if (swapped && !setRect(l, t, rr, b)) throw new RectLost("Couldn't put the note's box back")
       generate()
       throw err
     }
@@ -1433,8 +1445,8 @@ function turnAppearance(a: number, turns: number) {
 async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
   forgetPage(key)
-  // embedpdf regenerates the appearance along the page; turn it back the way the note was drawn.
-  const turns = turnsWithPage(annot) ? freeTextTurns(p, annot.id) : 0
+  // embedpdf regenerates the appearance along the page; turn it back if Writan turned it.
+  const turns = turnsWithPage(annot) ? writanTurns(p, annot.id) : 0
   await task(engine.updatePageAnnotation(doc!, p, clean(writtenRect(p, annot), p.index)))
   turnFreeText(p, annot.id, turns)
 }
@@ -1450,7 +1462,7 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
       .toPromise()
       .catch(() => null)
   }
-  const turns = turnsWithPage(annot) ? freeTextTurns(p, annot.id) : 0
+  const turns = turnsWithPage(annot) ? writanTurns(p, annot.id) : 0
   await task(engine.removePageAnnotation(doc!, p, annot))
   const token = nextToken++
   removedAnnots.set(token, { page: key, annot, appearance, turns })
@@ -1471,7 +1483,8 @@ async function restoreAnnotation(token: number) {
     removedAnnots.set(token, saved)
     throw err
   }
-  turnFreeText(p, id, saved.turns)
+  // Only while the page is turned as it was when the note was deleted.
+  if (saved.turns === quarterTurns(p.rotation)) turnFreeText(p, id, saved.turns)
   return id
 }
 
