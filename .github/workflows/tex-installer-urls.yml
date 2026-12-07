@@ -1,0 +1,67 @@
+name: TeX installer URLs
+
+# The app downloads fallback installers from CTAN when Homebrew or winget is unavailable.
+# mirror.ctan.org redirects to a random mirror, and mirrors can lag or disappear, so this checks
+# each pinned URL weekly instead of making pull request CI depend on a mirror. A failure opens one
+# issue, or comments on the open one, so the pin can be updated before people hit it.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tex-installer-urls
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check download URLs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the URLs
+        id: check
+        continue-on-error: true
+        shell: bash
+        run: node scripts/check-tex-urls.mjs 2>&1 | tee "$RUNNER_TEMP/tex-url-check.log"
+      - name: Open or update the failure issue
+        if: steps.check.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          title='TeX installer download URL check failed'
+          {
+            echo 'The weekly check of the TeX installer download URLs failed.'
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/tex-url-check.log"
+            echo '```'
+          } > "$RUNNER_TEMP/tex-url-issue.md"
+          number="$(
+            gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+              --search "in:title \"$title\"" --json number,title |
+              jq -r --arg title "$title" '.[] | select(.title == $title) | .number' |
+              head -1
+          )"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/tex-url-issue.md"
+            echo "Commented on #$number"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/tex-url-issue.md"
+          fi
+      - name: Fail the run
+        if: steps.check.outcome == 'failure'
+        run: exit 1
