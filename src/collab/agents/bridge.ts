@@ -127,11 +127,15 @@ export async function startAgents(token: string): Promise<void> {
       void invoke<{ updated: string[]; failed: { agent: string; message: string }[] }>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
         .then(({ updated, failed }) => {
           if (updated.length) console.info(`Agents updated: ${updated.join(', ')}`)
-          return { running: false, failed: Object.fromEntries(failed.map((f) => [f.agent, f.message])), error: null }
+          return { failed: Object.fromEntries(failed.map((f) => [f.agent, f.message])) as Record<string, string>, error: null as string | null }
         })
-        .catch((err) => ({ running: false, failed: {}, error: String((err as Error)?.message ?? err) }))
-        .then((sync) => {
-          if (mine === generation) useAgentsStatus.setState({ sync })
+        .catch((err) => ({ failed: {} as Record<string, string>, error: String((err as Error)?.message ?? err) }))
+        .then(({ failed, error }) => {
+          // An agent set up again while it ran keeps that: Connect wrote the current address.
+          if (mine !== generation) return
+          const { repaired } = useAgentsStatus.getState().sync
+          for (const id of repaired) delete failed[id]
+          useAgentsStatus.setState({ sync: { running: false, failed, error, repaired } })
         })
     }
   } catch (err) {

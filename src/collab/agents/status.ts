@@ -10,6 +10,11 @@ export interface AgentsSync {
   failed: Record<string, string>
   /** Why the whole sync failed, if it did. */
   error: string | null
+  /**
+   * Agents set up again (Connect or Remove worked) since this sync started, at the address agents
+   * reach Writan at now. Neither their own failure nor the whole sync's error applies to them.
+   */
+  repaired: string[]
 }
 
 /** Whether agents can connect, and where. */
@@ -22,7 +27,7 @@ export interface AgentsStatus {
   sync: AgentsSync
 }
 
-export const NO_SYNC: AgentsSync = { running: false, failed: {}, error: null }
+export const NO_SYNC: AgentsSync = { running: false, failed: {}, error: null, repaired: [] }
 
 export const useAgentsStatus = create<AgentsStatus>(() => ({ state: 'off', local: null, network: [], message: null, sync: NO_SYNC }))
 
@@ -34,19 +39,38 @@ export interface AgentInstalled {
   present: boolean
   /** Its server points at another address than the one agents reach Writan at now. */
   stale: boolean
+  /** Its `writan` server isn't one Writan wrote, such as a command set up by hand: not checked. */
+  custom?: boolean
+}
+
+/** Record that `id` was set up again since the last sync, so what that sync said no longer applies. */
+export function markRepaired(id: string) {
+  const { sync } = useAgentsStatus.getState()
+  const { [id]: _, ...failed } = sync.failed
+  useAgentsStatus.setState({ sync: { ...sync, failed, repaired: sync.repaired.includes(id) ? sync.repaired : [...sync.repaired, id] } })
 }
 
 /**
  * How Settings shows one agent. `connected` only when its server and skill are there, its address
  * is the current one, and the last sync didn't fail. `problem` says why Settings doesn't call it
  * connected. `updating` while the sync that would fix an old address is still running.
+ * `unverified` when its server is one Writan didn't write, so Writan can't check it.
  */
-export function agentState(installed: AgentInstalled | null, sync: AgentsSync, id: string): { connected: boolean; partly: boolean; updating: boolean; problem: string | null } {
+export function agentState(
+  installed: AgentInstalled | null,
+  sync: AgentsSync,
+  id: string,
+): { connected: boolean; partly: boolean; updating: boolean; problem: string | null; unverified: boolean } {
   const mcp = !!installed?.mcp
   const skill = !!installed?.skill
   const updating = mcp && !!installed?.stale && sync.running
-  const failed = sync.running ? null : (sync.failed[id] ?? null)
-  const problem = mcp && !sync.running && (failed || installed?.stale || sync.error) ? (failed ?? sync.error ?? 'Set up with an old address. Connect it again.') : null
-  const connected = mcp && skill && !updating && !problem
-  return { connected, partly: !connected && !updating && (mcp || skill), updating, problem }
+  const settled = !sync.running && !sync.repaired.includes(id)
+  // Shown even with no server left: Claude Code's remove can work and its add then fail.
+  const failed = settled ? (sync.failed[id] ?? null) : null
+  const error = settled && mcp ? sync.error : null
+  const stale = mcp && !sync.running && !!installed?.stale
+  const problem = failed ?? error ?? (stale ? 'Set up with an old address. Connect it again.' : null)
+  const unverified = mcp && !!installed?.custom && !problem
+  const connected = mcp && skill && !updating && !problem && !unverified
+  return { connected, partly: !connected && !updating && (mcp || skill), updating, problem, unverified }
 }
