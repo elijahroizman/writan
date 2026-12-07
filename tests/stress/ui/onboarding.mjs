@@ -215,7 +215,20 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.evaluate((local) => window.__ai.useAgentsStatus.setState({ state: 'on', local, sync: { running: true, failed: {}, error: null, repaired: [] } }), 'http://127.0.0.1:47801/mcp/test')
     await codex.getByRole('status', { name: 'Updating Codex' }).waitFor()
     check('while the check for a new address is pending during the sync, an agent shows it is busy', (await codex.getByRole('button').count()) === 0 && (await codex.getByText('Connected').count()) === 0)
+    // The sync ends before that check comes back. What Writan knew is about the old address, so
+    // Codex stays busy: no Connected from the old check, and no Connect.
+    await page.evaluate(() => {
+      const s = window.__ai.useAgentsStatus.getState()
+      window.__ai.useAgentsStatus.setState({ sync: { ...s.sync, running: false } })
+    })
+    await page.waitForTimeout(300)
+    check(
+      'after the sync, an agent stays busy until the check for the new address comes back',
+      (await codex.getByRole('status', { name: 'Updating Codex' }).count()) === 1 && (await codex.getByRole('button').count()) === 0 && (await codex.getByText('Connected').count()) === 0,
+    )
     await page.evaluate(() => (window.holdInstalled = false))
+    await codex.getByText('Connected').waitFor()
+    check('once that check comes back, the agent shows what it found', (await codex.getByRole('status', { name: 'Updating Codex' }).count()) === 0)
   } finally {
     await done(browser, logs)
   }
