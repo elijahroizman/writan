@@ -56,17 +56,20 @@ impl Drop for ObjectPin {
     }
 }
 
-/// Checks under `LOCK` whether `hash` is already stored; if so, pins it against GC until dropped.
+/// If `hash` is already stored, pins it against GC until dropped.
+///
+/// Runs on every save, so it doesn't take `LOCK` (held while the history thread compresses and
+/// collects garbage). The pin goes in first: `collect_garbage` checks pins and deletes under the
+/// `PINNED_HASHES` lock, so an object that still exists after pinning stays until the pin drops.
 pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if !object_exists(root, hash) {
-        return None;
+    {
+        let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+        *pins.entry(hash.to_string()).or_insert(0) += 1;
     }
-    let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
-    *pins.entry(hash.to_string()).or_insert(0) += 1;
-    Some(ObjectPin {
+    let pin = ObjectPin {
         hash: hash.to_string(),
-    })
+    };
+    object_exists(root, hash).then_some(pin)
 }
 
 /// Magic prefix identifying zstd-compressed objects in `history/objects/`.
@@ -75,6 +78,16 @@ pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
 const COMPRESSED_MAGIC: &[u8; 8] = b"WRHISTZ1";
 const MIN_COMPRESS_BYTES: usize = 256;
 const ZSTD_LEVEL: i32 = 3;
+/// Larger objects compress only if their first `PROBE_BYTES` shrink by at least 8%. Many PDFs and
+/// media files hold already-compressed streams: probing costs about 1 ms, compressing all of a
+/// 40 MB file that saves 5% costs about 150 ms.
+const PROBE_BYTES: usize = 256 * 1024;
+
+/// Whether zstd shrinks `sample` by at least 8%.
+fn worth_compressing(sample: &[u8]) -> bool {
+    zstd::stream::encode_all(sample, ZSTD_LEVEL)
+        .is_ok_and(|out| out.len() < sample.len().saturating_mul(92) / 100)
+}
 
 pub(crate) const MAX_VERSIONS: usize = 300;
 /// Maximum unnamed `"outside"` versions kept per document so external sync tools cannot grow
@@ -204,7 +217,11 @@ fn is_incompressible_header(bytes: &[u8]) -> bool {
 
 fn encode_object(bytes: &[u8]) -> Option<Vec<u8>> {
     let must_wrap = bytes.starts_with(COMPRESSED_MAGIC);
-    if !must_wrap && (bytes.len() < MIN_COMPRESS_BYTES || is_incompressible_header(bytes)) {
+    if !must_wrap
+        && (bytes.len() < MIN_COMPRESS_BYTES
+            || is_incompressible_header(bytes)
+            || (bytes.len() > PROBE_BYTES && !worth_compressing(&bytes[..PROBE_BYTES])))
+    {
         return None;
     }
     let mut out = Vec::with_capacity(COMPRESSED_MAGIC.len() + (bytes.len() / 2).max(64));
@@ -266,18 +283,22 @@ fn write_log(root: &Path, log: &Log) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 
-fn store_object_with_hash(root: &Path, bytes: &[u8], hash: &str) -> std::io::Result<()> {
+/// Stores `bytes` under `hash` unless it's there. `encoded` is `encode_object(bytes)` when the
+/// caller already ran it outside `LOCK`.
+fn store_object_with_hash(
+    root: &Path,
+    bytes: &[u8],
+    hash: &str,
+    encoded: Option<Option<Vec<u8>>>,
+) -> std::io::Result<()> {
     let path = object_path(root, hash).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
     })?;
     if !path.exists() {
         fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("tmp");
-        if let Some(compressed) = encode_object(bytes) {
-            fs::write(&tmp, &compressed)?;
-        } else {
-            fs::write(&tmp, bytes)?;
-        }
+        let encoded = encoded.unwrap_or_else(|| encode_object(bytes));
+        fs::write(&tmp, encoded.as_deref().unwrap_or(bytes))?;
         fs::rename(tmp, &path)?;
     }
     Ok(())
@@ -291,21 +312,23 @@ fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)>
     fs::create_dir_all(&objects_dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&objects_dir)?;
     let mut hasher = Sha256::new();
+    let mut first_buf = vec![0u8; PROBE_BYTES];
     let mut buf = [0u8; 64 * 1024];
 
-    // Fill the first chunk (up to 64 KB) to detect magic headers and handle small files cleanly.
+    // Fill the first chunk (up to PROBE_BYTES) to detect magic headers, probe whether compression
+    // pays, and handle small files cleanly.
     let mut first_len = 0usize;
-    while first_len < buf.len() {
-        let n = input.read(&mut buf[first_len..])?;
+    while first_len < first_buf.len() {
+        let n = input.read(&mut first_buf[first_len..])?;
         if n == 0 {
             break;
         }
         first_len += n;
     }
 
-    let total: u64 = if first_len < buf.len() {
+    let total: u64 = if first_len < first_buf.len() {
         // Entire file fit in the first chunk: reuse exact ratio-checked encoder.
-        let slice = &buf[..first_len];
+        let slice = &first_buf[..first_len];
         hasher.update(slice);
         if let Some(compressed) = encode_object(slice) {
             tmp.write_all(&compressed)?;
@@ -314,10 +337,11 @@ fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)>
         }
         first_len as u64
     } else {
-        let first = &buf[..first_len];
+        let first = &first_buf[..first_len];
         hasher.update(first);
         let mut total = first_len as u64;
-        let compress = first.starts_with(COMPRESSED_MAGIC) || !is_incompressible_header(first);
+        let compress = first.starts_with(COMPRESSED_MAGIC)
+            || (!is_incompressible_header(first) && worth_compressing(first));
         if compress {
             tmp.write_all(COMPRESSED_MAGIC)?;
             let mut encoder = zstd::stream::write::Encoder::new(&mut tmp, ZSTD_LEVEL)?;
@@ -532,11 +556,16 @@ pub fn record_with_hash_opt(
     disk: Option<Stamp>,
 ) -> std::io::Result<()> {
     let key = file.to_string_lossy();
+    // Compress before taking `LOCK`: saves and history commands wait on it, and a large file
+    // takes tens of milliseconds. Skipped when the object is already stored.
+    let encoded = bytes
+        .filter(|_| !object_exists(root, &hash))
+        .map(encode_object);
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut log = read_log(root, &key);
     log.disk = disk;
     if let Some(data) = bytes {
-        store_object_with_hash(root, data, &hash)?;
+        store_object_with_hash(root, data, &hash, encoded)?;
     } else if !object_exists(root, &hash) {
         // Rare race where the object was GC'd between pre-check and worker execution: stream from disk.
         let (disk_hash, _) = store_file_object(root, file)?;
@@ -808,6 +837,57 @@ mod tests {
             b"theirs, longer"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn large_objects_compress_only_when_a_probe_says_it_pays() {
+        let root =
+            std::env::temp_dir().join(format!("workspace-history-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // A PDF whose streams are already compressed: random bytes after the header.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut packed = b"%PDF-1.7\n".to_vec();
+        while packed.len() < 3 * PROBE_BYTES {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            packed.extend_from_slice(&state.to_le_bytes());
+        }
+        // A PDF with uncompressed content streams.
+        let plain = b"%PDF-1.4\nBT /F1 12 Tf 72 712 Td (Plain text stream) Tj ET\n".repeat(20_000);
+        assert!(plain.len() > PROBE_BYTES);
+
+        for (name, bytes, compressed) in
+            [("packed.pdf", &packed, false), ("plain.pdf", &plain, true)]
+        {
+            // Saved bytes (the history thread's path).
+            let file = root.join(name);
+            record(&root, &file, bytes, None, None).unwrap();
+            let hash = read_log(&root, &file.to_string_lossy()).versions[0]
+                .hash
+                .clone();
+            let on_disk = fs::read(object_path(&root, &hash).unwrap()).unwrap();
+            assert_eq!(on_disk.starts_with(COMPRESSED_MAGIC), compressed, "{name}");
+            assert_eq!(&read_object(&root, &hash).unwrap(), bytes);
+
+            // The file as found on disk (the streaming path `remember_original` uses).
+            let other = root.join("streamed");
+            fs::create_dir_all(&other).unwrap();
+            let original = other.join(name);
+            fs::write(&original, bytes).unwrap();
+            let streamed_root = other.join("history");
+            let (streamed_hash, size) = store_file_object(&streamed_root, &original).unwrap();
+            assert_eq!(size, bytes.len() as u64);
+            let streamed = fs::read(object_path(&streamed_root, &streamed_hash).unwrap()).unwrap();
+            assert_eq!(
+                streamed.starts_with(COMPRESSED_MAGIC),
+                compressed,
+                "{name} streamed"
+            );
+            assert_eq!(&read_object(&streamed_root, &streamed_hash).unwrap(), bytes);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

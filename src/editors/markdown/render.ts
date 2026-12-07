@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import type { Heading, MarkdownBlock } from './renderCore'
-import { renderMarkdownCore, slugify, splitFrontmatter } from './renderCore'
+import { clearHighlightCache, renderMarkdownCore, slugify, splitFrontmatter } from './renderCore'
 import type { WorkerRenderResponse } from './render.worker'
 
 export type { Heading, MarkdownBlock }
@@ -169,25 +169,46 @@ export function patchMarkdownArticle(
   return { mounted, contentChanged: true, addedElements }
 }
 
-// ── Shared lazy Web Worker for off-main-thread Markdown parsing & syntax highlighting.
+// ── Lazy Web Worker for parsing and highlighting large documents off the main thread.
+
+/**
+ * Documents up to this many characters render on the main thread, on first mount and on every
+ * edit: markdown-it and highlight.js take a few milliseconds for them, less than starting the
+ * worker (its own copy of both libraries) and copying the text and result across.
+ */
+export const SYNC_RENDER_LIMIT = 20_000
+/** The worker shuts down after this long without a request, so a session of small notes doesn't keep it. */
+const WORKER_IDLE_MS = 30_000
 
 let worker: Worker | null = null
 let workerBroken = false
+let workerIdleTimer: ReturnType<typeof setTimeout> | undefined
 let nextRequestId = 0
 const pending = new Map<number, { resolve: (res: MarkdownRenderPayload) => void; source: string }>()
+let retainCount = 0
 
-function failWorker() {
-  workerBroken = true
+function stopWorker() {
+  clearTimeout(workerIdleTimer)
+  workerIdleTimer = undefined
   if (worker) {
     worker.terminate()
     worker = null
   }
+}
+
+function scheduleWorkerIdle() {
+  clearTimeout(workerIdleTimer)
+  workerIdleTimer = setTimeout(() => {
+    if (!pending.size) stopWorker()
+  }, WORKER_IDLE_MS)
+}
+
+function failWorker() {
+  workerBroken = true
+  stopWorker()
   const inflight = [...pending.values()]
   pending.clear()
-  for (const job of inflight) {
-    const { blocks, headings, minHeadingLevel } = renderMarkdownCore(job.source)
-    job.resolve({ blocks, headings, minHeadingLevel })
-  }
+  for (const job of inflight) job.resolve(renderMarkdownBlocksSync(job.source))
 }
 
 function getWorker(): Worker | null {
@@ -200,6 +221,7 @@ function getWorker(): Worker | null {
         const job = pending.get(id)
         if (!job) return
         pending.delete(id)
+        if (!pending.size) scheduleWorkerIdle()
         job.resolve({ blocks, headings, minHeadingLevel })
       }
       worker.onerror = () => failWorker()
@@ -215,10 +237,8 @@ function getWorker(): Worker | null {
 /** Parse and highlight Markdown in a background Web Worker, falling back to sync if unavailable. */
 export function renderMarkdownAsync(source: string): Promise<MarkdownRenderPayload> {
   const w = getWorker()
-  if (!w) {
-    const { blocks, headings, minHeadingLevel } = renderMarkdownCore(source)
-    return Promise.resolve({ blocks, headings, minHeadingLevel })
-  }
+  if (!w) return Promise.resolve(renderMarkdownBlocksSync(source))
+  clearTimeout(workerIdleTimer)
   const id = ++nextRequestId
   return new Promise((resolve) => {
     pending.set(id, { resolve, source })
@@ -228,6 +248,26 @@ export function renderMarkdownAsync(source: string): Promise<MarkdownRenderPaylo
       failWorker()
     }
   })
+}
+
+/**
+ * Held by each open Markdown editor. When the last one closes, the worker stops and the
+ * highlight and sanitize caches (up to 12 MB of strings) are emptied.
+ */
+export function retainMarkdownRenderer(): () => void {
+  retainCount++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--retainCount > 0) return
+    stopWorker()
+    // Nothing is left to apply these results; dropping them lets their promises be collected.
+    pending.clear()
+    sanitizeCache.clear()
+    sanitizeCacheChars = 0
+    clearHighlightCache()
+  }
 }
 
 export function renderMarkdownBlocksSync(source: string): MarkdownRenderPayload {

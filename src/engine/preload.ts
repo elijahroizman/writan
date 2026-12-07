@@ -1,6 +1,6 @@
-// Warms up the document engine while the app is idle: compiles the WebAssembly of the formats
-// someone is likely to open and loads the fonts nearly every Office document uses, so opening the
-// first one doesn't wait for them.
+// Warms up the document engine while the app is idle: compiles the WebAssembly of the format
+// someone is most likely to open and loads the fonts nearly every Office document uses, so opening
+// the first one doesn't wait for them.
 
 import { isLinux } from '../lib/platform'
 import { host, preloadFonts } from './host'
@@ -12,17 +12,14 @@ export const BASE_FONTS = isLinux ? ['"Carlito"', '"Caladea"', '"Liberation Sans
 
 const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
 
-/** Warms up each of `kinds` in turn, yielding between them so the app stays responsive. */
-export async function preloadEngine(kinds: readonly EngineKind[], shouldContinue: () => boolean = () => true) {
-  for (const kind of new Set(kinds)) {
-    if (!shouldContinue()) break
-    const release = holdEngine(kind)
-    try {
-      await WARM_UPS[kind]()
-    } finally {
-      release()
-    }
-    await yieldStep()
+/** Warms up one format's engine: its module, the base fonts and a small document cycle. */
+export async function preloadEngine(kind: EngineKind, shouldContinue: () => boolean = () => true) {
+  if (!shouldContinue()) return
+  const release = holdEngine(kind)
+  try {
+    await WARM_UPS[kind]()
+  } finally {
+    release()
   }
 }
 

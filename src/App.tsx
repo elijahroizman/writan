@@ -110,45 +110,40 @@ export type { EditorProps } from './components/EditorSlot'
 const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx', sheets: 'xlsx' }
 
 /**
- * Warms the office editors and engine modules the session is likely to need, once the app is
- * idle. Recent and open office files are the predictor, per format: each format's module is its
- * own download (about 2.6 MB), so a session of spreadsheets doesn't compile Word's. A session whose
- * files are all Markdown or text warms none, and a new install, with no files, warms Word's.
- * Called after the startup opens so it doesn't compete with them.
+ * Warms the office editor and engine module the session most likely needs next, once the app is
+ * idle: the format of the most recent open or recent Office file. Each format's module is its own
+ * download (about 2.6 MB) and compile, so only that one is warmed; another format starts loading
+ * when its file is opened or hovered. A session whose files are all Markdown or text warms none,
+ * and a new install, with no files, warms Word's. Called after the startup opens so it doesn't
+ * compete with them.
  */
 function preloadOfficeEditors() {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
     const { tabs, recents } = useWorkspace.getState()
-    const likely = new Set<EngineKind>()
-    const add = (kind: string | null) => {
-      const engine = kind && engineKindOf(kind)
-      if (engine) likely.add(engine)
+    // Open tabs first, then recent files, in recency order.
+    let kind: EngineKind | null = null
+    for (const k of [...tabs.map((t) => t.kind), ...recents.slice(0, 12).map((r) => kindFromPath(r.path))]) {
+      kind = (k && engineKindOf(k)) || null
+      if (kind) break
     }
-    for (const tab of tabs) add(tab.kind)
-    // Someone whose session and recent files are all Markdown or plain text should not compile an
-    // Office module or decode its fonts in the background. Recent files are the predictor.
-    for (const recent of recents.slice(0, 12)) add(kindFromPath(recent.path))
-    // Nothing to go on (a new install): a first file is most often a Word document. Warming every
-    // format would fetch and compile all three modules up front.
-    if (!tabs.length && !recents.length) likely.add('word')
-    if (!likely.size) return
-    // Preserve recency order (open tabs first, then recent files) so e.g. a recent Excel workbook
-    // warms sheets first instead of waiting behind Word and PowerPoint.
-    const kinds = [...likely]
+    // Nothing to go on (a new install): a first file is most often a Word document.
+    if (!kind && !tabs.length && !recents.length) kind = 'word'
+    if (!kind) return
+    const warm = kind
     const noActiveOffice = () => {
       const { tabs, activeId } = useWorkspace.getState()
       return !tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))
     }
     void (async () => {
-      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind], { warmEngine: false }).catch(() => {})))
+      await loadEditor(ENGINE_EDITORS[warm], { warmEngine: false }).catch(() => {})
       await yieldStep()
       // An office document on screen has loaded and compiled its module. Warming modules up now
       // would only hold up that document's first edits.
       if (!noActiveOffice()) return
       const m = await import('./engine/preload').catch(() => null)
-      await m?.preloadEngine(kinds, noActiveOffice).catch(() => {})
+      await m?.preloadEngine(warm, noActiveOffice).catch(() => {})
     })()
   })
 }
