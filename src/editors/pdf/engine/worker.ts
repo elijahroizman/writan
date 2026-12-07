@@ -1306,27 +1306,52 @@ const TURNS = [
 ]
 
 /**
+ * A FreeText callout: its leader line /CL is stored in page space, so turning the
+ * appearance inside a swapped rect drops the leader. Callouts are left as embedpdf draws them.
+ */
+function isCallout(annot: number) {
+  if (mod.EPDFAnnot_GetCalloutLineCount(annot) > 0) return true
+  const len = mod.EPDFAnnot_GetIntent(annot, 0, 0)
+  if (len <= 0) return false
+  const bytes = (len + 1) * 2
+  const buf = scratch(bytes)
+  if (!buf) throw new Error('Out of memory')
+  try {
+    mod.EPDFAnnot_GetIntent(annot, buf, bytes)
+    return mod.pdfium.UTF16ToString(buf) === 'FreeTextCallout'
+  } finally {
+    free(buf)
+  }
+}
+
+/**
  * How many quarter turns a FreeText note's appearance /Matrix turns its text, 0 to 3. It's 0
- * when the note has no appearance or the matrix isn't a plain quarter turn, which keeps
- * embedpdf's own layout along the page.
+ * when the note has no appearance, the matrix isn't a plain quarter turn, the note is a
+ * callout, or PDFium can't read it. Then embedpdf's own layout along the page is kept.
  */
 function freeTextTurns(p: PdfPageObject, id: string): number {
-  return (
-    withAnnot(p.index, id, (annot) => {
-      const m = scratch(24)
-      if (!m) throw new Error('Out of memory')
-      try {
-        if (!mod.EPDFAnnot_GetAPMatrix(annot, 0, m)) return 0
-        const [a, b, c, d] = [0, 1, 2, 3].map((i) => getF(m + i * 4))
-        const scale = Math.hypot(a, b)
-        if (!(scale > 0)) return 0
-        const turns = TURNS.findIndex((t) => [a, b, c, d].every((v, i) => Math.abs(v / scale - t[i]) < 0.01))
-        return Math.max(0, turns)
-      } finally {
-        free(m)
-      }
-    }) ?? 0
-  )
+  try {
+    return (
+      withAnnot(p.index, id, (annot) => {
+        if (isCallout(annot)) return 0
+        const m = scratch(24)
+        if (!m) throw new Error('Out of memory')
+        try {
+          if (!mod.EPDFAnnot_GetAPMatrix(annot, 0, m)) return 0
+          const [a, b, c, d] = [0, 1, 2, 3].map((i) => getF(m + i * 4))
+          const scale = Math.hypot(a, b)
+          if (!(scale > 0)) return 0
+          const turns = TURNS.findIndex((t) => [a, b, c, d].every((v, i) => Math.abs(v / scale - t[i]) < 0.01))
+          return Math.max(0, turns)
+        } finally {
+          free(m)
+        }
+      }) ?? 0
+    )
+  } catch (err) {
+    console.warn('Reading how a note is turned failed; it’s drawn along the page', err)
+    return 0
+  }
 }
 
 /**
@@ -1336,55 +1361,73 @@ function freeTextTurns(p: PdfPageObject, id: string): number {
  * its width and height swapped, so PDFium lays the text out the way it was typed. Then
  * restore the stored rect and turn the appearance into it with the form's /Matrix. A half
  * turn keeps the rect and only turns the appearance upside down.
+ *
+ * The turn is best-effort. The note is already created or changed, so a failure here leaves
+ * it drawn along the page, as embedpdf drew it, and doesn't throw. Undo history stays whole.
  */
 function turnFreeText(p: PdfPageObject, id: string, turns: number) {
   if (!turns) return
-  withAnnot(p.index, id, (a) => {
-    const rect = scratch(16)
-    if (!rect) throw new Error('Out of memory')
+  try {
+    withAnnot(p.index, id, (a) => {
+      if (!isCallout(a)) turnAppearance(a, turns)
+    })
+  } catch (err) {
+    console.warn('Turning a note’s text failed; it is drawn along the page', err)
+  }
+}
+
+function turnAppearance(a: number, turns: number) {
+  const rect = scratch(16)
+  if (!rect) throw new Error('Out of memory')
+  try {
+    if (!mod.FPDFAnnot_GetRect(a, rect)) throw new Error("Couldn't read the note's box")
+    const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+    const setRect = (left: number, top: number, right: number, bottom: number) => {
+      mod.pdfium.setValue(rect + 0, left, 'float')
+      mod.pdfium.setValue(rect + 4, top, 'float')
+      mod.pdfium.setValue(rect + 8, right, 'float')
+      mod.pdfium.setValue(rect + 12, bottom, 'float')
+      return !!mod.FPDFAnnot_SetRect(a, rect)
+    }
+    const setMatrix = (m: number[]) => {
+      const mp = scratch(24)
+      if (!mp) throw new Error('Out of memory')
+      try {
+        m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
+        if (!mod.EPDFAnnot_SetAPMatrix(a, 0, mp)) throw new Error("Couldn't turn the note's text")
+      } finally {
+        free(mp)
+      }
+    }
+    // embedpdf draws the note with its blend mode, such as /Multiply. Keep it.
+    const blend = mod.EPDFAnnot_GetBlendMode(a)
+    const generate = () => (blend > 0 ? mod.EPDFAnnot_GenerateAppearanceWithBlend(a, blend) : mod.EPDFAnnot_GenerateAppearance(a))
+    let swapped = false
     try {
-      if (!mod.FPDFAnnot_GetRect(a, rect)) throw new Error("Couldn't read the note's box")
-      const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-      const setRect = (left: number, top: number, right: number, bottom: number) => {
-        mod.pdfium.setValue(rect + 0, left, 'float')
-        mod.pdfium.setValue(rect + 4, top, 'float')
-        mod.pdfium.setValue(rect + 8, right, 'float')
-        mod.pdfium.setValue(rect + 12, bottom, 'float')
-        if (!mod.FPDFAnnot_SetRect(a, rect)) throw new Error("Couldn't set the note's box")
-      }
-      const setMatrix = (m: number[]) => {
-        const mp = scratch(24)
-        if (!mp) throw new Error('Out of memory')
-        try {
-          m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
-          if (!mod.EPDFAnnot_SetAPMatrix(a, 0, mp)) throw new Error("Couldn't turn the note's text")
-        } finally {
-          free(mp)
-        }
-      }
-      const generate = () => {
-        if (!mod.EPDFAnnot_GenerateAppearance(a)) throw new Error("Couldn't draw the note")
-      }
       // Everything here stays in page space, so the page's origin and boxes don't matter.
       // The turned rect shares the stored rect's lower left corner, and each /Matrix maps
       // it back onto the stored rect.
-      if (turns === 2) {
-        generate()
-        setMatrix([-1, 0, 0, -1, l + rr, t + b])
-      } else {
-        setRect(l, b + (rr - l), l + (t - b), b)
-        try {
-          generate()
-        } finally {
-          setRect(l, t, rr, b)
-        }
-        if (turns === 1) setMatrix([0, 1, -1, 0, rr + b, b - l])
-        else setMatrix([0, -1, 1, 0, l - b, t + l])
+      if (turns !== 2) {
+        swapped = true
+        if (!setRect(l, b + (rr - l), l + (t - b), b)) throw new Error("Couldn't set the note's box")
       }
-    } finally {
-      free(rect)
+      if (!generate()) throw new Error("Couldn't draw the note")
+      if (swapped) {
+        if (!setRect(l, t, rr, b)) throw new Error("Couldn't set the note's box")
+        swapped = false
+      }
+      if (turns === 2) setMatrix([-1, 0, 0, -1, l + rr, t + b])
+      else if (turns === 1) setMatrix([0, 1, -1, 0, rr + b, b - l])
+      else setMatrix([0, -1, 1, 0, l - b, t + l])
+    } catch (err) {
+      // Put the stored rect back and draw the note along the page, as embedpdf did.
+      if (swapped) setRect(l, t, rr, b)
+      generate()
+      throw err
     }
-  })
+  } finally {
+    free(rect)
+  }
 }
 
 async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -1417,10 +1460,17 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
 async function restoreAnnotation(token: number) {
   const saved = removedAnnots.get(token)
   if (!saved) throw new Error('Nothing to restore')
+  // Hold the token while restoring and give it back if that fails, so undo can try again.
   removedAnnots.delete(token)
   forgetPage(saved.page)
   const p = page(saved.page)
-  const id = (await task(engine.createPageAnnotation(doc!, p, printable(clean(writtenRect(p, saved.annot), p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))) as string
+  let id: string
+  try {
+    id = (await task(engine.createPageAnnotation(doc!, p, printable(clean(writtenRect(p, saved.annot), p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))) as string
+  } catch (err) {
+    removedAnnots.set(token, saved)
+    throw err
+  }
   turnFreeText(p, id, saved.turns)
   return id
 }
