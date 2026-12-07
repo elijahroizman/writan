@@ -3,7 +3,7 @@ import { loadLatexMath } from '../../math/lazyLatex'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
-import { isVector, PICTURE_MIME, pictureFormat } from '../images/formats'
+import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
 import { callMediaWorker } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
@@ -11,7 +11,13 @@ import { pdfEngineClient } from './client'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
 
 const PX_TO_PT = 72 / 96
-const MEDIA_CONCURRENCY = Math.min(6, Math.max(2, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4))
+/**
+ * Pictures prepared at once. Converting one holds its decoded pixels (about 96 MB for a 24 MP
+ * photo) until it's encoded again, so each one more at once adds that much to peak memory.
+ */
+const MEDIA_CONCURRENCY = 2
+/** Text drawn at once by the browser: each is one line's small canvas. */
+const TEXT_CONCURRENCY = Math.min(6, Math.max(2, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4))
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -140,12 +146,19 @@ function guessImageMime(bytes: Uint8Array, hint: string): string {
   return format ? PICTURE_MIME[format] : hint || 'image/png'
 }
 
+/** Pictures bigger than this that the worker's createImageBitmap refused are tried again on the main thread. */
+const RETRY_NATIVE_PIXELS = 16_000_000
+
 /** Formats the web view's own decoder is tried on first; the rest go straight to decodePicture. */
 const NATIVE_FIRST = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/x-icon', 'image/avif'])
 
-export async function decodeImageToRgba(bytes: Uint8Array, hint: string): Promise<{ data: Uint8ClampedArray; width: number; height: number }> {
+/**
+ * The picture's pixels. `nativeFailed` says the web view's own decoder already refused these bytes
+ * (in the media worker), so it isn't asked again.
+ */
+export async function decodeImageToRgba(bytes: Uint8Array, hint: string, nativeFailed = false): Promise<{ data: Uint8ClampedArray; width: number; height: number }> {
   const mime = guessImageMime(bytes, hint)
-  if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(mime)) {
+  if (!nativeFailed && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(mime)) {
     try {
       const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }))
       try {
@@ -213,6 +226,11 @@ async function convertRasterForPdf(
 ): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
   const guessedMime = guessImageMime(bytes, hint)
   const photo = guessedMime === 'image/heic' || guessedMime === 'image/webp' || guessedMime === 'image/avif'
+  // Whether the web view's createImageBitmap already refused these bytes, in the media worker or
+  // here. It's the same decoder either way, so it isn't asked again: the fallback goes straight to
+  // the <img> path and Writan's own decoders. A worker that failed for another reason (it didn't
+  // start, or has no OffscreenCanvas) leaves the main thread's createImageBitmap to try.
+  let nativeFailed = false
   if (typeof Worker !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
     try {
       const copy = toTransferCopy(bytes)
@@ -220,12 +238,15 @@ async function convertRasterForPdf(
       if (res.kind === 'convertRaster') {
         return { bytes: res.bytes, mime: res.mime, width: res.width, height: res.height }
       }
+      // A refusal of a big picture may be the bitmap not fitting in the worker's memory, not the
+      // bytes: the main thread tries it again. A smaller one's refusal is the bytes.
+      const dims = rasterDimensions(bytes)
+      nativeFailed = res.kind === 'undecodable' && !!dims && dims.width * dims.height <= RETRY_NATIVE_PIXELS
     } catch (err) {
       if (signal?.aborted) throw err
-      // Fall back to main-thread decode when worker OffscreenCanvas/codecs are unavailable.
     }
   }
-  if (!photo && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
+  if (!nativeFailed && !photo && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
     try {
       const bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: guessedMime }))
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
@@ -238,10 +259,10 @@ async function convertRasterForPdf(
         canvas.width = canvas.height = 0
       }
     } catch {
-      // Fall through to full decode path below.
+      // Fall through to the full decode below.
     }
   }
-  const rgba = await decodeImageToRgba(bytes, hint)
+  const rgba = await decodeImageToRgba(bytes, hint, nativeFailed)
   const mime = photo && isOpaqueRgba(rgba.data) ? 'image/jpeg' : 'image/png'
   return { bytes: await encodeRgba(rgba, mime), mime, width: rgba.width, height: rgba.height }
 }
@@ -692,7 +713,7 @@ async function prepareTextOverlays(
   if (pending.length) {
     const rendered = await mapWithConcurrency(
       pending,
-      MEDIA_CONCURRENCY,
+      TEXT_CONCURRENCY,
       (job) => renderTextToPng(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl),
       signal,
     )

@@ -37,6 +37,15 @@ function pickSlot(): Slot {
   return best
 }
 
+/**
+ * Lets the browser handle input and draw a frame before a main-thread decode. Several pictures
+ * decoding at once (a slide of small TIFFs) then run as separate short tasks, not one long one.
+ */
+export function yieldToMain(): Promise<void> {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler
+  return scheduler?.yield ? scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 export async function callMediaWorker(
   request: DistributiveOmit<MediaWorkerReq, 'id'>,
   transfers?: Transferable[],
