@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import module from 'node:module'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-test('agent add_picture disposal regression', () => {
+// The case loads TypeScript through module.registerHooks (Node 22.15+); older supported Node versions skip it.
+test('agent add_picture disposal regression', { skip: !('registerHooks' in module) }, () => {
   const file = fileURLToPath(new URL('./agent-picture-disposal.case.mjs', import.meta.url))
   const env = { ...process.env }
   delete env.NODE_TEST_CONTEXT
