@@ -80,15 +80,17 @@ const MIN_COMPRESS_BYTES: usize = 256;
 const ZSTD_LEVEL: i32 = 3;
 /// Larger objects compress only if a `PROBE_BYTES` sample of them shrinks by at least 8%. Many
 /// PDFs and media files hold already-compressed streams: probing costs about 1 ms, compressing
-/// all of a 40 MB file that saves 5% costs about 150 ms. The sample is four chunks spread through
-/// the file, so a compressed cover image at the start doesn't decide for a text-heavy rest.
+/// all of a 40 MB file that saves 5% costs about 150 ms. The sample is the middle of each quarter
+/// of the file: a compressed cover image at the start doesn't decide for a text-heavy rest, and
+/// the plain-text trailer at the end (a PDF's cross-reference table) doesn't decide for scans.
 const PROBE_BYTES: usize = 256 * 1024;
 const PROBE_CHUNK: usize = PROBE_BYTES / 4;
 
-/// Where the probe's chunks start in an object of `len` bytes (more than `PROBE_BYTES`).
+/// Where the probe's chunks start in an object of `len` bytes (more than `PROBE_BYTES`): centred
+/// on 1/8, 3/8, 5/8 and 7/8 of it. Quarters are at least one chunk long, so chunks never overlap.
 fn probe_offsets(len: u64) -> [u64; 4] {
-    let chunk = PROBE_CHUNK as u64;
-    [0, len / 3, len * 2 / 3, len - chunk]
+    let half = PROBE_CHUNK as u64 / 2;
+    [1, 3, 5, 7].map(|eighths| len * eighths / 8 - half)
 }
 
 fn probe_sample(bytes: &[u8]) -> Vec<u8> {
@@ -100,18 +102,17 @@ fn probe_sample(bytes: &[u8]) -> Vec<u8> {
     sample
 }
 
-/// The probe sample of `file`, whose first `PROBE_BYTES` are `first`; `None` if it can't be read.
-fn probe_sample_file(file: &Path, first: &[u8]) -> Option<Vec<u8>> {
+/// The probe sample of `file`; `None` if it can't be read.
+fn probe_sample_file(file: &Path) -> Option<Vec<u8>> {
     let mut input = fs::File::open(file).ok()?;
     let len = input.metadata().ok()?.len();
     if len <= PROBE_BYTES as u64 {
         return None;
     }
     let mut sample = Vec::with_capacity(PROBE_BYTES);
-    sample.extend_from_slice(&first[..PROBE_CHUNK]);
     let mut chunk = vec![0u8; PROBE_CHUNK];
-    for at in &probe_offsets(len)[1..] {
-        input.seek(std::io::SeekFrom::Start(*at)).ok()?;
+    for at in probe_offsets(len) {
+        input.seek(std::io::SeekFrom::Start(at)).ok()?;
         input.read_exact(&mut chunk).ok()?;
         sample.extend_from_slice(&chunk);
     }
@@ -339,9 +340,14 @@ fn store_object_with_hash(
     Ok(())
 }
 
-/// Streams `file` directly into content-addressed storage without buffering the full file in RAM,
-/// applying streaming zstd compression to compressible payloads.
-fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)> {
+/// Streams `file` directly into content-addressed storage without buffering the full file in RAM.
+/// With `compress_large`, a file over `PROBE_BYTES` is zstd-compressed when the probe says it
+/// pays; without it, such a file is stored raw (smaller ones are always compressed if it pays).
+fn store_file_object(
+    root: &Path,
+    file: &Path,
+    compress_large: bool,
+) -> std::io::Result<(String, u64)> {
     let mut input = fs::File::open(file)?;
     let objects_dir = root.join("objects");
     fs::create_dir_all(&objects_dir)?;
@@ -376,8 +382,9 @@ fn store_file_object(root: &Path, file: &Path) -> std::io::Result<(String, u64)>
         hasher.update(first);
         let mut total = first_len as u64;
         let compress = first.starts_with(COMPRESSED_MAGIC)
-            || (!is_incompressible_header(first)
-                && worth_compressing(probe_sample_file(file, first).as_deref().unwrap_or(first)));
+            || (compress_large
+                && !is_incompressible_header(first)
+                && worth_compressing(probe_sample_file(file).as_deref().unwrap_or(first)));
         if compress {
             tmp.write_all(COMPRESSED_MAGIC)?;
             let mut encoder = zstd::stream::write::Encoder::new(&mut tmp, ZSTD_LEVEL)?;
@@ -569,7 +576,8 @@ pub fn remember_original(root: &Path, file: &Path) {
     if !log.versions.is_empty() && (log.disk.is_none() || log.disk == stamp(file)) {
         return;
     }
-    let Ok((hash, size)) = store_file_object(root, file) else {
+    // Stored raw when large: this runs before every first save, which waits for it.
+    let Ok((hash, size)) = store_file_object(root, file, false) else {
         return;
     };
     let source = if log.versions.is_empty() {
@@ -604,7 +612,7 @@ pub fn record_with_hash_opt(
         store_object_with_hash(root, data, &hash, encoded)?;
     } else if !object_exists(root, &hash) {
         // Rare race where the object was GC'd between pre-check and worker execution: stream from disk.
-        let (disk_hash, _) = store_file_object(root, file)?;
+        let (disk_hash, _) = store_file_object(root, file, true)?;
         if disk_hash != hash {
             return Ok(());
         }
@@ -897,10 +905,15 @@ mod tests {
         let mut covered = packed[..PROBE_BYTES + 1024].to_vec();
         covered.extend_from_slice(&plain[..plain.len() / 2].repeat(4));
 
+        // A scan: compressed pages, then a plain-text cross-reference table at the end.
+        let mut scanned = packed.clone();
+        scanned.extend_from_slice(&b"0000012345 00000 n \n".repeat(3_000));
+
         for (name, bytes, compressed) in [
             ("packed.pdf", &packed, false),
             ("plain.pdf", &plain, true),
             ("covered.pdf", &covered, true),
+            ("scanned.pdf", &scanned, false),
         ] {
             // Saved bytes (the history thread's path).
             let file = root.join(name);
@@ -918,7 +931,7 @@ mod tests {
             let original = other.join(name);
             fs::write(&original, bytes).unwrap();
             let streamed_root = other.join("history");
-            let (streamed_hash, size) = store_file_object(&streamed_root, &original).unwrap();
+            let (streamed_hash, size) = store_file_object(&streamed_root, &original, true).unwrap();
             assert_eq!(size, bytes.len() as u64);
             let streamed = fs::read(object_path(&streamed_root, &streamed_hash).unwrap()).unwrap();
             assert_eq!(
