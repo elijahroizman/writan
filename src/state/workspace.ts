@@ -1202,7 +1202,7 @@ interface Session {
   groups?: string[][]
   /**
    * Split view by its panes' files (tab ids change on every launch), the pane in front and the
-   * divider's place. Only a split of two different files is saved.
+   * divider's place. Only a split of two files that are each open in one tab is saved.
    */
   split?: { paths: [string, string]; focus: 0 | 1; ratio: number }
 }
@@ -1239,9 +1239,12 @@ export function persistSession() {
   const groups = [...new Set(tabs.map((t) => t.group).filter((g): g is string => !!g))]
     .map((g) => groupMembers(tabs, g).flatMap((t) => (t.path && !t.path.startsWith('browser:') ? [t.path] : [])))
     .filter((paths) => paths.length)
-  // A pane with no file of its own (untitled, or only in the browser) can't be found again.
+  // A pane with no file of its own (untitled, or only in the browser) can't be found again, and a
+  // pane whose file is open in more than one tab (a duplicate, or the document split with itself)
+  // can't tell which copy it was, so the split is left out and the tabs come back without it.
   const panes = split?.map((id) => tabs.find((t) => t.id === id)?.path) ?? []
-  const splitPaths = panes.length === 2 && panes[0] !== panes[1] && panes.every((p) => p && !p.startsWith('browser:')) ? (panes as [string, string]) : null
+  const oneTab = (path: string) => tabs.filter((t) => t.path === path).length === 1
+  const splitPaths = panes.length === 2 && panes.every((p) => p && !p.startsWith('browser:') && oneTab(p)) ? (panes as [string, string]) : null
   const splitSaved: Session['split'] = splitPaths ? { paths: splitPaths, focus: split![1] === activeId ? 1 : 0, ratio: splitRatio } : undefined
   const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}), ...(splitSaved ? { split: splitSaved } : {}) } satisfies Session)
   if (serialized === lastPersistedSession) return
