@@ -16,22 +16,8 @@ import { parseLog } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 
 const BLANK = `\\documentclass{article}
-\\usepackage{amsmath}
-
-\\title{Untitled}
-\\author{}
-\\date{\\today}
 
 \\begin{document}
-\\maketitle
-
-\\section{Introduction}
-
-Write here. The PDF on the right updates a few seconds after you stop typing.
-
-\\begin{equation}
-  e^{i\\pi} + 1 = 0
-\\end{equation}
 
 \\end{document}
 `
@@ -176,16 +162,26 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       lastCompiled = text
       compiledAt = Date.now()
       problems = parseLog(result.log, result.file)
+      // A new document's body is empty, which makes no pages: nothing has gone wrong yet.
+      const empty = !result.pdf && !problems.some((p) => p.severity === 'error') && /no pages of output/i.test(result.log)
+      if (empty) {
+        // Emptied after a compile: the old PDF goes too, so it isn't shown or saved as this one.
+        pdf = null
+        pdfHost.style.visibility = 'hidden'
+      }
       if (result.pdf) {
         pdf = result.pdf
         setEmpty(null)
         // A copy of the PDF in its own tab follows along; it stops once that tab is closed or edited.
         if (pdfTab) pdfTab = context.updateDocument?.({ bytes: result.pdf, name: `${context.title}.pdf` }) ?? false
-        await pdfView?.show(result.pdf).catch((err) => failures.push({ severity: 'error', message: `Couldn’t show the PDF: ${err instanceof Error ? err.message : String(err)}` }))
+        await pdfView
+          ?.show(result.pdf)
+          .then(() => (pdfHost.style.visibility = ''))
+          .catch((err) => failures.push({ severity: 'error', message: `Couldn’t show the PDF: ${err instanceof Error ? err.message : String(err)}` }))
       } else if (!pdf) {
-        setEmpty('No PDF yet.')
+        setEmpty(empty ? 'The PDF shows here once there’s something in the document.' : 'No PDF yet.')
       }
-      if (!result.pdf && !problems.some((p) => p.severity === 'error')) failures.push({ severity: 'error', message: 'TeX didn’t make a PDF, and its log doesn’t say why.' })
+      if (!result.pdf && !empty && !problems.some((p) => p.severity === 'error')) failures.push({ severity: 'error', message: 'TeX didn’t make a PDF, and its log doesn’t say why.' })
     } catch (err) {
       if (!isCancelledCompile(err)) {
         failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]

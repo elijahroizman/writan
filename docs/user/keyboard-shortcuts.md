@@ -24,7 +24,7 @@ On Windows and Linux, use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. There, Ct
 | Duplicate tab | ⇧⌘D |
 | Markdown, LaTeX: next view / read / edit with preview / edit source | ⌘E / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 |
 | Zoom (Word, PowerPoint, PDF) | Pinch on the trackpad, or ⌘ + scroll |
-| Focus mode (Esc also leaves it) / typewriter scrolling | ⌥⌘F / ⌥⌘T |
+| Focus mode (Esc also leaves it) / typewriter scrolling | ⌘. / ⌥⌘T |
 | Light / dark appearance | ⇧⌘L |
 | Change theme | ⌃⌘T (Ctrl+Alt+A on Windows and Linux) |
 | Word: add a link to the selected text | ⇧⌘K (⌘K opens the command palette) |

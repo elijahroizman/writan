@@ -86,12 +86,17 @@ async function withUpdater<T>(use: (m: Updater) => T): Promise<Awaited<T>> {
 const check = () =>
   void withUpdater((m) => m.checkForUpdates()).catch((err) => {
     console.warn('Update check failed', err)
+    // The updater didn't load, so nothing will finish the check the panel says is running.
+    if (useUpdate.getState().phase === 'checking' && !updater) useUpdate.setState({ phase: 'error', error: "Couldn't check for updates." })
   })
 
 export function openUpdatePanel(): void {
-  useUpdate.setState({ open: true })
   const { phase } = useUpdate.getState()
-  if (phase === 'idle' || phase === 'error' || phase === 'current') check()
+  const recheck = phase === 'idle' || phase === 'error' || phase === 'current'
+  // Checking from the start: the panel opens before the updater has loaded to say so, and
+  // shouldn't show the last result in the meantime.
+  useUpdate.setState(recheck ? { open: true, phase: 'checking', error: null } : { open: true })
+  if (recheck) check()
 }
 
 export function toggleUpdatePanel(): void {

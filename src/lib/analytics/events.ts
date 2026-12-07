@@ -140,8 +140,6 @@ export interface Events {
   error: { area: ErrorArea; name: ErrorName; source: ErrorSource }
   /** When someone finishes the onboarding (components/Setup.tsx). `channel` is the one they picked there. */
   onboarding_finished: {
-    /** They pressed Skip on a page before the last. */
-    skipped: boolean
     /** How many of its pages they saw, the last one included, out of `steps_total` on this system. */
     steps_seen: number
     steps_total: number
