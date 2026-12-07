@@ -1,9 +1,10 @@
 // Under the box a formula is typed into: the functions whose names start with what's typed, or,
 // inside a call, what the function takes with the current argument in bold.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { SheetFunction } from '../../engine/sheets/functions'
+import { useFocus } from '../../state/focus'
 
 export function FormulaHelp({
   anchor,
@@ -21,6 +22,16 @@ export function FormulaHelp({
   onPick: (fn: SheetFunction) => void
   onHover: (index: number) => void
 }) {
+  // Focus Mode hides the formula bar, which can be the anchor, and moves the grid. The anchor stays
+  // mounted, so the parent sees nothing change. Measure after each commit instead, and draw again
+  // once the layout is final, so the box is placed from the new position.
+  const focusOn = useFocus((s) => s.on)
+  const [anchorShown, setAnchorShown] = useState(true)
+  const [, setMeasured] = useState(0)
+  useLayoutEffect(() => {
+    setAnchorShown(anchor.getClientRects().length > 0)
+    setMeasured((n) => n + 1)
+  }, [anchor, focusOn])
   const r = anchor.getBoundingClientRect()
   const below = window.innerHeight - r.bottom > 260
   const style: React.CSSProperties = { left: Math.max(4, Math.min(r.left, window.innerWidth - 340)), ...(below ? { top: r.bottom + 4 } : { bottom: window.innerHeight - r.top + 4 }) }
@@ -38,6 +49,8 @@ export function FormulaHelp({
     window.addEventListener('mousemove', move)
     return () => window.removeEventListener('mousemove', move)
   }, [hintOnly])
+  // Nothing is drawn while the anchor has no box, such as the formula bar in Focus Mode.
+  if (!anchorShown) return null
   return createPortal(
     <div ref={box} className={`formula-help ${hintOnly ? 'hint' : ''} ${under ? 'under' : ''}`} style={style} onMouseDown={(e) => e.preventDefault()}>
       {items.length > 0 ? (
