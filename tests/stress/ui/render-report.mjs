@@ -20,19 +20,19 @@ function recordReports() {
   }
 }
 
-async function openDialog(page) {
+async function openDialog(page, { allowError = false } = {}) {
   await page.keyboard.press('Control+k')
   const palette = page.locator('.palette')
   await palette.waitFor()
   await page.keyboard.insertText('looks wrong')
   await palette.getByText('This document looks wrong…', { exact: true }).click()
   await page.locator('.render-report-dialog').waitFor()
-  await page.getByRole('button', { name: 'Send report' }).waitFor({ state: 'visible' })
+  await page.getByRole('button', { name: /^(Send report|Try again)$/ }).waitFor({ state: 'visible' })
   // The Send button is visible while disabled; the preview means capture and its cleanup finished.
   const preview = page.locator('.render-report-preview img')
   const error = page.locator('.render-report-error')
   await preview.or(error).waitFor()
-  assert.equal(await error.count(), 0, (await error.allTextContents()).join('\n'))
+  if (!allowError) assert.equal(await error.count(), 0, (await error.allTextContents()).join('\n'))
 }
 
 const sent = (page) => page.evaluate(() => window.sentReports.length)
@@ -52,7 +52,30 @@ try {
   })
   await page.locator('.view[data-active=true] .cm-content').waitFor()
 
-  await openDialog(page)
+  await page.evaluate(() => {
+    const w = window.__workspace
+    const id = w.useWorkspace.getState().activeId
+    const editor = w.getEditor(id)
+    const original = editor.getBytes.bind(editor)
+    let calls = 0
+    editor.getBytes = async () => {
+      calls += 1
+      if (calls === 1) throw new Error('The document bytes could not be read.')
+      return original()
+    }
+  })
+
+  await openDialog(page, { allowError: true })
+  assert.equal(await sent(page), 0, 'a failed preparation sends nothing')
+  const preparationError = page.locator('.render-report-error')
+  await preparationError.waitFor()
+  assert.ok((await preparationError.textContent()).includes('The document bytes could not be read.'), 'the preparation failure is shown')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await page.locator('.render-report-preview img').waitFor()
+  assert.equal(await page.locator('.render-report-error').count(), 0, 'retry clears the preparation failure')
+  assert.equal(await sent(page), 0, 'retrying preparation sends nothing')
+  check('try again after a preparation failure prepares the preview', true)
+
   assert.equal(await sent(page), 0, 'opening and preparing the dialog sends nothing')
   const facts = await page.locator('.render-report-facts').textContent()
   assert.ok(facts.includes('Exactly what will be sent'))
