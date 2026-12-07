@@ -5,7 +5,7 @@
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker, yieldToMain } from './mediaClient'
-import { decodeTiffPixels, tiffDamaged, tiffSize } from './tiffPixels'
+import { decodeTiffPixels, loadUtif, tiffDamaged, tiffSize, tiffStripsInFile } from './tiffPixels'
 
 /**
  * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
@@ -31,7 +31,7 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
   const size = tiffSize(bytes)
   // Only stripped TIFFs whose decoder stops at the end of the data (see INLINE_COMPRESSIONS) decode
   // here. Anything else goes to the worker, whose timeout ends a decode a damaged file keeps going.
-  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS
+  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS && tiffStripsInFile(bytes)
 }
 
 /**
@@ -41,6 +41,8 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
 export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
   if (tiffDamaged(bytes)) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
+    // Loaded first, then a yield: TIFFs that waited for UTIF.js to load each decode in a task of their own.
+    await loadUtif()
     await yieldToMain()
     options.signal?.throwIfAborted()
     // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.

@@ -6,7 +6,7 @@
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker, yieldToMain } from './mediaClient'
-import { convertMetafile } from './metafileSvg'
+import { convertMetafile, metafileHasPictures } from './metafileSvg'
 
 /**
  * Metafiles up to this many bytes play on the main thread. Measured in Chromium on a 4-core
@@ -21,7 +21,9 @@ export const MAIN_THREAD_METAFILE_BYTES = 128 * 1024
  * emf-converter can read.
  */
 export async function metafileToSvg(bytes: Uint8Array, signal?: AbortSignal): Promise<{ svg: Uint8Array; width: number; height: number } | null> {
-  if (bytes.length <= MAIN_THREAD_METAFILE_BYTES || typeof Worker === 'undefined') {
+  // One with a bitmap in it plays in the worker too: a run-length-encoded bitmap can make tens of MB
+  // of pixels from a few KB.
+  if ((bytes.length <= MAIN_THREAD_METAFILE_BYTES && !metafileHasPictures(bytes)) || typeof Worker === 'undefined') {
     // With a signal (an export), emf-converter stops when it aborts. Without one it plays straight
     // through: yielding every 16 ms made a 130 KB metafile take 149 ms instead of about 55.
     await yieldToMain()

@@ -6,7 +6,12 @@
 
 type Utif = typeof import('utif').default
 type LzwTables = [Uint32Array, Uint16Array, Uint8Array]
-type UtifDecode = { _decodeLZW: (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => void; _lzwTab: LzwTables | null }
+type Decompress = (img: unknown, ifds: unknown, data: Uint8Array, off: number, len: number, cmpr: number, tgt: Uint8Array, toff: number, fo: number) => void
+type UtifDecode = {
+  _decodeLZW: (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => void
+  _decompress: Decompress
+  _lzwTab: LzwTables | null
+}
 
 /** UTIF.js's `UTIF.decode._copyData`. */
 function copyData(src: Uint8Array, so: number, dst: Uint8Array, to: number, l: number) {
@@ -19,12 +24,13 @@ function copyData(src: Uint8Array, so: number, dst: Uint8Array, to: number, l: n
 }
 
 /**
- * UTIF.js's LZW decoder with one change: it also stops at the end of the file. UTIF.js's own reads
- * until an end-of-information code, so a strip without one (a TIFF cut short in a download) never
- * finishes. Otherwise the same as UTIF.js 3.1.0's `UTIF.decode._decodeLZW`.
+ * UTIF.js's LZW decoder with one change: it also stops at `end` (the strip's end, or the file's).
+ * UTIF.js's own reads until an end-of-information code, so a strip without one (a TIFF cut short in
+ * a download) runs into the strips after it and on forever. A valid strip ends with that code
+ * inside it, so its pixels are the same. Otherwise UTIF.js 3.1.0's `UTIF.decode._decodeLZW`.
  */
 function boundedLzw(decoder: UtifDecode) {
-  return (data: Uint8Array, off: number, tgt: Uint8Array, toff: number) => {
+  return (data: Uint8Array, off: number, tgt: Uint8Array, toff: number, end: number) => {
     if (decoder._lzwTab == null) {
       const tb = new Uint32Array(0xffff)
       const tn = new Uint16Array(0xffff)
@@ -38,7 +44,7 @@ function boundedLzw(decoder: UtifDecode) {
     }
     const copy = copyData
     const [tab, tln, chr] = decoder._lzwTab
-    const endBits = data.length * 8
+    const endBits = Math.min(end, data.length) * 8
     let totl = 258
     let chrl = 258 << 2
     let bits = 9
@@ -112,11 +118,24 @@ function boundedLzw(decoder: UtifDecode) {
 
 let utif: Promise<Utif> | null = null
 
-/** UTIF.js, with its LZW decoder bounded by the file's end. */
-function loadUtif(): Promise<Utif> {
+/** UTIF.js, with its LZW decoder bounded by the strip's end. */
+export function loadUtif(): Promise<Utif> {
   utif ??= import('utif').then(({ default: UTIF }) => {
     const decoder = (UTIF as unknown as { decode: UtifDecode }).decode
-    decoder._decodeLZW = boundedLzw(decoder)
+    const lzw = boundedLzw(decoder)
+    const decompress = decoder._decompress
+    // UTIF.js's _decompress gives _decodeLZW no length, so the strip's end is passed beside it.
+    // Decoding is synchronous, so no other strip can start in between.
+    let stripEnd = Infinity
+    decoder._decodeLZW = (data, off, tgt, toff) => lzw(data, off, tgt, toff, stripEnd)
+    decoder._decompress = (img, ifds, data, off, len, cmpr, tgt, toff, fo) => {
+      stripEnd = off + len
+      try {
+        decompress(img, ifds, data, off, len, cmpr, tgt, toff, fo)
+      } finally {
+        stripEnd = Infinity
+      }
+    }
     return UTIF
   })
   return utif
@@ -141,6 +160,43 @@ const MAX_DIRECTORIES = 65_536
 
 /** The tags tiff.ts checks: width, height, compression, tile width and tile height. */
 const TAGS = [256, 257, 259, 322, 323]
+
+/** A directory entry's values (SHORT or LONG), held in the entry or where it points. Null when they don't fit. */
+function entryValues(bytes: Uint8Array, view: DataView, le: boolean, entry: number): number[] | null {
+  const type = view.getUint16(entry + 2, le)
+  const count = view.getUint32(entry + 4, le)
+  const size = type === 3 ? 2 : type === 4 ? 4 : 0
+  if (!size || count > 1 << 20) return null
+  const at = count * size <= 4 ? entry + 8 : view.getUint32(entry + 8, le)
+  if (at + count * size > bytes.length) return null
+  const out = new Array<number>(count)
+  for (let i = 0; i < count; i++) out[i] = size === 2 ? view.getUint16(at + i * 2, le) : view.getUint32(at + i * 4, le)
+  return out
+}
+
+/**
+ * Whether the first directory's strips all lie inside the file. UTIF.js trusts each strip's length,
+ * so a fax strip that claims to run past the end keeps its decoder reading.
+ */
+export function tiffStripsInFile(bytes: Uint8Array): boolean {
+  const head = header(bytes)
+  if (!head) return false
+  const { view, le } = head
+  const ifd = view.getUint32(4, le)
+  if (ifd + 2 > bytes.length) return false
+  const count = view.getUint16(ifd, le)
+  let offsets: number[] | null = null
+  let lengths: number[] | null = null
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12
+    if (entry + 12 > bytes.length) return false
+    const tag = view.getUint16(entry, le)
+    if (tag === 273) offsets = entryValues(bytes, view, le, entry)
+    else if (tag === 279) lengths = entryValues(bytes, view, le, entry)
+  }
+  if (!offsets || !lengths || offsets.length !== lengths.length || !offsets.length) return false
+  return offsets.every((off, i) => off + lengths[i] <= bytes.length)
+}
 
 /** The TAGS a directory has, when it fits in the file. Null when it doesn't. */
 function readDirectory(bytes: Uint8Array, view: DataView, le: boolean, ifd: number): Map<number, number> | null {
