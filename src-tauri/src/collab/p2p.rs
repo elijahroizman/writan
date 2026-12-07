@@ -1381,7 +1381,7 @@ mod tests {
             server.bridge().handle(a, &agent_hello("mine", "Host"));
             assert!(next_local(&mut arx)
                 .await
-                .contains(r#""features":["say","chat","compact","binary"]"#));
+                .contains(r#""features":["say","chat","binary"]"#));
 
             // Alex joins from elsewhere, and Alex's agent with Alex's seat, over iroh.
             let host = Arc::new(host(&server, Arc::default()).await);
@@ -1401,7 +1401,7 @@ mod tests {
             assert!(client.send(agent_hello("theirs", "Alex").replace("tok", &token)));
             let welcome = next(&mut grx).await;
             assert!(
-                welcome.contains(r#""features":["say","chat","compact","binary"]"#),
+                welcome.contains(r#""features":["say","chat","binary"]"#),
                 "{welcome}"
             );
             // The host's agent hears it arrive, able to get messages.
@@ -1528,7 +1528,7 @@ mod tests {
             assert!(client.send(agent_hello("theirs", "Alex")));
             assert!(next(&mut rx)
                 .await
-                .contains(r#""features":["say","chat","compact","binary"]"#));
+                .contains(r#""features":["say","chat","binary"]"#));
             // An agent on the host's computer and one on the guest's, through n0's relay only,
             // message each other.
             let (a, mut arx) = server.bridge().connect_async("doc");

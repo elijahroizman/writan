@@ -22,12 +22,16 @@ import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import { codeLanguages } from './languages'
 import type { Heading, MarkdownRenderPayload, MountedBlock } from './render'
-import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync } from './render'
+import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync, retainMarkdownRenderer, SYNC_RENDER_LIMIT } from './render'
 import './markdown.css'
 
 const NEW_NOTE = '# Untitled\n\n'
-/** Small files render synchronously on first mount to avoid a blank frame; larger files use the worker. */
-const SYNC_MOUNT_LIMIT = 20_000
+/**
+ * Two main-thread renders (parse and highlight) in a row slower than this send the note's later
+ * edits to the worker: a short note with a large code block can take 10 to 15 ms to highlight
+ * again. One slow render isn't enough: the first after startup runs on cold code.
+ */
+const SYNC_RENDER_BUDGET_MS = 8
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading1, fontSize: '1.45em', fontWeight: '700' },
@@ -126,8 +130,15 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const renderedRevRef = useRef(-1)
   const renderTimerRef = useRef(0)
   const renderEpochRef = useRef(0)
-  const renderInFlightRef = useRef(false)
+  /**
+   * The running worker job's epoch, or 0. Only that job frees the slot, so a job left over from
+   * an unmount (React Strict Mode) can't start another beside its replacement.
+   */
+  const renderInFlightRef = useRef(0)
   const queuedRenderRef = useRef(false)
+  /** The length at which main-thread renders went over budget; 0 while they are fast. */
+  const slowSyncLenRef = useRef(0)
+  const slowSyncRunRef = useRef(0)
   const aliveRef = useRef(true)
 
   // Cached scroll/heading offsets rebuilt lazily after DOM patches, resizes, or image loads.
@@ -344,24 +355,44 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     [syncLocalImages, updateActiveHeading],
   )
 
-  const runWorkerRender = useCallback(() => {
+  const runRender = useCallback(() => {
     if (!aliveRef.current || !needsPreviewRef.current) return
+    const rev = file.revision
+    const view = viewRef.current
+    const length = view ? view.state.doc.length : initial.length
+    // Try the main thread again once the note is much shorter than when it was too slow.
+    if (slowSyncLenRef.current && length < slowSyncLenRef.current / 2) slowSyncLenRef.current = 0
+    if (length <= SYNC_RENDER_LIMIT && !slowSyncLenRef.current) {
+      // A worker result still on its way is for older text: drop it.
+      renderEpochRef.current++
+      queuedRenderRef.current = false
+      const started = performance.now()
+      const payload = renderMarkdownBlocksSync(view?.state.doc.toString() ?? initial)
+      const slow = performance.now() - started > SYNC_RENDER_BUDGET_MS
+      slowSyncRunRef.current = slow ? slowSyncRunRef.current + 1 : 0
+      if (slowSyncRunRef.current >= 2) {
+        slowSyncLenRef.current = Math.max(length, 1)
+        slowSyncRunRef.current = 0
+      }
+      applyRenderPayload(payload, rev)
+      return
+    }
+    // One worker job at a time: a busy worker renders only the newest text after its current job.
     if (renderInFlightRef.current) {
       queuedRenderRef.current = true
       return
     }
-    const rev = file.revision
-    const src = viewRef.current?.state.doc.toString() ?? initial
+    const src = view?.state.doc.toString() ?? initial
     const epoch = ++renderEpochRef.current
-    renderInFlightRef.current = true
+    renderInFlightRef.current = epoch
     queuedRenderRef.current = false
     void renderMarkdownAsync(src).then((payload) => {
-      if (!aliveRef.current || epoch !== renderEpochRef.current) return
-      renderInFlightRef.current = false
-      applyRenderPayload(payload, rev)
+      if (!aliveRef.current || renderInFlightRef.current !== epoch) return
+      renderInFlightRef.current = 0
+      if (epoch === renderEpochRef.current) applyRenderPayload(payload, rev)
       if (queuedRenderRef.current && needsPreviewRef.current) {
         queuedRenderRef.current = false
-        runWorkerRender()
+        runRender()
       }
     })
   }, [applyRenderPayload, file, initial])
@@ -372,12 +403,12 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       window.clearTimeout(renderTimerRef.current)
       const wait = delay ?? (modeRef.current === 'write' ? 600 : 60)
       if (wait <= 0) {
-        runWorkerRender()
+        runRender()
         return
       }
-      renderTimerRef.current = window.setTimeout(runWorkerRender, wait)
+      renderTimerRef.current = window.setTimeout(runRender, wait)
     },
-    [runWorkerRender],
+    [runRender],
   )
   const schedulePreviewRef = useRef(schedulePreview)
   schedulePreviewRef.current = schedulePreview
@@ -385,19 +416,21 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // Lifecycle cleanup for timers and cached image Blob URLs.
   useEffect(() => {
     aliveRef.current = true
+    const releaseRenderer = retainMarkdownRenderer()
     const cache = imageUrlsRef.current
     const failed = failedImagesRef.current
     return () => {
       aliveRef.current = false
       window.clearTimeout(renderTimerRef.current)
       renderEpochRef.current++
-      renderInFlightRef.current = false
+      renderInFlightRef.current = 0
       queuedRenderRef.current = false
       imageGenerationRef.current++
       for (const entry of cache.values()) URL.revokeObjectURL(entry.url)
       cache.clear()
       failed.clear()
       imagePathReqRef.current.clear()
+      releaseRenderer()
     }
   }, [])
 
@@ -409,11 +442,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       if (mountedBlocksRef.current.length) syncLocalImages(false)
       return
     }
-    if (renderedRevRef.current === -1 && initial.length <= SYNC_MOUNT_LIMIT) {
-      applyRenderPayload(renderMarkdownBlocksSync(initial), file.revision)
-    } else {
-      schedulePreview(0)
-    }
+    schedulePreview(0)
   }, [needsPreview, file, initial, applyRenderPayload, schedulePreview, syncLocalImages])
 
   // Clear cached image URLs when Save As moves the file to a different folder.

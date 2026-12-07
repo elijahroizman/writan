@@ -109,46 +109,72 @@ export type { EditorProps } from './components/EditorSlot'
 /** The editor each format's engine module serves (CSV opens in the same editor as Excel). */
 const ENGINE_EDITORS: Record<EngineKind, string> = { word: 'docx', slides: 'pptx', sheets: 'xlsx' }
 
+/** The Office format of the last Office document in front, kept across launches for the warm-up. */
+const LAST_OFFICE_KEY = 'workspace.lastOfficeEngine'
+
+/** Records the Office format whenever an Office document comes to the front. Returns the unsubscribe. */
+function trackLastOffice() {
+  let last: EngineKind | null = null
+  return useWorkspace.subscribe(({ tabs, activeId }) => {
+    const active = tabs.find((t) => t.id === activeId)
+    const kind = active ? engineKindOf(active.kind) : null
+    if (!kind || kind === last) return
+    last = kind
+    try {
+      localStorage.setItem(LAST_OFFICE_KEY, kind)
+    } catch {
+      /* storage unavailable: the warm-up falls back to the recent files */
+    }
+  })
+}
+
+function lastOffice(): string | null {
+  try {
+    return localStorage.getItem(LAST_OFFICE_KEY)
+  } catch {
+    return null
+  }
+}
+
 /**
- * Warms the office editors and engine modules the session is likely to need, once the app is
- * idle. Recent and open office files are the predictor, per format: each format's module is its
- * own download (about 2.6 MB), so a session of spreadsheets doesn't compile Word's. A session whose
- * files are all Markdown or text warms none, and a new install, with no files, warms Word's.
- * Called after the startup opens so it doesn't compete with them.
+ * Warms the office editor and engine module the session most likely needs next, once the app is
+ * idle. Each format's module is its own download (about 2.6 MB) and compile, so only one is
+ * warmed; another format starts loading when its file is opened or hovered. The pick is the
+ * format of the last Office document in front, if an open tab or recent file still has it, then
+ * an open Office tab, then the most recent Office file. A session whose files are all Markdown or
+ * text warms none, and a new install, with no files, warms Word's. Called after the startup opens
+ * so it doesn't compete with them, and after expired recent files are pruned.
  */
 function preloadOfficeEditors() {
   const idle = (f: () => void) => (typeof window.requestIdleCallback === 'function' ? window.requestIdleCallback(f, { timeout: 3000 }) : globalThis.setTimeout(f, 1500))
   const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
   idle(() => {
     const { tabs, recents } = useWorkspace.getState()
-    const likely = new Set<EngineKind>()
-    const add = (kind: string | null) => {
-      const engine = kind && engineKindOf(kind)
-      if (engine) likely.add(engine)
+    // Session restore moves its tabs to the top of the recent files in tab order, so their order
+    // says little; the remembered format decides when it is still around.
+    const candidates: EngineKind[] = []
+    for (const k of [...tabs.map((t) => t.kind), ...recents.slice(0, 12).map((r) => kindFromPath(r.path))]) {
+      const engine = k ? engineKindOf(k) : null
+      if (engine) candidates.push(engine)
     }
-    for (const tab of tabs) add(tab.kind)
-    // Someone whose session and recent files are all Markdown or plain text should not compile an
-    // Office module or decode its fonts in the background. Recent files are the predictor.
-    for (const recent of recents.slice(0, 12)) add(kindFromPath(recent.path))
-    // Nothing to go on (a new install): a first file is most often a Word document. Warming every
-    // format would fetch and compile all three modules up front.
-    if (!tabs.length && !recents.length) likely.add('word')
-    if (!likely.size) return
-    // Preserve recency order (open tabs first, then recent files) so e.g. a recent Excel workbook
-    // warms sheets first instead of waiting behind Word and PowerPoint.
-    const kinds = [...likely]
+    const remembered = candidates.find((k) => k === lastOffice())
+    let kind: EngineKind | null = remembered ?? candidates[0] ?? null
+    // Nothing to go on (a new install): a first file is most often a Word document.
+    if (!kind && !tabs.length && !recents.length) kind = 'word'
+    if (!kind) return
+    const warm = kind
     const noActiveOffice = () => {
       const { tabs, activeId } = useWorkspace.getState()
       return !tabs.some((t) => t.id === activeId && OFFICE_KINDS.has(t.kind))
     }
     void (async () => {
-      await Promise.all(kinds.map((kind) => loadEditor(ENGINE_EDITORS[kind], { warmEngine: false }).catch(() => {})))
+      await loadEditor(ENGINE_EDITORS[warm], { warmEngine: false }).catch(() => {})
       await yieldStep()
       // An office document on screen has loaded and compiled its module. Warming modules up now
       // would only hold up that document's first edits.
       if (!noActiveOffice()) return
       const m = await import('./engine/preload').catch(() => null)
-      await m?.preloadEngine(kinds, noActiveOffice).catch(() => {})
+      await m?.preloadEngine(warm, noActiveOffice).catch(() => {})
     })()
   })
 }
@@ -710,12 +736,21 @@ export default function App() {
     // arrive one by one, the first even before Writan has started: wait for the rest, so they open
     // as one group.
     let drainTimer: ReturnType<typeof setTimeout> | undefined
+    // Resolves when the next debounced drain has opened its files (startup waits on it).
+    let drained: (() => void) | null = null
     const openRequested = () => {
       // Startup opens what's waiting once the session is back.
       if (!restored.current) return
       if (!platform.isWindows) return void drainPending()
       clearTimeout(drainTimer)
-      drainTimer = setTimeout(() => void drainPending(), 300)
+      drainTimer = setTimeout(
+        () =>
+          void drainPending().finally(() => {
+            drained?.()
+            drained = null
+          }),
+        300,
+      )
     }
     let disposed = false
     let stopRecovery: (() => void) | undefined
@@ -734,8 +769,14 @@ export default function App() {
         await restoreSession()
         appLaunched()
         restored.current = true
-        if (platform.isWindows) openRequested()
-        else await drainPending()
+        // On Windows, files picked together arrive one by one: the same debounce as later
+        // arrivals groups them, and the warm-up below starts after they open, not alongside them.
+        if (platform.isWindows) {
+          await new Promise<void>((resolve) => {
+            drained = resolve
+            openRequested()
+          })
+        } else await drainPending()
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))
@@ -792,11 +833,15 @@ export default function App() {
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
+    const stopLastOffice = trackLastOffice()
     const stopPruneOnChange = useSettings.subscribe((s, prev) => s.recentDays !== prev.recentDays && pruneRecents())
     return () => {
       disposed = true
       clearTimeout(drainTimer)
+      // A startup waiting on that drain goes on rather than waiting for ever.
+      drained?.()
       window.clearInterval(pruneTimer)
+      stopLastOffice()
       stopPruneOnChange()
       stopUpdateChecks()
       stopAiWatch?.()

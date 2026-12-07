@@ -42,6 +42,12 @@ const MAX_HIGHLIGHT_CHARS = 4_000_000
 const highlightCache = new Map<string, string>()
 let highlightCacheChars = 0
 
+/** Empties the highlight cache once no Markdown editor is open. */
+export function clearHighlightCache() {
+  highlightCache.clear()
+  highlightCacheChars = 0
+}
+
 function highlightCode(code: string, lang: string): string {
   if (lang && hljs.getLanguage(lang)) {
     const key = `${lang}\0${code}`

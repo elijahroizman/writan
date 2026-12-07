@@ -171,7 +171,7 @@ export async function drawPicture(bytes: Uint8Array, hint = '', options: DecodeO
       return { canvas, scale }
     })
   } catch (err) {
-    if (format === 'tiff') return { canvas: await fromImageData(await (await import('./tiff')).decodeTiff(bytes), options.maxSize), scale: 1 }
+    if (format === 'tiff') return { canvas: await fromImageData(await (await import('./tiff')).decodeTiff(bytes, { maxSize: options.maxSize }), options.maxSize), scale: 1 }
     if (format === 'heic') return { canvas: await fromImageData(await (await import('./heic')).decodeHeic(bytes), options.maxSize), scale: 1 }
     throw new Error(format ? 'This picture is damaged, or in a form Writan can’t read.' : 'Writan couldn’t read this picture.', { cause: err })
   }

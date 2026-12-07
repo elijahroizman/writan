@@ -341,12 +341,40 @@ fn read_lossy(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+// rerunfilecheck reports a changed file as a warning ("File `x.out' has changed.") and an
+// unchanged one as info. Its other warnings (an ignored option) appear on every run. Matching its "(rerunfilecheck)" line prefix, which both use, made every
+// hyperref document run LaTeX the maximum number of times.
 fn needs_rerun(log: &str) -> bool {
     log.contains("Rerun to get")
         || log.contains("Label(s) may have changed")
         || log.contains("Please rerun LaTeX")
         || log.contains("Rerun LaTeX")
-        || log.contains("(rerunfilecheck)")
+        || log.lines().any(|line| {
+            line.starts_with("Package rerunfilecheck Warning: File ")
+                && line.contains("has changed")
+        })
+}
+
+/// Whether a first compile of `source` (no `.aux` yet) will likely run LaTeX more than once:
+/// labels, references, citations, contents lists and hyperref's outlines all settle on a rerun.
+fn likely_reruns(source: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "\\label",
+        "\\ref",
+        "\\eqref",
+        "\\pageref",
+        "\\autoref",
+        "\\cref",
+        "\\Cref",
+        "\\cite",
+        "\\tableofcontents",
+        "\\listoffigures",
+        "\\listoftables",
+        "hyperref",
+    ];
+    source
+        .lines()
+        .any(|line| NEEDLES.iter().any(|n| strip_comment(line).contains(n)))
 }
 
 fn sha256_str(input: &str) -> String {
@@ -467,13 +495,21 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
     ];
     const MAX_DEPTH: usize = 8;
     const MAX_ENTRIES: usize = 512;
+    // Every entry counts, not only TeX files: a document in a big folder (a home folder, a
+    // project with a build tree) gives up here instead of walking thousands of files per compile.
+    const MAX_VISITED: usize = 4096;
     let mut out = Vec::new();
+    let mut visited = 0usize;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_VISITED {
+                return None;
+            }
             let name = entry.file_name();
             let Some(name_str) = name.to_str() else {
                 continue;
@@ -483,10 +519,22 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
             {
                 continue;
             }
-            let Ok(ft) = entry.file_type() else {
+            let Ok(mut ft) = entry.file_type() else {
                 continue;
             };
             let path = entry.path();
+            let linked = ft.is_symlink();
+            if linked {
+                // A linked package must count by its target's size and time, or editing it
+                // leaves a stale `.fmt`. A linked folder could loop: freshness is then unknown.
+                let Ok(target) = fs::metadata(&path) else {
+                    continue;
+                };
+                if target.is_dir() {
+                    return None;
+                }
+                ft = target.file_type();
+            }
             if ft.is_dir() {
                 if depth >= MAX_DEPTH {
                     return None;
@@ -503,14 +551,23 @@ fn local_tex_files(root: &Path) -> Option<Vec<(String, u64, u128)>> {
             if !LOCAL_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else {
+            // Follows a symlink, unlike `entry.metadata()`.
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
-            let rel = path
+            let mut rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .into_owned();
+            if linked {
+                // Pointing the link at another package of the same size and time changes the key.
+                let Ok(target) = fs::canonicalize(&path) else {
+                    return None;
+                };
+                rel.push_str(" -> ");
+                rel.push_str(&target.to_string_lossy());
+            }
             let mtime = meta
                 .modified()
                 .ok()
@@ -583,6 +640,7 @@ async fn ensure_preamble_fmt(
     ctx: &CompileCtx<'_>,
     local_files: &[(String, u64, u128)],
     preamble: &str,
+    build_now: bool,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<Option<PathBuf>, RunError> {
     let fmt_dir = build_root.join(FMT_DIR_NAME);
@@ -595,12 +653,23 @@ async fn ensure_preamble_fmt(
     );
     let fmt_path = fmt_dir.join(format!("{key}.fmt"));
     let skip_path = fmt_dir.join(format!("{key}.skip"));
+    // The preamble key of this tab's last compile: one small file per tab, removed with its build folder.
+    let seen_path = ctx.build.join(".writan-preamble");
     // Register active format BEFORE checking existence so the pruner cannot delete it in the gap.
     set_tab_active_fmt(safe_tab, Some(key.clone()));
     if fmt_path.is_file() {
         return Ok(Some(fmt_dir.join(&key)));
     }
     if skip_path.is_file() {
+        set_tab_active_fmt(safe_tab, None);
+        return Ok(None);
+    }
+    // Building the `.fmt` is an extra `pdflatex -ini` run that loads the preamble once. It pays
+    // off when LaTeX then runs more than once with it. A single-pass compile with a preamble not
+    // seen before (a document compiled once, or each edit while typing in the preamble) would
+    // only be slower, so that compile marks the preamble seen and the next one builds the `.fmt`.
+    if !build_now && fs::read_to_string(&seen_path).ok().as_deref() != Some(key.as_str()) {
+        let _ = fs::write(&seen_path, &key);
         set_tab_active_fmt(safe_tab, None);
         return Ok(None);
     }
@@ -1099,15 +1168,24 @@ async fn compile(
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
         .unwrap_or_else(|| build.clone());
-    let local_files = if cwd != build {
+    let external_deps = has_external_deps(source);
+    let preamble_split = if engine == "pdflatex" {
+        split_preamble(source)
+    } else {
+        None
+    };
+    // The folder walk only feeds the identical-source shortcut and the `.fmt` key: skip it when
+    // neither can apply (another engine and a document that reads other files).
+    let local_files = if cwd == build {
+        Some(Vec::new())
+    } else if !external_deps || preamble_split.is_some() {
         local_tex_files(&cwd)
     } else {
-        Some(Vec::new())
+        None
     };
 
     // Fast path: skip identical re-compiles only when dependency freshness is established and no local TeX files exist.
-    let self_contained =
-        !has_external_deps(source) && local_files.as_ref().is_some_and(Vec::is_empty);
+    let self_contained = !external_deps && local_files.as_ref().is_some_and(Vec::is_empty);
     let source_key = format!("{engine}\n{job}\n{}", sha256_str(source));
     if self_contained
         && pdf.is_file()
@@ -1135,55 +1213,56 @@ async fn compile(
     // Precompile the preamble into a cached `.fmt` for pdflatex, with transparent fallback to full compile.
     let mut used_fmt_name: Option<String> = None;
     let mut compiled_with_fmt = false;
-    if engine == "pdflatex" {
-        if let (Some(local_files), Some((preamble, body, body_line_offset))) =
-            (local_files.as_deref(), split_preamble(source))
+    if let (Some(local_files), Some((preamble, body, body_line_offset))) =
+        (local_files.as_deref(), preamble_split)
+    {
+        if let Some(fmt_stem) = ensure_preamble_fmt(
+            &build_root,
+            &safe_tab,
+            &ctx,
+            local_files,
+            preamble,
+            // A first compile with references runs LaTeX two or three times, each loading the
+            // preamble again without a `.fmt`.
+            !build.join(format!("{job}.aux")).is_file() && likely_reruns(source),
+            cancel_rx,
+        )
+        .await
+        .map_err(String::from)?
         {
-            if let Some(fmt_stem) = ensure_preamble_fmt(
-                &build_root,
-                &safe_tab,
-                &ctx,
-                local_files,
-                preamble,
-                cancel_rx,
-            )
-            .await
-            .map_err(String::from)?
-            {
-                let fmt_name = fmt_stem
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_owned);
-                let mut padded_body = String::with_capacity(body_line_offset * 2 + body.len());
-                for _ in 0..body_line_offset {
-                    padded_body.push_str("%\n");
-                }
-                padded_body.push_str(body);
-                fs::write(&tex, padded_body).map_err(|e| e.to_string())?;
-                match run_compile_passes(&ctx, Some(&fmt_stem), cancel_rx).await {
-                    Ok(true) => {
-                        let log = read_lossy(&log_path);
-                        if pdf.is_file() && !fmt_log_has_format_error(&log) {
-                            compiled_with_fmt = true;
-                            used_fmt_name = fmt_name;
-                        } else {
-                            if fmt_log_has_format_error(&log) {
-                                let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
-                            }
-                            clean_aux_files(&build);
-                        }
-                    }
-                    Ok(false) => {
-                        let log = read_lossy(&log_path);
+            let fmt_name = fmt_stem
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned);
+            let mut padded_body = String::with_capacity(body_line_offset * 2 + body.len());
+            for _ in 0..body_line_offset {
+                padded_body.push_str("%\n");
+            }
+            padded_body.push_str(body);
+            fs::write(&tex, padded_body).map_err(|e| e.to_string())?;
+            match run_compile_passes(&ctx, Some(&fmt_stem), cancel_rx).await {
+                Ok(true) => {
+                    let log = read_lossy(&log_path);
+                    if pdf.is_file() && !fmt_log_has_format_error(&log) {
+                        compiled_with_fmt = true;
+                        used_fmt_name = fmt_name;
+                    } else {
                         if fmt_log_has_format_error(&log) {
                             let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
                         }
                         clean_aux_files(&build);
                     }
-                    Err(RunError::Cancelled) => return Err(TEX_CANCELLED_ERR.to_string()),
-                    Err(RunError::Failed(_)) => {
-                        clean_aux_files(&build);
+                }
+                Ok(false) => {
+                    let log = read_lossy(&log_path);
+                    if fmt_log_has_format_error(&log) {
+                        let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
                     }
+                    clean_aux_files(&build);
+                }
+                Err(RunError::Cancelled) => return Err(TEX_CANCELLED_ERR.to_string()),
+                Err(RunError::Failed(_)) => {
+                    clean_aux_files(&build);
                 }
             }
         }
@@ -2022,7 +2101,17 @@ mod tests {
             "a fatal error makes no PDF, and the last one isn't handed back"
         );
 
-        // Precompiled preamble `.fmt` path: builds `.fmt`, preserves error line numbers, and hits source-hash skip.
+        // Precompiled preamble `.fmt` path: the first compile with a preamble builds no `.fmt`
+        // (so it is no slower than a plain compile), the second builds and uses it, and error
+        // line numbers stay those of the source.
+        let fmt_dir = root.join("build").join(FMT_DIR_NAME);
+        let has_ext = |ext: &str| {
+            fs::read_dir(&fmt_dir).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some(ext))
+            })
+        };
         let fmt_doc = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amssymb}\n\\begin{document}\nHello $e^{i\\pi}+1=0$.\n\\end{document}\n";
         let (pdf1, _, log1) = rt
             .block_on(compile(
@@ -2036,14 +2125,12 @@ mod tests {
             ))
             .unwrap();
         assert!(pdf1.is_some_and(|p| p.starts_with(b"%PDF")), "{log1}");
+        assert!(!has_ext("fmt"), "the first compile must not build a .fmt");
         assert!(
-            fs::read_dir(root.join("build").join(FMT_DIR_NAME))
-                .unwrap()
-                .flatten()
-                .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("fmt")),
-            "expected a cached .fmt file"
+            root.join("build/tab-fmt/.writan-preamble").is_file(),
+            "the first compile marks the preamble seen"
         );
-        // Same preamble, edited body with an error on line 6 -> line 6 preserved in log.
+        // Same preamble, edited body with an error on line 6 -> `.fmt` built, line 6 preserved in log.
         let fmt_err = "\\documentclass{article}\n\\usepackage{amsmath}\n\\usepackage{amssymb}\n\\begin{document}\nHello.\n\\nosuchcommand\n\\end{document}\n";
         let (pdf2, _, log2) = rt
             .block_on(compile(
@@ -2058,6 +2145,7 @@ mod tests {
             .unwrap();
         assert!(pdf2.is_some());
         assert!(log2.contains(":6: Undefined control sequence"), "{log2}");
+        assert!(has_ext("fmt"), "the second compile builds a cached .fmt");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2076,6 +2164,18 @@ mod tests {
         // Preamble with \input -> skip .fmt so external macros aren't frozen.
         let with_input = "\\documentclass{article}\n\\usepackage{amsmath}\n\\input{macros}\n\\begin{document}\nHi\n\\end{document}\n";
         assert!(split_preamble(with_input).is_none());
+    }
+
+    #[test]
+    fn predicts_reruns_from_references() {
+        assert!(!likely_reruns(
+            "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nHi.\n\\end{document}\n"
+        ));
+        assert!(likely_reruns(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\nHi.\n\\end{document}\n"
+        ));
+        assert!(likely_reruns("See \\ref{fig:a} and \\cite{knuth}.\n"));
+        assert!(!likely_reruns("% \\tableofcontents\nText.\n"));
     }
 
     #[test]
@@ -2186,11 +2286,55 @@ mod tests {
         assert_ne!(k1, k3, "different job names must not share a .fmt");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn local_files_follow_symlinked_packages() {
+        let shared = tempfile::tempdir().unwrap();
+        let doc = tempfile::tempdir().unwrap();
+        let sty = shared.path().join("local.sty");
+        fs::write(&sty, b"% v1").unwrap();
+        std::os::unix::fs::symlink(&sty, doc.path().join("local.sty")).unwrap();
+        let before = local_tex_files(doc.path()).unwrap();
+        assert_eq!(before.len(), 1, "a linked package counts");
+        fs::write(&sty, b"% version two").unwrap();
+        let after = local_tex_files(doc.path()).unwrap();
+        assert_ne!(
+            before, after,
+            "editing a linked package changes the .fmt key"
+        );
+        // Another package with the same size and time: retargeting the link still changes the key.
+        let other = shared.path().join("other.sty");
+        fs::write(&other, b"% version TWO").unwrap();
+        let file = fs::File::options().write(true).open(&other).unwrap();
+        file.set_modified(fs::metadata(&sty).unwrap().modified().unwrap())
+            .unwrap();
+        fs::remove_file(doc.path().join("local.sty")).unwrap();
+        std::os::unix::fs::symlink(&other, doc.path().join("local.sty")).unwrap();
+        let retargeted = local_tex_files(doc.path()).unwrap();
+        assert_eq!((retargeted[0].1, retargeted[0].2), (after[0].1, after[0].2));
+        assert_ne!(after, retargeted, "retargeting a link changes the .fmt key");
+        // A linked folder makes freshness unknown.
+        std::os::unix::fs::symlink(shared.path(), doc.path().join("pkgs")).unwrap();
+        assert!(local_tex_files(doc.path()).is_none());
+    }
+
     #[test]
     fn sees_reruns() {
         assert!(needs_rerun(
             "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right."
         ));
         assert!(!needs_rerun("Output written on main.pdf (1 page)."));
+        assert!(needs_rerun(
+            "Package rerunfilecheck Warning: File `doc.out' has changed.\n(rerunfilecheck)                Rerun to get outlines right\n"
+        ));
+        assert!(needs_rerun(
+            "Package rerunfilecheck Warning: File `doc.toc' has changed.\n(rerunfilecheck)                Rerun.\n"
+        ));
+        assert!(!needs_rerun(
+            "Package rerunfilecheck Warning: Option `index' ignored,\n(rerunfilecheck)                because \\makeindex has already been called.\n"
+        ));
+        assert!(!needs_rerun(
+            "Package rerunfilecheck Info: File `doc.out' has not changed.\n(rerunfilecheck)             Checksum: B9837CBC;68.\n"
+        ));
     }
 }
