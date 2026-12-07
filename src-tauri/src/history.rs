@@ -33,20 +33,6 @@ struct CachedLogHashes {
 static LOG_HASH_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLogHashes>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Each file's stamp right after Writan last wrote it, until the history thread records that
-/// save. The history thread compresses outside `LOCK`, so the next save's `remember_original` can
-/// run before the log has the new stamp: this tells it the file on disk is Writan's own write.
-static WRITTEN: LazyLock<Mutex<HashMap<String, Stamp>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Notes that Writan just wrote `file` (stamp `disk`), before its history job is queued.
-pub fn note_written(file: &Path, disk: Option<Stamp>) {
-    if let Some(disk) = disk {
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        written.insert(file.to_string_lossy().into_owned(), disk);
-    }
-}
-
 /// Reference-counted pins held by queued background `HistoryJob`s that skipped cloning bytes
 /// because the object already existed on disk. GC checks them under the same lock it deletes in.
 static PINNED_HASHES: LazyLock<Mutex<HashMap<String, usize>>> =
@@ -344,21 +330,15 @@ fn write_log(root: &Path, log: &Log) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 
-/// Stores `bytes` under `hash` unless it's there. `encoded` is `encode_object(bytes)` when the
-/// caller already ran it outside `LOCK`.
-fn store_object_with_hash(
-    root: &Path,
-    bytes: &[u8],
-    hash: &str,
-    encoded: Option<Option<Vec<u8>>>,
-) -> std::io::Result<()> {
+/// Stores `bytes` under `hash` unless it's there.
+fn store_object_with_hash(root: &Path, bytes: &[u8], hash: &str) -> std::io::Result<()> {
     let path = object_path(root, hash).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
     })?;
     if !path.exists() {
         fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension("tmp");
-        let encoded = encoded.unwrap_or_else(|| encode_object(bytes));
+        let encoded = encode_object(bytes);
         fs::write(&tmp, encoded.as_deref().unwrap_or(bytes))?;
         fs::rename(tmp, &path)?;
     }
@@ -600,13 +580,7 @@ pub fn remember_original(root: &Path, file: &Path) {
     let key = file.to_string_lossy();
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = read_log(root, &key);
-    let current = stamp(file);
-    // Writan's own last write, whose history job hasn't recorded it yet.
-    let ours = current.is_some() && {
-        let written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        written.get(key.as_ref()) == current.as_ref()
-    };
-    if ours || !log.versions.is_empty() && (log.disk.is_none() || log.disk == current) {
+    if !log.versions.is_empty() && (log.disk.is_none() || log.disk == stamp(file)) {
         return;
     }
     // This runs before a first save, which waits for it: a large original is compressed only when
@@ -634,16 +608,14 @@ pub fn record_with_hash_opt(
     disk: Option<Stamp>,
 ) -> std::io::Result<()> {
     let key = file.to_string_lossy();
-    // Compress before taking `LOCK`: saves and history commands wait on it, and a large file
-    // takes tens of milliseconds. Skipped when the object is already stored.
-    let encoded = bytes
-        .filter(|_| !object_exists(root, &hash))
-        .map(encode_object);
+    // Compression stays under `LOCK`: the next save's `remember_original` and the history list
+    // must see this save once they get the lock. The probe keeps it short for files that don't
+    // compress.
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut log = read_log(root, &key);
     log.disk = disk;
     if let Some(data) = bytes {
-        store_object_with_hash(root, data, &hash, encoded)?;
+        store_object_with_hash(root, data, &hash)?;
     } else if !object_exists(root, &hash) {
         // Rare race where the object was GC'd between pre-check and worker execution: stream from disk.
         let (disk_hash, _) = store_file_object(root, file, MIN_SAVING)?;
@@ -651,13 +623,7 @@ pub fn record_with_hash_opt(
             return Ok(());
         }
     }
-    add_version_hashed(root, log, hash, size, "save", label, file)?;
-    // The log has this save's stamp now. A newer save's entry stays until its own job runs.
-    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    if disk.is_some() && written.get(key.as_ref()) == disk.as_ref() {
-        written.remove(key.as_ref());
-    }
-    Ok(())
+    add_version_hashed(root, log, hash, size, "save", label, file)
 }
 
 #[cfg(test)]
@@ -928,50 +894,6 @@ mod tests {
             assert_eq!(on_disk.starts_with(COMPRESSED_MAGIC), compressed, "{name}");
             assert_eq!(&read_object(&root, &hash).unwrap(), bytes);
         }
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_save_still_queued_is_not_an_outside_change() {
-        let root =
-            std::env::temp_dir().join(format!("workspace-history-queued-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let file = root.join("table.csv");
-        fs::write(&file, b"a,b\n1,2\n").unwrap();
-        // First save: original kept, then Writan's write recorded.
-        remember_original(&root, &file);
-        fs::write(&file, b"a,b\n1,3\n").unwrap();
-        let first = stamp(&file);
-        note_written(&file, first);
-        record(&root, &file, b"a,b\n1,3\n", None, first).unwrap();
-        // Second save: written, but its history job hasn't run when the third save starts.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(&file, b"a,b\n1,4\n").unwrap();
-        let second = stamp(&file);
-        note_written(&file, second);
-        remember_original(&root, &file);
-        let sources: Vec<String> = read_log(&root, &file.to_string_lossy())
-            .versions
-            .iter()
-            .map(|v| v.source.clone())
-            .collect();
-        assert_eq!(
-            sources,
-            ["save", "original"],
-            "no outside version for Writan's own write"
-        );
-        // Once recorded, the note goes; a real outside change is still caught.
-        record(&root, &file, b"a,b\n1,4\n", None, second).unwrap();
-        assert!(!WRITTEN
-            .lock()
-            .unwrap()
-            .contains_key(file.to_string_lossy().as_ref()));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(&file, b"a,b\n9,9,9\n").unwrap();
-        remember_original(&root, &file);
-        let log = read_log(&root, &file.to_string_lossy());
-        assert_eq!(log.versions[0].source, "outside");
         let _ = fs::remove_dir_all(&root);
     }
 
