@@ -8,7 +8,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { DocTab } from '../state/workspace'
 import { ensureTabLoaded, getEditor, onEdited, useWorkspace } from '../state/workspace'
 import { exportImageSet } from '../lib/imageSet'
-import { PICTURE_MIME, pictureFormat, rasterDimensions } from '../lib/images/formats'
+import { PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from '../lib/images/formats'
 import { Button, DocBadge, KindIcon } from './ui'
 import { Resizer } from './Workbench'
 
@@ -239,10 +239,34 @@ export function ImageSetSidebar({ group, members, activeId }: { group: string; m
 /** How long after the last edit a thumbnail redraws: making a picture's bytes re-encodes all of it. */
 const REDRAW_AFTER_EDIT_MS = 700
 const THUMB_MAX_SIZE = 480
+/**
+ * Pictures with more pixels than this get a small decoded copy as their thumbnail; smaller ones
+ * are shown as they are. An <img> keeps its picture decoded at full size while it's on screen, so
+ * twelve 12 MP photos held about 500 MB in Chromium against about 60 MB as small copies. Up to
+ * 1 MP the two hold about the same (61 against 49 MB for twelve 1280x800 screenshots), and the
+ * <img> shows sooner because nothing is decoded and encoded again first.
+ */
+const THUMB_DECODE_PIXELS = 1_000_000
+
+/** A GIF, or a WebP or PNG whose header says it's animated. */
+function mayAnimate(bytes: Uint8Array, format: PictureFormat | null): boolean {
+  if (format === 'gif') return true
+  // An extended WebP (VP8X) has its animation flag in the byte after the chunk's size.
+  if (format === 'webp') return bytes.length > 20 && String.fromCharCode(...bytes.subarray(12, 16)) === 'VP8X' && (bytes[20] & 0x02) !== 0
+  if (format !== 'png') return false
+  // An animated PNG has an acTL chunk before its first IDAT.
+  for (let at = 8; at + 8 <= bytes.length; ) {
+    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8))
+    if (type === 'acTL') return true
+    if (type === 'IDAT') return false
+    at += 12 + (((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0)
+  }
+  return false
+}
 
 /**
- * A small JPEG of a picture the web view can't show itself (HEIC, TIFF, EMF/WMF) or oversized
- * raster decoded downsampled via `createImageBitmap`. Null if it can't be read at all.
+ * A small JPEG (or PNG, with transparency) of a picture the web view can't show itself (HEIC,
+ * TIFF, EMF/WMF) or of a big one (see THUMB_DECODE_PIXELS). Null if it can't be read at all.
  */
 async function decodedPreview(bytes: Uint8Array, name: string): Promise<string | null> {
   try {
@@ -304,7 +328,9 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const name = tab.path ?? tab.title
       const format = pictureFormat(bytes, name)
       const dims = rasterDimensions(bytes, format)
-      if (dims && Math.max(dims.width, dims.height) > THUMB_MAX_SIZE) {
+      // An animation bigger than a thumbnail gets a still one, so it doesn't play in the sidebar.
+      const big = mayAnimate(bytes, format) ? Math.max(dims?.width ?? 0, dims?.height ?? 0) > THUMB_MAX_SIZE : (dims?.width ?? 0) * (dims?.height ?? 0) > THUMB_DECODE_PIXELS
+      if (dims && big) {
         const token = { bytes, decoded: true }
         shown.current = token
         const preview = await decodedPreview(bytes, name)
