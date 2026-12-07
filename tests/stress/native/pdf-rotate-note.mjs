@@ -5,7 +5,8 @@
 // 0, 0. After each step it checks the saved /Rect, the box the editor shows, the appearance's
 // /Matrix and text run, and where the text is drawn. Then it turns a page under an existing
 // note and checks the note keeps the way it was drawn, and checks an imported note flagged
-// NoRotate on a turned page.
+// NoRotate on a turned page, an imported callout keeps its leader line, and a note drawn
+// with the Multiply blend mode keeps it.
 // Runs against a VITE_TEST_HOOKS build.
 //   node tests/stress/native/pdf-rotate-note.mjs http://localhost:4173/ [chromium|webkit]
 import assert from 'node:assert/strict'
@@ -23,21 +24,28 @@ const DOCS = {
   offset: { media: [20, 30, 632, 822], visible: [20, 30, 632, 822] },
   // Turned a quarter turn in the file, with an upright note PDFium doesn't turn (flag bit 5, NoRotate, with Print).
   fixed: { media: [0, 0, 612, 792], visible: [0, 0, 612, 792], rotate: 90, note: true },
+  // Turned a quarter turn in the file, with an imported callout drawn upright on screen.
+  callout: { media: [0, 0, 612, 792], visible: [0, 0, 612, 792], rotate: 90, callout: true },
+  // Turned a quarter turn in the file, with an imported note drawn upright with the Multiply blend mode.
+  multiply: { media: [0, 0, 612, 792], visible: [0, 0, 612, 792], rotate: 90, multiply: true },
 }
 
 // The NoRotate note: its /Rect, and the box PDFium draws it in on the turned page (display points).
 const FIXED_RECT = [140, 510, 240, 540]
 const FIXED_BOX = { x: 540, y: 140, w: 100, h: 30 }
 
+// The callout's leader line /CL in page space, from its tip to the text box's corner.
+const CALLOUT_LINE = [130, 430, 160, 460, 200, 500]
+
 /** One page with a line of text; fake Tauri keeps the file in memory. */
-function onePagePdf({ media, crop, text, rotate, note }) {
+function onePagePdf({ media, crop, text, rotate, note, callout, multiply }) {
   const content = text ? 'BT /F1 24 Tf 72 700 Td (Some words) Tj ET' : ''
   // A framed note, so what PDFium draws fills the note's whole box.
   const look = '0 0 1 RG 1 w 0.5 0.5 99 29 re S BT /F1 12 Tf 6 10 Td (Fixed note) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}]${crop ? ` /CropBox [${crop.join(' ')}]` : ''}${rotate ? ` /Rotate ${rotate}` : ''}${note ? ' /Annots [6 0 R]' : ''} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}]${crop ? ` /CropBox [${crop.join(' ')}]` : ''}${rotate ? ` /Rotate ${rotate}` : ''}${note || callout || multiply ? ' /Annots [6 0 R]' : ''} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ]
@@ -45,6 +53,24 @@ function onePagePdf({ media, crop, text, rotate, note }) {
     objects.push(
       `<< /Type /Annot /Subtype /FreeText /Rect [${FIXED_RECT.join(' ')}] /F 20 /NM (fixed-note) /Contents (Fixed note) /DA (/Helv 12 Tf 0 g) /AP << /N 7 0 R >> >>`,
       `<< /Type /XObject /Subtype /Form /BBox [0 0 100 30] /Resources << /Font << /F1 5 0 R >> >> /Length ${look.length} >>\nstream\n${look}\nendstream`,
+    )
+  }
+  if (callout) {
+    // The appearance is turned a quarter turn, so the text reads upright on the turned page.
+    // Form point (u, v) lands on page point (300 - v, 400 + u): the leader runs from (30, 170)
+    // to (100, 100), and the text box is u 100 to 200, v 0 to 100.
+    const callLook = '0 g 1 w 30 170 m 60 140 l 100 100 l S 0 0 1 RG 100.5 0.5 99 99 re S BT /F1 12 Tf 106 40 Td (Callout) Tj ET'
+    objects.push(
+      `<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 400 300 600] /RD [100 0 0 100] /CL [${CALLOUT_LINE.join(' ')}] /F 4 /NM (callout-note) /Contents (Callout) /DA (/Helv 12 Tf 0 g) /AP << /N 7 0 R >> >>`,
+      `<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Matrix [0 1 -1 0 0 0] /Resources << /Font << /F1 5 0 R >> >> /Length ${callLook.length} >>\nstream\n${callLook}\nendstream`,
+    )
+  }
+  if (multiply) {
+    // A 200 x 100 note on screen, turned a quarter turn into its 100 x 200 /Rect.
+    const blendLook = '/GS0 gs 1 1 0 rg 0 0 200 100 re f 0 g BT /F1 12 Tf 6 40 Td (Blend note) Tj ET'
+    objects.push(
+      '<< /Type /Annot /Subtype /FreeText /Rect [100 400 200 600] /F 4 /NM (blend-note) /Contents (Blend note) /DA (/Helv 12 Tf 0 g) /AP << /N 7 0 R >> >>',
+      `<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Matrix [0 1 -1 0 0 0] /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS0 << /BM /Multiply >> >> >> /Length ${blendLook.length} >>\nstream\n${blendLook}\nendstream`,
     )
   }
   let out = '%PDF-1.7\n'
@@ -77,7 +103,9 @@ function freeTextNotes(pdf) {
     const raw = Buffer.from(text.slice(start, start + length), 'latin1')
     const [x1, y1, x2, y2] = numbers(rect[1])
     const matrix = /\/Matrix\s*\[([^\]]+)\]/.exec(obj[1])
+    const cl = /\/CL\s*\[([^\]]+)\]/.exec(dict)
     notes.push({
+      cl: cl ? numbers(cl[1]) : null,
       rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
       bbox: numbers(/\/BBox\s*\[([^\]]+)\]/.exec(obj[1])[1]),
       matrix: matrix ? numbers(matrix[1]) : [1, 0, 0, 1, 0, 0],
@@ -461,6 +489,52 @@ try {
     assertRect(await savedUnturned(`${label}, move`, 'Fixed note'), [x1 + 9, y1 + 14, x2 + 9, y2 + 14], `${label}, move`)
     await inkMatches(movedBox, 'move')
     console.log(`${label}: box matches the drawing through delete, undo and a move`)
+  }
+
+  // An imported callout on a turned page: its leader line /CL stays in page space, so its
+  // appearance isn't turned. Deleting and undoing, and editing, keep the leader drawn.
+  {
+    const label = 'callout on a page turned 90 degrees'
+    await openPdf('callout')
+    const leaderDrawn = async (step) => {
+      const [x, y] = toDisplay('callout', 1, CALLOUT_LINE[0], CALLOUT_LINE[1])
+      assert.ok(await inkAround({ x: x - 3, y: y - 3, w: 6, h: 6 }), `${label}, ${step}: the leader line isn't drawn at its tip`)
+      const saved = freeTextNotes(await savePdf())
+      assert.equal(saved.length, 1, `${label}, ${step}: expected one saved FreeText note, found ${saved.length}`)
+      assert.ok(saved[0].cl && CALLOUT_LINE.every((v, i) => Math.abs(saved[0].cl[i] - v) < 0.5), `${label}, ${step}: /CL is ${saved[0].cl}`)
+    }
+    let [note] = await waitForNotes(1)
+    await leaderDrawn('open')
+    await deleteAndUndo()
+    ;[note] = await waitForNotes(1)
+    await leaderDrawn('undo delete')
+    await updateNote({ ...note.raw, contents: 'Callout 2' })
+    await waitForNotes(1)
+    await leaderDrawn('edit')
+    console.log(`${label}: kept its leader line through delete, undo and an edit`)
+  }
+
+  // An imported note drawn with the Multiply blend mode on a turned page keeps it when its
+  // appearance is regenerated and turned back.
+  {
+    const label = 'Multiply note on a page turned 90 degrees'
+    await openPdf('multiply')
+    const checkBlend = async (step, text) => {
+      const [note] = await waitForNotes(1)
+      assert.equal(note.raw.blendMode, 1, `${label}, ${step}: blend mode is ${note.raw.blendMode}, not Multiply`)
+      const [ap] = freeTextNotes(await savePdf())
+      assert.ok(ap.content.includes(`(${text}) Tj`), `${label}, ${step}: note text is not drawn as a single run: ${ap.content}`)
+      assert.ok(LINEAR[1].every((v, i) => Math.abs(ap.matrix[i] - v) < 0.001), `${label}, ${step}: wrong appearance matrix ${ap.matrix}`)
+      return note
+    }
+    let note = await checkBlend('open', 'Blend note')
+    await deleteAndUndo()
+    note = await checkBlend('undo delete', 'Blend note')
+    await updateNote({ ...note.raw, contents: 'Blend 2' })
+    note = await checkBlend('edit', 'Blend 2')
+    await updateNote({ ...note.raw, rect: asRect(moved(note.box, 14, 9)) })
+    await checkBlend('move', 'Blend 2')
+    console.log(`${label}: kept Multiply through delete, undo, an edit and a move`)
   }
 
   assert.deepEqual(errors, [])
