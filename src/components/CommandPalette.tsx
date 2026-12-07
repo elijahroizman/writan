@@ -75,7 +75,7 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { commandAvailable, runCommand } from '../App'
 import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
@@ -564,7 +564,10 @@ export function CommandPalette() {
     return scored.sort((a, b) => b.score - a.score).slice(0, 80)
   }, [all, q, onlyCommands, picker])
 
-  useEffect(() => {
+  // In the task that mounts the palette. The first open waits for this chunk, so the palette mounts
+  // outside the ⌘K keydown and a useEffect would run in a later task. Text typed in between went
+  // into the document.
+  useLayoutEffect(() => {
     input.current?.focus()
     input.current?.select()
   }, [])
