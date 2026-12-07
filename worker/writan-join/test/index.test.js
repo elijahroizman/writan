@@ -570,7 +570,7 @@ test("after a failed alarm, requests keep Cloudflare's retry and put one back on
   await settle();
   assert.equal(shard.alarmAt, retry);
   assert.equal(dir.alarmAt, retry);
-  assert.equal(dir.alarmFailed, false);
+  assert.equal(dir.alarmFailed, true, "asked again until an alarm succeeds");
 
   // The last retry fails and Cloudflare drops the alarm: the next request puts one back.
   shard.faults.failOn = /DELETE FROM rooms WHERE expires_at/;
@@ -712,5 +712,60 @@ test("a failed alarm write is tried again by the next request", async () => {
   await worker.fetch(req(`/rooms/${created.code}`), shard.env);
   await new Promise((r) => setImmediate(r));
   assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  assert.equal(dir.alarmAt, shard.alarmAt);
+});
+
+test("a stored alarm left by a failed last retry is asked about again until it's gone", async () => {
+  const shard = createEnv();
+  await create(shard.env);
+  const dir = await shard.live();
+  const lookup = async () => {
+    await worker.fetch(req("/rooms/100000", { ip: "198.51.100.60" }), shard.env);
+    await settle();
+  };
+  shard.faults.failOn = /DELETE FROM rooms WHERE expires_at/;
+  await assert.rejects(shard.fireAlarm());
+  shard.faults.failOn = null;
+  // The last retry's time is still stored when a request comes.
+  const stale = Date.now() - 1_000;
+  shard.setAlarmDirect(stale);
+  await lookup();
+  assert.equal(dir.alarmAt, stale);
+  assert.equal(dir.alarmFailed, true);
+  // Cloudflare drops it: the next request puts one back.
+  shard.setAlarmDirect(null);
+  const before = Date.now();
+  await lookup();
+  assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
+  assert.equal(dir.alarmFailed, false);
+});
+
+test("a repair that fails is tried again, including a setAlarm that throws at once", async () => {
+  const shard = createEnv();
+  await create(shard.env);
+  const dir = await shard.live();
+  const lookup = async () => {
+    await worker.fetch(req("/rooms/100000", { ip: "198.51.100.61" }), shard.env);
+    await settle();
+  };
+  shard.faults.failOn = /DELETE FROM rooms WHERE expires_at/;
+  await assert.rejects(shard.fireAlarm());
+  // The existence check fails once.
+  shard.faults.failOn = /SELECT 1 FROM rooms/;
+  await lookup();
+  assert.equal(dir.alarmFailed, true);
+  shard.faults.failOn = null;
+  // setAlarm throws instead of rejecting.
+  const realSet = dir.ctx.storage.setAlarm;
+  dir.ctx.storage.setAlarm = () => {
+    throw new Error("write refused");
+  };
+  await lookup();
+  assert.equal(dir.alarmFailed, true);
+  assert.equal(dir.alarmAt, null);
+  dir.ctx.storage.setAlarm = realSet;
+  await lookup();
+  assert.equal(dir.alarmFailed, false);
+  assert.ok(shard.alarmAt !== null);
   assert.equal(dir.alarmAt, shard.alarmAt);
 });
