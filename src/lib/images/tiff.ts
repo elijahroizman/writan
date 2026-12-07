@@ -5,7 +5,7 @@
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker } from './mediaClient'
-import { decodeTiffPixels, tiffSize } from './tiffPixels'
+import { decodeTiffPixels, tiffChainEnds, tiffSize } from './tiffPixels'
 
 /**
  * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
@@ -31,6 +31,7 @@ export function tiffDecodesInline(bytes: Uint8Array): boolean {
  * bigger than that along its longer side, so a thumbnail doesn't carry the full-size pixels back.
  */
 export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
+  if (!tiffChainEnds(bytes)) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
     // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.
     const { data, width, height } = await decodeTiffPixels(bytes.slice().buffer)

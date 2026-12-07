@@ -3,7 +3,7 @@ import { loadLatexMath } from '../../math/lazyLatex'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
-import { isVector, PICTURE_MIME, pictureFormat } from '../images/formats'
+import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
 import { callMediaWorker } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
@@ -146,6 +146,9 @@ function guessImageMime(bytes: Uint8Array, hint: string): string {
   return format ? PICTURE_MIME[format] : hint || 'image/png'
 }
 
+/** Pictures bigger than this that the worker's createImageBitmap refused are tried again on the main thread. */
+const RETRY_NATIVE_PIXELS = 16_000_000
+
 /** Formats the web view's own decoder is tried on first; the rest go straight to decodePicture. */
 const NATIVE_FIRST = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/x-icon', 'image/avif'])
 
@@ -235,7 +238,10 @@ async function convertRasterForPdf(
       if (res.kind === 'convertRaster') {
         return { bytes: res.bytes, mime: res.mime, width: res.width, height: res.height }
       }
-      nativeFailed = res.kind === 'undecodable'
+      // A refusal of a big picture may be the bitmap not fitting in the worker's memory, not the
+      // bytes: the main thread tries it again. A smaller one's refusal is the bytes.
+      const dims = rasterDimensions(bytes)
+      nativeFailed = res.kind === 'undecodable' && !!dims && dims.width * dims.height <= RETRY_NATIVE_PIXELS
     } catch (err) {
       if (signal?.aborted) throw err
     }

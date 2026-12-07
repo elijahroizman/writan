@@ -27,11 +27,12 @@ const MAX_NATURAL = 1600
 
 /**
  * The metafile as SVG markup, and the size to show it at. Null when it isn't a metafile
- * emf-converter can read. emf-converter only reads `bytes`.
+ * emf-converter can read. emf-converter only reads `bytes`. Given a signal, emf-converter stops
+ * when it aborts, and yields to the event loop about every 16 ms while it plays the records.
  */
-export async function convertMetafile(bytes: Uint8Array): Promise<{ svg: Uint8Array<ArrayBuffer>; width: number; height: number } | null> {
+export async function convertMetafile(bytes: Uint8Array, signal?: AbortSignal): Promise<{ svg: Uint8Array<ArrayBuffer>; width: number; height: number } | null> {
   const { convertMetafileToSvg } = await import('emf-converter')
-  const markup = await convertMetafileToSvg(bytes)
+  const markup = await convertMetafileToSvg(bytes, { signal })
   const root = markup && /^<svg\b[^>]*>/.exec(markup)?.[0]
   if (!markup || !root) return null
   let size = metafileSize(bytes)

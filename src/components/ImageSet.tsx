@@ -8,7 +8,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import type { DocTab } from '../state/workspace'
 import { ensureTabLoaded, getEditor, onEdited, useWorkspace } from '../state/workspace'
 import { exportImageSet } from '../lib/imageSet'
-import { PICTURE_MIME, pictureFormat, rasterDimensions } from '../lib/images/formats'
+import { PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from '../lib/images/formats'
 import { Button, DocBadge, KindIcon } from './ui'
 import { Resizer } from './Workbench'
 
@@ -248,6 +248,13 @@ const THUMB_MAX_SIZE = 480
  */
 const THUMB_DECODE_PIXELS = 1_000_000
 
+/** A GIF, or a WebP whose header says it's animated. */
+function mayAnimate(bytes: Uint8Array, format: PictureFormat | null): boolean {
+  if (format === 'gif') return true
+  // An extended WebP (VP8X) has its animation flag in the byte after the chunk's size.
+  return format === 'webp' && bytes.length > 20 && String.fromCharCode(...bytes.subarray(12, 16)) === 'VP8X' && (bytes[20] & 0x02) !== 0
+}
+
 /**
  * A small JPEG (or PNG, with transparency) of a picture the web view can't show itself (HEIC,
  * TIFF, EMF/WMF) or of a big one (see THUMB_DECODE_PIXELS). Null if it can't be read at all.
@@ -312,8 +319,8 @@ const Thumb = memo(function Thumb({ tab }: { tab: DocTab }) {
       const name = tab.path ?? tab.title
       const format = pictureFormat(bytes, name)
       const dims = rasterDimensions(bytes, format)
-      // A GIF bigger than a thumbnail gets a still one, so an animated GIF doesn't play in the sidebar.
-      const big = format === 'gif' ? Math.max(dims?.width ?? 0, dims?.height ?? 0) > THUMB_MAX_SIZE : (dims?.width ?? 0) * (dims?.height ?? 0) > THUMB_DECODE_PIXELS
+      // A GIF or animated WebP bigger than a thumbnail gets a still one, so it doesn't play in the sidebar.
+      const big = mayAnimate(bytes, format) ? Math.max(dims?.width ?? 0, dims?.height ?? 0) > THUMB_MAX_SIZE : (dims?.width ?? 0) * (dims?.height ?? 0) > THUMB_DECODE_PIXELS
       if (dims && big) {
         const token = { bytes, decoded: true }
         shown.current = token
