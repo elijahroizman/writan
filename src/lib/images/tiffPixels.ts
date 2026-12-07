@@ -175,10 +175,11 @@ function entryValues(bytes: Uint8Array, view: DataView, le: boolean, entry: numb
 }
 
 /**
- * Whether the first directory's strips all lie inside the file. UTIF.js trusts each strip's length,
- * so a fax strip that claims to run past the end keeps its decoder reading.
+ * Whether UTIF.js's strip loops on the first directory are bounded by the picture itself: every
+ * strip lies inside the file, RowsPerStrip is no more than the height (UTIF.js loops over it for
+ * predictors and 16-bit byte swaps), and no sample is over 8 bits.
  */
-export function tiffStripsInFile(bytes: Uint8Array): boolean {
+export function tiffStripsBounded(bytes: Uint8Array): boolean {
   const head = header(bytes)
   if (!head) return false
   const { view, le } = head
@@ -187,14 +188,22 @@ export function tiffStripsInFile(bytes: Uint8Array): boolean {
   const count = view.getUint16(ifd, le)
   let offsets: number[] | null = null
   let lengths: number[] | null = null
+  let height = 0
+  let rowsPerStrip: number[] | null = null
+  let bits: number[] | null = [1]
   for (let i = 0; i < count; i++) {
     const entry = ifd + 2 + i * 12
     if (entry + 12 > bytes.length) return false
     const tag = view.getUint16(entry, le)
     if (tag === 273) offsets = entryValues(bytes, view, le, entry)
     else if (tag === 279) lengths = entryValues(bytes, view, le, entry)
+    else if (tag === 257) height = entryValues(bytes, view, le, entry)?.[0] ?? 0
+    else if (tag === 278) rowsPerStrip = entryValues(bytes, view, le, entry) ?? [Infinity]
+    else if (tag === 258) bits = entryValues(bytes, view, le, entry)
   }
   if (!offsets || !lengths || offsets.length !== lengths.length || !offsets.length) return false
+  if (rowsPerStrip && !(rowsPerStrip[0] >= 1 && rowsPerStrip[0] <= height)) return false
+  if (!bits?.length || bits.some((b) => b > 8)) return false
   return offsets.every((off, i) => off + lengths[i] <= bytes.length)
 }
 

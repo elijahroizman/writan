@@ -24,18 +24,17 @@ export function metafileSize(bytes: Uint8Array): { width: number; height: number
 
 /** EMF records that hold a bitmap: blits, stretches, DIB sets and pattern brushes. */
 const EMF_PICTURE_RECORDS = new Set([76, 77, 78, 79, 80, 81, 93, 94, 114, 116])
-/** WMF functions that hold a bitmap. */
-const WMF_PICTURE_FUNCTIONS = new Set([0x0922, 0x0940, 0x0b23, 0x0b41, 0x0d33, 0x0f43, 0x0142, 0x01f9])
+/** WMF functions that hold a bitmap, and META_ESCAPE (0x0626), which can hold an EMF. */
+const WMF_PICTURE_FUNCTIONS = new Set([0x0922, 0x0940, 0x0b23, 0x0b41, 0x0d33, 0x0f43, 0x0142, 0x01f9, 0x0626])
 const EMF_PLUS = 0x2b464d45
 const EMR_COMMENT = 70
 const EMR_EOF = 14
-/** An EMF+ Object record (0x4008) whose object type, in its flags, is an image (5). */
-const EMF_PLUS_OBJECT = 0x4008
-const EMF_PLUS_IMAGE = 5
 
 /**
  * Whether a metafile may hold a bitmap (or is too damaged to tell). A bitmap can be run-length
  * encoded, so a small file can still make tens of MB of pixels: such files play in the media worker.
+ * So do EMFs with EMF+ records (images, and texture brushes and pens, carry bitmaps) and WMFs with
+ * escapes (one can hold a whole EMF).
  */
 export function metafileHasPictures(bytes: Uint8Array): boolean {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -47,17 +46,7 @@ export function metafileHasPictures(bytes: Uint8Array): boolean {
       if (size < 8 || size % 4 || off + size > len) return true
       if (EMF_PICTURE_RECORDS.has(type)) return true
       if (type === EMR_EOF) return false
-      if (type === EMR_COMMENT && size >= 16 && view.getUint32(off + 12, true) === EMF_PLUS) {
-        const end = Math.min(off + size, off + 12 + view.getUint32(off + 8, true))
-        for (let rec = off + 16; rec + 12 <= end; ) {
-          const recType = view.getUint16(rec, true)
-          const flags = view.getUint16(rec + 2, true)
-          const recSize = view.getUint32(rec + 4, true)
-          if (recSize < 12) return true
-          if (recType === EMF_PLUS_OBJECT && ((flags >> 8) & 0x7f) === EMF_PLUS_IMAGE) return true
-          rec += recSize
-        }
-      }
+      if (type === EMR_COMMENT && size >= 16 && view.getUint32(off + 12, true) === EMF_PLUS) return true
       off += size
     }
     return true
