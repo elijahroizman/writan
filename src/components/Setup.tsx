@@ -210,10 +210,9 @@ function Done({ children = 'Done' }: { children?: ReactNode }) {
 }
 
 function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
-  const { agent, installed, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
+  const { agent, installed, connected: configured, problem, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
-  const configured = !!installed?.mcp && !!installed?.skill
   const [waking, setWaking] = useState(false)
   const [wakeError, setWakeError] = useState<string | null>(null)
   const turnOn = async () => {
@@ -238,7 +237,7 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
       </span>
       <span className="welcome-agent-text">
         <span>{agent.product}</span>
-        {note?.error && <span className="welcome-hint error">{note.text}</span>}
+        {note?.error ? <span className="welcome-hint error">{note.text}</span> : problem && <span className="welcome-hint error">{problem}</span>}
         {wakeError && <span className="welcome-hint error">{wakeError}</span>}
         {configured && !agentsOn && !wakeError && <span className="welcome-hint">Set up, but agents are turned off.</span>}
         {installed && !installed.present && !configured && !note && <span className="welcome-hint">Not installed</span>}

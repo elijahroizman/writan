@@ -105,35 +105,54 @@ pub struct Installed {
     pub skill: bool,
     /// The agent has run on this computer: its own folder is in the home folder.
     pub present: bool,
+    /// Writan's server is there but points at another address than the one asked about, so the
+    /// agent can't reach Writan until it's set up again.
+    pub stale: bool,
 }
 
 /// Whether Writan's MCP server and skill are set up in `agent`, and whether the agent is there.
+/// With `url`, the address agents reach Writan at now (with `?agent=`), it also says whether the
+/// server it has points somewhere else.
 #[tauri::command]
-pub async fn agents_installed(agent: String) -> Result<Installed, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let s = spec(&agent)?;
-        let home = home()?;
-        let skill = home.join(s.skills).join(NAME).join("SKILL.md").is_file();
-        let present = home.join(s.own_folder).is_dir();
-        Ok(Installed {
-            mcp: has_mcp(&home, s.config),
-            skill,
-            present,
-        })
+pub async fn agents_installed(agent: String, url: Option<String>) -> Result<Installed, String> {
+    tauri::async_runtime::spawn_blocking(move || installed(&home()?, &agent, url.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn installed(home: &Path, agent: &str, url: Option<&str>) -> Result<Installed, String> {
+    let s = spec(agent)?;
+    let mcp = has_mcp(home, s.config);
+    Ok(Installed {
+        mcp,
+        skill: home.join(s.skills).join(NAME).join("SKILL.md").is_file(),
+        present: home.join(s.own_folder).is_dir(),
+        stale: mcp && url.is_some_and(|want| mcp_url(home, s.config).as_deref() != Some(want)),
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 /// Whether the agent whose MCP config is `config` has Writan's server.
 fn has_mcp(home: &Path, config: Option<&str>) -> bool {
     match config {
         Some(file) => std::fs::read_to_string(home.join(file)).is_ok_and(|t| has_server(file, &t)),
-        None => std::fs::read_to_string(home.join(".claude.json")).is_ok_and(|t| {
-            serde_json::from_str::<serde_json::Value>(&t)
-                .is_ok_and(|v| v["mcpServers"].get(NAME).is_some())
-        }),
+        None => claude_json(home).is_some_and(|v| v["mcpServers"].get(NAME).is_some()),
     }
+}
+
+/// The address Writan's server points at in the agent whose MCP config is `config`. Claude Code
+/// keeps it in `~/.claude.json`, where `claude mcp add --transport http` puts it.
+fn mcp_url(home: &Path, config: Option<&str>) -> Option<String> {
+    match config {
+        Some(file) => server_url(file, &std::fs::read_to_string(home.join(file)).ok()?),
+        None => claude_json(home)?["mcpServers"][NAME]["url"]
+            .as_str()
+            .map(String::from),
+    }
+}
+
+fn claude_json(home: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(home.join(".claude.json")).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 /// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
@@ -270,46 +289,69 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
     })
 }
 
+/// What `agents_sync` did: the agents it brought up to date, and the ones it couldn't.
+#[derive(Serialize, Default, Debug)]
+pub struct Synced {
+    /// `agent:mcp` or `agent:skill`, for each one brought up to date.
+    pub updated: Vec<String>,
+    pub failed: Vec<SyncFailure>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct SyncFailure {
+    pub agent: &'static str,
+    pub message: String,
+}
+
 /// A new version's MCP address or skill isn't what an agent has: bring the ones that have it up
-/// to date. Runs at startup, so after the app updates, every agent set up before follows.
+/// to date. Runs at startup, so after the app updates, every agent set up before follows. An
+/// agent it couldn't update is in `failed`, so Settings › AI doesn't call it connected.
 #[tauri::command]
-pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
+pub async fn agents_sync(url: String, skill: String) -> Result<Synced, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = AGENT_MUTATION_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if !valid_mcp_url(&url) {
-            return Err("That isn't a Writan MCP address.".into());
-        }
-        let home = home()?;
-        let mut updated = Vec::new();
-        for s in SPECS {
-            let want = format!("{url}?agent={}", s.id);
-            let stale = match s.config {
-                Some(file) => std::fs::read_to_string(home.join(file))
-                    .ok()
-                    .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
-                None => std::fs::read_to_string(home.join(".claude.json"))
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
-                    .is_some_and(|u| u != want),
-            };
-            if stale && install_mcp_sync(s.id, &want).is_ok() {
-                updated.push(format!("{}:mcp", s.id));
-            }
-            let file = home.join(s.skills).join(NAME).join("SKILL.md");
-            if file.is_file()
-                && std::fs::read_to_string(&file).is_ok_and(|t| t != skill)
-                && write(&file, &skill).is_ok()
-            {
-                updated.push(format!("{}:skill", s.id));
-            }
-        }
-        Ok(updated)
+        sync(&home()?, &url, &skill, install_mcp_sync)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// `agents_sync` in `home`, with `install` adding a server (`install_mcp_sync` in the app).
+fn sync(
+    home: &Path,
+    url: &str,
+    skill: &str,
+    install: impl Fn(&str, &str) -> Result<String, String>,
+) -> Result<Synced, String> {
+    if !valid_mcp_url(url) {
+        return Err("That isn't a Writan MCP address.".into());
+    }
+    let mut out = Synced::default();
+    for s in SPECS {
+        let want = format!("{url}?agent={}", s.id);
+        if has_mcp(home, s.config) && mcp_url(home, s.config).as_deref() != Some(want.as_str()) {
+            match install(s.id, &want) {
+                Ok(_) => out.updated.push(format!("{}:mcp", s.id)),
+                Err(message) => out.failed.push(SyncFailure {
+                    agent: s.id,
+                    message,
+                }),
+            }
+        }
+        let file = home.join(s.skills).join(NAME).join("SKILL.md");
+        if file.is_file() && std::fs::read_to_string(&file).is_ok_and(|t| t != skill) {
+            match write(&file, skill) {
+                Ok(()) => out.updated.push(format!("{}:skill", s.id)),
+                Err(message) => out.failed.push(SyncFailure {
+                    agent: s.id,
+                    message,
+                }),
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn tilde(rel: &str) -> String {
@@ -533,11 +575,7 @@ fn remove_yaml_server(text: &str) -> String {
 
 /// Takes Writan's server out of Claude Code the way it went in. Returns whether it was there.
 fn claude_remove() -> Result<bool, String> {
-    let had = std::fs::read_to_string(home()?.join(".claude.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v["mcpServers"].get(NAME).is_some());
-    if !had {
+    if !has_mcp(&home()?, None) {
         return Ok(false);
     }
     let remove = format!("claude mcp remove --scope user {NAME}");
@@ -993,5 +1031,95 @@ mod tests {
             format!("mcp_servers:\n  writan:\n    url: \"{URL}\"\n")
         );
         assert!(set_yaml_server("mcp_servers: {a: {url: b}}\n", URL).is_err());
+    }
+    #[test]
+    fn installed_says_when_the_address_is_old() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let now = "http://127.0.0.1:47811/mcp/new";
+        let codex = format!("{now}?agent=codex");
+        write(
+            &home.join(".codex/config.toml"),
+            &set_toml_server("", &codex),
+        )
+        .unwrap();
+        assert!(!installed(home, "codex", Some(&codex)).unwrap().stale);
+        assert!(installed(home, "codex", Some(URL)).unwrap().stale);
+        // Without an address to compare with, or without a server, nothing is stale.
+        assert!(!installed(home, "codex", None).unwrap().stale);
+        assert!(!installed(home, "pi", Some(URL)).unwrap().stale);
+        // Claude Code keeps it in ~/.claude.json.
+        let claude = format!("{now}?agent=claude");
+        let state = format!(
+            "\u{feff}{{\"mcpServers\":{{\"writan\":{{\"type\":\"http\",\"url\":\"{claude}\"}}}}}}"
+        );
+        write(&home.join(".claude.json"), &state).unwrap();
+        let ok = installed(home, "claude", Some(&claude)).unwrap();
+        assert!(ok.mcp && !ok.stale);
+        assert!(installed(home, "claude", Some(&codex)).unwrap().stale);
+    }
+
+    #[test]
+    fn sync_reports_the_agents_it_could_not_update() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let old = "http://127.0.0.1:1/mcp/old";
+        let now = "http://127.0.0.1:2/mcp/new";
+        write(
+            &home.join(".codex/config.toml"),
+            &set_toml_server("", &format!("{old}?agent=codex")),
+        )
+        .unwrap();
+        let claude =
+            format!("{{\"mcpServers\":{{\"writan\":{{\"url\":\"{old}?agent=claude\"}}}}}}");
+        write(&home.join(".claude.json"), &claude).unwrap();
+        // Up to date already: left alone.
+        let pi = set_json_server(PI, "", &format!("{now}?agent=pi")).unwrap();
+        write(&home.join(PI), &pi).unwrap();
+        let done = sync(home, now, "skill", |agent, url| {
+            if agent == "claude" {
+                return Err("Claude Code's command didn't work.".into());
+            }
+            let file = spec(agent)?.config.unwrap();
+            write(&home.join(file), &try_set_toml_server(file, "", url)?)?;
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!(done.updated, ["codex:mcp"]);
+        assert_eq!(done.failed.len(), 1);
+        assert_eq!(done.failed[0].agent, "claude");
+        assert!(done.failed[0].message.contains("didn't work"));
+        assert!(
+            !installed(home, "codex", Some(&format!("{now}?agent=codex")))
+                .unwrap()
+                .stale
+        );
+        assert!(
+            installed(home, "claude", Some(&format!("{now}?agent=claude")))
+                .unwrap()
+                .stale
+        );
+        assert!(sync(home, "not a url", "skill", |_, _| Ok(String::new())).is_err());
+    }
+
+    #[test]
+    fn sync_rewrites_a_server_whose_address_is_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        write(&home.join(".codex/config.toml"), "[mcp_servers.writan]\n").unwrap();
+        let now = "http://127.0.0.1:2/mcp/new";
+        let done = sync(home, now, "skill", |agent, url| {
+            assert_eq!(agent, "codex");
+            write(&home.join(".codex/config.toml"), &set_toml_server("", url))?;
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!(done.updated, ["codex:mcp"]);
+        assert!(done.failed.is_empty());
+        assert!(
+            !installed(home, "codex", Some(&format!("{now}?agent=codex")))
+                .unwrap()
+                .stale
+        );
     }
 }

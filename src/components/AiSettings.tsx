@@ -4,7 +4,7 @@
 import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
-import { useAgentsStatus } from '../collab/agents/status'
+import { agentState, useAgentsStatus, type AgentInstalled } from '../collab/agents/status'
 import SKILL from '../collab/agents/SKILL.md?raw'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
@@ -123,14 +123,6 @@ export function AiPage() {
   )
 }
 
-/** What Writan has put in an agent, and whether the agent is on this computer. */
-export interface AgentInstalled {
-  mcp: boolean
-  skill: boolean
-  /** The agent has run here: its own folder is in the home folder. */
-  present: boolean
-}
-
 /**
  * One agent's setup, for Settings › AI and the onboarding: what Writan has added to it, and
  * adding or taking out its MCP server and skill. `url` gives the MCP address to add, with the
@@ -141,13 +133,23 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   const [installed, setInstalled] = useState<AgentInstalled | null>(null)
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
+  // The address agents reach Writan at now, to tell an agent set up with an older one. Only while
+  // agents are on: when they're off, no address is current, so none is out of date.
+  const local = useAgentsStatus((s) => (s.state === 'on' ? s.local : null))
+  const sync = useAgentsStatus((s) => s.sync)
 
-  const check = async () => {
+  useEffect(() => {
     if (!isTauri) return
-    const { invoke } = await import('@tauri-apps/api/core')
-    setInstalled(await invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null))
-  }
-  useEffect(() => void check(), [id, changes])
+    let live = true
+    void (async () => {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: local ? `${local}?agent=${id}` : null }).catch(() => null)
+      if (live) setInstalled(next)
+    })()
+    return () => {
+      live = false
+    }
+  }, [id, changes, local, sync.running])
 
   const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<string>) => {
     setBusy(what)
@@ -155,6 +157,12 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       setNote({ text: await job(invoke), error: false })
+      // Set up again: what the last sync couldn't do for it no longer applies.
+      const { sync } = useAgentsStatus.getState()
+      if (sync.failed[id]) {
+        const { [id]: _, ...failed } = sync.failed
+        useAgentsStatus.setState({ sync: { ...sync, failed } })
+      }
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
     } finally {
@@ -169,6 +177,8 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   return {
     agent,
     installed,
+    /** Connected, set up only partly, or set up but broken; see agentState. */
+    ...agentState(installed, sync, id),
     busy,
     note,
     /** Adds both, the MCP server first. */
@@ -188,12 +198,11 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
 /**
  * One agent: Connect adds Writan's MCP server and skill to it, and then it says Connected. There's
  * nothing to update by hand: each time agents start, Writan brings an agent's address and skill
- * up to date (agents_sync in src-tauri/src/agents.rs).
+ * up to date (agents_sync in src-tauri/src/agents.rs). One it couldn't update shows why, and
+ * Connect sets it up again.
  */
 function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; changes: number; onChange: () => void }) {
-  const { agent, installed, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
-  const connected = !!installed?.mcp && !!installed?.skill
-  const partly = !connected && (!!installed?.mcp || !!installed?.skill)
+  const { agent, installed, connected, partly, updating, problem, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
   const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected && !partly ? 'Not installed' : null
 
   return (
@@ -204,10 +213,12 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
       <span className="plugin-text">
         <span className="settings-label">{agent.product}</span>
         {hint && <span className="settings-hint">{hint}</span>}
-        {note?.error && <span className="settings-hint error">{note.text}</span>}
+        {note?.error ? <span className="settings-hint error">{note.text}</span> : problem && <span className="settings-hint error">{problem}</span>}
       </span>
       <span className="settings-inline">
-        {connected ? (
+        {updating ? (
+          <Spinner size={14} />
+        ) : connected ? (
           <span className="agent-connected">
             <Check size={14} /> Connected
           </span>
