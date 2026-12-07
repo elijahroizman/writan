@@ -760,8 +760,10 @@ export default function App() {
         await restoreSession()
         appLaunched()
         restored.current = true
-        if (platform.isWindows) openRequested()
-        else await drainPending()
+        // On Windows, files picked together arrive over a short window: wait it out once here,
+        // so the warm-up below starts after the launch files open, not alongside them.
+        if (platform.isWindows) await new Promise((r) => setTimeout(r, 300))
+        await drainPending()
       })().finally(preloadOfficeEditors)
     }
     unlisteners.push(platform.listen<string>('menu', (id) => void runCommand(id)))

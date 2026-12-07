@@ -119,10 +119,21 @@ fn probe_sample_file(file: &Path) -> Option<Vec<u8>> {
     Some(sample)
 }
 
+/// The saving (in percent) a large object's probe must show for the history thread to compress it.
+const MIN_SAVING: usize = 8;
+/// The saving the probe must show to compress the original before a first save, which waits for
+/// it: only then does writing much less make up for compressing.
+const MIN_SAVING_ON_SAVE: usize = 50;
+
 /// Whether zstd shrinks `sample` by at least 8%.
 fn worth_compressing(sample: &[u8]) -> bool {
+    saves_at_least(sample, MIN_SAVING)
+}
+
+/// Whether zstd shrinks `sample` by at least `percent`.
+fn saves_at_least(sample: &[u8], percent: usize) -> bool {
     zstd::stream::encode_all(sample, ZSTD_LEVEL)
-        .is_ok_and(|out| out.len() < sample.len().saturating_mul(92) / 100)
+        .is_ok_and(|out| out.len() < sample.len().saturating_mul(100 - percent) / 100)
 }
 
 pub(crate) const MAX_VERSIONS: usize = 300;
@@ -341,12 +352,12 @@ fn store_object_with_hash(
 }
 
 /// Streams `file` directly into content-addressed storage without buffering the full file in RAM.
-/// With `compress_large`, a file over `PROBE_BYTES` is zstd-compressed when the probe says it
-/// pays; without it, such a file is stored raw (smaller ones are always compressed if it pays).
+/// A file over `PROBE_BYTES` is zstd-compressed when its probe saves at least `min_saving`
+/// percent; smaller files whenever compressing saves 8%.
 fn store_file_object(
     root: &Path,
     file: &Path,
-    compress_large: bool,
+    min_saving: usize,
 ) -> std::io::Result<(String, u64)> {
     let mut input = fs::File::open(file)?;
     let objects_dir = root.join("objects");
@@ -382,9 +393,11 @@ fn store_file_object(
         hasher.update(first);
         let mut total = first_len as u64;
         let compress = first.starts_with(COMPRESSED_MAGIC)
-            || (compress_large
-                && !is_incompressible_header(first)
-                && worth_compressing(probe_sample_file(file).as_deref().unwrap_or(first)));
+            || (!is_incompressible_header(first)
+                && saves_at_least(
+                    probe_sample_file(file).as_deref().unwrap_or(first),
+                    min_saving,
+                ));
         if compress {
             tmp.write_all(COMPRESSED_MAGIC)?;
             let mut encoder = zstd::stream::write::Encoder::new(&mut tmp, ZSTD_LEVEL)?;
@@ -576,8 +589,9 @@ pub fn remember_original(root: &Path, file: &Path) {
     if !log.versions.is_empty() && (log.disk.is_none() || log.disk == stamp(file)) {
         return;
     }
-    // Stored raw when large: this runs before every first save, which waits for it.
-    let Ok((hash, size)) = store_file_object(root, file, false) else {
+    // This runs before a first save, which waits for it: a large original is compressed only when
+    // that writes much less (text, CSV), and is otherwise copied as it is.
+    let Ok((hash, size)) = store_file_object(root, file, MIN_SAVING_ON_SAVE) else {
         return;
     };
     let source = if log.versions.is_empty() {
@@ -612,7 +626,7 @@ pub fn record_with_hash_opt(
         store_object_with_hash(root, data, &hash, encoded)?;
     } else if !object_exists(root, &hash) {
         // Rare race where the object was GC'd between pre-check and worker execution: stream from disk.
-        let (disk_hash, _) = store_file_object(root, file, true)?;
+        let (disk_hash, _) = store_file_object(root, file, MIN_SAVING)?;
         if disk_hash != hash {
             return Ok(());
         }
@@ -858,6 +872,40 @@ mod tests {
     }
 
     #[test]
+    fn originals_compress_before_a_save_only_when_that_halves_them() {
+        let root =
+            std::env::temp_dir().join(format!("workspace-history-original-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // A CSV shrinks by far more than half; a file of alternating compressed and plain
+        // kilobytes shrinks by less than half.
+        let csv = b"2026-12-07,4021,ACME,\"Widget, large\",19.99\n".repeat(20_000);
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut mixed = Vec::new();
+        while mixed.len() < 3 * PROBE_BYTES {
+            for _ in 0..128 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                mixed.extend_from_slice(&state.to_le_bytes());
+            }
+            mixed.extend_from_slice(&b"plain text ".repeat(94)[..1024]);
+        }
+        for (name, bytes, compressed) in [("data.csv", &csv, true), ("mixed.bin", &mixed, false)] {
+            let file = root.join(name);
+            fs::write(&file, bytes).unwrap();
+            remember_original(&root, &file);
+            let hash = read_log(&root, &file.to_string_lossy()).versions[0]
+                .hash
+                .clone();
+            let on_disk = fs::read(object_path(&root, &hash).unwrap()).unwrap();
+            assert_eq!(on_disk.starts_with(COMPRESSED_MAGIC), compressed, "{name}");
+            assert_eq!(&read_object(&root, &hash).unwrap(), bytes);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn keeps_a_change_made_outside_before_saving_over_it() {
         let root =
             std::env::temp_dir().join(format!("workspace-history-outside-{}", std::process::id()));
@@ -931,7 +979,8 @@ mod tests {
             let original = other.join(name);
             fs::write(&original, bytes).unwrap();
             let streamed_root = other.join("history");
-            let (streamed_hash, size) = store_file_object(&streamed_root, &original, true).unwrap();
+            let (streamed_hash, size) =
+                store_file_object(&streamed_root, &original, MIN_SAVING).unwrap();
             assert_eq!(size, bytes.len() as u64);
             let streamed = fs::read(object_path(&streamed_root, &streamed_hash).unwrap()).unwrap();
             assert_eq!(
