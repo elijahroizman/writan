@@ -5,7 +5,7 @@
 // copies to and from it cost more than the conversion. A big one plays in the media worker.
 
 import { toTransferCopy } from '../workerRpc'
-import { callMediaWorker } from './mediaClient'
+import { callMediaWorker, yieldToMain } from './mediaClient'
 import { convertMetafile } from './metafileSvg'
 
 /**
@@ -24,6 +24,7 @@ export async function metafileToSvg(bytes: Uint8Array, signal?: AbortSignal): Pr
   if (bytes.length <= MAIN_THREAD_METAFILE_BYTES || typeof Worker === 'undefined') {
     // With a signal (an export), emf-converter stops when it aborts. Without one it plays straight
     // through: yielding every 16 ms made a 130 KB metafile take 149 ms instead of about 55.
+    await yieldToMain()
     return convertMetafile(bytes, signal)
   }
   const copy = toTransferCopy(bytes)

@@ -4,7 +4,7 @@
 // decodes in the media worker so a multi-megapixel scan doesn't block the main thread.
 
 import { toTransferCopy } from '../workerRpc'
-import { callMediaWorker } from './mediaClient'
+import { callMediaWorker, yieldToMain } from './mediaClient'
 import { decodeTiffPixels, tiffChainEnds, tiffSize } from './tiffPixels'
 
 /**
@@ -37,6 +37,8 @@ export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number;
   // A loop in the directory chain, or tiles with no size, would keep UTIF.js running forever.
   if (!tiffChainEnds(bytes) || (tile && !(tile.width > 0 && tile.height > 0))) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
+    await yieldToMain()
+    options.signal?.throwIfAborted()
     // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.
     const { data, width, height } = await decodeTiffPixels(bytes.slice().buffer)
     return new ImageData(data, width, height)
