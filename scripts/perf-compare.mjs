@@ -43,8 +43,8 @@ const mem = linux
   : []
 const SCENARIOS = [
   { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
-  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('saveMs', 10), ...mem] },
-  { name: 'long Word document', type: 'docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 50), ms('medianKeyMs', 1), ms('pasteMs', 10), ms('saveMs', 15), ...mem] },
+  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
+  { name: 'long Word document', type: 'docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 50), ms('medianKeyMs', 1), ms('pasteMs', 10), ms('scrollMs', 34, 1.5), ms('saveMs', 15), ...mem] },
   { name: 'short note', type: 'markdown', file: 'normal-notes.md', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 4, 1.5), ...mem] },
   { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ...mem] },
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
@@ -62,8 +62,10 @@ const watch = (child) => linux && descendants(child.pid).forEach((pid) => seen.g
 /** Stops a child and every process seen under it. */
 function stop(child) {
   watch(child)
-  const pids = [child.pid, ...(seen.get(child) ?? [])]
-  for (const pid of pids) {
+  // Benchmarks run in their own process group, which also holds processes they orphaned. The
+  // browser makes its own group, so its processes are stopped by pid.
+  const targets = [...(child.group ? [-child.pid] : []), child.pid, ...(seen.get(child) ?? [])]
+  for (const pid of targets) {
     try {
       process.kill(pid, 'SIGKILL')
     } catch {}
@@ -113,7 +115,8 @@ async function bench(url, scenario, isHead) {
   if (!isHead) for (const k of Object.keys(env)) if (k.startsWith('PERF_BUDGET_')) delete env[k]
   const args = ['tests/stress/perf/bench.mjs', `--type=${scenario.type}`]
   if (scenario.file) args.push(fixtures + scenario.file)
-  const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
+  child.group = process.platform !== 'win32'
   children.add(child)
   seen.set(child, new Set())
   let out = ''
@@ -183,7 +186,7 @@ function compare(r) {
     const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
     const base = median(pairs.map(([b]) => b))
     const head = median(pairs.map(([, h]) => h))
-    const change = median(pairs.filter(([b]) => b > 0).map(([b, h]) => (h - b) / b))
+    const change = pairs.every(([b]) => b > 0) ? median(pairs.map(([b, h]) => (h - b) / b)) : null
     const diff = median(pairs.map(([b, h]) => h - b))
     const enough = pairs.length > 0 && pairs.length * 3 >= r.runs * 2
     const vote = (n) => enough && n * 3 >= r.runs * 2

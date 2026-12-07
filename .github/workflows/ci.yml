@@ -853,7 +853,7 @@ jobs:
         id: engine-diff
         if: steps.base-engine.outputs.cache-hit != 'true'
         run: |
-          git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           if git diff --quiet HEAD FETCH_HEAD -- .cargo crates ':!crates/collab-wasm' scripts/engine.mjs scripts/wasm-tools.mjs .github/actions/install-binaryen/action.yml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
