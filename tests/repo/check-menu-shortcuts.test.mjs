@@ -113,3 +113,47 @@ test('accepts any of several items for one id (Exit on Windows, Quit on a Mac)',
   )
   assert.deepEqual(check(dir), [])
 })
+
+test('flags an item that only the Windows branch of the menu builds', () => {
+  const dir = fixture(
+    [line('join-shared', "''")],
+    `let menus = if cfg!(target_os = "macos") {
+         let help_menu = append_entries(SubmenuBuilder::new(app, "Help"), app, keys, &[])?.build()?;
+         vec![help_menu]
+     } else {
+         let help_menu = append_entries(
+             SubmenuBuilder::new(app, "Help"),
+             app,
+             keys,
+             &[Item("join-shared", "Join a Shared Document…", None)],
+         )?
+         .build()?;
+         vec![help_menu]
+     };`,
+  )
+  const [problem] = check(dir)
+  assert.match(problem, /"join-shared" can be given keys in Settings but has no menu item/)
+})
+
+test('flags an item that only a cfg leaving out macOS builds', () => {
+  const dir = fixture(
+    [line('settings', "'⌘,'")],
+    `#[cfg(not(target_os = "macos"))]
+     let file_menu = append_entries(file_menu, app, keys, &[Item("settings", "Settings…", Some("CmdOrCtrl+,"))])?;`,
+  )
+  const [problem] = check(dir)
+  assert.match(problem, /"settings" has keys but no menu item/)
+})
+
+test('passes an item that the macOS branch of the menu builds', () => {
+  const dir = fixture(
+    [line('join-shared', "''")],
+    `let menus = if cfg!(target_os = "macos") {
+         let help_menu = append_entries(SubmenuBuilder::new(app, "Help"), app, keys, &[Item("join-shared", "Join a Shared Document…", None)])?.build()?;
+         vec![help_menu]
+     } else {
+         vec![]
+     };`,
+  )
+  assert.deepEqual(check(dir), [])
+})

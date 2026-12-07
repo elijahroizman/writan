@@ -3,6 +3,7 @@
 // those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
 // nothing there. Every remappable app-scope shortcut needs a menu Item with the same id. When the
 // shortcut has default keys, the item needs the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
+// Only the macOS menu counts: an item that only Windows builds is no help on a Mac.
 //
 // Usage: node scripts/check-menu-shortcuts.mjs [repo]
 import { readFileSync } from 'node:fs'
@@ -49,6 +50,82 @@ export function menuItems(source) {
   return items
 }
 
+/** Index just past the string or `//` comment at `i`, or `i` when none starts there. */
+function skipLiteral(s, i) {
+  if (s[i] === '"') {
+    let j = i + 1
+    while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1
+    return j + 1
+  }
+  if (s.startsWith('//', i)) {
+    const j = s.indexOf('\n', i)
+    return j < 0 ? s.length : j
+  }
+  return i
+}
+
+/** Index just past the bracket that closes the one at `i`. */
+function closing(s, i) {
+  let depth = 0
+  for (let j = i; j < s.length; ) {
+    const k = skipLiteral(s, j)
+    if (k !== j) {
+      j = k
+      continue
+    }
+    if ('([{'.includes(s[j])) depth++
+    else if (')]}'.includes(s[j]) && --depth === 0) return j + 1
+    j++
+  }
+  return s.length
+}
+
+/** Index just past the statement or block that starts at `i`: `let x = …;`, `{ … }` or `if … { … } else { … }`. */
+function statementEnd(s, i) {
+  for (let j = i; j < s.length; ) {
+    const k = skipLiteral(s, j)
+    if (k !== j) {
+      j = k
+      continue
+    }
+    if (s[j] === ';') return j + 1
+    if (')]}'.includes(s[j])) return j
+    if (!'([{'.includes(s[j])) {
+      j++
+      continue
+    }
+    j = closing(s, j)
+    if (s[j - 1] !== '}') continue
+    const next = /^\s*(;|else\b|[.?])?/.exec(s.slice(j))
+    if (!next[1]) return j
+    if (next[1] === ';') return j + next[0].length
+  }
+  return s.length
+}
+
+const NOT_MAC_ATTR = /#\[cfg\((?:not\(target_os\s*=\s*"macos"\)|windows|target_os\s*=\s*"(?:windows|linux)")\)\]/
+const NOT_MAC_IF = /\bif\s+cfg!\((?:not\(target_os\s*=\s*"macos"\)|windows|target_os\s*=\s*"(?:windows|linux)")\)\s*\{/
+const MAC_IF = /\bif\s+cfg!\(target_os\s*=\s*"macos"\)\s*\{/
+
+/** menu.rs as a macOS build compiles it: code under a cfg that leaves macOS out is cut, and so is
+ *  the else of `if cfg!(target_os = "macos")`. */
+export function macOnly(source) {
+  let s = source
+  for (let m; (m = NOT_MAC_ATTR.exec(s)); ) s = s.slice(0, m.index) + s.slice(statementEnd(s, m.index + m[0].length))
+  for (let m; (m = NOT_MAC_IF.exec(s)); ) {
+    const open = m.index + m[0].length - 1
+    s = s.slice(0, m.index) + 'if false {}' + s.slice(closing(s, open))
+  }
+  for (let from = 0, m; (m = MAC_IF.exec(s.slice(from))); ) {
+    let end = closing(s, from + m.index + m[0].length - 1)
+    const kept = end
+    for (let e; (e = /^\s*else\b[^{]*\{/.exec(s.slice(end))); ) end = closing(s, end + e[0].length - 1)
+    s = s.slice(0, kept) + s.slice(end)
+    from = kept
+  }
+  return s
+}
+
 const MODS = { '⌘': 'cmdorctrl', '⌥': 'alt', '⇧': 'shift', '⌃': 'ctrl' }
 // Key names and their accelerator names, as ACCELERATOR_KEYS in src/state/shortcuts.ts has them (lower-cased).
 const KEYS = { '↩': 'enter', '⌫': 'backspace', '⌦': 'delete', '⇥': 'tab', esc: 'escape', '←': 'left', '→': 'right', '↑': 'up', '↓': 'down', return: 'enter' }
@@ -67,7 +144,7 @@ export function normalize(keys) {
 
 export function check(repo) {
   const shortcuts = shortcutsNeedingMenu(readFileSync(join(repo, 'src/state/shortcuts.ts'), 'utf8'))
-  const menu = menuItems(readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8'))
+  const menu = menuItems(macOnly(readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8')))
   const problems = []
   for (const s of shortcuts) {
     const where = `src/state/shortcuts.ts:${s.line}`
