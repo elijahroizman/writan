@@ -2,7 +2,9 @@
 //! picture it's in, undo, pages.
 
 use office_core::drawing::ColorBase;
+use office_core::formats::docx::val;
 use office_core::model::{Baseline, Inline, LineSpacing, RunProps, Strike};
+use office_core::xml::ns;
 use office_engine::pos;
 use office_engine::text;
 use serde::Serialize;
@@ -92,6 +94,8 @@ pub struct CropState {
 pub struct StyleOption {
     pub style_id: String,
     pub name: String,
+    /// The style Enter gives after this one, when the style sheet says.
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -274,7 +278,7 @@ impl WordView {
             .styles
             .iter()
             .filter(|s| s.kind == StyleKind::Paragraph && (s.quick || s.default))
-            .map(|s| StyleOption { style_id: s.id.clone(), name: display_name(&s.name) })
+            .map(|s| StyleOption { style_id: s.id.clone(), name: display_name(&s.name), next: s.next.clone() })
             .collect();
         for (id, name) in [
             ("Normal", "Normal"),
@@ -286,7 +290,8 @@ impl WordView {
             ("Quote", "Quote"),
         ] {
             if !out.iter().any(|o| o.style_id == id || o.name == name) {
-                out.push(StyleOption { style_id: id.into(), name: name.into() });
+                let next = crate::styles::builtin(id).and_then(|el| el.child(ns::W, "next").and_then(val).map(str::to_string));
+                out.push(StyleOption { style_id: id.into(), name: name.into(), next });
             }
         }
         out

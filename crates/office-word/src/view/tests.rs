@@ -209,6 +209,14 @@ fn paragraph_styles_on_empty_paragraphs_and_unknown_styles() {
 }
 
 #[test]
+fn style_options_include_the_next_style() {
+    let v = WordView::blank();
+    let options = v.style_options();
+    assert_eq!(options.iter().find(|o| o.style_id == "Heading1").and_then(|o| o.next.as_deref()), Some("Normal"));
+    assert_eq!(options.iter().find(|o| o.style_id == "Quote").and_then(|o| o.next.as_deref()), Some("Normal"));
+}
+
+#[test]
 fn many_paragraphs_make_pages() {
     let mut host = FixedMeasurer::default();
     let lines: Vec<String> = (0..200).map(|i| format!("Paragraph number {i}")).collect();
