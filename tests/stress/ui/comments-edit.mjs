@@ -50,10 +50,18 @@ const answerEntries = ['<w15:commentEx w15:paraId="1C000002" w15:paraIdParent="1
 const twoParagraphs = `<w:comment w:id="19" w:author="Ada Lovelace" w:date="2025-03-04T05:06:07Z" w:initials="X">${['first', 'second']
   .map((w, i) => `<w:p w14:paraId="1C00000${4 + i}" w14:textId="2C00000${4 + i}"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr>${i ? '' : '<w:r><w:annotationRef/></w:r>'}<w:r><w:t>Merge ${w}</w:t></w:r></w:p>`)
   .join('')}</w:comment>`
+// Spelling marks in the first line: editing only the second line leaves the first as it was.
+const keptLine = '<w:p w14:paraId="1C000007" w14:textId="2C000007"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:annotationRef/></w:r><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:proofErr w:type="spellStart"/><w:r><w:t>speling</w:t></w:r><w:proofErr w:type="spellEnd"/></w:p>'
+const proofErrs = `<w:comment w:id="21" w:author="Ada Lovelace" w:date="2025-03-04T05:06:07Z" w:initials="X">${keptLine}<w:p w14:paraId="1C000008" w14:textId="2C000008"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:t>Change me</w:t></w:r></w:p></w:comment>`
+// Paragraph marks set to different spelling settings: deleting a line would give the other line its settings.
+const marks =
+  '<w:comment w:id="22" w:author="Ada Lovelace" w:date="2025-03-04T05:06:07Z" w:initials="X"><w:p w14:paraId="1C000009"><w:pPr><w:pStyle w:val="CommentText"/><w:rPr><w:lang w:val="en-GB"/></w:rPr></w:pPr><w:r><w:annotationRef/></w:r><w:r><w:t>British line</w:t></w:r></w:p><w:p w14:paraId="1C00000A"><w:pPr><w:pStyle w:val="CommentText"/><w:rPr><w:noProof/></w:rPr></w:pPr><w:r><w:t>Unchecked line</w:t></w:r></w:p></w:comment>'
 const extras = [
   { ids: [16, 17, 18], anchor: 'Threaded paragraph' },
   { ids: [19], anchor: 'Merged paragraph' },
   { ids: [20], anchor: 'Feed paragraph' },
+  { ids: [21], anchor: 'Proofing paragraph' },
+  { ids: [22], anchor: 'Mark paragraph' },
 ]
 const zip = new JSZip()
 zip.file(
@@ -69,8 +77,8 @@ zip.file(
   'word/document.xml',
   `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:p w14:paraId="0A000002"><w:commentRangeStart w:id="2"/><w:r><w:t>Second paragraph</w:t></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p w14:paraId="0A000003"><w:commentRangeStart w:id="3"/><w:r><w:t>Third paragraph</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p>${[4, 5, 6].map((n) => `<w:p w14:paraId="0A00000${n}"><w:commentRangeStart w:id="${n}"/><w:r><w:t>${['Fourth', 'Fifth', 'Sixth'][n - 4]} paragraph</w:t></w:r><w:commentRangeEnd w:id="${n}"/><w:r><w:commentReference w:id="${n}"/></w:r></w:p>`).join('')}${locks.map((l, i) => `<w:p w14:paraId="0B0000${String(i).padStart(2, '0')}"><w:commentRangeStart w:id="${l.id}"/><w:r><w:t>${l.anchor}</w:t></w:r><w:commentRangeEnd w:id="${l.id}"/><w:r><w:commentReference w:id="${l.id}"/></w:r></w:p>`).join('')}${extras.map((x, i) => `<w:p w14:paraId="0C0000${String(i).padStart(2, '0')}">${x.ids.map((id) => `<w:commentRangeStart w:id="${id}"/>`).join('')}<w:r><w:t>${x.anchor}</w:t></w:r>${x.ids.map((id) => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`).join('')}</w:p>`).join('')}<w:sectPr/></w:body></w:document>`,
 )
-zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}${styles}${tracked}${proofed}${locks.map((l) => l.xml).join('')}${comment(16, 'Grace Hopper', '1C000001', 'Threaded root')}${comment(17, 'Alan Turing', '1C000002', 'First answer')}${comment(18, 'Ada Lovelace', '1C000003', 'Second answer')}${twoParagraphs}${comment(20, 'Grace Hopper', '1C000006', 'Feed remark')}</w:comments>`)
-zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/><w15:commentEx w15:paraId="1A000006" w15:done="0"/><w15:commentEx w15:paraId="1A000007" w15:done="0"/><w15:commentEx w15:paraId="1A000008" w15:done="0"/>${locks.map((_, i) => `<w15:commentEx w15:paraId="1B0000${String(i).padStart(2, '0')}" w15:done="0"/>`).join('')}<w15:commentEx w15:paraId="1C000001" w15:done="0"/>${answerEntries.join('')}<w15:commentEx w15:paraId="1C000005" w15:done="0"/><w15:commentEx w15:paraId="1C000006" w15:done="0"/></w15:commentsEx>`)
+zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}${styles}${tracked}${proofed}${locks.map((l) => l.xml).join('')}${comment(16, 'Grace Hopper', '1C000001', 'Threaded root')}${comment(17, 'Alan Turing', '1C000002', 'First answer')}${comment(18, 'Ada Lovelace', '1C000003', 'Second answer')}${twoParagraphs}${comment(20, 'Grace Hopper', '1C000006', 'Feed remark')}${proofErrs}${marks}</w:comments>`)
+zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/><w15:commentEx w15:paraId="1A000006" w15:done="0"/><w15:commentEx w15:paraId="1A000007" w15:done="0"/><w15:commentEx w15:paraId="1A000008" w15:done="0"/>${locks.map((_, i) => `<w15:commentEx w15:paraId="1B0000${String(i).padStart(2, '0')}" w15:done="0"/>`).join('')}<w15:commentEx w15:paraId="1C000001" w15:done="0"/>${answerEntries.join('')}<w15:commentEx w15:paraId="1C000005" w15:done="0"/><w15:commentEx w15:paraId="1C000006" w15:done="0"/><w15:commentEx w15:paraId="1C000008" w15:done="0"/><w15:commentEx w15:paraId="1C00000A" w15:done="0"/></w15:commentsEx>`)
 mkdirSync(TMP, { recursive: true })
 writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
 
@@ -221,6 +229,16 @@ try {
   await feedCard.getByPlaceholder('Reply').fill('Bell\u0007reply\fend')
   await feedCard.getByRole('button', { name: 'Reply', exact: true }).click()
   await feedCard.locator('.comment-reply').waitFor()
+  // Only the second line of a comment whose first line has spelling marks.
+  const proofingCard = page.locator('.comment', { hasText: 'Proofing paragraph' })
+  await proofingCard.click()
+  await proofingCard.getByRole('button', { name: 'Edit comment' }).click()
+  await box.fill('Keep speling\nChanged line')
+  await page.keyboard.press(submitKey)
+  await text('Changed line').waitFor()
+  const markCard = page.locator('.comment', { hasText: 'Mark paragraph' })
+  await markCard.click()
+  check('a comment whose paragraph marks set different spelling settings can’t be edited', await markCard.getByRole('button', { name: 'Edit comment' }).isDisabled())
 
   // Leaving a thread closes its edit box.
   await card.click()
@@ -241,7 +259,7 @@ try {
   check('edited comments keep their style and Word’s comment mark', /CommentText/.test(first) && /<w:annotationRef\/>/.test(first) && /CommentReference/.test(first) && /<w:i\/>/.test(first))
   check('the last paragraph keeps the id its thread is known by', /w14:paraId="1A000001"/.test(first) && /w14:paraId="1A000002"/.test(reply.slice(reply.lastIndexOf('<w:p '))))
   check('the reply still answers the comment', /w15:paraId="1A000002"[^>]*w15:paraIdParent="1A000001"|w15:paraIdParent="1A000001"[^>]*w15:paraId="1A000002"/.test(ex), ex)
-  check('there are still exactly the file’s comments, and one new reply', (comments.match(/<w:comment /g) ?? []).length === 7 + locks.length + 6)
+  check('there are still exactly the file’s comments, and one new reply', (comments.match(/<w:comment /g) ?? []).length === 7 + locks.length + 8)
   const sharedXml = commentXml(comments, 2)
   check(
     'a mark sharing its run with the words keeps only the mark, so the old words don’t come back',
@@ -264,6 +282,9 @@ try {
   check('no control character XML forbids is saved', !/[\0-\x08\x0B\x0C\x0E-\x1F]/.test(comments), JSON.stringify(commentXml(comments, 20)))
   const feed = commentXml(comments, 20)
   check('a form feed is saved as a new paragraph', (feed.match(/<w:p[ >]/g) ?? []).length === 2 && feed.includes('>Page<') && feed.includes('>breakhere<'), feed)
+  const proofing = commentXml(comments, 21)
+  check('editing one line leaves an untouched line exactly as it was, spelling marks and all', proofing.includes(keptLine) && proofing.includes('Changed line') && !proofing.includes('Change me'), proofing)
+  check('a comment whose paragraph marks set different spelling settings is saved as it was', commentXml(comments, 22) === marks, commentXml(comments, 22))
   check('the document’s markers are not doubled', (document.match(/<w:commentRangeStart w:id="0"\/>/g) ?? []).length === 1 && (document.match(/<w:commentReference w:id="1"\/>/g) ?? []).length === 1)
 
   writeFileSync(savedCopy, Buffer.from(saved))
