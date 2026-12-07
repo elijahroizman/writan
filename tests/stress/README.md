@@ -26,4 +26,4 @@ When copying sources from a machine with an earlier clock, refresh Rust source m
 
 After `VITE_TEST_HOOKS=1 npm run build`, run `npm run perf` (or `node scripts/perf.mjs --webkit`) — see `scripts/perf.mjs`. `PERF_BUDGET_*` thresholds are opt-in because browser timings are machine-sensitive.
 
-To compare two builds, build each with `VITE_TEST_HOOKS=1`, then run `node scripts/perf-compare.mjs <main's dist> <this dist>`. It runs each scenario on both builds on the same machine and reports what got slower or uses more peak memory. CI runs it on every pull request that changes the app, as `Performance against main`.
+To compare two builds, build each with `VITE_TEST_HOOKS=1`, then run `node scripts/perf-compare.mjs <main's dist> <this dist>`. It runs each scenario on both builds on the same machine and reports what got slower or uses more peak memory. Add `--webkit` to run WebKit instead of Chromium. CI runs it on every pull request that changes the app, as `Performance against main` in Chromium on Linux and in WebKit on macOS.
