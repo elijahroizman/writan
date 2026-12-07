@@ -717,9 +717,47 @@ test('an agent with an old address or a failed sync isn’t called connected', (
 })
 
 test('markRepaired drops the agent’s sync failure and remembers it was set up again', () => {
-  useAgentsStatus.setState({ sync: { ...NO_SYNC, failed: { codex: 'x', claude: 'y' }, error: 'z' } })
-  markRepaired('codex')
-  markRepaired('codex')
+  const a = 'http://127.0.0.1:1/mcp/a'
+  useAgentsStatus.setState({ state: 'on', local: a, sync: { ...NO_SYNC, failed: { codex: 'x', claude: 'y' }, error: 'z' } })
+  markRepaired('codex', a)
+  markRepaired('codex', a)
   assert.deepEqual(useAgentsStatus.getState().sync, { running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'] })
-  useAgentsStatus.setState({ sync: NO_SYNC })
+  useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
+})
+
+test('a Connect for an address agents have moved from doesn’t clear the new sync’s failure', () => {
+  const a = 'http://127.0.0.1:1/mcp/a'
+  const b = 'http://127.0.0.1:2/mcp/b'
+  // Connect started on A. Agents moved to B, whose sync took Claude's server out and failed to add it back.
+  const failed = { ...NO_SYNC, failed: { claude: 'Claude Code’s command didn’t work.' } }
+  useAgentsStatus.setState({ state: 'on', local: b, sync: failed })
+  // A's Connect finishes now.
+  markRepaired('claude', a)
+  assert.deepEqual(useAgentsStatus.getState().sync, failed)
+  const gone = { mcp: false, skill: true, present: true, stale: false }
+  assert.equal(agentState(gone, useAgentsStatus.getState().sync, 'claude').problem, 'Claude Code’s command didn’t work.')
+  // Nor does one that finishes while agents are off or starting.
+  useAgentsStatus.setState({ state: 'starting' })
+  markRepaired('claude', b)
+  markRepaired('claude', null)
+  assert.deepEqual(useAgentsStatus.getState().sync, failed)
+  // A Connect on B does.
+  useAgentsStatus.setState({ state: 'on' })
+  markRepaired('claude', b)
+  assert.deepEqual(useAgentsStatus.getState().sync.repaired, ['claude'])
+  assert.equal(agentState(gone, useAgentsStatus.getState().sync, 'claude').problem, null)
+  useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
+})
+
+test('an agent waits for its check against the current address while the sync runs', () => {
+  const ok = { mcp: true, skill: true, present: true, stale: false }
+  const running = { ...NO_SYNC, running: true }
+  // The last check was for an older address, so `stale: false` says nothing yet.
+  assert.equal(agentState(ok, running, 'codex', true).updating, true)
+  assert.equal(agentState(ok, running, 'codex', true).connected, false)
+  assert.equal(agentState(null, running, 'codex', true).updating, true)
+  // Checked against the current address: up to date.
+  assert.equal(agentState(ok, running, 'codex', false).connected, true)
+  // A pending check outside a sync shows what it knew.
+  assert.equal(agentState(ok, NO_SYNC, 'codex', true).connected, true)
 })

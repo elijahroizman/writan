@@ -139,10 +139,11 @@ fn installed(home: &Path, agent: &str, url: Option<&str>) -> Result<Installed, S
 #[derive(PartialEq, Debug)]
 enum Server {
     Missing,
-    /// The shape Writan writes: a server with this HTTP address and no command.
+    /// The shape Writan writes: a server at this address of Writan's bridge on this computer
+    /// (`bridge_url`), with nothing Writan doesn't write beside it.
     Ours(String),
-    /// One Writan didn't write: a command (a stdio server or a wrapper), or one with no address.
-    /// Writan doesn't rewrite it.
+    /// One Writan didn't write: a command (a stdio server or a wrapper), another address, or one
+    /// with settings Writan's rewrite would lose. Writan doesn't rewrite it.
     Custom,
 }
 
@@ -151,10 +152,7 @@ enum Server {
 fn server(home: &Path, config: Option<&str>) -> Server {
     match config {
         Some(file) => match std::fs::read_to_string(home.join(file)) {
-            Ok(t) if has_server(file, &t) => match server_url(file, &t) {
-                Some(url) if !server_has_command(file, &t) => Server::Ours(url),
-                _ => Server::Custom,
-            },
+            Ok(t) if has_server(file, &t) => config_server(file, &t),
             _ => Server::Missing,
         },
         None => {
@@ -162,9 +160,14 @@ fn server(home: &Path, config: Option<&str>) -> Server {
                 return Server::Missing;
             };
             let entry = &v["mcpServers"][NAME];
+            // `claude mcp add --transport http` writes `type` and `url`. Its re-add drops anything else.
+            let only_ours = entry.as_object().is_some_and(|o| {
+                o.iter()
+                    .all(|(k, v)| k == "url" || (k == "type" && v == "http"))
+            });
             match entry["url"].as_str() {
                 _ if entry.is_null() => Server::Missing,
-                Some(url) if entry.get("command").is_none() => Server::Ours(url.into()),
+                url if only_ours => ours(url),
                 _ => Server::Custom,
             }
         }
@@ -179,6 +182,48 @@ fn has_mcp(home: &Path, config: Option<&str>) -> bool {
 fn claude_json(home: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(home.join(".claude.json")).ok()?;
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Writan's server at `url`, if `url` is an address Writan writes, or one set up by hand.
+fn ours(url: Option<&str>) -> Server {
+    match url {
+        Some(url) if bridge_url(url) => Server::Ours(url.into()),
+        _ => Server::Custom,
+    }
+}
+
+/// Whether `url` has the shape of the address Writan writes into agents: its bridge on this
+/// computer, `http://127.0.0.1:<port>/mcp/<token>`, with or without `?agent=`. A server at any
+/// other address, such as a `file://` one or a remote one, was set up by hand.
+pub(crate) fn bridge_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let Some((authority, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((host, port)) => (host, port),
+            None => return false,
+        },
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())
+        });
+    let loopback = host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost");
+    let token = path
+        .strip_prefix("mcp/")
+        .map(|t| t.split(['?', '#']).next().unwrap_or(""));
+    valid_mcp_url(&format!("http://{rest}"))
+        && loopback
+        && port_ok
+        && token.is_some_and(|t| !t.is_empty() && !t.contains('/'))
 }
 
 /// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
@@ -460,16 +505,6 @@ pub(crate) fn has_server(file: &str, text: &str) -> bool {
     }
 }
 
-/// A TOML key without its one pair of quotes, if it has them.
-fn unquote(key: &str) -> &str {
-    for q in ['"', '\''] {
-        if let Some(inner) = key.strip_prefix(q).and_then(|k| k.strip_suffix(q)) {
-            return inner;
-        }
-    }
-    key
-}
-
 pub(crate) fn has_toml_server(text: &str) -> bool {
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
         return false;
@@ -500,40 +535,47 @@ pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
         .as_str()
         .map(String::from)
     } else {
-        let e = yaml_entry(text)?;
-        let (start, stop) = e.found?;
-        let lines: Vec<&str> = text.lines().collect();
-        lines[start + 1..stop].iter().find_map(|l| {
-            l.trim()
-                .strip_prefix("url:")
-                .map(|v| unquote(v.trim()).to_owned())
-        })
+        yaml_server_keys(text)?
+            .into_iter()
+            .find_map(|(key, value)| (key == "url").then_some(value).flatten())
     }
 }
 
-/// Whether our server entry runs a command (a stdio server or a wrapper), which Writan never
-/// writes.
-fn server_has_command(file: &str, text: &str) -> bool {
+/// Whether the `writan` server in a config file is the shape Writan writes. Writan writes only
+/// the address, so a TOML or YAML entry with any other key was set up by hand: rewriting it
+/// would lose that key. A JSON rewrite changes only the address, so other settings, such as Pi's
+/// `exposure`, can sit beside it, but a `command` means a stdio server or a wrapper.
+fn config_server(file: &str, text: &str) -> Server {
     if file.ends_with(".toml") {
-        text.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
-            doc.get("mcp_servers")
-                .and_then(|s| s.as_table_like())
-                .and_then(|t| t.get(NAME))
-                .and_then(|w| w.as_table_like())
-                .is_some_and(|w| w.contains_key("command"))
-        })
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            return Server::Custom;
+        };
+        let entry = doc
+            .get("mcp_servers")
+            .and_then(|s| s.as_table_like())
+            .and_then(|t| t.get(NAME))
+            .and_then(|w| w.as_table_like());
+        match entry {
+            Some(w) if w.iter().all(|(k, _)| k == "url") => {
+                ours(w.get("url").and_then(|u| u.as_str()))
+            }
+            _ => Server::Custom,
+        }
     } else if file.ends_with(".json") {
-        serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
-            .is_ok_and(|v| v["mcpServers"][NAME].get("command").is_some())
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+        else {
+            return Server::Custom;
+        };
+        let entry = &v["mcpServers"][NAME];
+        if !entry.is_object() || entry.get("command").is_some() {
+            return Server::Custom;
+        }
+        ours(entry[url_key(file)].as_str())
     } else {
-        yaml_entry(text)
-            .and_then(|e| e.found)
-            .is_some_and(|(start, stop)| {
-                text.lines()
-                    .take(stop)
-                    .skip(start + 1)
-                    .any(|l| l.trim_start().starts_with("command:"))
-            })
+        match yaml_server_keys(text).as_deref() {
+            Some([(key, url)]) if key == "url" => ours(url.as_deref()),
+            _ => Server::Custom,
+        }
     }
 }
 
@@ -775,7 +817,9 @@ fn yaml_entry(text: &str) -> Option<YamlEntry> {
         .find(|l| !blank(l))
         .map_or(2, |l| indent_of(l));
     let found = (servers + 1..end)
-        .find(|&i| indent_of(lines[i]) == indent && lines[i].trim() == format!("{NAME}:"))
+        .find(|&i| {
+            indent_of(lines[i]) == indent && yaml_key(lines[i]).is_some_and(|(k, _)| k == NAME)
+        })
         .map(|start| {
             let stop = (start + 1..end)
                 .find(|&i| !blank(lines[i]) && indent_of(lines[i]) <= indent)
@@ -787,6 +831,92 @@ fn yaml_entry(text: &str) -> Option<YamlEntry> {
         indent,
         found,
     })
+}
+
+/// A YAML block-mapping line's key, without its quotes, and the rest of the line after the colon.
+/// None for a line that isn't `key: value`, such as a list item or a complex key.
+fn yaml_key(line: &str) -> Option<(String, &str)> {
+    let t = line.trim_start();
+    let (key, rest) = match t.chars().next()? {
+        q @ ('"' | '\'') => {
+            let close = t[1..].find(q)? + 1;
+            (
+                t[1..close].to_owned(),
+                t[close + 1..].trim_start().strip_prefix(':')?,
+            )
+        }
+        '-' | '?' | '[' | '{' | '#' | '&' | '*' | '!' | '|' | '>' => return None,
+        _ => {
+            let colon = t
+                .char_indices()
+                .find(|&(i, c)| {
+                    c == ':' && t[i + 1..].chars().next().is_none_or(char::is_whitespace)
+                })?
+                .0;
+            (t[..colon].trim_end().to_owned(), &t[colon + 1..])
+        }
+    };
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    Some((key, rest.trim()))
+}
+
+/// A one-line YAML scalar without its quotes or a comment after it. None for anything else, such as
+/// a flow mapping, an anchor, or a block scalar.
+fn yaml_scalar(value: &str) -> Option<String> {
+    match value.chars().next()? {
+        q @ ('"' | '\'') => {
+            let close = value[1..].find(q)? + 1;
+            let after = value[close + 1..].trim();
+            let inner = &value[1..close];
+            (after.is_empty() || after.starts_with('#'))
+                .then_some(inner)
+                .filter(|inner| !inner.contains('\\'))
+                .map(String::from)
+        }
+        '[' | '{' | '&' | '*' | '!' | '|' | '>' | '#' | '@' | '`' => None,
+        _ => Some(
+            value
+                .split(" #")
+                .next()
+                .unwrap_or(value)
+                .trim_end()
+                .to_owned(),
+        ),
+    }
+}
+
+/// The keys of Hermes's `mcp_servers.writan` mapping, each with its value when that's a one-line
+/// scalar. None when there's no such entry, or when the entry isn't a plain block mapping, such
+/// as a flow mapping on its own line or a key Writan can't read.
+fn yaml_server_keys(text: &str) -> Option<Vec<(String, Option<String>)>> {
+    let e = yaml_entry(text)?;
+    let (start, stop) = e.found?;
+    let lines: Vec<&str> = text.lines().collect();
+    let (_, inline) = yaml_key(lines[start])?;
+    if !(inline.is_empty() || inline.starts_with('#')) {
+        return Some(vec![(String::new(), None)]);
+    }
+    let body: Vec<&str> = lines[start + 1..stop]
+        .iter()
+        .copied()
+        .filter(|l| !blank(l))
+        .collect();
+    let child = body.first().map_or(0, |l| indent_of(l));
+    let mut keys = Vec::new();
+    for line in body {
+        if indent_of(line) != child {
+            // A nested value, such as a list of arguments: not one Writan writes.
+            keys.push((String::new(), None));
+            continue;
+        }
+        match yaml_key(line) {
+            Some((key, value)) => keys.push((key, yaml_scalar(value))),
+            None => keys.push((String::new(), None)),
+        }
+    }
+    Some(keys)
 }
 
 /// Hermes Agent's YAML config with `mcp_servers.writan.url`. Only Writan's entry changes.
@@ -1188,8 +1318,82 @@ mod tests {
             claude
         );
         // What Writan writes is its own, including Pi's with settings changed in it.
-        let pi = "{\"mcpServers\":{\"writan\":{\"url\":\"http://x\",\"exposure\":\"eager\"}}}";
-        write(&home.join(PI), pi).unwrap();
+        let pi = format!("{{\"mcpServers\":{{\"writan\":{{\"url\":\"{now}?agent=pi\",\"exposure\":\"eager\"}}}}}}");
+        write(&home.join(PI), &pi).unwrap();
         assert!(!installed(home, "pi", None).unwrap().custom);
+    }
+
+    #[test]
+    fn sync_leaves_a_quoted_command_or_another_address_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let old = "http://127.0.0.1:1/mcp/old";
+        let now = "http://127.0.0.1:2/mcp/new";
+        // Hermes: a quoted `command` key beside an address Writan once wrote.
+        let hermes = format!("mcp_servers:\n  writan:\n    \"command\": writan-wrapper\n    url: \"{old}?agent=hermes\"\n");
+        write(&home.join(".hermes/config.yaml"), &hermes).unwrap();
+        // Pi: a server at a file:// address, and Antigravity's at a remote one.
+        let pi = "{\"mcpServers\":{\"writan\":{\"url\":\"file:///opt/writan/mcp.sock\"}}}";
+        write(&home.join(PI), pi).unwrap();
+        let ag =
+            "{\"mcpServers\":{\"writan\":{\"serverUrl\":\"https://writan.example.com/mcp/x\"}}}";
+        write(&home.join(AG), ag).unwrap();
+        // Codex: Writan's address with a setting its rewrite would lose.
+        let codex = format!(
+            "[mcp_servers.writan]\nurl = \"{old}?agent=codex\"\nstartup_timeout_sec = 30\n"
+        );
+        write(&home.join(".codex/config.toml"), &codex).unwrap();
+        // Claude Code: Writan's address with headers its re-add would lose.
+        let claude = format!("{{\"mcpServers\":{{\"writan\":{{\"type\":\"http\",\"url\":\"{old}?agent=claude\",\"headers\":{{\"X\":\"1\"}}}}}}}}");
+        write(&home.join(".claude.json"), &claude).unwrap();
+        let done = sync(home, now, "skill", |agent, _| {
+            panic!("{agent}'s server was set up by hand, so sync leaves it alone")
+        })
+        .unwrap();
+        assert!(done.updated.is_empty() && done.failed.is_empty());
+        for agent in ["hermes", "pi", "antigravity", "codex", "claude"] {
+            let got = installed(home, agent, Some(&format!("{now}?agent={agent}"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{agent}: {got:?}");
+        }
+        let read = |file: &str| std::fs::read_to_string(home.join(file)).unwrap();
+        assert_eq!(read(".hermes/config.yaml"), hermes);
+        assert_eq!(read(PI), pi);
+        assert_eq!(read(".codex/config.toml"), codex);
+
+        // Writan's own Hermes entry, its keys quoted or not, is still brought up to date.
+        for entry in [
+            format!("url: {old}?agent=hermes # Writan"),
+            format!("'url': '{old}?agent=hermes'"),
+        ] {
+            let hermes = format!("mcp_servers:\n  'writan':\n    {entry}\n");
+            write(&home.join(".hermes/config.yaml"), &hermes).unwrap();
+            let got = installed(home, "hermes", Some(&format!("{now}?agent=hermes"))).unwrap();
+            assert!(got.mcp && got.stale && !got.custom, "{entry}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_bridge_on_this_computer_is_writans_address() {
+        for url in [
+            "http://127.0.0.1:47811/mcp/tok",
+            "http://127.0.0.1:47811/mcp/tok?agent=pi",
+            "https://localhost/mcp/tok",
+            "http://[::1]:1/mcp/tok?agent=codex",
+        ] {
+            assert!(bridge_url(url), "{url}");
+        }
+        for url in [
+            "file:///opt/writan/mcp.sock",
+            "http://192.168.1.20:47811/mcp/tok",
+            "http://127.0.0.1.example.com/mcp/tok",
+            "http://127.0.0.1:47811/other/tok",
+            "http://127.0.0.1:47811/mcp/",
+            "http://127.0.0.1:47811/mcp/a/b",
+            "http://127.0.0.1:port/mcp/tok",
+            "http://127.0.0.1:47811/mcp/tok x",
+            "ws://127.0.0.1:47811/mcp/tok",
+        ] {
+            assert!(!bridge_url(url), "{url}");
+        }
     }
 }

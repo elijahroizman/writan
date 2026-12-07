@@ -21,6 +21,8 @@ function setup(saved, files = {}) {
           return null
         }
         if (cmd === 'agents_installed') {
+          // A test can hold the check back, as a slow disk or a busy sync would.
+          while (window.holdInstalled) await new Promise((resolve) => setTimeout(resolve, 20))
           const has = window.agentFiles[args.agent] ?? {}
           return { mcp: !!has.mcp, skill: !!has.skill, present: args.agent === 'claude' || args.agent === 'codex', stale: !!has.stale, custom: !!has.custom }
         }
@@ -206,6 +208,14 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await status({})
     await row('Pi').getByText('Set up by hand').waitFor()
     check('a server set up by hand is not called Connected', (await row('Pi').getByText('Connected').count()) === 0)
+
+    // Agents move to a new address and its sync starts. Until the check against that address comes
+    // back, Codex, set up for the old one, shows it's busy rather than Connected or Connect.
+    await page.evaluate(() => (window.holdInstalled = true))
+    await page.evaluate((local) => window.__ai.useAgentsStatus.setState({ state: 'on', local, sync: { running: true, failed: {}, error: null, repaired: [] } }), 'http://127.0.0.1:47801/mcp/test')
+    await codex.getByRole('status', { name: 'Updating Codex' }).waitFor()
+    check('while the check for a new address is pending during the sync, an agent shows it is busy', (await codex.getByRole('button').count()) === 0 && (await codex.getByText('Connected').count()) === 0)
+    await page.evaluate(() => (window.holdInstalled = false))
   } finally {
     await done(browser, logs)
   }

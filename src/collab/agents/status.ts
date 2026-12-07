@@ -43,9 +43,14 @@ export interface AgentInstalled {
   custom?: boolean
 }
 
-/** Record that `id` was set up again since the last sync, so what that sync said no longer applies. */
-export function markRepaired(id: string) {
-  const { sync } = useAgentsStatus.getState()
+/**
+ * Record that `id` was set up again since the last sync, so what that sync said no longer applies.
+ * `address` is the bridge address (`local`) agents were on when it was set up. A Connect or Remove
+ * that started before agents moved to a new address doesn't repair what the new one's sync found.
+ */
+export function markRepaired(id: string, address: string | null) {
+  const { state, local, sync } = useAgentsStatus.getState()
+  if (state !== 'on' || !address || address !== local) return
   const { [id]: _, ...failed } = sync.failed
   useAgentsStatus.setState({ sync: { ...sync, failed, repaired: sync.repaired.includes(id) ? sync.repaired : [...sync.repaired, id] } })
 }
@@ -53,17 +58,19 @@ export function markRepaired(id: string) {
 /**
  * How Settings shows one agent. `connected` only when its server and skill are there, its address
  * is the current one, and the last sync didn't fail. `problem` says why Settings doesn't call it
- * connected. `updating` while the sync that would fix an old address is still running.
+ * connected. `updating` while the sync that would fix an old address is still running, and while
+ * `checking`, as `installed` doesn't yet say how it compares with the current address.
  * `unverified` when its server is one Writan didn't write, so Writan can't check it.
  */
 export function agentState(
   installed: AgentInstalled | null,
   sync: AgentsSync,
   id: string,
+  checking = false,
 ): { connected: boolean; partly: boolean; updating: boolean; problem: string | null; unverified: boolean } {
   const mcp = !!installed?.mcp
   const skill = !!installed?.skill
-  const updating = mcp && !!installed?.stale && sync.running
+  const updating = sync.running && (checking || (mcp && !!installed?.stale))
   const settled = !sync.running && !sync.repaired.includes(id)
   // Shown even with no server left: Claude Code's remove can work and its add then fail.
   const failed = settled ? (sync.failed[id] ?? null) : null
