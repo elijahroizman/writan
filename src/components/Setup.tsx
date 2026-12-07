@@ -48,7 +48,6 @@ export default function SetupScreen() {
   const [step, setStep] = useState(0)
   const [channel, setChannel] = useState<UpdateChannel>(getUpdateChannel)
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
-  const agents = useFoundAgents()
   const root = useRef<HTMLDivElement>(null)
   const last = step === STEPS.length - 1
 
@@ -100,7 +99,7 @@ export default function SetupScreen() {
           <div className="welcome-page" key={step}>
             {STEPS[step] === 'welcome' && <WelcomeStep />}
             {STEPS[step] === 'look' && <LookStep />}
-            {STEPS[step] === 'agents' && <AgentsStep found={agents} onConnected={(id) => progress.current.connected.add(id)} />}
+            {STEPS[step] === 'agents' && <AgentsStep onConnected={(id) => progress.current.connected.add(id)} />}
             {STEPS[step] === 'details' && (
               <DetailsStep channel={channel} onChannel={setChannel} analytics={analytics} onAnalytics={setAnalyticsOn} onCliInstalled={() => (progress.current.cli = true)} />
             )}
@@ -164,21 +163,6 @@ function LookStep() {
 
 /* ───────────────────────── AI agents ───────────────────────── */
 
-/** Which agents have run on this computer, or null while looking (and in a browser, where there's
- * nothing to find). Looked for when the onboarding opens, so the answer is ready on its step. */
-function useFoundAgents(): Record<AgentId, boolean> | null {
-  const [present, setPresent] = useState<Record<AgentId, boolean> | null>(null)
-  useEffect(() => {
-    if (!isTauri) return
-    void (async () => {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const found = await Promise.all(AGENT_IDS.map((id) => invoke<{ present: boolean }>('agents_installed', { agent: id }).then((r) => !!r?.present, () => false)))
-      setPresent(Object.fromEntries(AGENT_IDS.map((id, i) => [id, found[i]])) as Record<AgentId, boolean>)
-    })()
-  }, [])
-  return present
-}
-
 /** The MCP address, turning agents on first if someone had turned them off. */
 async function agentsAddress(): Promise<string> {
   if (!useAi.getState().agents) useAi.getState().setAgents(true)
@@ -202,7 +186,7 @@ async function agentsAddress(): Promise<string> {
 
 /** Every agent Writan sets up, with a button that connects it. One that hasn't run here yet can
  * still be connected, ready for when it's installed. */
-function AgentsStep({ found, onConnected }: { found: Record<AgentId, boolean> | null; onConnected: (id: AgentId) => void }) {
+function AgentsStep({ onConnected }: { onConnected: (id: AgentId) => void }) {
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
   return (
@@ -210,7 +194,7 @@ function AgentsStep({ found, onConnected }: { found: Record<AgentId, boolean> | 
       <Head title="AI agents" line="They edit beside you. Connect one now or later in Settings." />
       <div className="welcome-agents">
         {AGENT_IDS.map((id) => (
-          <AgentConnect key={id} id={id} missing={!!found && !found[id]} changes={changes} onChange={changed} onConnected={onConnected} />
+          <AgentConnect key={id} id={id} changes={changes} onChange={changed} onConnected={onConnected} />
         ))}
       </div>
     </>
@@ -225,7 +209,7 @@ function Done({ children = 'Done' }: { children?: ReactNode }) {
   )
 }
 
-function AgentConnect({ id, missing, changes, onChange, onConnected }: { id: AgentId; missing: boolean; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
+function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
   const { agent, installed, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
@@ -257,7 +241,7 @@ function AgentConnect({ id, missing, changes, onChange, onConnected }: { id: Age
         {note?.error && <span className="welcome-hint error">{note.text}</span>}
         {wakeError && <span className="welcome-hint error">{wakeError}</span>}
         {configured && !agentsOn && !wakeError && <span className="welcome-hint">Set up, but agents are turned off.</span>}
-        {missing && !configured && !note && <span className="welcome-hint">Not installed</span>}
+        {installed && !installed.present && !configured && !note && <span className="welcome-hint">Not installed</span>}
       </span>
       {configured && agentsOn ? (
         <Done>Connected</Done>

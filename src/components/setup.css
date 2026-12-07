@@ -97,10 +97,6 @@
   gap: 6px;
 }
 
-.welcome-nav-start {
-  margin-left: -11px;
-}
-
 .welcome-nav-end {
   justify-content: flex-end;
 }
@@ -181,11 +177,6 @@
   gap: 8px;
 }
 
-.welcome-agents.one {
-  width: min(296px, 100%);
-  grid-template-columns: 1fr;
-}
-
 .welcome-agent {
   min-height: 52px;
   display: flex;
@@ -211,15 +202,6 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.welcome-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--fg-muted);
-  font-size: 12px;
-  text-align: center;
 }
 
 /* ── The last details: a card of rows. */

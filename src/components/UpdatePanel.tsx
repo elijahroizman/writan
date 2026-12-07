@@ -211,7 +211,11 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
             <>
               {sections.releases.map((release, i) => (
                 <section key={release.version} className="update-release">
-                  {sections.releases.length > 1 && <h3>{displayVersion(release.version)}</h3>}
+                  {sections.releases.length > 1 && (
+                    <h3>
+                      <a href={release.url}>{displayVersion(release.version)}</a>
+                    </h3>
+                  )}
                   <div dangerouslySetInnerHTML={{ __html: sections.html[i] ?? '' }} />
                 </section>
               ))}
