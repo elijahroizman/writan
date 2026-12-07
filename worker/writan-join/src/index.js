@@ -154,10 +154,12 @@ export class RoomDirectory extends DurableObject {
     this.sql = ctx.storage.sql;
     // The alarm's time as stored, kept here so a write doesn't have to ask storage.
     this.alarmAt = null;
-    // Each address's wrong codes in the last minute, oldest first. Kept in memory, not SQLite, so a
-    // wrong code writes no row. The object only leaves memory after it has been idle, and by then
-    // every entry is older than the minute.
+    // Each address's wrong codes in the last minute, oldest first, and the addresses in the order
+    // of their last wrong code. Kept in memory, not SQLite, so a wrong code writes no row. A timer
+    // stays set until the newest one is a minute old, which keeps the object from hibernating and
+    // losing them sooner.
     this.misses = new Map();
+    this.missTimer = null;
     ctx.blockConcurrencyWhile(async () => {
       this.sql.exec(`
         CREATE TABLE IF NOT EXISTS rooms (
@@ -167,8 +169,6 @@ export class RoomDirectory extends DurableObject {
           expires_at INTEGER NOT NULL,
           created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_rooms_expires_at
-          ON rooms (expires_at);
         CREATE TABLE IF NOT EXISTS rate_limits (
           ip TEXT NOT NULL,
           kind TEXT NOT NULL,
@@ -176,8 +176,8 @@ export class RoomDirectory extends DurableObject {
         );
         CREATE INDEX IF NOT EXISTS idx_rate_limits_ip_kind_ts
           ON rate_limits (ip, kind, ts);
-        CREATE INDEX IF NOT EXISTS idx_rate_limits_ts
-          ON rate_limits (ts);
+        DROP INDEX IF EXISTS idx_rooms_expires_at;
+        DROP INDEX IF EXISTS idx_rate_limits_ts;
       `);
       this.alarmAt = await ctx.storage.getAlarm();
       // Rows from before alarms existed, or after a lost alarm, still get an alarm.
@@ -187,7 +187,8 @@ export class RoomDirectory extends DurableObject {
 
   // Keeps expired rooms a day so a host that slept can still renew or rotate with its hostSecret;
   // lookups only see rooms that haven't run out. Older versions also kept wrong codes here, as
-  // `miss` events; they go the same way.
+  // `miss` events; they go the same way. Only the alarm prunes, so `expires_at` and `ts` have no
+  // index: one would add a row write to every renewal to save reads a few times a day.
   prune(now) {
     this.sql.exec("DELETE FROM rooms WHERE expires_at < ?", now - RETENTION_MS);
     this.sql.exec("DELETE FROM rate_limits WHERE ts < ?", now - CREATE_WINDOW_MS);
@@ -211,15 +212,17 @@ export class RoomDirectory extends DurableObject {
 
   // Sets the alarm for when the oldest room may go, or with no rooms, the oldest rate-limit event.
   // Rate-limit events wait for the rooms' alarm: deleting them sooner gains nothing, since the
-  // checks only count recent ones. Only ever moves the alarm earlier.
+  // checks only count recent ones. Only ever moves the alarm earlier. False when no rows are left.
   scheduleNextPrune() {
     const room = this.sql.exec("SELECT MIN(expires_at) AS t FROM rooms").toArray()[0]?.t;
     if (room !== null && room !== undefined) {
       this.setAlarmAt(Number(room) + RETENTION_MS);
-      return;
+      return true;
     }
     const event = this.sql.exec("SELECT MIN(ts) AS t FROM rate_limits").toArray()[0]?.t;
-    if (event !== null && event !== undefined) this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
+    if (event === null || event === undefined) return false;
+    this.setAlarmAt(Number(event) + CREATE_WINDOW_MS);
+    return true;
   }
 
   async alarm() {
@@ -248,20 +251,31 @@ export class RoomDirectory extends DurableObject {
     return list.length;
   }
 
-  // Whether the tracker has room for one more address. When it's full, addresses whose minute has
-  // passed make room.
-  hasMissRoom(now) {
-    if (this.misses.size < MAX_TRACKED_ADDRESSES) return true;
+  // How long until the tracker has room for one more address: 0 when it has. Addresses whose
+  // minute has passed leave from the front.
+  missRoomIn(now) {
     for (const [ip, list] of this.misses) {
-      if (list[list.length - 1] < now - MISS_WINDOW_MS) this.misses.delete(ip);
+      if (this.misses.size < MAX_TRACKED_ADDRESSES) return 0;
+      const last = list[list.length - 1];
+      if (last >= now - MISS_WINDOW_MS) return last + MISS_WINDOW_MS + 1 - now;
+      this.misses.delete(ip);
     }
-    return this.misses.size < MAX_TRACKED_ADDRESSES;
+    return 0;
   }
 
   recordMiss(ip, now) {
-    const list = this.misses.get(ip);
-    if (list) list.push(now);
-    else this.misses.set(ip, [now]);
+    const list = this.misses.get(ip) || [];
+    list.push(now);
+    // Moves the address to the back, so the front is always the one whose last miss is oldest.
+    this.misses.delete(ip);
+    this.misses.set(ip, list);
+    clearTimeout(this.missTimer);
+    this.missTimer = setTimeout(() => {
+      this.missTimer = null;
+      this.misses.clear();
+    }, MISS_WINDOW_MS + 1000);
+    // Node only: don't hold a test run open.
+    this.missTimer?.unref?.();
   }
 
   allocateCode(now, except = null) {
@@ -327,9 +341,13 @@ export class RoomDirectory extends DurableObject {
   lookup(ip, code) {
     const now = Date.now();
     const misses = this.recentMisses(ip, now);
-    if (misses >= MAX_MISSES_PER_IP) return { status: 429 };
-    // Too many addresses guessing at once to track: only those already tracked may look up.
-    if (misses === 0 && !this.hasMissRoom(now)) return { status: 429 };
+    if (misses >= MAX_MISSES_PER_IP) return { status: 429, retryAfter: 60 };
+    // Too many addresses guessing at once to track: only those already tracked may look up, until
+    // the oldest one's minute has passed.
+    if (misses === 0) {
+      const wait = this.missRoomIn(now);
+      if (wait > 0) return { status: 429, retryAfter: Math.ceil(wait / 1000) };
+    }
     const rows = this.sql
       .exec(
         "SELECT endpoint_addr, expires_at FROM rooms WHERE code = ? AND expires_at > ?",
@@ -371,14 +389,20 @@ export class RoomDirectory extends DurableObject {
     if (!this.hostRow(code, secret, now)) return { status: 404 };
     const expiresAt = now + ROOM_TTL_MS;
     this.sql.exec("UPDATE rooms SET expires_at = ? WHERE code = ?", expiresAt, code);
+    // Puts back an alarm lost after Cloudflare gave up retrying it.
+    this.noteWrite(expiresAt + RETENTION_MS);
     return { status: 200, expiresAt, ttlSecs: ROOM_TTL_MS / 1000 };
   }
 
   remove(code, secret) {
     if (!this.hostRow(code, secret, Date.now())) return { status: 404 };
     this.sql.exec("DELETE FROM rooms WHERE code = ?", code);
-    // The last room gone: the create events can go when their window ends, not a day later.
-    if (this.alarmAt !== null) this.scheduleNextPrune();
+    // The last room gone: the create events can go when their window ends, not a day later, and
+    // with nothing left there's nothing to wake for.
+    if (this.alarmAt !== null && !this.scheduleNextPrune()) {
+      this.alarmAt = null;
+      this.ctx.storage.deleteAlarm();
+    }
     return { status: 204 };
   }
 }
@@ -459,7 +483,7 @@ async function handle(request, env) {
       const res = await directory(env).lookup(ip, code);
       if (res.status === 429) {
         return json({ error: "Too many wrong codes. Wait a minute and try again." }, 429, {
-          "retry-after": "60",
+          "retry-after": String(res.retryAfter ?? 60),
         });
       }
       if (res.status !== 200) return json({ error: "No active share for that code." }, 404);

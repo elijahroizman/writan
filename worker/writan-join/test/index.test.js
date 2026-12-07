@@ -37,7 +37,7 @@ const alarmFor = (keepUntil) => Math.ceil((keepUntil + 1) / HOUR) * HOUR;
 // written and pruning DELETEs. A statement matching `failOn` throws, to test rollbacks.
 function createEnv() {
   const db = new DatabaseSync(":memory:");
-  const counts = { rpc: 0, setAlarm: 0, deleteScans: 0, rowsWritten: 0 };
+  const counts = { rpc: 0, setAlarm: 0, deleteAlarm: 0, deleteScans: 0, rowsWritten: 0 };
   const faults = { failOn: null };
   const names = new Set();
   let alarmAt = null;
@@ -83,6 +83,10 @@ function createEnv() {
     async setAlarm(when) {
       counts.setAlarm++;
       alarmAt = when;
+    },
+    async deleteAlarm() {
+      counts.deleteAlarm++;
+      alarmAt = null;
     },
   };
   const boot = () => {
@@ -361,12 +365,12 @@ test("alarm is set for the oldest row's time to go, rounded to the hour, and pru
   assert.equal(shard.alarmAt, overdue);
   assert.equal(counts.setAlarm, 1);
 
-  // Pruning uses the indexes.
-  const plan = (q) =>
-    db.prepare(`EXPLAIN QUERY PLAN ${q}`).all(Date.now()).map((r) => r.detail).join(" ");
-  assert.match(plan("DELETE FROM rooms WHERE expires_at < ?"), /idx_rooms_expires_at/);
-  assert.match(plan("DELETE FROM rate_limits WHERE ts < ?"), /idx_rate_limits_ts/);
-  assert.match(db.prepare("EXPLAIN QUERY PLAN SELECT MIN(expires_at) FROM rooms").all().map((r) => r.detail).join(" "), /idx_rooms_expires_at/);
+  // Only the alarm prunes, so expiry times have no index to update on every renewal.
+  const indexes = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")
+    .all()
+    .map((r) => r.name);
+  assert.deepEqual(indexes, ["idx_rate_limits_ip_kind_ts"]);
 
   // The alarm deletes rooms a day past their end and old events, then sets the next alarm for the
   // oldest room left.
@@ -494,6 +498,50 @@ test("deleting the last room brings the alarm forward to its create event's end"
   }
   assert.equal(shard.db.prepare("SELECT COUNT(*) AS c FROM rate_limits").get().c, 0);
   assert.equal(shard.alarmAt, null);
+
+  // With the create event already pruned, deleting the last room cancels the alarm.
+  const again = await create(shard.env);
+  shard.db.exec("DELETE FROM rate_limits");
+  await worker.fetch(
+    req(`/rooms/${again.code}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${again.hostSecret}` },
+    }),
+    shard.env,
+  );
+  assert.equal(shard.alarmAt, null);
+  assert.equal(shard.counts.deleteAlarm, 1);
+});
+
+test("a renewal puts back a lost alarm", async () => {
+  const shard = createEnv();
+  const created = await create(shard.env);
+  // Cloudflare gave up on the alarm: none stored, none in memory.
+  (await shard.live()).alarmAt = null;
+  shard.setAlarmDirect(null);
+  const res = await worker.fetch(
+    req(`/rooms/${created.code}/renew`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${created.hostSecret}` },
+    }),
+    shard.env,
+  );
+  const { expiresAt } = await res.json();
+  assert.equal(shard.alarmAt, alarmFor(expiresAt + DAY));
+});
+
+test("a timer keeps wrong codes until the newest is a minute old, then forgets them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const shard = createEnv();
+  const dir = await shard.live();
+  dir.recordMiss("198.51.100.1", Date.now());
+  t.mock.timers.tick(30_000);
+  dir.recordMiss("198.51.100.2", Date.now());
+  t.mock.timers.tick(40_000);
+  assert.equal(dir.misses.size, 2, "the second miss restarted the timer");
+  t.mock.timers.tick(25_000);
+  assert.equal(dir.misses.size, 0);
+  assert.equal(dir.missTimer, null);
 });
 
 test("create and rotate write all or nothing", async () => {
@@ -542,12 +590,14 @@ test("wrong codes write no rows, and a flood of addresses fails closed", async (
     for (let i = 0; dir.misses.size < 20_000; i++) dir.recordMiss(`10.${i >> 16}.${(i >> 8) & 255}.${i & 255}`, start);
     const blocked = await worker.fetch(req(`/rooms/${created.code}`, { ip: "203.0.113.200" }), shard.env);
     assert.equal(blocked.status, 429);
+    // Until the oldest tracked address's minute has passed.
+    assert.match(blocked.headers.get("retry-after"), /^(60|61)$/);
     const tracked = await worker.fetch(req(`/rooms/${created.code}`, { ip: "198.18.0.1" }), shard.env);
     assert.equal(tracked.status, 200);
     Date.now = () => start + 61_000;
     const later = await worker.fetch(req(`/rooms/${created.code}`, { ip: "203.0.113.200" }), shard.env);
     assert.equal(later.status, 200);
-    assert.ok(dir.misses.size < 100);
+    assert.ok(dir.misses.size < 20_000);
   } finally {
     Date.now = realNow;
   }
