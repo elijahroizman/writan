@@ -68,24 +68,31 @@ export function newParaId(taken: Set<string>) {
   return id
 }
 
-/** The text of a comment element, one line per paragraph. */
-function noteText(comment: Element) {
-  return els(comment, 'p')
-    .map((p) => segments(p).map((s) => s.text).join(''))
+/** The text of a comment element, one line per paragraph, with nothing trimmed. */
+const fullNoteText = (comment: Element) =>
+  els(comment, 'p')
+    .map((p) => segments(p, true).map((s) => s.text).join(''))
     .join('\n')
-    .trim()
-}
 
-/** The text pieces of a paragraph in order, skipping nested paragraphs (text boxes) and deleted text. */
-function segments(p: Element) {
+/** The text of a comment element, one line per paragraph. */
+const noteText = (comment: Element) => fullNoteText(comment).trim()
+
+/** Word's hyphen elements as the characters they show, for a comment's text. */
+const HYPHENS: Record<string, string> = { noBreakHyphen: '\u2011', softHyphen: '\u00AD' }
+
+/**
+ * The text pieces of a paragraph in order, skipping nested paragraphs (text boxes) and deleted text.
+ * `hyphens` also reads Word's hyphen elements as text.
+ */
+function segments(p: Element, hyphens = false) {
   const out: { el: Element; run: Element; text: string; start: number }[] = []
   let offset = 0
   const walk = (node: Element) => {
     for (const child of Array.from(node.children)) {
       if (child.namespaceURI === W && (child.localName === 'p' || child.localName === 'txbxContent' || child.localName === 'del' || child.localName === 'pPr' || child.localName === 'rPr'))
         continue
-      if (child.namespaceURI === W && (child.localName === 't' || child.localName === 'tab')) {
-        const text = child.localName === 't' ? (child.textContent ?? '') : '\t'
+      if (child.namespaceURI === W && (child.localName === 't' || child.localName === 'tab' || (hyphens && child.localName in HYPHENS))) {
+        const text = child.localName === 't' ? (child.textContent ?? '') : child.localName === 'tab' ? '\t' : HYPHENS[child.localName]
         const run = child.parentElement!
         out.push({ el: child, run, text, start: offset })
         offset += text.length
@@ -395,10 +402,20 @@ const TRACKED = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrCh
 /**
  * Whether a comment from the file is only words that share one look: paragraphs of plain runs, with
  * no pictures, tables, links, line breaks, tracked changes or mixed formatting. Only those can be
- * edited, because the editor shows and changes plain text and the rest would be lost.
+ * edited, because saving writes back everything but the words exactly only for them. So tabs,
+ * special hyphens, symbols, carriage returns, spaces at either end of the text and Word's mark
+ * anywhere but before all the words also keep a comment from being edited.
  */
 export function isPlainComment(comment: Element) {
-  if (Array.from(comment.getElementsByTagNameNS(W, '*')).some((el) => TRACKED.has(el.localName))) return false
+  const all = Array.from(comment.getElementsByTagNameNS(W, '*'))
+  if (all.some((el) => TRACKED.has(el.localName))) return false
+  // Saving puts Word's mark first, once.
+  const marks = all.filter((el) => el.localName === 'annotationRef')
+  const firstText = all.find((el) => el.localName === 't')
+  if (marks.length > 1 || (marks[0] && firstText && marks[0].compareDocumentPosition(firstText) & Node.DOCUMENT_POSITION_PRECEDING)) return false
+  // The edit box trims the text.
+  const text = fullNoteText(comment)
+  if (text !== text.trim()) return false
   let look: string | undefined
   let paragraph: string | undefined
   for (const p of Array.from(comment.children)) {
@@ -411,8 +428,8 @@ export function isPlainComment(comment: Element) {
       if (isW(child, 'pPr', 'proofErr')) continue
       if (!isW(child, 'r')) return false
       const content = Array.from(child.children).filter((c) => !isW(c, 'rPr', 'lastRenderedPageBreak'))
-      if (content.some((c) => !isW(c, 't', 'tab', 'annotationRef'))) return false
-      if (!content.some((c) => isW(c, 't', 'tab'))) continue
+      if (content.some((c) => !isW(c, 't', 'annotationRef'))) return false
+      if (!content.some((c) => isW(c, 't'))) continue
       const key = lookKey(kids(child, 'rPr')[0])
       if (look !== undefined && key !== look) return false
       look = key
@@ -447,7 +464,7 @@ function rewriteComment(el: Element, note: Note) {
   // Word's mark: only the reference and its run's look, even when the run also holds words.
   const markRun = runs.find((r) => kids(r, 'annotationRef').length)
   const markRPr = markRun && kids(markRun, 'rPr')[0]
-  const wordsRun = runs.find((r) => kids(r, 't', 'tab').length)
+  const wordsRun = runs.find((r) => kids(r, 't').length)
   const wordsRPr = wordsRun && kids(wordsRun, 'rPr')[0]
   const lines = note.text.split('\n')
   const last = old.at(-1)
