@@ -2,9 +2,9 @@
 // and setting that up in the agent someone uses. Later AI settings go on this page too.
 
 import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
-import { agentState, markRepaired, useAgentsStatus, type AgentInstalled } from '../collab/agents/status'
+import { agentState, markConnected, markRepaired, recheckDone, useAgentsStatus, type AgentInstalled } from '../collab/agents/status'
 import SKILL from '../collab/agents/SKILL.md?raw'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
@@ -130,9 +130,14 @@ export function AiPage() {
  */
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
-  // What agents_installed said, the address it compared with, and which sync it was asked during or
-  // after. A check asked during the sync, or before it, is out of date once the sync ends.
-  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null; run: number; running: boolean } | null>(null)
+  // What agents_installed said, the address it compared with, which sync it was asked during or
+  // after, and its number. A check asked during the sync, or before it, is out of date once the
+  // sync ends.
+  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null; run: number; running: boolean; n: number } | null>(null)
+  // How many checks have been asked, and how many had been when the last Connect or Remove ended.
+  // A check asked before then may describe the agent as it was before it.
+  const asked = useRef(0)
+  const [changedAt, setChangedAt] = useState(0)
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
   // The address agents reach Writan at now, to tell an agent set up with an older one. Only while
@@ -143,14 +148,24 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   const bridgeError = useAgentsStatus((s) => (s.state === 'error' ? (s.message ?? 'Agents can’t connect.') : null))
   const want = local ? `${local}?agent=${id}` : null
   const installed = checked?.installed ?? null
+  // A Connect error from before agents failed doesn't hide why they can't reach Writan now.
+  const [seenBridgeError, setSeenBridgeError] = useState(bridgeError)
+  if (bridgeError !== seenBridgeError) {
+    setSeenBridgeError(bridgeError)
+    if (bridgeError && note?.error) setNote(null)
+  }
 
   useEffect(() => {
     if (!isTauri) return
     let live = true
     void (async () => {
+      const n = ++asked.current
+      const recheck = useAgentsStatus.getState().sync.recheck?.[id]
       const { invoke } = await import('@tauri-apps/api/core')
       const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: want }).catch(() => null)
-      if (live) setChecked({ installed: next, url: want, run: sync.run, running: sync.running })
+      if (!live) return
+      if (recheck) recheckDone(id, recheck, want, next)
+      setChecked({ installed: next, url: want, run: sync.run, running: sync.running, n })
     })()
     return () => {
       live = false
@@ -167,10 +182,12 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
       setNote({ text, error: false })
       // Set up again at the current address: what the last sync said about it no longer applies.
       // One set up for an address agents have since moved from repairs nothing.
-      markRepaired(id, address)
+      if (what === 'connect') markConnected(id, address)
+      else markRepaired(id, address)
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
     } finally {
+      setChangedAt(asked.current)
       setBusy(null)
       onChange()
     }
@@ -182,12 +199,13 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     agent,
     installed,
     /** Connected, set up only partly, or set up but broken; see agentState. Busy while agents start,
-     * and until a check for the current address, asked after the sync ended, has come back. */
+     * and until a check for the current address, asked after the sync and after the last Connect or
+     * Remove ended, has come back. */
     ...agentState(
       installed,
       sync,
       id,
-      isTauri && (bridge === 'starting' || checked?.url !== want || checked.run !== sync.run || checked.running !== sync.running),
+      isTauri && (bridge === 'starting' || checked?.url !== want || checked.run !== sync.run || checked.running !== sync.running || checked.n <= changedAt),
       bridgeError,
     ),
     busy,

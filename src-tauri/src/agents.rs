@@ -322,28 +322,31 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
         Some(file) => {
             let path = home.join(file);
             let before = std::fs::read_to_string(&path).unwrap_or_default();
-            if !has_server(file, &before) {
-                false
-            } else if file.ends_with(".yaml") && yaml_by_hand(&before) {
-                // Taking it out could leave an alias with no anchor, and the file wouldn't parse.
-                by_hand = true;
-                false
+            let after = if !has_server(file, &before) {
+                None
+            } else if file.ends_with(".toml") {
+                Some(remove_toml_server(&before))
+            } else if file.ends_with(".json") {
+                Some(remove_json_server(file, &before)?)
             } else {
-                let after = if file.ends_with(".toml") {
-                    remove_toml_server(&before)
-                } else if file.ends_with(".json") {
-                    remove_json_server(file, &before)?
-                } else {
-                    remove_yaml_server(&before)
-                };
-                if file.ends_with(".toml") && after.parse::<toml_edit::DocumentMut>().is_err() {
-                    return Err(format!(
-                        "Couldn't take Writan out of {} cleanly, so Writan left it alone.",
-                        tilde(file)
-                    ));
+                // Only the shape Writan writes comes out: line edits might not keep another one
+                // whole, such as a flow mapping across lines or an anchor another server uses.
+                let after = remove_yaml_server(&before);
+                by_hand = after.is_none();
+                after
+            };
+            match after {
+                Some(after) => {
+                    if file.ends_with(".toml") && after.parse::<toml_edit::DocumentMut>().is_err() {
+                        return Err(format!(
+                            "Couldn't take Writan out of {} cleanly, so Writan left it alone.",
+                            tilde(file)
+                        ));
+                    }
+                    write(&path, &after)?;
+                    true
                 }
-                write(&path, &after)?;
-                true
+                None => false,
             }
         }
         None => claude_remove()?,
@@ -542,16 +545,18 @@ pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
         .as_str()
         .map(String::from)
     } else {
-        yaml_server_keys(text)?
-            .into_iter()
-            .find_map(|(key, value)| (key == "url").then_some(value).flatten())
+        match hermes_entry(text) {
+            Hermes::Ours { url, .. } => Some(url),
+            _ => None,
+        }
     }
 }
 
 /// Whether the `writan` server in a config file is the shape Writan writes. Writan writes only
-/// the address, so a TOML or YAML entry with any other key was set up by hand: rewriting it
-/// would lose that key. A JSON rewrite changes only the address, so other settings, such as Pi's
-/// `exposure`, can sit beside it, but a `command` means a stdio server or a wrapper.
+/// the address, so a TOML entry with any other key was set up by hand: rewriting it would lose
+/// that key. A YAML entry must be exactly the two lines Writan writes (`hermes_entry`). A JSON
+/// rewrite changes only the address, so other settings, such as Pi's `exposure`, can sit beside
+/// it, but a `command` means a stdio server or a wrapper.
 fn config_server(agent: &str, file: &str, text: &str) -> Server {
     if file.ends_with(".toml") {
         let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
@@ -579,11 +584,8 @@ fn config_server(agent: &str, file: &str, text: &str) -> Server {
         }
         ours(agent, entry[url_key(file)].as_str())
     } else {
-        if yaml_by_hand(text) {
-            return Server::Custom;
-        }
-        match yaml_server_keys(text).as_deref() {
-            Some([(key, url)]) if key == "url" => ours(agent, url.as_deref()),
+        match hermes_entry(text) {
+            Hermes::Ours { url, .. } => ours(agent, Some(&url)),
             _ => Server::Custom,
         }
     }
@@ -651,31 +653,19 @@ fn remove_json_server(file: &str, text: &str) -> Result<String, String> {
     Ok(s)
 }
 
-/// Our entry out of the YAML config, leaving the rest — and the `mcp_servers:` line itself if
-/// nothing is left under it.
-fn remove_yaml_server(text: &str) -> String {
-    let Some(e) = yaml_entry(text) else {
-        return text.to_string();
+/// Writan's entry out of Hermes's YAML config, leaving the rest, and the `mcp_servers:` line
+/// itself if nothing is left under it. None when the entry isn't the shape Writan writes.
+fn remove_yaml_server(text: &str) -> Option<String> {
+    let (Hermes::Ours { start, .. }, Some(e)) = (hermes_entry(text), yaml_entry(text)) else {
+        return None;
     };
-    let Some((start, stop)) = e.found else {
-        return text.to_string();
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    out.splice(start..stop, []);
+    let mut out: Vec<String> = text.lines().map(String::from).collect();
+    out.splice(start..start + 2, []);
     // Anything non-blank is left under `mcp_servers:`? Then its line stays.
-    let end = out[e.servers + 1..]
-        .iter()
-        .position(|l| !blank(l) && indent_of(l) == 0)
-        .map_or(out.len(), |i| e.servers + 1 + i);
-    if !out[e.servers + 1..end].iter().any(|l| !blank(l)) {
+    if !out[e.servers + 1..e.end - 2].iter().any(|l| !blank(l)) {
         out.remove(e.servers);
     }
-    let mut s = out.join("\n");
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s
+    Some(yaml_join(out, text))
 }
 
 /// Takes Writan's server out of Claude Code the way it went in. Returns whether it was there.
@@ -794,14 +784,16 @@ fn set_json_server(file: &str, text: &str, url: &str) -> Result<String, String> 
     Ok(s)
 }
 
-/// Where `mcp_servers:` and Writan's entry under it are in a YAML file.
+/// Where `mcp_servers:` and a `writan` key under it are in a YAML file.
 struct YamlEntry {
     /// The line with `mcp_servers:`.
     servers: usize,
+    /// The line after the last one under `mcp_servers:`.
+    end: usize,
     /// How far its entries are indented.
     indent: usize,
-    /// Writan's entry: its first line and the line after its last.
-    found: Option<(usize, usize)>,
+    /// The line with the `writan` key, quoted or not.
+    found: Option<usize>,
 }
 
 fn indent_of(line: &str) -> usize {
@@ -826,80 +818,135 @@ fn yaml_entry(text: &str) -> Option<YamlEntry> {
         .iter()
         .find(|l| !blank(l))
         .map_or(2, |l| indent_of(l));
-    let found = (servers + 1..end)
-        .find(|&i| {
-            indent_of(lines[i]) == indent && yaml_key(lines[i]).is_some_and(|(k, _)| k == NAME)
-        })
-        .map(|start| {
-            // A block sequence may sit at its key's own indent, and is still that key's value.
-            let stop = (start + 1..end)
-                .find(|&i| {
-                    !blank(lines[i])
-                        && (indent_of(lines[i]) < indent
-                            || (indent_of(lines[i]) == indent && !sequence_item(lines[i])))
-                })
-                .unwrap_or(end);
-            (start, stop)
-        });
+    let found = (servers + 1..end).find(|&i| {
+        indent_of(lines[i]) == indent && yaml_key(lines[i]).is_some_and(|(k, _)| k == NAME)
+    });
     Some(YamlEntry {
         servers,
+        end,
         indent,
         found,
     })
 }
 
-/// Whether a YAML line is a block sequence item (`- x`), not a document marker (`---`).
-fn sequence_item(line: &str) -> bool {
-    let t = line.trim();
-    t == "-" || t.starts_with("- ")
+/// Hermes's `writan` entry, as far as Writan can tell.
+#[derive(PartialEq, Debug)]
+enum Hermes {
+    Missing,
+    /// Exactly the two lines Writan writes, `writan:` and a more indented `url: <address>`, starting
+    /// at this line, under a plain `mcp_servers:`.
+    Ours {
+        start: usize,
+        url: String,
+    },
+    /// Any other shape, such as a flow mapping, a tag, an anchor, an alias, a merge key, another
+    /// key, a comment inside the entry, or a value on the `writan:` line. Writan's line edits might
+    /// not keep it whole, so Writan never changes it.
+    ByHand,
 }
 
-/// Whether Hermes's `writan` entry uses YAML that Writan's line edits can't keep: an anchor, an
-/// alias or a merge key in the entry, or anything after `mcp_servers:` (such as an anchor, a tag or
-/// a block scalar), a line that taking out the last entry would take out too. Writan treats such an
-/// entry as set up by hand and neither rewrites nor removes it: taking out an anchor would leave
-/// its aliases pointing at nothing, and the file would no longer parse.
-fn yaml_by_hand(text: &str) -> bool {
+fn hermes_entry(text: &str) -> Hermes {
     let Some(e) = yaml_entry(text) else {
-        return false;
+        return Hermes::Missing;
     };
-    let Some((start, stop)) = e.found else {
-        return false;
+    let Some(start) = e.found else {
+        return Hermes::Missing;
     };
     let lines: Vec<&str> = text.lines().collect();
-    let rest = lines[e.servers].trim_end()["mcp_servers:".len()..].trim();
-    (!rest.is_empty() && !rest.starts_with('#')) || lines[start..stop].iter().any(|l| yaml_refs(l))
+    let ours = || {
+        if !yaml_no_value(&lines[e.servers]["mcp_servers:".len()..]) {
+            return None;
+        }
+        if lines[start].trim_end() != format!("{}{NAME}:", " ".repeat(e.indent)) {
+            return None;
+        }
+        let url_line = lines.get(start + 1)?.trim_end();
+        let child = url_line.len() - url_line.trim_start_matches(' ').len();
+        if child <= e.indent {
+            return None;
+        }
+        let url = yaml_plain_value(url_line[child..].strip_prefix("url: ")?.trim_start())?;
+        // Nothing more belongs to the entry: the next line with something on it, past blank lines
+        // and comments no deeper than `writan:`, is no deeper than `writan:`.
+        for line in &lines[start + 2..] {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if indent_of(line) > e.indent || line[..indent_of(line)].contains('\t') {
+                return None;
+            }
+            if !line.trim_start().starts_with('#') {
+                break;
+            }
+        }
+        Some(url)
+    };
+    match ours() {
+        Some(url) => Hermes::Ours { start, url },
+        None => Hermes::ByHand,
+    }
 }
 
-/// Whether a YAML line has an anchor (`&a`), an alias (`*a`) or a merge key (`<<`) outside quotes
-/// and comments. It errs toward yes: a plain value with ` *` or `<<` in it counts too.
-fn yaml_refs(line: &str) -> bool {
-    let starts = |c: char| c.is_whitespace() || matches!(c, '[' | '{' | ',' | ':' | '-' | '?');
-    let mut chars = line.chars().peekable();
-    let mut quote: Option<char> = None;
-    let mut prev = ' ';
-    while let Some(c) = chars.next() {
-        match quote {
-            Some('"') if c == '\\' => {
-                chars.next();
-            }
-            // `''` is a quote inside a single-quoted value.
-            Some('\'') if c == '\'' && chars.peek() == Some(&'\'') => {
-                chars.next();
-            }
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None => match c {
-                '"' | '\'' if starts(prev) => quote = Some(c),
-                '#' if prev.is_whitespace() => return false,
-                '&' | '*' if starts(prev) => return true,
-                '<' if prev == '<' => return true,
-                _ => {}
-            },
+/// Whether the rest of a YAML key line, after its colon, gives the key no value of its own: only
+/// whitespace or a comment.
+fn yaml_no_value(rest: &str) -> bool {
+    rest.trim().is_empty() || (rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#'))
+}
+
+/// A one-line scalar as Writan could have written it: double or single quoted with no quote or
+/// escape inside, or plain with no spaces and no YAML indicator in front. None for anything else,
+/// such as a comment, a tag, an anchor, an alias or a flow mapping.
+fn yaml_plain_value(value: &str) -> Option<String> {
+    for q in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(q) {
+            let inner = inner.strip_suffix(q)?;
+            return (!inner.contains([q, '\\'])).then(|| inner.to_owned());
         }
-        prev = c;
     }
-    false
+    let plain = !value.is_empty()
+        && !value.starts_with([
+            '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '%', '@', '`',
+        ])
+        && !value.ends_with(':')
+        && !value.contains(char::is_whitespace);
+    plain.then(|| value.to_owned())
+}
+
+/// Whether Writan can add its entry to Hermes's config with line edits and leave the rest meaning
+/// what it did: every top-level line is a plain `key:` line, and `mcp_servers:`, if it's there,
+/// has no value on its line (or `{}` with nothing under it) and holds plain `key:` lines at one
+/// indent, with anything deeper belonging to them. Each line under it closes the brackets and
+/// double quotes it opens, so no flow mapping or quoted value runs across lines.
+fn yaml_insertable(lines: &[&str], e: Option<&YamlEntry>) -> bool {
+    let key_line = |l: &str, servers: bool| {
+        yaml_key(l).is_some_and(|(k, _)| k != "<<" && (servers || k != "mcp_servers"))
+    };
+    let top = lines.iter().enumerate().all(|(i, l)| {
+        l.trim().is_empty()
+            || indent_of(l) > 0
+            || l.starts_with('#')
+            || l.trim_end() == "---"
+            || key_line(l, e.is_some_and(|e| e.servers == i))
+    });
+    let Some(e) = e else {
+        return top;
+    };
+    let rest = &lines[e.servers].trim_end()["mcp_servers:".len()..];
+    let body = &lines[e.servers + 1..e.end];
+    let comments = body.iter().all(|l| blank(l));
+    let value_ok = yaml_no_value(rest) || (rest.trim() == "{}" && comments);
+    let closed = |l: &str| {
+        let count = |cs: &[char]| l.chars().filter(|c| cs.contains(c)).count();
+        count(&['{', '[']) == count(&['}', ']']) && count(&['"']) % 2 == 0
+    };
+    top && value_ok
+        && body.iter().all(|l| {
+            l.trim().is_empty()
+                || l.trim_start().starts_with('#')
+                || (!l[..indent_of(l)].contains('\t')
+                    && closed(l)
+                    && (indent_of(l) > e.indent || (indent_of(l) == e.indent && key_line(l, true))))
+        })
 }
 
 /// A YAML block-mapping line's key, without its quotes, and the rest of the line after the colon.
@@ -914,7 +961,8 @@ fn yaml_key(line: &str) -> Option<(String, &str)> {
                 t[close + 1..].trim_start().strip_prefix(':')?,
             )
         }
-        '-' | '?' | '[' | '{' | '#' | '&' | '*' | '!' | '|' | '>' => return None,
+        '-' | '?' | '[' | '{' | '}' | ']' | ',' | '#' | '&' | '*' | '!' | '|' | '>' | '%' | '@'
+        | '`' => return None,
         _ => {
             let colon = t
                 .char_indices()
@@ -931,114 +979,52 @@ fn yaml_key(line: &str) -> Option<(String, &str)> {
     Some((key, rest.trim()))
 }
 
-/// A one-line YAML scalar without its quotes or a comment after it. None for anything else, such as
-/// a flow mapping, an anchor, or a block scalar.
-fn yaml_scalar(value: &str) -> Option<String> {
-    match value.chars().next()? {
-        q @ ('"' | '\'') => {
-            let close = value[1..].find(q)? + 1;
-            let after = value[close + 1..].trim();
-            let inner = &value[1..close];
-            (after.is_empty() || after.starts_with('#'))
-                .then_some(inner)
-                .filter(|inner| !inner.contains('\\'))
-                .map(String::from)
-        }
-        '[' | '{' | '&' | '*' | '!' | '|' | '>' | '#' | '@' | '`' => None,
-        _ => Some(
-            value
-                .split(" #")
-                .next()
-                .unwrap_or(value)
-                .trim_end()
-                .to_owned(),
-        ),
+/// Lines joined back with the line ending the file had.
+fn yaml_join(lines: Vec<String>, text: &str) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut s = lines.join(nl);
+    if !s.is_empty() {
+        s.push_str(nl);
     }
+    s
 }
 
-/// The keys of Hermes's `mcp_servers.writan` mapping, each with its value when that's a one-line
-/// scalar. None when there's no such entry, or when the entry isn't a plain block mapping, such
-/// as a flow mapping on its own line or a key Writan can't read.
-fn yaml_server_keys(text: &str) -> Option<Vec<(String, Option<String>)>> {
-    let e = yaml_entry(text)?;
-    let (start, stop) = e.found?;
-    let lines: Vec<&str> = text.lines().collect();
-    let (_, inline) = yaml_key(lines[start])?;
-    if !(inline.is_empty() || inline.starts_with('#')) {
-        return Some(vec![(String::new(), None)]);
-    }
-    let body: Vec<&str> = lines[start + 1..stop]
-        .iter()
-        .copied()
-        .filter(|l| !blank(l))
-        .collect();
-    let child = body.first().map_or(0, |l| indent_of(l));
-    let mut keys = Vec::new();
-    for line in body {
-        if indent_of(line) != child {
-            // A nested value, such as a list of arguments: not one Writan writes.
-            keys.push((String::new(), None));
-            continue;
-        }
-        match yaml_key(line) {
-            Some((key, value)) => keys.push((key, yaml_scalar(value))),
-            None => keys.push((String::new(), None)),
-        }
-    }
-    Some(keys)
-}
-
-/// Hermes Agent's YAML config with `mcp_servers.writan.url`. Only Writan's entry changes.
+/// Hermes Agent's YAML config with `mcp_servers.writan.url`. Only Writan's entry changes, and
+/// only when it's the shape Writan writes.
 fn set_yaml_server(text: &str, url: &str) -> Result<String, String> {
     let lines: Vec<&str> = text.lines().collect();
-    let Some(e) = yaml_entry(text) else {
-        let sep = if text.is_empty() || text.ends_with('\n') {
-            ""
-        } else {
-            "\n"
-        };
-        return Ok(format!(
-            "{text}{sep}mcp_servers:\n  {NAME}:\n    url: \"{url}\"\n"
-        ));
+    let e = yaml_entry(text);
+    let odd = || "Hermes's config.yaml isn't what Writan expects, so it left it alone.".to_owned();
+    let entry = |indent: usize| {
+        let pad = " ".repeat(indent);
+        [format!("{pad}{NAME}:"), format!("{pad}{pad}url: \"{url}\"")]
     };
-    let rest = lines[e.servers]
-        .trim_end()
-        .trim_start_matches("mcp_servers:")
-        .trim();
-    if !rest.is_empty() && !rest.starts_with('#') && rest != "{}" {
-        return Err("Hermes's mcp_servers is written on one line, so Writan left config.yaml alone. Add it there yourself.".into());
-    }
-    if yaml_by_hand(text) {
-        return Err(
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match (hermes_entry(text), &e) {
+        (Hermes::ByHand, _) => return Err(
             "Writan's server in Hermes's config.yaml was set up by hand, so Writan left it alone."
                 .into(),
-        );
-    }
-    // A list under `mcp_servers:` can't take a `writan:` key.
-    if lines[e.servers + 1..]
-        .iter()
-        .find(|l| !blank(l))
-        .is_some_and(|l| sequence_item(l))
-    {
-        return Err(
-            "Hermes's mcp_servers isn't what Writan expects, so it left config.yaml alone.".into(),
-        );
-    }
-    let pad = " ".repeat(e.indent);
-    let entry = [format!("{pad}{NAME}:"), format!("{pad}{pad}url: \"{url}\"")];
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    match e.found {
-        Some((start, stop)) => {
-            out.splice(start..stop, entry);
+        ),
+        (Hermes::Ours { start, .. }, Some(e)) => {
+            out.splice(start..start + 2, entry(e.indent));
         }
-        None => {
+        _ if !yaml_insertable(&lines, e.as_ref()) => return Err(odd()),
+        (_, Some(e)) => {
             out[e.servers] = "mcp_servers:".into();
-            out.splice(e.servers + 1..e.servers + 1, entry);
+            out.splice(e.servers + 1..e.servers + 1, entry(e.indent));
+        }
+        (_, None) => {
+            let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            let sep = if text.is_empty() || text.ends_with('\n') {
+                ""
+            } else {
+                nl
+            };
+            let [name, url] = entry(2);
+            return Ok(format!("{text}{sep}mcp_servers:{nl}{name}{nl}{url}{nl}"));
         }
     }
-    let mut s = out.join("\n");
-    s.push('\n');
-    Ok(s)
+    Ok(yaml_join(out, text))
 }
 
 #[cfg(test)]
@@ -1260,14 +1246,14 @@ mod tests {
             URL,
         )
         .unwrap();
-        let removed = remove_yaml_server(&added);
+        let removed = remove_yaml_server(&added).unwrap();
         assert_eq!(
             removed,
             "model: x\nmcp_servers:\n    other:\n        url: \"a\"\n# end\ntools: []\n"
         );
         assert!(!has_server("c.yaml", &removed));
         // The only entry: the mcp_servers line goes too.
-        let removed = remove_yaml_server(&set_yaml_server("model: x\n", URL).unwrap());
+        let removed = remove_yaml_server(&set_yaml_server("model: x\n", URL).unwrap()).unwrap();
         assert_eq!(removed, "model: x\n");
         // And re-adding after either works.
         assert!(has_server(
@@ -1445,15 +1431,25 @@ mod tests {
         assert_eq!(read(PI), pi);
         assert_eq!(read(".codex/config.toml"), codex);
 
-        // Writan's own Hermes entry, its keys quoted or not, is still brought up to date.
-        for entry in [
-            format!("url: {old}?agent=hermes # Writan"),
-            format!("'url': '{old}?agent=hermes'"),
+        // Writan's Hermes entry, plain, single quoted or double quoted, is brought up to date.
+        for value in [
+            format!("{old}?agent=hermes"),
+            format!("'{old}?agent=hermes'"),
+            format!("\"{old}?agent=hermes\""),
         ] {
-            let hermes = format!("mcp_servers:\n  'writan':\n    {entry}\n");
+            let hermes = format!("mcp_servers:\n  writan:\n    url: {value}\n");
             write(&home.join(".hermes/config.yaml"), &hermes).unwrap();
             let got = installed(home, "hermes", Some(&format!("{now}?agent=hermes"))).unwrap();
-            assert!(got.mcp && got.stale && !got.custom, "{entry}: {got:?}");
+            assert!(got.mcp && got.stale && !got.custom, "{value}: {got:?}");
+        }
+        // A quoted key or a comment in the entry isn't the shape Writan writes.
+        for hermes in [
+            format!("mcp_servers:\n  'writan':\n    url: \"{old}?agent=hermes\"\n"),
+            format!("mcp_servers:\n  writan:\n    url: {old}?agent=hermes # Writan\n"),
+        ] {
+            write(&home.join(".hermes/config.yaml"), &hermes).unwrap();
+            let got = installed(home, "hermes", Some(&format!("{now}?agent=hermes"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{hermes}: {got:?}");
         }
     }
 
@@ -1570,42 +1566,22 @@ mod tests {
                 "Left its MCP server, which was set up by hand."
             );
         }
-        // `&`, `*` and `<<` inside a quoted value, mid-word, or in a comment are only text.
-        for line in [
-            "    url: \"http://a/?x=1&y=*2<<3\"",
-            "    url: 'it''s &a *b'",
-            "    url: http://a/?x=1&y=2",
-            "    url: x # &a *b <<",
-        ] {
-            assert!(!yaml_refs(line), "{line}");
-        }
-        for line in [
-            "  writan: &a",
-            "    url: *u",
-            "    <<: *base",
-            "  - &a x",
-            "  a: [*b]",
-        ] {
-            assert!(yaml_refs(line), "{line}");
-        }
+        // An anchor in another server doesn't make Writan's entry hand-made.
         let plain = format!(
             "mcp_servers:\n  writan:\n    url: \"{old}\"\n  other: &o\n    url: x\nb: *o\n"
         );
-        assert!(!yaml_by_hand(&plain));
+        assert!(matches!(hermes_entry(&plain), Hermes::Ours { .. }));
         assert_eq!(
-            remove_yaml_server(&plain),
+            remove_yaml_server(&plain).unwrap(),
             "mcp_servers:\n  other: &o\n    url: x\nb: *o\n"
         );
     }
 
     #[test]
     fn hermes_lists_stay_whole() {
-        // A list may sit at its key's indent: it's still Writan's entry, so it goes with it.
+        // A list may sit at its key's indent. It isn't Writan's shape, so it stays.
         let text = "mcp_servers:\n  writan:\n  - a\n  - b\n  other:\n    url: x\n";
-        assert_eq!(
-            remove_yaml_server(text),
-            "mcp_servers:\n  other:\n    url: x\n"
-        );
+        assert_eq!(remove_yaml_server(text), None);
         assert_eq!(config_server("hermes", "c.yaml", text), Server::Custom);
         // A list under `mcp_servers:` can't take a `writan:` key.
         for text in [
@@ -1658,6 +1634,228 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    const OLD_HERMES: &str = "http://127.0.0.1:1/mcp/OldSecretToken_1234-x?agent=hermes";
+
+    /// Hermes configs whose `writan` entry Writan didn't write, or doesn't write any more.
+    fn hermes_by_hand() -> Vec<String> {
+        let old = OLD_HERMES;
+        vec![
+            // The review's cases: a flow mapping across lines, cut at its same-indent line, and a tag.
+            format!("mcp_servers:\n  writan: {{url: \"{old}\",\n  headers: &headers {{X-Key: \"1\"}}}}\n  other:\n    url: \"http://b\"\n    headers: *headers\n"),
+            format!("mcp_servers:\n  writan: !!map\n    url: \"{old}\"\n"),
+            format!("mcp_servers:\n  writan: {{url: \"{old}\"}}\n"),
+            format!("mcp_servers:\n  writan: &shared\n    url: \"{old}\"\n  other: *shared\n"),
+            format!("mcp_servers:\n  writan:\n    url: &u \"{old}\"\n  other:\n    url: *u\n"),
+            format!("base: &base\n  timeout: 5\nmcp_servers:\n  writan:\n    <<: *base\n    url: \"{old}\"\n"),
+            format!("u: &u \"{old}\"\nmcp_servers:\n  writan:\n    url: *u\n"),
+            format!("mcp_servers: &servers\n  writan:\n    url: \"{old}\"\nbackup: *servers\n"),
+            format!("mcp_servers: !!map\n  writan:\n    url: \"{old}\"\n"),
+            format!("mcp_servers:\n  writan:\n    url: !!str \"{old}\"\n"),
+            format!("mcp_servers:\n  'writan':\n    url: \"{old}\"\n"),
+            format!("mcp_servers:\n  writan: # Writan\n    url: \"{old}\"\n"),
+            format!("mcp_servers:\n  writan:\n    url: {old} # Writan\n"),
+            format!("mcp_servers:\n  writan:\n    url: \"{old}\"\n    # more below\n"),
+            format!("mcp_servers:\n  writan:\n    url: \"{old}\"\n  # a comment between\n    timeout: 5\n"),
+            format!("mcp_servers:\n  writan:\n    url: \"{old}\"\n    timeout: 5\n"),
+            format!("mcp_servers:\n  writan:\n    timeout: 5\n    url: \"{old}\"\n"),
+            format!("mcp_servers:\n  writan:\n    url: {old}\n      ?more=1\n"),
+            format!("mcp_servers:\n  writan:\n    url: \"{old}\n      more\"\n"),
+            format!("mcp_servers:\n  writan:\n    \"command\": writan-wrapper\n    url: \"{old}\"\n"),
+            "mcp_servers:\n  writan:\n    command: writan-mcp\n".into(),
+            "mcp_servers:\n  writan:\n  - a\n  - b\n  other:\n    url: x\n".into(),
+            "mcp_servers:\n  writan:\n".into(),
+            format!("mcp_servers:\n  writan:\n\turl: \"{old}\"\n"),
+        ]
+    }
+
+    /// Every Hermes config the tests use, Writan's shape or not.
+    fn hermes_fixtures() -> Vec<String> {
+        let old = OLD_HERMES;
+        let mut all: Vec<String> = [
+            "",
+            "model: x",
+            "model: x\n",
+            "model: x\nmcp_servers:\n    other:\n        url: \"a\"\n# end\ntools: []\n",
+            "mcp_servers: {}\n",
+            "mcp_servers: {a: {url: b}}\n",
+            "mcp_servers:\n---\nx: 1\n",
+            "mcp_servers:\n- a\n",
+            "mcp_servers:\n  - a\n",
+            "mcp_servers:\n\n  # x\n  - a\n",
+            "mcp_servers: # servers\n  other:\n    url: x\n",
+            "mcp_servers: &s\n  other:\n    url: x\nb: *s\n",
+            "mcp_servers:\n  other: {url: a,\n  x: 1}\n",
+            "mcp_servers:\n    a:\n      url: x\n  b:\n    url: y\n",
+            "base: &b\n  x: {url: y}\nmcp_servers:\n  <<: *b\n",
+            "base: &b\n  x: 1\n<<: *b\n",
+            "\"mcp_servers\":\n  other:\n    url: x\n",
+            "mcp_servers :\n  other:\n    url: x\n",
+            "{model: x}\n",
+            "- a\n",
+            "model: x\n...\n",
+            "mcp_servers:\n\tother:\n\t\turl: x\n",
+            "model: x\r\nmcp_servers:\r\n  other:\r\n    url: a\r\n",
+        ]
+        .map(String::from)
+        .to_vec();
+        for value in [old.to_string(), format!("'{old}'"), format!("\"{old}\"")] {
+            all.push(format!("mcp_servers:\n  writan:\n    url: {value}\n"));
+        }
+        all.extend([
+            format!("model: x\nmcp_servers:\n    other:\n        url: \"a\"\n    writan:\n        url: \"{old}\"\n\n# end\ntools: []\n"),
+            format!("mcp_servers: # ours\n  writan:\n      url: \"{old}\"   \n  # next\n  other: &o\n    url: x\nb: *o\n"),
+            format!("mcp_servers:\n  writan:\n    url: \"{old}\"\n# the rest\n"),
+            format!("mcp_servers:\r\n  writan:\r\n    url: \"{old}\"\r\n  other:\r\n    url: a\r\n"),
+        ]);
+        all.extend(hermes_by_hand());
+        all
+    }
+
+    #[test]
+    fn hermes_entries_set_up_by_hand_stay_as_they_are() {
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
+        for hermes in &hermes_by_hand() {
+            assert_eq!(hermes_entry(hermes), Hermes::ByHand, "{hermes}");
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let config = home.join(".hermes/config.yaml");
+            write(&config, hermes).unwrap();
+            write(&home.join(".hermes/skills/writan/SKILL.md"), "skill").unwrap();
+            let got = installed(home, "hermes", Some(&format!("{now}?agent=hermes"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{hermes}: {got:?}");
+            let done = sync(home, now, "skill", |agent, _| {
+                panic!("{agent}'s server was set up by hand, so sync leaves it alone")
+            })
+            .unwrap();
+            assert!(done.failed.is_empty(), "{hermes}: {done:?}");
+            assert_eq!(
+                set_yaml_server(hermes, &format!("{now}?agent=hermes")),
+                Err("Writan's server in Hermes's config.yaml was set up by hand, so Writan left it alone.".into()),
+                "{hermes}"
+            );
+            assert_eq!(
+                remove(home, "hermes").unwrap(),
+                "Removed its skill. Left its MCP server, which was set up by hand.",
+                "{hermes}"
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), *hermes);
+        }
+    }
+
+    #[test]
+    fn hermes_connect_and_remove_change_only_writans_two_lines() {
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x?agent=hermes";
+        let lines = |t: &str| t.lines().map(String::from).collect::<Vec<_>>();
+        let without = |mut l: Vec<String>, start: usize| {
+            l.drain(start..start + 2);
+            l
+        };
+        // The line endings a rewrite keeps: the file's own.
+        let endings_kept = |before: &str, after: &str| {
+            !before.contains("\r\n") || !after.replace("\r\n", "").contains('\n')
+        };
+        for text in &hermes_fixtures() {
+            let was = hermes_entry(text);
+            let before = match &was {
+                Hermes::Ours { start, .. } => without(lines(text), *start),
+                _ => lines(text),
+            };
+
+            if let Ok(out) = set_yaml_server(text, now) {
+                assert_ne!(
+                    was,
+                    Hermes::ByHand,
+                    "Connect changed a hand-made entry: {text}"
+                );
+                let Hermes::Ours { start, url } = hermes_entry(&out) else {
+                    panic!("Connect wrote another shape: {text} -> {out}");
+                };
+                assert_eq!(url, now);
+                let pad = " ".repeat(yaml_entry(&out).unwrap().indent);
+                let got = lines(&out);
+                assert_eq!(got[start], format!("{pad}writan:"), "{out}");
+                assert_eq!(got[start + 1], format!("{pad}{pad}url: \"{now}\""), "{out}");
+                // Everything else stays, give or take the `mcp_servers:` line Connect adds, or the
+                // `{}` it takes off that line.
+                let rest = without(got, start);
+                let mut allowed = vec![before.clone()];
+                match yaml_entry(text) {
+                    None => {
+                        assert!(out.starts_with(text.as_str()), "{text} -> {out}");
+                        allowed.push([before.clone(), vec!["mcp_servers:".into()]].concat());
+                    }
+                    Some(e) => {
+                        let mut b = before.clone();
+                        b[e.servers] = "mcp_servers:".into();
+                        allowed.push(b);
+                    }
+                }
+                assert!(allowed.contains(&rest), "{text} -> {out}");
+                assert!(endings_kept(text, &out), "{text:?} -> {out:?}");
+            }
+
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join(".hermes/config.yaml");
+            write(&config, text).unwrap();
+            remove(home.path(), "hermes").unwrap();
+            let after = std::fs::read_to_string(&config).unwrap();
+            if after == *text {
+                continue;
+            }
+            assert!(
+                matches!(was, Hermes::Ours { .. }),
+                "Remove changed a config without Writan's shape: {text} -> {after}"
+            );
+            let mut want = before.clone();
+            if lines(&after) != want {
+                // Nothing but blank lines and comments was left under `mcp_servers:`.
+                want.remove(yaml_entry(text).unwrap().servers);
+            }
+            assert_eq!(lines(&after), want, "{text}");
+            assert!(endings_kept(text, &after), "{text:?} -> {after:?}");
+        }
+    }
+
+    #[test]
+    fn hermes_connect_adds_only_to_plain_block_yaml() {
+        let odd = "Hermes's config.yaml isn't what Writan expects, so it left it alone.";
+        for text in [
+            "mcp_servers: {a: {url: b}}\n",
+            "mcp_servers:\n- a\n",
+            "mcp_servers:\n  - a\n",
+            "mcp_servers:\n\n  # x\n  - a\n",
+            "mcp_servers: &s\n  other:\n    url: x\nb: *s\n",
+            "mcp_servers: !!map\n  other:\n    url: x\n",
+            // A flow mapping across lines in another server, and an indent that changes.
+            "mcp_servers:\n  other: {url: a,\n  x: 1}\n",
+            "mcp_servers:\n    a:\n      url: x\n  b:\n    url: y\n",
+            "base: &b\n  x: {url: y}\nmcp_servers:\n  <<: *b\n",
+            "mcp_servers:\n\tother:\n\t\turl: x\n",
+            // No plain `mcp_servers:` line, but the file isn't a plain block mapping either.
+            "base: &b\n  x: 1\n<<: *b\n",
+            "\"mcp_servers\":\n  other:\n    url: x\n",
+            "mcp_servers :\n  other:\n    url: x\n",
+            "{model: x}\n",
+            "- a\n",
+            "model: x\n...\n",
+        ] {
+            assert_eq!(set_yaml_server(text, URL), Err(odd.into()), "{text}");
+        }
+        for (text, want) in [
+            ("", format!("mcp_servers:\n  writan:\n    url: \"{URL}\"\n")),
+            (
+                "mcp_servers: # servers\n  other:\n    url: x\n",
+                format!("mcp_servers:\n  writan:\n    url: \"{URL}\"\n  other:\n    url: x\n"),
+            ),
+            (
+                "model: x\r\nmcp_servers:\r\n  other:\r\n    url: a\r\n",
+                format!("model: x\r\nmcp_servers:\r\n  writan:\r\n    url: \"{URL}\"\r\n  other:\r\n    url: a\r\n"),
+            ),
+        ] {
+            assert_eq!(set_yaml_server(text, URL).unwrap(), want, "{text}");
         }
     }
 }
