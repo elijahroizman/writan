@@ -21,6 +21,13 @@ const raw = (id, author, paraId, runs) =>
 const shared = raw(2, 'Ada Lovelace', '1A000003', '<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/><w:t>Shared remark</w:t></w:r>')
 // Bold in the middle and a line break: editing as plain text would lose them.
 const rich = raw(3, 'Ada Lovelace', '1A000004', '<w:r><w:annotationRef/></w:r><w:r><w:t xml:space="preserve">Rich </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:br/><w:t>remark</w:t></w:r>')
+// Two paragraphs in different styles: saving them as one line would lose the second style.
+const styles =
+  '<w:comment w:id="4" w:author="Ada Lovelace" w:date="2025-03-04T05:06:07Z" w:initials="X"><w:p w14:paraId="1A000005"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:annotationRef/></w:r><w:r><w:t>Styled first</w:t></w:r></w:p><w:p w14:paraId="1A000006"><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>Styled second</w:t></w:r></w:p></w:comment>'
+// Tracked formatting: copying the run would repeat the change's id.
+const tracked = raw(5, 'Ada Lovelace', '1A000007', '<w:r><w:annotationRef/></w:r><w:r><w:rPr><w:b/><w:rPrChange w:id="90" w:author="Ada Lovelace" w:date="2025-03-04T05:06:07Z"><w:rPr/></w:rPrChange></w:rPr><w:t>Tracked look</w:t></w:r>')
+// Only a spelling language and no proofing set on the second run: the look is still one.
+const proofed = raw(6, 'Ada Lovelace', '1A000008', '<w:r><w:annotationRef/></w:r><w:r><w:t xml:space="preserve">Proofed </w:t></w:r><w:r><w:rPr><w:lang w:val="en-GB"/><w:noProof/></w:rPr><w:t>words</w:t></w:r>')
 const zip = new JSZip()
 zip.file(
   '[Content_Types].xml',
@@ -33,10 +40,10 @@ zip.file(
 )
 zip.file(
   'word/document.xml',
-  `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:p w14:paraId="0A000002"><w:commentRangeStart w:id="2"/><w:r><w:t>Second paragraph</w:t></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p w14:paraId="0A000003"><w:commentRangeStart w:id="3"/><w:r><w:t>Third paragraph</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p><w:sectPr/></w:body></w:document>`,
+  `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body><w:p w14:paraId="0A000001"><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>the commented words</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> after.</w:t></w:r></w:p><w:p w14:paraId="0A000002"><w:commentRangeStart w:id="2"/><w:r><w:t>Second paragraph</w:t></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p w14:paraId="0A000003"><w:commentRangeStart w:id="3"/><w:r><w:t>Third paragraph</w:t></w:r><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p>${[4, 5, 6].map((n) => `<w:p w14:paraId="0A00000${n}"><w:commentRangeStart w:id="${n}"/><w:r><w:t>${['Fourth', 'Fifth', 'Sixth'][n - 4]} paragraph</w:t></w:r><w:commentRangeEnd w:id="${n}"/><w:r><w:commentReference w:id="${n}"/></w:r></w:p>`).join('')}<w:sectPr/></w:body></w:document>`,
 )
-zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}</w:comments>`)
-zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/></w15:commentsEx>`)
+zip.file('word/comments.xml', `<w:comments xmlns:w="${W}" xmlns:w14="${W14}">${comment(0, 'Grace Hopper', '1A000001', 'Original remark')}${comment(1, 'Alan Turing', '1A000002', 'Original reply')}${shared}${rich}${styles}${tracked}${proofed}</w:comments>`)
+zip.file('word/commentsExtended.xml', `<w15:commentsEx xmlns:w15="${W15}"><w15:commentEx w15:paraId="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000002" w15:paraIdParent="1A000001" w15:done="0"/><w15:commentEx w15:paraId="1A000003" w15:done="0"/><w15:commentEx w15:paraId="1A000004" w15:done="0"/><w15:commentEx w15:paraId="1A000006" w15:done="0"/><w15:commentEx w15:paraId="1A000007" w15:done="0"/><w15:commentEx w15:paraId="1A000008" w15:done="0"/></w15:commentsEx>`)
 mkdirSync(TMP, { recursive: true })
 writeFileSync(source, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
 
@@ -130,6 +137,25 @@ try {
   check('a comment with mixed formatting or a line break can’t be edited', await richEdit.isDisabled())
   check('its edit button says why', /mixed formatting/.test((await richEdit.getAttribute('title')) ?? ''), await richEdit.getAttribute('title'))
 
+  for (const [anchor, what] of [
+    ['Fourth paragraph', 'paragraphs in different styles'],
+    ['Fifth paragraph', 'tracked formatting'],
+  ]) {
+    const c = page.locator('.comment', { hasText: anchor })
+    await c.click()
+    check(`a comment with ${what} can’t be edited`, await c.getByRole('button', { name: 'Edit comment' }).isDisabled())
+  }
+  // Spelling settings on one run don't count as another look.
+  const proofedCard = page.locator('.comment', { hasText: 'Sixth paragraph' })
+  await proofedCard.click()
+  const proofedEdit = proofedCard.getByRole('button', { name: 'Edit comment' })
+  check('a run that only sets the spelling language doesn’t stop editing', !(await proofedEdit.isDisabled()), await proofedEdit.getAttribute('title'))
+  await proofedEdit.click()
+  check('it opens with the words of both runs', (await box.inputValue()) === 'Proofed words', await box.inputValue())
+  await box.fill('Edited proofed')
+  await page.keyboard.press(submitKey)
+  await text('Edited proofed').waitFor()
+
   // Leaving a thread closes its edit box.
   await card.click()
   await card.getByRole('button', { name: 'Edit comment' }).click()
@@ -149,7 +175,7 @@ try {
   check('edited comments keep their style and Word’s comment mark', /CommentText/.test(first) && /<w:annotationRef\/>/.test(first) && /CommentReference/.test(first) && /<w:i\/>/.test(first))
   check('the last paragraph keeps the id its thread is known by', /w14:paraId="1A000001"/.test(first) && /w14:paraId="1A000002"/.test(reply.slice(reply.lastIndexOf('<w:p '))))
   check('the reply still answers the comment', /w15:paraId="1A000002"[^>]*w15:paraIdParent="1A000001"|w15:paraIdParent="1A000001"[^>]*w15:paraId="1A000002"/.test(ex), ex)
-  check('there are still exactly four comments', (comments.match(/<w:comment /g) ?? []).length === 4)
+  check('there are still exactly seven comments', (comments.match(/<w:comment /g) ?? []).length === 7)
   const sharedXml = commentXml(comments, 2)
   check(
     'a mark sharing its run with the words keeps only the mark, so the old words don’t come back',
@@ -157,13 +183,17 @@ try {
     sharedXml,
   )
   check('a rich comment is saved as it was', commentXml(comments, 3) === rich, commentXml(comments, 3))
+  check('a comment with paragraphs in different styles is saved as it was', commentXml(comments, 4) === styles, commentXml(comments, 4))
+  check('a comment with tracked formatting is saved as it was', commentXml(comments, 5) === tracked, commentXml(comments, 5))
+  const proofedXml = commentXml(comments, 6)
+  check('a comment with a spelling-only run saves its new words', proofedXml.includes('Edited proofed') && !proofedXml.includes('Proofed'), proofedXml)
   check('the document’s markers are not doubled', (document.match(/<w:commentRangeStart w:id="0"\/>/g) ?? []).length === 1 && (document.match(/<w:commentReference w:id="1"\/>/g) ?? []).length === 1)
 
   writeFileSync(savedCopy, Buffer.from(saved))
   await open(page, savedCopy)
   const visible = (t) => page.locator('.comment-text:visible', { hasText: t })
   await visible('Edited remark').waitFor()
-  check('the saved file reopens with the edited comment and reply', (await visible('Edited reply').count()) === 1 && (await page.locator('.comment:visible').count()) === 3)
+  check('the saved file reopens with the edited comment and reply', (await visible('Edited reply').count()) === 1 && (await page.locator('.comment:visible').count()) === 6)
   await page.screenshot({ path: join(TMP, 'comments-edit.png') })
 
   // Editing again after a save, then saving again, doesn't pile up text.
