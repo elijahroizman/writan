@@ -140,6 +140,7 @@ const init =
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
 await page.addInitScript(installPerfProbe)
+page.on('crash', () => console.error('The page crashed.'))
 const infos = []
 page.on('console', (m) => {
   if (m.type() === 'info' && m.text().startsWith('[engine]')) infos.push(m.text())
@@ -363,7 +364,9 @@ try {
     const openMT = await finishProbe(page)
 
     await resetProbe(page)
-    await page.keyboard.press('Control+f')
+    // On a Mac the app leaves ⌘F to its menu bar, so send what the menu sends.
+    if (process.platform === 'darwin') await page.evaluate(() => window.__fake.emit('menu', 'find'))
+    else await page.keyboard.press('Control+f')
     const findInput = page.locator('.view[data-active="true"] .find-bar input, .find-bar input').first()
     await findInput.waitFor({ state: 'visible', timeout: 10000 })
     const tSearch = performance.now()
@@ -779,6 +782,10 @@ try {
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   }
+} catch (e) {
+  // What the page said before it failed, such as an engine error.
+  if (logs.length) console.error(logs.join('\n'))
+  throw e
 } finally {
   // For scripts/perf-compare.mjs: the page's memory after full collections, once the scenario is
   // done. It is steadier than the peak, which depends on when the collector runs.
