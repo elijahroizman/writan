@@ -451,6 +451,12 @@ impl WordDoc {
         json(&self.view.style_options())
     }
 
+    /// What Enter gives after each paragraph style, as `{ styleId: nextStyleId }`.
+    #[wasm_bindgen(js_name = styleNexts)]
+    pub fn style_nexts(&self) -> String {
+        json(&self.view.style_nexts())
+    }
+
     #[wasm_bindgen(js_name = pageSetup)]
     pub fn page_setup(&self) -> String {
         json(&self.view.page_setup_state())

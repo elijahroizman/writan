@@ -8,6 +8,7 @@ use office_core::xml::ns;
 use office_engine::pos;
 use office_engine::text;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 use super::{image_crop, StoryId, WordView};
 use crate::{word, StoryKind, StyleKind};
@@ -94,8 +95,6 @@ pub struct CropState {
 pub struct StyleOption {
     pub style_id: String,
     pub name: String,
-    /// The style Enter gives after this one, when the style sheet says.
-    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -278,7 +277,7 @@ impl WordView {
             .styles
             .iter()
             .filter(|s| s.kind == StyleKind::Paragraph && (s.quick || s.default))
-            .map(|s| StyleOption { style_id: s.id.clone(), name: display_name(&s.name), next: s.next.clone() })
+            .map(|s| StyleOption { style_id: s.id.clone(), name: display_name(&s.name) })
             .collect();
         for (id, name) in [
             ("Normal", "Normal"),
@@ -290,8 +289,28 @@ impl WordView {
             ("Quote", "Quote"),
         ] {
             if !out.iter().any(|o| o.style_id == id || o.name == name) {
-                let next = crate::styles::builtin(id).and_then(|el| el.child(ns::W, "next").and_then(val).map(str::to_string));
-                out.push(StyleOption { style_id: id.into(), name: name.into(), next });
+                out.push(StyleOption { style_id: id.into(), name: name.into() });
+            }
+        }
+        out
+    }
+
+    /// The style Enter gives after each paragraph style, by style id: every paragraph style in the
+    /// document's style sheet, and the built-in styles `style_options` offers but the sheet lacks.
+    pub fn style_nexts(&self) -> BTreeMap<String, String> {
+        let Some(w) = word(&self.doc) else { return BTreeMap::new() };
+        let mut out = BTreeMap::new();
+        for s in w.styles.styles.iter().filter(|s| s.kind == StyleKind::Paragraph) {
+            if let Some(next) = &s.next {
+                out.insert(s.id.clone(), next.clone());
+            }
+        }
+        for o in self.style_options() {
+            if w.styles.get(&o.style_id).is_some() {
+                continue;
+            }
+            if let Some(next) = crate::styles::builtin(&o.style_id).and_then(|el| el.child(ns::W, "next").and_then(val).map(str::to_string)) {
+                out.insert(o.style_id, next);
             }
         }
         out
