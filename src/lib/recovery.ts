@@ -513,8 +513,7 @@ async function load(): Promise<RecoveredDoc[]> {
 /**
  * recover() reopened these documents in new tabs: move each copy (and its WAL ops) to its new tab
  * id as stored. Writes the new WAL rows before moving `docs` and deletes old WAL rows last so an
- * interrupted adoption never leaves a base snapshot without its WAL ops. A tab that kept its old id
- * (a restored split pane) keeps its WAL rows where they are, under the generation they were written with.
+ * interrupted adoption never leaves a base snapshot without its WAL ops.
  */
 function adopt(pairs: [string, string][]) {
   const { tabs } = useWorkspace.getState()
@@ -525,8 +524,7 @@ function adopt(pairs: [string, string][]) {
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
     const { ops, ...baseDoc } = doc
-    const inPlace = oldId === tabId
-    const gen = baseDoc.walGen ?? (!inPlace && (doc.kind === 'docx' || doc.kind === 'pptx' || doc.kind === 'xlsx') ? newWalGen() : undefined)
+    const gen = baseDoc.walGen ?? (doc.kind === 'docx' || doc.kind === 'pptx' || doc.kind === 'xlsx' ? newWalGen() : undefined)
     const nextDoc: RecoveredDoc = {
       ...baseDoc,
       id: tabId,
@@ -536,7 +534,7 @@ function adopt(pairs: [string, string][]) {
       ...(gen ? { walGen: gen } : {}),
     }
     inFlightTabs.add(tabId)
-    return [{ oldId, doc: nextDoc, gen, ops: ops ?? [], inPlace }]
+    return [{ oldId, doc: nextDoc, gen, ops: ops ?? [] }]
   })
   if (!moves.length) return
   void (async () => {
@@ -544,8 +542,8 @@ function adopt(pairs: [string, string][]) {
       await enqueueStrict(async () => {
         // 1. Copy WAL ops under each new tabId first (oldId's docs and ops remain untouched).
         await withWal('readwrite', (s) => {
-          for (const { doc, gen, ops, inPlace } of moves) {
-            if (!ops.length || inPlace) continue
+          for (const { doc, gen, ops } of moves) {
+            if (!ops.length) continue
             s.delete(walRangeFor(doc.id))
             for (let i = 0; i < ops.length; i++) {
               s.put({ docId: doc.id, seq: i + 1, gen, op: ops[i] } satisfies WalEntry)

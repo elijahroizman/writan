@@ -404,8 +404,7 @@ interface WorkspaceState {
   moveInGroup(id: string, toIndex: number): void
   /** Close every picture in a group, asking about each unsaved one. False if one stays open. */
   closeGroup(group: string): Promise<boolean>
-  /** `ids` gives a file's new tab a known id instead of a fresh one (a restored split pane keeps its own). */
-  openPaths(paths: string[], opts?: { lazyExcept?: string | null; ids?: ReadonlyMap<string, string> }): Promise<void>
+  openPaths(paths: string[], opts?: { lazyExcept?: string | null }): Promise<void>
   openFiles(files: platform.OpenedFile[]): void
   openDialog(): Promise<void>
   /**
@@ -448,7 +447,7 @@ interface WorkspaceState {
   closeAll(): Promise<boolean>
   reopenClosed(): Promise<void>
   /** Open a second, independent tab on the same file (e.g. a textbook's questions and answers side by side). */
-  duplicateTab(id?: string, opts?: { copyId?: string }): Promise<void>
+  duplicateTab(id?: string): Promise<void>
   closeOthers(id: string): Promise<void>
   removeRecent(path: string): void
   clearRecents(): void
@@ -703,11 +702,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         toRead.map(async ({ path, kind }): Promise<DocTab | null> => {
           const title = stripExtension(platform.basename(path))
           if (deferInactive && path !== opts.lazyExcept) {
-            return { id: opts?.ids?.get(path) ?? newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
+            return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
             const bytes = await platform.readFile(path)
-            const id = opts?.ids?.get(path) ?? newId()
+            const id = newId()
             await remember(id, bytes, false)
             return { id, kind, title, path, bytes, loadId: 0, dirty: false }
           } catch (err) {
@@ -1073,7 +1072,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       return true
     },
 
-    duplicateTab: async (id, opts) => {
+    duplicateTab: async (id) => {
       const tab = activeDoc(id)
       if (!tab) return
       try {
@@ -1083,7 +1082,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!)
         const base = tab.title.replace(/ \(\d+\)$/, '')
         const copies = get().tabs.filter((t) => t.path === tab.path && t.path !== null).length
-        const id = opts?.copyId && !get().tabs.some((t) => t.id === opts.copyId) ? opts.copyId : newId()
+        const id = newId()
         // A copy read fresh starts from what's on disk now; one with unsaved edits, from what the original last read.
         if (!fromEditor && bytes) await remember(id, bytes, false)
         else if (disk.has(tab.id)) disk.set(id, disk.get(tab.id)!)
@@ -1202,12 +1201,10 @@ interface Session {
   /** Pictures opened together, by their files, so they reopen as one tab. */
   groups?: string[][]
   /**
-   * Split view by its panes' files, the pane in front and the
-   * divider's place. The same file in both panes reopens as a copy, as it was made. `tabs` are the
-   * panes' tab ids, which unsaved changes are stored under. Restoring gives the panes these ids
-   * again, so the session and recovery name a pane the same way however a restart ends.
+   * Split view by its panes' files (tab ids change on every launch), the pane in front and the
+   * divider's place. Only a split of two different files is saved.
    */
-  split?: { paths: [string, string]; focus: 0 | 1; ratio: number; tabs?: [string, string] }
+  split?: { paths: [string, string]; focus: 0 | 1; ratio: number }
 }
 
 // Read once at startup, before anything can overwrite it.
@@ -1244,8 +1241,8 @@ export function persistSession() {
     .filter((paths) => paths.length)
   // A pane with no file of its own (untitled, or only in the browser) can't be found again.
   const panes = split?.map((id) => tabs.find((t) => t.id === id)?.path) ?? []
-  const splitPaths = panes.length === 2 && panes.every((p) => p && !p.startsWith('browser:')) ? (panes as [string, string]) : null
-  const splitSaved: Session['split'] = splitPaths ? { paths: splitPaths, focus: split![1] === activeId ? 1 : 0, ratio: splitRatio, tabs: split! } : undefined
+  const splitPaths = panes.length === 2 && panes[0] !== panes[1] && panes.every((p) => p && !p.startsWith('browser:')) ? (panes as [string, string]) : null
+  const splitSaved: Session['split'] = splitPaths ? { paths: splitPaths, focus: split![1] === activeId ? 1 : 0, ratio: splitRatio } : undefined
   const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}), ...(splitSaved ? { split: splitSaved } : {}) } satisfies Session)
   if (serialized === lastPersistedSession) return
   lastPersistedSession = serialized
@@ -1253,13 +1250,11 @@ export function persistSession() {
 }
 
 export async function restoreSession() {
-  // The tab each split pane had in the last run, by the id it has now.
-  let panes = new Map<string, string>()
   try {
-    panes = await reopen(initialSession)
+    await reopen(initialSession)
   } finally {
     try {
-      await recover(initialSession, panes)
+      await recover(initialSession)
     } finally {
       // Recovery can bring an untitled tab to the front, which split view can't hold.
       const { split, activeId, tabs } = useWorkspace.getState()
@@ -1270,8 +1265,8 @@ export async function restoreSession() {
   }
 }
 
-async function reopen(session: Session): Promise<Map<string, string>> {
-  if (!session.paths.length) return new Map()
+async function reopen(session: Session) {
+  if (!session.paths.length) return
   // A kind this build no longer has (a plugin that was removed) is left out, with no error.
   const known = session.paths.filter((path) => kindFromPath(path))
   const found = await Promise.all(known.map((path) => platform.pathExists(path)))
@@ -1279,7 +1274,7 @@ async function reopen(session: Session): Promise<Map<string, string>> {
   const { openPaths } = useWorkspace.getState()
   // Open in order without moving focus around, reading only the active tab upfront.
   useWorkspace.setState({ activeId: HOME_TAB_ID })
-  await openPaths(existing, { lazyExcept: session.active ?? null, ids: paneIds(session.split) })
+  await openPaths(existing, { lazyExcept: session.active ?? null })
   const groups = Array.isArray(session.groups) ? session.groups : []
   if (groups.length) {
     const groupOf = new Map<string, string>()
@@ -1293,66 +1288,31 @@ async function reopen(session: Session): Promise<Map<string, string>> {
   const state = useWorkspace.getState()
   const active = state.tabs.find((t) => t.path === session.active)
   useWorkspace.setState({ activeId: active?.id ?? HOME_TAB_ID })
-  return reopenSplit(session.split)
-}
-
-/** The last run's split pane tab ids, valid and distinct, or none. */
-function savedPaneIds(saved: Session['split']): [string, string] | null {
-  const ids = saved?.tabs
-  if (!Array.isArray(ids) || ids.length !== 2 || !ids.every((id) => typeof id === 'string' && id && id !== HOME_TAB_ID)) return null
-  return ids[0] === ids[1] ? null : (ids as [string, string])
-}
-
-/**
- * The left pane's file gets its old tab id back, and the right pane's too unless it's a copy of the
- * same file, which reopenSplit makes. Unsaved changes are stored by tab id, so keeping the ids means
- * recovery never has to move a pane's changes to a new id that a crash could leave half-moved.
- */
-function paneIds(saved: Session['split']): Map<string, string> {
-  const ids = new Map<string, string>()
-  const old = savedPaneIds(saved)
-  const paths = saved?.paths
-  if (!old || !Array.isArray(paths) || paths.length !== 2) return ids
-  const taken = new Set(useWorkspace.getState().tabs.map((t) => t.id))
-  if (typeof paths[0] === 'string' && !taken.has(old[0])) ids.set(paths[0], old[0])
-  if (typeof paths[1] === 'string' && paths[1] !== paths[0] && !taken.has(old[1])) ids.set(paths[1], old[1])
-  return ids
+  reopenSplit(session.split)
 }
 
 /**
  * Put split view back once its files are open. A pane whose file is gone, or whose plugin stayed
- * off, leaves the other pane on its own. Answers the panes' old tab ids with the tabs now in them.
+ * off, leaves the other pane on its own.
  */
-async function reopenSplit(saved: Session['split']): Promise<Map<string, string>> {
-  const panes = new Map<string, string>()
+function reopenSplit(saved: Session['split']) {
   const paths = saved?.paths
-  if (!Array.isArray(paths) || paths.length !== 2 || !paths.every((p) => typeof p === 'string')) return panes
+  if (!Array.isArray(paths) || paths.length !== 2 || !paths.every((p) => typeof p === 'string')) return
   const { tabs } = useWorkspace.getState()
   const find = (path: string) => tabs.find((t) => t.path === path && SPLIT_KINDS.has(t.kind))
   const left = find(paths[0])
-  let right = paths[1] === paths[0] ? undefined : find(paths[1])
-  if (left && paths[1] === paths[0]) {
-    // The same file twice: make the copy again, so each pane scrolls on its own.
-    const before = new Set(useWorkspace.getState().tabs.map((t) => t.id))
-    await useWorkspace.getState().duplicateTab(left.id, { copyId: savedPaneIds(saved)?.[1] })
-    right = useWorkspace.getState().tabs.find((t) => !before.has(t.id) && t.path === left.path)
-  }
+  // The same file in both panes comes back as one tab, with no split.
+  const right = paths[1] === paths[0] ? undefined : find(paths[1])
   if (!left || !right) {
     const alone = left ?? right
     if (alone && useWorkspace.getState().activeId === HOME_TAB_ID) useWorkspace.setState({ activeId: alone.id })
-    return panes
+    return
   }
   const ratio = typeof saved!.ratio === 'number' && Number.isFinite(saved!.ratio) ? saved!.ratio : 0.5
   useWorkspace.setState({ split: [left.id, right.id], activeId: saved!.focus === 1 ? right.id : left.id, splitPanels: {} })
   useWorkspace.getState().setSplitRatio(ratio)
   // Only the tab in front was read upfront; both panes show.
   for (const tab of [left, right]) if (tab.deferred) void ensureTabLoaded(tab.id)
-  const old = savedPaneIds(saved)
-  if (old) {
-    panes.set(old[0], left.id)
-    panes.set(old[1], right.id)
-  }
-  return panes
 }
 
 /**
@@ -1360,22 +1320,17 @@ async function reopenSplit(saved: Session['split']): Promise<Map<string, string>
  * reopened its file, or a new unsaved tab where it was in the tab bar (also when its file is gone,
  * so it can be saved somewhere else).
  */
-async function recover(session: Session, panes: ReadonlyMap<string, string> = new Map()) {
+async function recover(session: Session) {
   const docs = await recoveryHooks.load()
   if (!docs.length) return
   const tabs = [...useWorkspace.getState().tabs]
-  // A split pane's changes go to that pane: the same file in both panes is two tabs on one path.
-  const claimed = new Set(docs.flatMap((d) => panes.get(d.id) ?? []))
   let activeId = useWorkspace.getState().activeId
   const pairs: [string, string][] = []
   for (const doc of docs) {
     // Its plugin is off or gone: leave it stored for when it's back.
     if (!isKnownKind(doc.kind) || !kindEnabled(doc.kind)) continue
     const taken = new Set(pairs.map(([, id]) => id))
-    const pane = panes.get(doc.id)
-    const open =
-      tabs.find((t) => t.id === pane && t.path === doc.path && t.kind === doc.kind) ??
-      (doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id) && !claimed.has(t.id)) : undefined)
+    const open = doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
     let tab: DocTab
     if (open) {
       tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
