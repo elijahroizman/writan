@@ -1,6 +1,6 @@
 # Notes for AI agents
 
-- One idea per pull request, such as splitting the Office engine into one WASM file per format, polishing the UI redesign, or caching CI builds. Keep unrelated changes out.
+- One idea per pull request. An idea can be large: the desktop redesign (#227), splitting the Office engine into one WASM file per format (#217) and caching CI builds (#224) were one pull request each. A pass that mixes unrelated speedups, like #214, is several ideas. Keep unrelated changes out.
 - Only Opus, Fable, Sonnet, Sol, Astra, Muse Wonder Full, SWE, and plain Neon may open pull requests (others hand off to the maintainer).
 - **PR format:** Use a Conventional Commits title (`type(scope): summary`), fill every section of `.github/pull_request_template.md` with plain bullets (before/after 2x screenshots or `No visible change.`, commands run in backticks under Evidence, and real limitations or `None known.`), end the description with `Created with <model> in <harness>.` (full public model name), and end each commit with a `Co-Authored-By:` trailer.
 - Before finishing, run `npm run test:repo` (and relevant build/test checks for what you changed).
