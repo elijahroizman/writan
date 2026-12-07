@@ -18,6 +18,31 @@ export async function decodeTiffPixels(buffer: ArrayBuffer): Promise<{ data: Uin
   throw new Error('This TIFF file has no picture in it.')
 }
 
+/** More directories than this is a damaged file, not a document with that many pages. */
+const MAX_DIRECTORIES = 65_536
+
+/**
+ * Whether the chain of directories ends: each next offset inside the file, none seen twice. UTIF.js
+ * follows the chain without checking, so on a damaged TIFF whose chain loops it fills memory until
+ * the tab crashes, in a worker as on the main thread.
+ */
+export function tiffChainEnds(bytes: Uint8Array): boolean {
+  if (bytes.length < 8) return false
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
+  if (le === null) return false
+  const seen = new Set<number>()
+  let ifd = view.getUint32(4, le)
+  while (ifd !== 0) {
+    if (seen.has(ifd) || seen.size >= MAX_DIRECTORIES || ifd + 2 > bytes.length) return false
+    seen.add(ifd)
+    const next = ifd + 2 + view.getUint16(ifd, le) * 12
+    if (next + 4 > bytes.length) return false
+    ifd = view.getUint32(next, le)
+  }
+  return true
+}
+
 /**
  * The width and height its first directory gives, without decoding anything. Null when the header
  * doesn't say, or the first directory is a thumbnail's without a size.

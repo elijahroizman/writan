@@ -22,11 +22,9 @@ export const MAIN_THREAD_METAFILE_BYTES = 128 * 1024
  */
 export async function metafileToSvg(bytes: Uint8Array, signal?: AbortSignal): Promise<{ svg: Uint8Array; width: number; height: number } | null> {
   if (bytes.length <= MAIN_THREAD_METAFILE_BYTES || typeof Worker === 'undefined') {
-    signal?.throwIfAborted()
-    const drawn = await convertMetafile(bytes)
-    // emf-converter loads first time; an export cancelled meanwhile doesn't want the drawing.
-    signal?.throwIfAborted()
-    return drawn
+    // With a signal (an export), emf-converter stops when it aborts. Without one it plays straight
+    // through: yielding every 16 ms made a 130 KB metafile take 149 ms instead of about 55.
+    return convertMetafile(bytes, signal)
   }
   const copy = toTransferCopy(bytes)
   const res = await callMediaWorker({ kind: 'metafile', bytes: copy }, [copy.buffer], signal)
