@@ -679,7 +679,7 @@ test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent b
 
 // ── collab/agents/status.ts
 
-const { agentState, markRepaired, NO_SYNC, useAgentsStatus } = await load('collab/agents/status.ts')
+const { agentState, markConnected, markRepaired, NO_SYNC, recheckDone, useAgentsStatus } = await load('collab/agents/status.ts')
 
 test('an agent with an old address or a failed sync isn’t called connected', () => {
   const ok = { mcp: true, skill: true, present: true, stale: false }
@@ -721,7 +721,7 @@ test('markRepaired drops the agent’s sync failure and remembers it was set up 
   useAgentsStatus.setState({ state: 'on', local: a, sync: { ...NO_SYNC, failed: { codex: 'x', claude: 'y' }, error: 'z' } })
   markRepaired('codex', a)
   markRepaired('codex', a)
-  assert.deepEqual(useAgentsStatus.getState().sync, { run: 0, running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'] })
+  assert.deepEqual(useAgentsStatus.getState().sync, { run: 0, running: false, failed: { claude: 'y' }, error: 'z', repaired: ['codex'], recheck: {} })
   useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
 })
 
@@ -797,4 +797,49 @@ test('when agents can’t reach Writan, an agent set up here shows why instead o
   assert.deepEqual(agentState({ ...ok, mcp: false }, NO_SYNC, 'codex', false, down), broken)
   // One with nothing set up has nothing to say.
   assert.deepEqual(agentState({ ...ok, mcp: false, skill: false }, NO_SYNC, 'codex', false, down), { connected: false, partly: false, updating: false, problem: null, unverified: false })
+})
+
+test('a Connect that rewrote a shared skill clears the other agent’s failure only once its check shows it current', () => {
+  const a = 'http://127.0.0.1:1/mcp/a'
+  const ok = { mcp: true, skill: true, present: true, stale: false }
+  const failed = { codex: 'Couldn’t write SKILL.md', pi: 'Couldn’t write SKILL.md', hermes: 'Couldn’t write SKILL.md' }
+  const start = () => useAgentsStatus.setState({ state: 'on', local: a, sync: { ...NO_SYNC, run: 1, failed } })
+  const sync = () => useAgentsStatus.getState().sync
+  start()
+  markConnected('codex', a)
+  // Codex is repaired at once. Pi reads the same skill file, so its next check decides.
+  assert.deepEqual(sync().repaired, ['codex'])
+  assert.deepEqual(sync().recheck, { pi: a })
+  assert.equal(sync().failed.pi, failed.pi)
+  recheckDone('pi', a, `${a}?agent=pi`, ok)
+  assert.deepEqual(sync().repaired, ['codex', 'pi'])
+  assert.deepEqual(sync().recheck, {})
+  assert.equal(agentState(ok, sync(), 'pi').connected, true)
+  // Hermes has its own skill file: a Codex Connect doesn't touch it.
+  assert.equal(sync().failed.hermes, failed.hermes)
+  recheckDone('hermes', a, `${a}?agent=hermes`, ok)
+  assert.equal(sync().failed.hermes, failed.hermes)
+  // A check that shows Pi stale, set up by hand, without its skill or server, or asked at another
+  // address keeps its failure, and only the first check after the Connect counts.
+  for (const [installed, url] of [
+    [{ ...ok, stale: true }, `${a}?agent=pi`],
+    [{ ...ok, custom: true }, `${a}?agent=pi`],
+    [{ ...ok, skill: false }, `${a}?agent=pi`],
+    [{ ...ok, mcp: false }, `${a}?agent=pi`],
+    [null, `${a}?agent=pi`],
+    [ok, 'http://127.0.0.1:2/mcp/b?agent=pi'],
+  ]) {
+    start()
+    markConnected('codex', a)
+    recheckDone('pi', a, url, installed)
+    assert.equal(sync().failed.pi, failed.pi, JSON.stringify([installed, url]))
+    assert.deepEqual(sync().recheck, {})
+    recheckDone('pi', a, `${a}?agent=pi`, ok)
+    assert.equal(sync().failed.pi, failed.pi)
+  }
+  // A Connect for an address agents have moved from asks nothing of Pi.
+  start()
+  markConnected('codex', 'http://127.0.0.1:2/mcp/b')
+  assert.deepEqual(sync().recheck, {})
+  useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
 })

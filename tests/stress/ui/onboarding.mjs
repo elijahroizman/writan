@@ -27,11 +27,16 @@ function setup(saved, files = {}) {
           return { mcp: !!has.mcp, skill: !!has.skill, present: args.agent === 'claude' || args.agent === 'codex', stale: !!has.stale, custom: !!has.custom }
         }
         if (cmd === 'agents_install_mcp' || cmd === 'agents_install_skill') {
+          if (window.failInstall) throw window.failInstall
           const what = cmd === 'agents_install_mcp' ? 'mcp' : 'skill'
           const files = (window.agentFiles[args.agent] ??= {})
           files[what] = what === 'mcp' ? args.url : true
           if (what === 'mcp') files.stale = files.custom = false
           return 'Added.'
+        }
+        if (cmd === 'agents_remove') {
+          delete window.agentFiles[args.agent]
+          return 'Removed its MCP server and skill.'
         }
         return invoke(cmd, args, opts)
       }
@@ -251,6 +256,71 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.evaluate(() => window.__ai.useAgentsStatus.setState({ state: 'error', message: 'Agents can’t reach Writan any more: closed', sync: { run: 2, running: false, failed: {}, error: null, repaired: [] } }))
     await codex.getByText('can’t reach Writan any more').waitFor()
     check('when agents can’t reach Writan, an agent set up here shows the error, not Connected', (await codex.getByText('Connected').count()) === 0 && (await page.evaluate(() => window.__ai.useAi.getState().agents)) === true)
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// Codex and Pi read one skill file: a Codex Connect that rewrites it clears Pi's failure to write it,
+// once Pi's check is back, and leaves Hermes's own. A bridge error shows over an older Connect
+// error. In Settings, Remove waits for a check asked after it before showing anything.
+{
+  const local = 'http://127.0.0.1:47800/mcp/test'
+  const at = (id) => `${local}?agent=${id}`
+  const { browser, page, logs } = await open(
+    { 'workspace.ai': JSON.stringify({ agents: true, token: 'test-token-0123456789', messages: true }) },
+    { codex: { mcp: at('codex'), skill: true }, pi: { mcp: at('pi'), skill: true }, hermes: { mcp: at('hermes'), skill: true } },
+  )
+  const shared = 'Couldn’t write ~/.agents/skills/writan/SKILL.md'
+  const own = 'Couldn’t write ~/.hermes/skills/writan/SKILL.md'
+  const status = (more) =>
+    page.evaluate(([local, more]) => window.__ai.useAgentsStatus.setState({ state: 'on', local, network: [], message: null, sync: { run: 1, running: false, failed: {}, error: null, repaired: [], recheck: {}, ...more } }), [local, more])
+  try {
+    await dialog(page).waitFor()
+    await next(page)
+    await next(page)
+    await page.waitForTimeout(600)
+    const row = (name) => page.locator('.welcome-agent', { hasText: name })
+    await status({ failed: { codex: shared, pi: shared, hermes: own } })
+    await row('Pi').getByText(shared).waitFor()
+    await row('Codex').getByRole('button', { name: 'Connect Codex' }).click()
+    await row('Codex').getByText('Connected').waitFor()
+    await row('Pi').getByText('Connected').waitFor()
+    check('a Connect that rewrote the skill Codex and Pi share clears Pi’s failure to write it', (await row('Pi').getByText(shared).count()) === 0)
+    await page.waitForTimeout(300)
+    check('an agent with its own skill file keeps its failure', (await row('Hermes Agent').getByText(own).count()) === 1 && (await row('Hermes Agent').getByText('Connected').count()) === 0)
+
+    await page.evaluate(() => (window.failInstall = 'Couldn’t write ~/.hermes/config.yaml'))
+    await row('Hermes Agent').getByRole('button', { name: 'Connect Hermes Agent' }).click()
+    await row('Hermes Agent').getByText('config.yaml').waitFor()
+    await page.evaluate(() => {
+      window.failInstall = null
+      window.__ai.useAgentsStatus.setState({ state: 'error', message: 'Agents can’t reach Writan any more: closed' })
+    })
+    await row('Hermes Agent').getByText('can’t reach Writan any more').waitFor()
+    check('a bridge error shows over a Connect error from before it', (await row('Hermes Agent').getByText('config.yaml').count()) === 0)
+
+    await status({})
+    await next(page)
+    await page.getByRole('button', { name: 'Start writing' }).click()
+    await dialog(page).waitFor({ state: 'detached' })
+    await page.keyboard.press('Control+,')
+    await page.locator('.settings-nav-item', { hasText: 'AI agents' }).click()
+    const setting = (name) => page.locator('.settings .plugin-row').filter({ has: page.locator('.settings-label', { hasText: new RegExp(`^${name}$`) }) })
+    const codex = setting('Codex')
+    await codex.getByText('Connected').waitFor()
+    await page.evaluate(() => (window.holdInstalled = true))
+    await codex.getByRole('button', { name: 'Remove Writan from Codex' }).click()
+    await page.getByRole('button', { name: 'Remove', exact: true }).click()
+    await page.waitForFunction(() => !window.agentFiles.codex)
+    await page.waitForTimeout(300)
+    check(
+      'after Remove, an agent shows it is busy until a check asked after it is back, never Connected',
+      (await codex.getByText('Connected').count()) === 0 && (await codex.getByRole('button', { name: 'Connect Codex' }).count()) === 0,
+    )
+    await page.evaluate(() => (window.holdInstalled = false))
+    await codex.getByRole('button', { name: 'Connect Codex' }).waitFor()
+    check('once that check is back, it offers Connect', (await codex.getByText('Connected').count()) === 0)
   } finally {
     await done(browser, logs)
   }

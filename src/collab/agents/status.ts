@@ -17,6 +17,11 @@ export interface AgentsSync {
    * reach Writan at now. Neither their own failure nor the whole sync's error applies to them.
    */
   repaired: string[]
+  /**
+   * Agents whose skill file a Connect of another agent rewrote, with the address it was for. Their
+   * next check, asked after that Connect, says whether it repaired them too (`recheckDone`).
+   */
+  recheck?: Record<string, string>
 }
 
 /** Whether agents can connect, and where. */
@@ -29,7 +34,10 @@ export interface AgentsStatus {
   sync: AgentsSync
 }
 
-export const NO_SYNC: AgentsSync = { run: 0, running: false, failed: {}, error: null, repaired: [] }
+export const NO_SYNC: AgentsSync = { run: 0, running: false, failed: {}, error: null, repaired: [], recheck: {} }
+
+/** Agents that read Writan's skill from one file (`skills` in src-tauri/src/agents.rs). */
+const SHARED_SKILL = [['codex', 'pi']]
 
 export const useAgentsStatus = create<AgentsStatus>(() => ({ state: 'off', local: null, network: [], message: null, sync: NO_SYNC }))
 
@@ -55,6 +63,34 @@ export function markRepaired(id: string, address: string | null) {
   if (state !== 'on' || !address || address !== local) return
   const { [id]: _, ...failed } = sync.failed
   useAgentsStatus.setState({ sync: { ...sync, failed, repaired: sync.repaired.includes(id) ? sync.repaired : [...sync.repaired, id] } })
+}
+
+/**
+ * Record that `id` was connected at `address`. That repairs it, and wrote the skill file the agents
+ * it shares one with read, so each of those has its next check decide whether it was repaired too.
+ */
+export function markConnected(id: string, address: string | null) {
+  markRepaired(id, address)
+  const { state, local, sync } = useAgentsStatus.getState()
+  if (state !== 'on' || !address || address !== local) return
+  const others = (SHARED_SKILL.find((group) => group.includes(id)) ?? []).filter((other) => other !== id)
+  if (!others.length) return
+  useAgentsStatus.setState({ sync: { ...sync, recheck: { ...sync.recheck, ...Object.fromEntries(others.map((other) => [other, address])) } } })
+}
+
+/**
+ * A check of `id`, asked at `url` after a Connect of another agent rewrote its skill (`address` is
+ * what `recheck` held when it was asked), came back with `installed`. Set up at that address with
+ * nothing stale or set up by hand, its sync failure no longer applies: that Connect wrote the
+ * current skill, and the address is the current one. Otherwise the failure stays.
+ */
+export function recheckDone(id: string, address: string, url: string | null, installed: AgentInstalled | null) {
+  const { sync } = useAgentsStatus.getState()
+  if (sync.recheck?.[id] !== address) return
+  const { [id]: _, ...recheck } = sync.recheck
+  useAgentsStatus.setState({ sync: { ...sync, recheck } })
+  const current = url === `${address}?agent=${id}` && !!installed?.mcp && installed.skill && !installed.stale && !installed.custom
+  if (current) markRepaired(id, address)
 }
 
 /**
