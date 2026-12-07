@@ -140,11 +140,12 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     // As if agents had started: the browser has no MCP server of its own.
     await page.evaluate(() => window.__ai.useAgentsStatus.setState({ state: 'on', local: 'http://127.0.0.1:47800/mcp/test', network: [], message: null }))
     await codex.getByRole('button', { name: 'Turn on agents for Codex' }).click()
-    await codex.getByText('Connected').waitFor()
-    check('Turn on turns agents back on', (await page.evaluate(() => window.__ai.useAi.getState().agents)) === true)
-    // Turning agents on tries to start the server, which a browser hasn't got: stand in again.
+    // Turning agents on tries to start the server, which a browser hasn't got: stand in again. Until
+    // then agents are starting or can't connect, so Codex isn't called Connected yet.
     await page.waitForTimeout(300)
     await page.evaluate(() => window.__ai.useAgentsStatus.setState({ state: 'on', local: 'http://127.0.0.1:47800/mcp/test', network: [], message: null }))
+    await codex.getByText('Connected').waitFor()
+    check('Turn on turns agents back on', (await page.evaluate(() => window.__ai.useAi.getState().agents)) === true)
     await page.getByRole('button', { name: 'Connect Claude Code' }).click()
     await page.locator('.welcome-agent', { hasText: 'Claude Code' }).getByText('Connected').waitFor()
     check('Connect adds the MCP server with the agent in its address', (await page.evaluate(() => window.agentFiles.claude?.mcp)) === 'http://127.0.0.1:47800/mcp/test?agent=claude')
@@ -229,6 +230,27 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.evaluate(() => (window.holdInstalled = false))
     await codex.getByText('Connected').waitFor()
     check('once that check comes back, the agent shows what it found', (await codex.getByRole('status', { name: 'Updating Codex' }).count()) === 0)
+
+    // Agents start again. Codex already has the current address, but the sync may still fail to
+    // write its skill, so its check coming back during the sync doesn't make it Connected.
+    await page.evaluate((local) => window.__ai.useAgentsStatus.setState({ state: 'on', local, sync: { run: 2, running: true, failed: {}, error: null, repaired: [] } }), 'http://127.0.0.1:47801/mcp/test')
+    await codex.getByRole('status', { name: 'Updating Codex' }).waitFor()
+    await page.waitForTimeout(300)
+    check(
+      'while the sync runs, an agent whose check is back still shows only that it is busy',
+      (await codex.getByRole('status', { name: 'Updating Codex' }).count()) === 1 && (await codex.getByRole('button').count()) === 0 && (await codex.getByText('Connected').count()) === 0,
+    )
+    await page.evaluate(() => {
+      const s = window.__ai.useAgentsStatus.getState()
+      window.__ai.useAgentsStatus.setState({ sync: { ...s.sync, running: false, failed: { codex: 'Couldn’t write SKILL.md' } } })
+    })
+    await codex.getByText('Couldn’t write SKILL.md').waitFor()
+    check('a sync that failed to write the skill shows why, not Connected', (await codex.getByText('Connected').count()) === 0 && (await codex.getByRole('button', { name: 'Connect Codex' }).count()) === 1)
+
+    // The bridge fails while agents are still turned on: a set-up agent shows why, not Connected.
+    await page.evaluate(() => window.__ai.useAgentsStatus.setState({ state: 'error', message: 'Agents can’t reach Writan any more: closed', sync: { run: 2, running: false, failed: {}, error: null, repaired: [] } }))
+    await codex.getByText('can’t reach Writan any more').waitFor()
+    check('when agents can’t reach Writan, an agent set up here shows the error, not Connected', (await codex.getByText('Connected').count()) === 0 && (await page.evaluate(() => window.__ai.useAi.getState().agents)) === true)
   } finally {
     await done(browser, logs)
   }

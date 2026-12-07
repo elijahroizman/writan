@@ -130,15 +130,17 @@ export function AiPage() {
  */
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
-  // What agents_installed said, the address it compared with, and whether the sync was running
-  // when it was asked. A check asked during the sync is out of date once the sync ends.
-  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null; running: boolean } | null>(null)
+  // What agents_installed said, the address it compared with, and which sync it was asked during or
+  // after. A check asked during the sync, or before it, is out of date once the sync ends.
+  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null; run: number; running: boolean } | null>(null)
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
   // The address agents reach Writan at now, to tell an agent set up with an older one. Only while
   // agents are on: when they're off, no address is current, so none is out of date.
   const local = useAgentsStatus((s) => (s.state === 'on' ? s.local : null))
   const sync = useAgentsStatus((s) => s.sync)
+  const bridge = useAgentsStatus((s) => s.state)
+  const bridgeError = useAgentsStatus((s) => (s.state === 'error' ? (s.message ?? 'Agents can’t connect.') : null))
   const want = local ? `${local}?agent=${id}` : null
   const installed = checked?.installed ?? null
 
@@ -148,12 +150,12 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     void (async () => {
       const { invoke } = await import('@tauri-apps/api/core')
       const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: want }).catch(() => null)
-      if (live) setChecked({ installed: next, url: want, running: sync.running })
+      if (live) setChecked({ installed: next, url: want, run: sync.run, running: sync.running })
     })()
     return () => {
       live = false
     }
-  }, [id, changes, want, sync.running])
+  }, [id, changes, want, sync.run, sync.running])
 
   /** Runs `job`, which returns what it did and the bridge address it set the agent up for. */
   const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<{ text: string; address: string | null }>) => {
@@ -179,9 +181,15 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   return {
     agent,
     installed,
-    /** Connected, set up only partly, or set up but broken; see agentState. Busy while the check for
-     * the current address and sync state hasn't come back. */
-    ...agentState(installed, sync, id, isTauri && (checked?.url !== want || checked.running !== sync.running)),
+    /** Connected, set up only partly, or set up but broken; see agentState. Busy while agents start,
+     * and until a check for the current address, asked after the sync ended, has come back. */
+    ...agentState(
+      installed,
+      sync,
+      id,
+      isTauri && (bridge === 'starting' || checked?.url !== want || checked.run !== sync.run || checked.running !== sync.running),
+      bridgeError,
+    ),
     busy,
     note,
     /** Adds both, the MCP server first. */

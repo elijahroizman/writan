@@ -307,6 +307,7 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
         .iter()
         .find(|other| other.id != agent && other.skills == s.skills && has_mcp(home, other));
     let mut kept = None;
+    let mut by_hand = false;
     if dir.exists() {
         match sharing {
             Some(other) => kept = Some(other.product),
@@ -323,6 +324,10 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
             let before = std::fs::read_to_string(&path).unwrap_or_default();
             if !has_server(file, &before) {
                 false
+            } else if file.ends_with(".yaml") && yaml_by_hand(&before) {
+                // Taking it out could leave an alias with no anchor, and the file wouldn't parse.
+                by_hand = true;
+                false
             } else {
                 let after = if file.ends_with(".toml") {
                     remove_toml_server(&before)
@@ -331,6 +336,12 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
                 } else {
                     remove_yaml_server(&before)
                 };
+                if file.ends_with(".toml") && after.parse::<toml_edit::DocumentMut>().is_err() {
+                    return Err(format!(
+                        "Couldn't take Writan out of {} cleanly, so Writan left it alone.",
+                        tilde(file)
+                    ));
+                }
                 write(&path, &after)?;
                 true
             }
@@ -340,17 +351,18 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
     if mcp {
         gone.insert(0, "MCP server");
     }
-    let done = match gone.len() {
-        0 if kept.is_none() => "Nothing was set up.".into(),
+    let mut done = match gone.len() {
+        0 if kept.is_none() && !by_hand => "Nothing was set up.".into(),
         0 => String::new(),
         _ => format!("Removed its {}.", gone.join(" and ")),
     };
-    Ok(match kept {
-        Some(other) => format!("{done} Kept the skill, which {other} uses too.")
-            .trim_start()
-            .to_owned(),
-        None => done,
-    })
+    if let Some(other) = kept {
+        done = format!("{done} Kept the skill, which {other} uses too.");
+    }
+    if by_hand {
+        done = format!("{done} Left its MCP server, which was set up by hand.");
+    }
+    Ok(done.trim_start().to_owned())
 }
 
 /// What `agents_sync` did: the agents it brought up to date, and the ones it couldn't.
@@ -567,6 +579,9 @@ fn config_server(agent: &str, file: &str, text: &str) -> Server {
         }
         ours(agent, entry[url_key(file)].as_str())
     } else {
+        if yaml_by_hand(text) {
+            return Server::Custom;
+        }
         match yaml_server_keys(text).as_deref() {
             Some([(key, url)]) if key == "url" => ours(agent, url.as_deref()),
             _ => Server::Custom,
@@ -816,8 +831,13 @@ fn yaml_entry(text: &str) -> Option<YamlEntry> {
             indent_of(lines[i]) == indent && yaml_key(lines[i]).is_some_and(|(k, _)| k == NAME)
         })
         .map(|start| {
+            // A block sequence may sit at its key's own indent, and is still that key's value.
             let stop = (start + 1..end)
-                .find(|&i| !blank(lines[i]) && indent_of(lines[i]) <= indent)
+                .find(|&i| {
+                    !blank(lines[i])
+                        && (indent_of(lines[i]) < indent
+                            || (indent_of(lines[i]) == indent && !sequence_item(lines[i])))
+                })
                 .unwrap_or(end);
             (start, stop)
         });
@@ -826,6 +846,60 @@ fn yaml_entry(text: &str) -> Option<YamlEntry> {
         indent,
         found,
     })
+}
+
+/// Whether a YAML line is a block sequence item (`- x`), not a document marker (`---`).
+fn sequence_item(line: &str) -> bool {
+    let t = line.trim();
+    t == "-" || t.starts_with("- ")
+}
+
+/// Whether Hermes's `writan` entry uses YAML that Writan's line edits can't keep: an anchor, an
+/// alias or a merge key in the entry, or anything after `mcp_servers:` (such as an anchor, a tag or
+/// a block scalar), a line that taking out the last entry would take out too. Writan treats such an
+/// entry as set up by hand and neither rewrites nor removes it: taking out an anchor would leave
+/// its aliases pointing at nothing, and the file would no longer parse.
+fn yaml_by_hand(text: &str) -> bool {
+    let Some(e) = yaml_entry(text) else {
+        return false;
+    };
+    let Some((start, stop)) = e.found else {
+        return false;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let rest = lines[e.servers].trim_end()["mcp_servers:".len()..].trim();
+    (!rest.is_empty() && !rest.starts_with('#')) || lines[start..stop].iter().any(|l| yaml_refs(l))
+}
+
+/// Whether a YAML line has an anchor (`&a`), an alias (`*a`) or a merge key (`<<`) outside quotes
+/// and comments. It errs toward yes: a plain value with ` *` or `<<` in it counts too.
+fn yaml_refs(line: &str) -> bool {
+    let starts = |c: char| c.is_whitespace() || matches!(c, '[' | '{' | ',' | ':' | '-' | '?');
+    let mut chars = line.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            // `''` is a quote inside a single-quoted value.
+            Some('\'') if c == '\'' && chars.peek() == Some(&'\'') => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' if starts(prev) => quote = Some(c),
+                '#' if prev.is_whitespace() => return false,
+                '&' | '*' if starts(prev) => return true,
+                '<' if prev == '<' => return true,
+                _ => {}
+            },
+        }
+        prev = c;
+    }
+    false
 }
 
 /// A YAML block-mapping line's key, without its quotes, and the rest of the line after the colon.
@@ -933,6 +1007,22 @@ fn set_yaml_server(text: &str, url: &str) -> Result<String, String> {
         .trim();
     if !rest.is_empty() && !rest.starts_with('#') && rest != "{}" {
         return Err("Hermes's mcp_servers is written on one line, so Writan left config.yaml alone. Add it there yourself.".into());
+    }
+    if yaml_by_hand(text) {
+        return Err(
+            "Writan's server in Hermes's config.yaml was set up by hand, so Writan left it alone."
+                .into(),
+        );
+    }
+    // A list under `mcp_servers:` can't take a `writan:` key.
+    if lines[e.servers + 1..]
+        .iter()
+        .find(|l| !blank(l))
+        .is_some_and(|l| sequence_item(l))
+    {
+        return Err(
+            "Hermes's mcp_servers isn't what Writan expects, so it left config.yaml alone.".into(),
+        );
     }
     let pad = " ".repeat(e.indent);
     let entry = [format!("{pad}{NAME}:"), format!("{pad}{pad}url: \"{url}\"")];
@@ -1438,5 +1528,136 @@ mod tests {
         assert_eq!(read(".codex/config.toml"), codex);
         assert_eq!(read(PI), pi);
         assert_eq!(read(".claude.json"), claude);
+    }
+
+    #[test]
+    fn hermes_anchors_and_aliases_stay_set_up_by_hand() {
+        let old = "http://127.0.0.1:1/mcp/OldSecretToken_1234-x?agent=hermes";
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
+        let cases = [
+            // The review's case: removing the entry would take the anchor `other` points at.
+            format!("mcp_servers:\n  writan: &shared\n    url: \"{old}\"\n  other: *shared\n"),
+            // An anchor on the address, used by another server.
+            format!("mcp_servers:\n  writan:\n    url: &u \"{old}\"\n  other:\n    url: *u\n"),
+            // An alias and a merge key inside Writan's entry.
+            format!("base: &base\n  timeout: 5\nmcp_servers:\n  writan:\n    <<: *base\n    url: \"{old}\"\n"),
+            format!("u: &u \"{old}\"\nmcp_servers:\n  writan:\n    url: *u\n"),
+            // An anchor on `mcp_servers:`, which removing the last entry would take out too.
+            format!("mcp_servers: &servers\n  writan:\n    url: \"{old}\"\nbackup: *servers\n"),
+            format!("mcp_servers: !!map\n  writan:\n    url: \"{old}\"\n"),
+        ];
+        for hermes in &cases {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let config = home.join(".hermes/config.yaml");
+            write(&config, hermes).unwrap();
+            write(&home.join(".hermes/skills/writan/SKILL.md"), "skill").unwrap();
+            let got = installed(home, "hermes", Some(&format!("{now}?agent=hermes"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{hermes}: {got:?}");
+            let done = sync(home, now, "skill", |agent, _| {
+                panic!("{agent}'s server uses YAML references, so sync leaves it alone")
+            })
+            .unwrap();
+            assert!(done.failed.is_empty(), "{hermes}: {done:?}");
+            assert!(set_yaml_server(hermes, &format!("{now}?agent=hermes")).is_err());
+            assert_eq!(
+                remove(home, "hermes").unwrap(),
+                "Removed its skill. Left its MCP server, which was set up by hand."
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), *hermes);
+            assert_eq!(
+                remove(home, "hermes").unwrap(),
+                "Left its MCP server, which was set up by hand."
+            );
+        }
+        // `&`, `*` and `<<` inside a quoted value, mid-word, or in a comment are only text.
+        for line in [
+            "    url: \"http://a/?x=1&y=*2<<3\"",
+            "    url: 'it''s &a *b'",
+            "    url: http://a/?x=1&y=2",
+            "    url: x # &a *b <<",
+        ] {
+            assert!(!yaml_refs(line), "{line}");
+        }
+        for line in [
+            "  writan: &a",
+            "    url: *u",
+            "    <<: *base",
+            "  - &a x",
+            "  a: [*b]",
+        ] {
+            assert!(yaml_refs(line), "{line}");
+        }
+        let plain = format!(
+            "mcp_servers:\n  writan:\n    url: \"{old}\"\n  other: &o\n    url: x\nb: *o\n"
+        );
+        assert!(!yaml_by_hand(&plain));
+        assert_eq!(
+            remove_yaml_server(&plain),
+            "mcp_servers:\n  other: &o\n    url: x\nb: *o\n"
+        );
+    }
+
+    #[test]
+    fn hermes_lists_stay_whole() {
+        // A list may sit at its key's indent: it's still Writan's entry, so it goes with it.
+        let text = "mcp_servers:\n  writan:\n  - a\n  - b\n  other:\n    url: x\n";
+        assert_eq!(
+            remove_yaml_server(text),
+            "mcp_servers:\n  other:\n    url: x\n"
+        );
+        assert_eq!(config_server("hermes", "c.yaml", text), Server::Custom);
+        // A list under `mcp_servers:` can't take a `writan:` key.
+        for text in [
+            "mcp_servers:\n- a\n",
+            "mcp_servers:\n  - a\n",
+            "mcp_servers:\n\n  # x\n  - a\n",
+        ] {
+            assert!(set_yaml_server(text, URL).is_err(), "{text}");
+        }
+        // A document marker isn't a list.
+        assert_eq!(
+            set_yaml_server("mcp_servers:\n---\nx: 1\n", URL).unwrap(),
+            format!("mcp_servers:\n  writan:\n    url: \"{URL}\"\n---\nx: 1\n")
+        );
+    }
+
+    #[test]
+    fn remove_and_rewrite_leave_toml_and_json_that_parse() {
+        let tomls = [
+            "",
+            "[mcp_servers.writan]\nurl = \"a\"\n",
+            "[mcp_servers.writan]\nurl = \"a\"\n[mcp_servers.writan.env]\nX = \"1\"\n[mcp_servers.other]\nurl = \"b\"\n",
+            "mcp_servers = { writan = { url = \"a\" }, other = { url = \"b\" } }\n",
+            "mcp_servers.writan.url = \"a\"\nmodel = \"x\"\n",
+            "# top\n[mcp_servers]\n# servers\nwritan = { url = \"a\", command = \"c\" }\n\n[profiles.x]\nm = 1\n",
+        ];
+        for text in tomls {
+            for out in [remove_toml_server(text), set_toml_server(text, URL)] {
+                assert!(
+                    out.parse::<toml_edit::DocumentMut>().is_ok(),
+                    "{text} -> {out}"
+                );
+            }
+            assert!(!has_server("c.toml", &remove_toml_server(text)), "{text}");
+        }
+        let jsons = [
+            "{}",
+            "{\"mcpServers\":{\"writan\":{\"url\":\"a\"}}}",
+            "\u{feff}{\"mcpServers\":{\"writan\":{\"command\":\"c\"},\"other\":{\"url\":\"b\"}},\"x\":[1]}",
+        ];
+        for text in jsons {
+            for file in [AG, PI] {
+                for out in [
+                    remove_json_server(file, text).unwrap(),
+                    set_json_server(file, text, URL).unwrap(),
+                ] {
+                    assert!(
+                        serde_json::from_str::<serde_json::Value>(&out).is_ok(),
+                        "{text} -> {out}"
+                    );
+                }
+            }
+        }
     }
 }

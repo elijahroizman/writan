@@ -244,7 +244,8 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
         {installed && !installed.present && !configured && !unverified && !note && <span className="welcome-hint">Not installed</span>}
       </span>
       {updating ? (
-        // The startup sync is bringing its address up to date: Connect would race it.
+        // Agents are starting, or the startup sync may still rewrite its address or skill: Connect
+        // would race it, and Connected would come too soon.
         <span role="status" aria-label={`Updating ${agent.product}`}>
           <Spinner size={14} />
         </span>
