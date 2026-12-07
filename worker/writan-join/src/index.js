@@ -209,7 +209,12 @@ export class RoomDirectory extends DurableObject {
     // a storage failure resets the object, whose constructor reads the stored alarm again. If the
     // call itself is refused, the next request asks storage. `alarm()` awaits it, so a refusal
     // there fails the alarm and Cloudflare retries it.
-    const write = Promise.resolve(this.ctx.storage.setAlarm(when));
+    let write;
+    try {
+      write = Promise.resolve(this.ctx.storage.setAlarm(when));
+    } catch (e) {
+      write = Promise.reject(e);
+    }
     write.catch(() => {
       if (this.alarmAt !== when) return;
       this.alarmAt = null;
@@ -256,16 +261,24 @@ export class RoomDirectory extends DurableObject {
     if (this.hasRow("rooms") || this.hasRow("rate_limits")) this.setAlarmAt(now);
   }
 
-  // Before each request, after a failure: asks storage for the alarm, keeps a retry Cloudflare
-  // has pending, and puts one back only if there's none. Runs beside the request, once at a time.
+  // Before each request, after a failure: asks storage for the alarm. A retry Cloudflare has
+  // pending is kept, and asked about again on the next request, since a failed last retry leaves
+  // it stored a moment before Cloudflare drops it. With none stored, puts one back if any row is
+  // left. The failure is forgotten only then, or when an alarm succeeds. Runs beside the request,
+  // once at a time; on SQLite storage `getAlarm` reads local state and costs nothing.
   checkAlarm() {
     if (!this.alarmFailed || this.alarmCheck) return;
     this.alarmCheck = this.ctx.storage
       .getAlarm()
       .then((stored) => {
+        if (stored !== null) {
+          this.alarmAt = stored;
+          return;
+        }
+        this.alarmAt = null;
+        const rowsLeft = this.hasRow("rooms") || this.hasRow("rate_limits");
         this.alarmFailed = false;
-        if (stored !== null) this.alarmAt = stored;
-        else this.repairAlarm(Date.now());
+        if (rowsLeft) this.setAlarmAt(Date.now());
       })
       .catch(() => {})
       .finally(() => {
