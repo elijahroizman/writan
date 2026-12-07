@@ -130,8 +130,9 @@ export function AiPage() {
  */
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
-  // What agents_installed said, and the address it compared with.
-  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null } | null>(null)
+  // What agents_installed said, the address it compared with, and whether the sync was running
+  // when it was asked. A check asked during the sync is out of date once the sync ends.
+  const [checked, setChecked] = useState<{ installed: AgentInstalled | null; url: string | null; running: boolean } | null>(null)
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
   // The address agents reach Writan at now, to tell an agent set up with an older one. Only while
@@ -147,7 +148,7 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     void (async () => {
       const { invoke } = await import('@tauri-apps/api/core')
       const next = await invoke<AgentInstalled>('agents_installed', { agent: id, url: want }).catch(() => null)
-      if (live) setChecked({ installed: next, url: want })
+      if (live) setChecked({ installed: next, url: want, running: sync.running })
     })()
     return () => {
       live = false
@@ -179,8 +180,8 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     agent,
     installed,
     /** Connected, set up only partly, or set up but broken; see agentState. Busy while the check for
-     * the current address hasn't come back. */
-    ...agentState(installed, sync, id, isTauri && checked?.url !== want),
+     * the current address and sync state hasn't come back. */
+    ...agentState(installed, sync, id, isTauri && (checked?.url !== want || checked.running !== sync.running)),
     busy,
     note,
     /** Adds both, the MCP server first. */

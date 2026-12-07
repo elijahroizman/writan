@@ -59,7 +59,8 @@ export function markRepaired(id: string, address: string | null) {
  * How Settings shows one agent. `connected` only when its server and skill are there, its address
  * is the current one, and the last sync didn't fail. `problem` says why Settings doesn't call it
  * connected. `updating` while the sync that would fix an old address is still running, and while
- * `checking`, as `installed` doesn't yet say how it compares with the current address.
+ * `checking`: no check for the current address and sync has come back, so `installed` may describe
+ * an older address. Neither Connected nor Connect shows until one has.
  * `unverified` when its server is one Writan didn't write, so Writan can't check it.
  */
 export function agentState(
@@ -70,14 +71,15 @@ export function agentState(
 ): { connected: boolean; partly: boolean; updating: boolean; problem: string | null; unverified: boolean } {
   const mcp = !!installed?.mcp
   const skill = !!installed?.skill
-  const updating = sync.running && (checking || (mcp && !!installed?.stale))
+  const updating = checking || (sync.running && mcp && !!installed?.stale)
   const settled = !sync.running && !sync.repaired.includes(id)
   // Shown even with no server left: Claude Code's remove can work and its add then fail.
   const failed = settled ? (sync.failed[id] ?? null) : null
   const error = settled && mcp ? sync.error : null
-  const stale = mcp && !sync.running && !!installed?.stale
+  // `stale` and `custom` come from a check that may be about an older address while `checking`.
+  const stale = mcp && !sync.running && !checking && !!installed?.stale
   const problem = failed ?? error ?? (stale ? 'Set up with an old address. Connect it again.' : null)
-  const unverified = mcp && !!installed?.custom && !problem
+  const unverified = mcp && !checking && !!installed?.custom && !problem
   const connected = mcp && skill && !updating && !problem && !unverified
   return { connected, partly: !connected && !updating && (mcp || skill), updating, problem, unverified }
 }

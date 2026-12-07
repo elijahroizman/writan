@@ -749,7 +749,7 @@ test('a Connect for an address agents have moved from doesn’t clear the new sy
   useAgentsStatus.setState({ state: 'off', local: null, sync: NO_SYNC })
 })
 
-test('an agent waits for its check against the current address while the sync runs', () => {
+test('an agent waits for its check against the current address', () => {
   const ok = { mcp: true, skill: true, present: true, stale: false }
   const running = { ...NO_SYNC, running: true }
   // The last check was for an older address, so `stale: false` says nothing yet.
@@ -758,6 +758,14 @@ test('an agent waits for its check against the current address while the sync ru
   assert.equal(agentState(null, running, 'codex', true).updating, true)
   // Checked against the current address: up to date.
   assert.equal(agentState(ok, running, 'codex', false).connected, true)
-  // A pending check outside a sync shows what it knew.
-  assert.equal(agentState(ok, NO_SYNC, 'codex', true).connected, true)
+  // The sync has ended but the check for the current address hasn't come back: what the last
+  // check knew may be about the old address, so neither Connected nor Connect shows yet.
+  for (const known of [ok, { ...ok, stale: true }, { ...ok, custom: true }, { ...ok, mcp: false, skill: false }, null]) {
+    const shown = agentState(known, NO_SYNC, 'codex', true)
+    assert.deepEqual(shown, { connected: false, partly: false, updating: true, problem: null, unverified: false }, JSON.stringify(known))
+  }
+  // A failure the sync for the current address reported still shows beside the spinner.
+  assert.deepEqual(agentState(ok, { ...NO_SYNC, failed: { codex: 'x' } }, 'codex', true), { connected: false, partly: false, updating: true, problem: 'x', unverified: false })
+  // Once it has: what it says.
+  assert.equal(agentState(ok, NO_SYNC, 'codex', false).connected, true)
 })

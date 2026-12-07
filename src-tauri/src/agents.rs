@@ -125,7 +125,7 @@ pub async fn agents_installed(agent: String, url: Option<String>) -> Result<Inst
 
 fn installed(home: &Path, agent: &str, url: Option<&str>) -> Result<Installed, String> {
     let s = spec(agent)?;
-    let server = server(home, s.config);
+    let server = server(home, s);
     Ok(Installed {
         mcp: server != Server::Missing,
         skill: home.join(s.skills).join(NAME).join("SKILL.md").is_file(),
@@ -140,19 +140,19 @@ fn installed(home: &Path, agent: &str, url: Option<&str>) -> Result<Installed, S
 enum Server {
     Missing,
     /// The shape Writan writes: a server at this address of Writan's bridge on this computer
-    /// (`bridge_url`), with nothing Writan doesn't write beside it.
+    /// (`writans_url`), with nothing Writan doesn't write beside it.
     Ours(String),
     /// One Writan didn't write: a command (a stdio server or a wrapper), another address, or one
     /// with settings Writan's rewrite would lose. Writan doesn't rewrite it.
     Custom,
 }
 
-/// The `writan` server in the agent whose MCP config is `config`. Claude Code keeps it in
-/// `~/.claude.json`, where `claude mcp add --transport http` puts it.
-fn server(home: &Path, config: Option<&str>) -> Server {
-    match config {
+/// The `writan` server in agent `s`'s MCP config. Claude Code keeps it in `~/.claude.json`,
+/// where `claude mcp add --transport http` puts it.
+fn server(home: &Path, s: &AgentSpec) -> Server {
+    match s.config {
         Some(file) => match std::fs::read_to_string(home.join(file)) {
-            Ok(t) if has_server(file, &t) => config_server(file, &t),
+            Ok(t) if has_server(file, &t) => config_server(s.id, file, &t),
             _ => Server::Missing,
         },
         None => {
@@ -167,16 +167,16 @@ fn server(home: &Path, config: Option<&str>) -> Server {
             });
             match entry["url"].as_str() {
                 _ if entry.is_null() => Server::Missing,
-                url if only_ours => ours(url),
+                url if only_ours => ours(s.id, url),
                 _ => Server::Custom,
             }
         }
     }
 }
 
-/// Whether the agent whose MCP config is `config` has a `writan` server, Writan's or not.
-fn has_mcp(home: &Path, config: Option<&str>) -> bool {
-    server(home, config) != Server::Missing
+/// Whether agent `s` has a `writan` server, Writan's or not.
+fn has_mcp(home: &Path, s: &AgentSpec) -> bool {
+    server(home, s) != Server::Missing
 }
 
 fn claude_json(home: &Path) -> Option<serde_json::Value> {
@@ -184,46 +184,39 @@ fn claude_json(home: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// Writan's server at `url`, if `url` is an address Writan writes, or one set up by hand.
-fn ours(url: Option<&str>) -> Server {
+/// Writan's server at `url`, if `url` is the address Writan writes into `agent`, or one set up
+/// by hand.
+fn ours(agent: &str, url: Option<&str>) -> Server {
     match url {
-        Some(url) if bridge_url(url) => Server::Ours(url.into()),
+        Some(url) if writans_url(agent, url) => Server::Ours(url.into()),
         _ => Server::Custom,
     }
 }
 
-/// Whether `url` has the shape of the address Writan writes into agents: its bridge on this
-/// computer, `http://127.0.0.1:<port>/mcp/<token>`, with or without `?agent=`. A server at any
-/// other address, such as a `file://` one or a remote one, was set up by hand.
-pub(crate) fn bridge_url(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    else {
+/// Whether `url` is exactly the address Writan writes into `agent`, as every release has written
+/// it: `http://127.0.0.1:<port>/mcp/<token>?agent=<agent>`, where the token is the secret Settings
+/// › AI makes (`src/state/ai.ts`, base64url, 16 characters or more). Anything else, such as
+/// another host, a path of its own, another query or a fragment, was set up by hand.
+pub(crate) fn writans_url(agent: &str, url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else {
         return false;
     };
-    let Some((authority, path)) = rest.split_once('/') else {
+    let Some((port, rest)) = rest.split_once("/mcp/") else {
         return false;
     };
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(v6) => match v6.split_once(']') {
-            Some((host, port)) => (host, port),
-            None => return false,
-        },
-        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    let Some((token, query)) = rest.split_once('?') else {
+        return false;
     };
-    let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|p| {
-            !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit())
-        });
-    let loopback = host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost");
-    let token = path
-        .strip_prefix("mcp/")
-        .map(|t| t.split(['?', '#']).next().unwrap_or(""));
-    valid_mcp_url(&format!("http://{rest}"))
-        && loopback
-        && port_ok
-        && token.is_some_and(|t| !t.is_empty() && !t.contains('/'))
+    let port_ok = !port.is_empty()
+        && port.len() <= 5
+        && !port.starts_with('0')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u32>().is_ok_and(|p| p <= 65535);
+    let token_ok = token.len() >= 16
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    port_ok && token_ok && query.strip_prefix("agent=") == Some(agent)
 }
 
 /// Whether `url` is a safe local HTTP MCP endpoint with no quotes, escapes, whitespace, or control chars.
@@ -312,7 +305,7 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
     // Another agent that reads skills from the same folder and still has Writan keeps the skill.
     let sharing = SPECS
         .iter()
-        .find(|other| other.id != agent && other.skills == s.skills && has_mcp(home, other.config));
+        .find(|other| other.id != agent && other.skills == s.skills && has_mcp(home, other));
     let mut kept = None;
     if dir.exists() {
         match sharing {
@@ -403,7 +396,7 @@ fn sync(
     for s in SPECS {
         let want = format!("{url}?agent={}", s.id);
         // Only a server Writan wrote: one set up by hand, such as a command, stays as it is.
-        if matches!(server(home, s.config), Server::Ours(have) if have != want) {
+        if matches!(server(home, s), Server::Ours(have) if have != want) {
             match install(s.id, &want) {
                 Ok(_) => out.updated.push(format!("{}:mcp", s.id)),
                 Err(message) => out.failed.push(SyncFailure {
@@ -547,7 +540,7 @@ pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
 /// the address, so a TOML or YAML entry with any other key was set up by hand: rewriting it
 /// would lose that key. A JSON rewrite changes only the address, so other settings, such as Pi's
 /// `exposure`, can sit beside it, but a `command` means a stdio server or a wrapper.
-fn config_server(file: &str, text: &str) -> Server {
+fn config_server(agent: &str, file: &str, text: &str) -> Server {
     if file.ends_with(".toml") {
         let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
             return Server::Custom;
@@ -559,7 +552,7 @@ fn config_server(file: &str, text: &str) -> Server {
             .and_then(|w| w.as_table_like());
         match entry {
             Some(w) if w.iter().all(|(k, _)| k == "url") => {
-                ours(w.get("url").and_then(|u| u.as_str()))
+                ours(agent, w.get("url").and_then(|u| u.as_str()))
             }
             _ => Server::Custom,
         }
@@ -572,10 +565,10 @@ fn config_server(file: &str, text: &str) -> Server {
         if !entry.is_object() || entry.get("command").is_some() {
             return Server::Custom;
         }
-        ours(entry[url_key(file)].as_str())
+        ours(agent, entry[url_key(file)].as_str())
     } else {
         match yaml_server_keys(text).as_deref() {
-            Some([(key, url)]) if key == "url" => ours(url.as_deref()),
+            Some([(key, url)]) if key == "url" => ours(agent, url.as_deref()),
             _ => Server::Custom,
         }
     }
@@ -672,7 +665,7 @@ fn remove_yaml_server(text: &str) -> String {
 
 /// Takes Writan's server out of Claude Code the way it went in. Returns whether it was there.
 fn claude_remove() -> Result<bool, String> {
-    if !has_mcp(&home()?, None) {
+    if !has_mcp(&home()?, spec("claude")?) {
         return Ok(false);
     }
     let remove = format!("claude mcp remove --scope user {NAME}");
@@ -1221,7 +1214,7 @@ mod tests {
     fn installed_says_when_the_address_is_old() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        let now = "http://127.0.0.1:47811/mcp/new";
+        let now = "http://127.0.0.1:47811/mcp/NewSecretToken_1234-x";
         let codex = format!("{now}?agent=codex");
         write(
             &home.join(".codex/config.toml"),
@@ -1248,8 +1241,8 @@ mod tests {
     fn sync_reports_the_agents_it_could_not_update() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        let old = "http://127.0.0.1:1/mcp/old";
-        let now = "http://127.0.0.1:2/mcp/new";
+        let old = "http://127.0.0.1:1/mcp/OldSecretToken_1234-x";
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
         write(
             &home.join(".codex/config.toml"),
             &set_toml_server("", &format!("{old}?agent=codex")),
@@ -1301,7 +1294,7 @@ mod tests {
         write(&home.join(".hermes/config.yaml"), hermes).unwrap();
         let claude = "{\"mcpServers\":{\"writan\":{\"type\":\"stdio\",\"command\":\"wrap\"}}}";
         write(&home.join(".claude.json"), claude).unwrap();
-        let now = "http://127.0.0.1:2/mcp/new";
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
         let done = sync(home, now, "skill", |agent, _| {
             panic!("{agent}'s server was set up by hand, so sync leaves it alone")
         })
@@ -1329,8 +1322,8 @@ mod tests {
     fn sync_leaves_a_quoted_command_or_another_address_alone() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        let old = "http://127.0.0.1:1/mcp/old";
-        let now = "http://127.0.0.1:2/mcp/new";
+        let old = "http://127.0.0.1:1/mcp/OldSecretToken_1234-x";
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
         // Hermes: a quoted `command` key beside an address Writan once wrote.
         let hermes = format!("mcp_servers:\n  writan:\n    \"command\": writan-wrapper\n    url: \"{old}?agent=hermes\"\n");
         write(&home.join(".hermes/config.yaml"), &hermes).unwrap();
@@ -1375,27 +1368,75 @@ mod tests {
     }
 
     #[test]
-    fn only_the_bridge_on_this_computer_is_writans_address() {
+    fn only_the_address_writan_writes_is_writans() {
+        let token = "AbCdEfGhIjKlMnOpQrStUvWx";
+        assert!(writans_url(
+            "codex",
+            &format!("http://127.0.0.1:47811/mcp/{token}?agent=codex")
+        ));
+        assert!(writans_url(
+            "pi",
+            "http://127.0.0.1:1/mcp/a_b-c_d-e_f-g_h-?agent=pi"
+        ));
         for url in [
-            "http://127.0.0.1:47811/mcp/tok",
-            "http://127.0.0.1:47811/mcp/tok?agent=pi",
-            "https://localhost/mcp/tok",
-            "http://[::1]:1/mcp/tok?agent=codex",
+            // A path or query of its own, as a proxy set up by hand has.
+            "http://127.0.0.1:49001/mcp/local-proxy?profile=work".to_owned(),
+            format!("http://127.0.0.1:49001/mcp/{token}?agent=codex&profile=work"),
+            format!("http://127.0.0.1:49001/mcp/{token}/extra?agent=codex"),
+            format!("http://127.0.0.1:49001/mcp/{token}?agent=codex#x"),
+            format!("http://127.0.0.1:49001/proxy/mcp/{token}?agent=codex"),
+            // The address of another agent, or with no agent.
+            format!("http://127.0.0.1:47811/mcp/{token}?agent=pi"),
+            format!("http://127.0.0.1:47811/mcp/{token}"),
+            format!("http://127.0.0.1:47811/mcp/{token}?"),
+            // A token Settings › AI doesn't make.
+            "http://127.0.0.1:47811/mcp/tok?agent=codex".to_owned(),
+            format!("http://127.0.0.1:47811/mcp/{token}.x?agent=codex"),
+            // Another host, scheme or port.
+            format!("http://localhost:47811/mcp/{token}?agent=codex"),
+            format!("http://[::1]:47811/mcp/{token}?agent=codex"),
+            format!("https://127.0.0.1:47811/mcp/{token}?agent=codex"),
+            format!("http://127.0.0.1/mcp/{token}?agent=codex"),
+            format!("http://127.0.0.1:port/mcp/{token}?agent=codex"),
+            format!("http://127.0.0.1:99999/mcp/{token}?agent=codex"),
+            format!("http://127.0.0.1:047811/mcp/{token}?agent=codex"),
+            format!("http://127.0.0.1.example.com:1/mcp/{token}?agent=codex"),
+            format!("http://192.168.1.20:47811/mcp/{token}?agent=codex"),
+            format!("ws://127.0.0.1:47811/mcp/{token}?agent=codex"),
+            "file:///opt/writan/mcp.sock".to_owned(),
         ] {
-            assert!(bridge_url(url), "{url}");
+            assert!(!writans_url("codex", &url), "{url}");
         }
-        for url in [
-            "file:///opt/writan/mcp.sock",
-            "http://192.168.1.20:47811/mcp/tok",
-            "http://127.0.0.1.example.com/mcp/tok",
-            "http://127.0.0.1:47811/other/tok",
-            "http://127.0.0.1:47811/mcp/",
-            "http://127.0.0.1:47811/mcp/a/b",
-            "http://127.0.0.1:port/mcp/tok",
-            "http://127.0.0.1:47811/mcp/tok x",
-            "ws://127.0.0.1:47811/mcp/tok",
-        ] {
-            assert!(!bridge_url(url), "{url}");
+    }
+
+    #[test]
+    fn sync_leaves_a_loopback_proxy_with_its_own_path_or_query_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let now = "http://127.0.0.1:2/mcp/NewSecretToken_1234-x";
+        let codex = set_toml_server("", "http://127.0.0.1:49001/mcp/local-proxy?profile=work");
+        write(&home.join(".codex/config.toml"), &codex).unwrap();
+        let pi = set_json_server(
+            PI,
+            "",
+            "http://127.0.0.1:49001/mcp/OldSecretToken_1234-x/v2?agent=pi",
+        )
+        .unwrap();
+        write(&home.join(PI), &pi).unwrap();
+        let claude = "{\"mcpServers\":{\"writan\":{\"type\":\"http\",\"url\":\"http://localhost:49001/mcp/OldSecretToken_1234-x?agent=claude\"}}}";
+        write(&home.join(".claude.json"), claude).unwrap();
+        let done = sync(home, now, "skill", |agent, _| {
+            panic!("{agent}'s server was set up by hand, so sync leaves it alone")
+        })
+        .unwrap();
+        assert!(done.updated.is_empty() && done.failed.is_empty());
+        for agent in ["codex", "pi", "claude"] {
+            let got = installed(home, agent, Some(&format!("{now}?agent={agent}"))).unwrap();
+            assert!(got.mcp && got.custom && !got.stale, "{agent}: {got:?}");
         }
+        let read = |file: &str| std::fs::read_to_string(home.join(file)).unwrap();
+        assert_eq!(read(".codex/config.toml"), codex);
+        assert_eq!(read(PI), pi);
+        assert_eq!(read(".claude.json"), claude);
     }
 }
