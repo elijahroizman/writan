@@ -1200,6 +1200,11 @@ interface Session {
   activeTab?: string
   /** Pictures opened together, by their files, so they reopen as one tab. */
   groups?: string[][]
+  /**
+   * Split view by its panes' files (tab ids change on every launch), the pane in front and the
+   * divider's place. The same file in both panes reopens as a copy, as it was made.
+   */
+  split?: { paths: [string, string]; focus: 0 | 1; ratio: number }
 }
 
 // Read once at startup, before anything can overwrite it.
@@ -1226,13 +1231,17 @@ let lastPersistedSession: string | null = null
 /** Remember which files were open so the next launch picks up where you left off. */
 export function persistSession() {
   if (!sessionRestored) return
-  const { tabs, activeId } = useWorkspace.getState()
+  const { tabs, activeId, split, splitRatio } = useWorkspace.getState()
   const paths = tabs.filter((t) => t.path && !t.path.startsWith('browser:')).map((t) => t.path as string)
   const active = tabs.find((t) => t.id === activeId)?.path ?? null
   const groups = [...new Set(tabs.map((t) => t.group).filter((g): g is string => !!g))]
     .map((g) => groupMembers(tabs, g).flatMap((t) => (t.path && !t.path.startsWith('browser:') ? [t.path] : [])))
     .filter((paths) => paths.length)
-  const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}) } satisfies Session)
+  // A pane with no file of its own (untitled, or only in the browser) can't be found again.
+  const panes = split?.map((id) => tabs.find((t) => t.id === id)?.path) ?? []
+  const splitPaths = panes.length === 2 && panes.every((p) => p && !p.startsWith('browser:')) ? (panes as [string, string]) : null
+  const splitSaved: Session['split'] = splitPaths ? { paths: splitPaths, focus: split![1] === activeId ? 1 : 0, ratio: splitRatio } : undefined
+  const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}), ...(splitSaved ? { split: splitSaved } : {}) } satisfies Session)
   if (serialized === lastPersistedSession) return
   lastPersistedSession = serialized
   localStorage.setItem(STORAGE.session, serialized)
@@ -1245,6 +1254,9 @@ export async function restoreSession() {
     try {
       await recover(initialSession)
     } finally {
+      // Recovery can bring an untitled tab to the front, which split view can't hold.
+      const { split, activeId, tabs } = useWorkspace.getState()
+      if (split && (!split.includes(activeId) || !split.every((id) => tabs.some((t) => t.id === id)))) useWorkspace.setState({ split: null, splitPanels: {} })
       sessionRestored = true
       persistSession()
     }
@@ -1274,6 +1286,36 @@ async function reopen(session: Session) {
   const state = useWorkspace.getState()
   const active = state.tabs.find((t) => t.path === session.active)
   useWorkspace.setState({ activeId: active?.id ?? HOME_TAB_ID })
+  await reopenSplit(session.split)
+}
+
+/**
+ * Put split view back once its files are open. A pane whose file is gone, or whose plugin stayed
+ * off, leaves the other pane on its own.
+ */
+async function reopenSplit(saved: Session['split']) {
+  const paths = saved?.paths
+  if (!Array.isArray(paths) || paths.length !== 2 || !paths.every((p) => typeof p === 'string')) return
+  const { tabs } = useWorkspace.getState()
+  const find = (path: string) => tabs.find((t) => t.path === path && SPLIT_KINDS.has(t.kind))
+  const left = find(paths[0])
+  let right = paths[1] === paths[0] ? undefined : find(paths[1])
+  if (left && paths[1] === paths[0]) {
+    // The same file twice: make the copy again, so each pane scrolls on its own.
+    const before = new Set(useWorkspace.getState().tabs.map((t) => t.id))
+    await useWorkspace.getState().duplicateTab(left.id)
+    right = useWorkspace.getState().tabs.find((t) => !before.has(t.id) && t.path === left.path)
+  }
+  if (!left || !right) {
+    const alone = left ?? right
+    if (alone && useWorkspace.getState().activeId === HOME_TAB_ID) useWorkspace.setState({ activeId: alone.id })
+    return
+  }
+  const ratio = typeof saved!.ratio === 'number' && Number.isFinite(saved!.ratio) ? saved!.ratio : 0.5
+  useWorkspace.setState({ split: [left.id, right.id], activeId: saved!.focus === 1 ? right.id : left.id, splitPanels: {} })
+  useWorkspace.getState().setSplitRatio(ratio)
+  // Only the tab in front was read upfront; both panes show.
+  for (const tab of [left, right]) if (tab.deferred) void ensureTabLoaded(tab.id)
 }
 
 /**

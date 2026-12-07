@@ -280,7 +280,7 @@ const EditorViews = memo(function EditorViews() {
   // Keep the session snapshot current.
   useEffect(() => {
     if (!sessionFrozen) persistSession()
-  }, [tabs, activeId])
+  }, [tabs, activeId, split, splitRatio])
 
   return (
     <div className="views" data-split={split ? '' : undefined} style={split ? ({ '--split': `${splitRatio * 100}%` } as React.CSSProperties) : undefined}>
