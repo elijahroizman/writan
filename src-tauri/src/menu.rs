@@ -135,6 +135,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Item("revert", "Reload from Disk", Some("CmdOrCtrl+R")),
             Item("version-history", "Version History…", None),
             Item("report-render", "This Document Looks Wrong…", None),
+            Item("share", "Share…", None),
             Sep,
             Item("convert-file", "Convert File…", None),
             Item("edit-as-word", "Edit PDF as Word Document", None),
@@ -292,6 +293,13 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     .build()?;
 
     let menus: Vec<Submenu<R>> = if cfg!(target_os = "macos") {
+        let help_menu = append_entries(
+            SubmenuBuilder::new(app, "Help"),
+            app,
+            keys,
+            &[Item("join-shared", "Join a Shared Document…", None)],
+        )?
+        .build()?;
         let app_menu = append_entries(
             SubmenuBuilder::new(app, "Writan")
                 .about_with_text("About Writan", Some(about))
@@ -320,20 +328,28 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Some("CmdOrCtrl+Q"),
         )?)
         .build()?;
-        vec![app_menu, file_menu, edit_menu, view_menu, window_menu]
+        vec![
+            app_menu,
+            file_menu,
+            edit_menu,
+            view_menu,
+            window_menu,
+            help_menu,
+        ]
     } else {
         // No app menu: its Hide item would make the window vanish with no way back on Windows.
-        let help_menu = SubmenuBuilder::new(app, "Help")
-            .item(&item(
-                app,
-                keys,
-                "check-updates",
-                "Check for Updates…",
-                None,
-            )?)
-            .separator()
-            .about_with_text("About Writan", Some(about))
-            .build()?;
+        let help_menu = append_entries(
+            SubmenuBuilder::new(app, "Help"),
+            app,
+            keys,
+            &[
+                Item("check-updates", "Check for Updates…", None),
+                Item("join-shared", "Join a Shared Document…", None),
+            ],
+        )?
+        .separator()
+        .about_with_text("About Writan", Some(about))
+        .build()?;
         vec![file_menu, edit_menu, view_menu, window_menu, help_menu]
     };
     let refs: Vec<&dyn tauri::menu::IsMenuItem<R>> = menus
