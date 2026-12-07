@@ -121,7 +121,11 @@ try {
   const picker = page.getByRole('dialog', { name: 'New file' })
   await picker.waitFor()
   check('New… has no template item', (await picker.getByText(/template/i).count()) === 0)
+  // The dialog listens for Escape from an effect, which can run a frame after it shows. Under load
+  // an early Escape is lost, the dialog stays open, and ⌘K below is ignored while it is.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'detached' })
 
   // ⌘K: searching "template" finds nothing.
   await page.keyboard.press('ControlOrMeta+k')
