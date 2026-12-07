@@ -514,6 +514,7 @@ pub(crate) fn has_toml_server(text: &str) -> bool {
         .is_some_and(|t| t.contains_key(NAME))
 }
 
+#[cfg(test)]
 fn toml_server_url(text: &str) -> Option<String> {
     let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
     doc.get("mcp_servers")?
@@ -526,6 +527,7 @@ fn toml_server_url(text: &str) -> Option<String> {
 }
 
 /// The address our server entry points at, if the config has one.
+#[cfg(test)]
 pub(crate) fn server_url(file: &str, text: &str) -> Option<String> {
     if file.ends_with(".toml") {
         toml_server_url(text)
