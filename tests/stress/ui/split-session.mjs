@@ -1,5 +1,5 @@
-// Split view comes back after a restart (#26). The session keeps each pane's file, not its tab
-// id, since ids change on every launch. A reload stands in for the restart: localStorage persists.
+// Split view comes back after a restart (#26). The session keeps each pane's file and tab id, and
+// restoring gives the panes those ids again. A reload stands in for the restart: localStorage persists.
 // ENGINE=webkit node tests/stress/ui/split-session.mjs
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -138,6 +138,34 @@ try {
   const dirtyOf = (id) => page.evaluate((t) => window.__workspace.useWorkspace.getState().tabs.find((x) => x.id === t)?.dirty, id)
   check('only the right pane is unsaved', (await dirtyOf(restored.split[1])) === true && (await dirtyOf(restored.split[0])) === false)
   check('the pane that had the changes has focus', restored.active === restored.split[1])
+  check('the copy keeps its tab id, so recovery and the session agree on it', restored.split[1] === copy, JSON.stringify(restored.split))
+
+  // A restart that stops before recovery can write anything still finds the right pane on the next
+  // restart. For one page load, every write to the recovery stores fails, as when the app is closed
+  // before they commit.
+  await page.addInitScript(() => {
+    if (localStorage.getItem('test.blockRecoveryWrites') !== '1') return
+    localStorage.removeItem('test.blockRecoveryWrites')
+    for (const name of ['put', 'add', 'delete', 'clear']) {
+      const write = IDBObjectStore.prototype[name]
+      IDBObjectStore.prototype[name] = function (...args) {
+        if (this.transaction.db.name.startsWith('writan-recovery')) throw new DOMException('Blocked by the test', 'AbortError')
+        return write.apply(this, args)
+      }
+    }
+  })
+  await page.evaluate(() => localStorage.setItem('test.blockRecoveryWrites', '1'))
+  const beforeBlocked = JSON.stringify(await recoveryDocs())
+  restored = await reload(3)
+  check('with recovery writes failing, the right pane still gets its changes back', (await panesShown()) && (await wordText(restored.split[1])).includes(marker))
+  await savedWhen((s) => s?.split?.tabs?.length === 2, 'the session keeps the panes’ tab ids again')
+  check('setup: nothing was written to recovery during that restart', JSON.stringify(await recoveryDocs()) === beforeBlocked, JSON.stringify(await recoveryDocs()))
+  check('the session names the panes as recovery stores them', JSON.stringify((await saved())?.split?.tabs) === JSON.stringify(restored.split) && restored.split[1] === copy, JSON.stringify((await saved())?.split))
+  restored = await reload(3)
+  check('both copies load after the second restart', await panesShown())
+  const [leftAgain, rightAgain] = await Promise.all(restored.split.map(wordText))
+  check('after a second restart the changes are still in the right pane', rightAgain.includes(marker), rightAgain.slice(0, 200))
+  check('and still not in the left pane', !leftAgain.includes(marker), leftAgain.slice(0, 200))
   // Throw the changes away so the next restarts start clean.
   await page.evaluate((id) => {
     const w = window.__workspace.useWorkspace
