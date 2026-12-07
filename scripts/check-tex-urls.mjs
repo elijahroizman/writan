@@ -73,14 +73,16 @@ function errorText(error) {
   return error.message
 }
 
-async function headOnce(url) {
+// A GET with the app's user agent, as tex.rs downloads: some mirrors answer HEAD differently.
+// Only the status matters, so the body is cancelled once the headers arrive.
+async function getOnce(url) {
   try {
     const response = await fetch(url, {
-      method: 'HEAD',
       redirect: 'follow',
       signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { 'user-agent': 'writan-tex-url-check/1.0' },
+      headers: { 'user-agent': 'Writan' },
     })
+    await response.body?.cancel().catch(() => {})
     if (response.status >= 200 && response.status < 300) {
       return { ok: true, status: response.status, finalUrl: response.url }
     }
@@ -93,7 +95,7 @@ async function headOnce(url) {
 async function checkUrl({ label, url }) {
   let lastError = 'no response'
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-    const result = await headOnce(url)
+    const result = await getOnce(url)
     if (result.ok) {
       return { ok: true, attempt, status: result.status, finalUrl: result.finalUrl }
     }
