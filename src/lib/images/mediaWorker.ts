@@ -69,6 +69,8 @@ export type MediaWorkerRes =
   | { id: number; kind: 'tiff'; data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }
   | { id: number; kind: 'metafile'; svg: Uint8Array<ArrayBuffer> | null; width: number; height: number }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png' | 'image/jpeg'; width: number; height: number }
+  /** createImageBitmap refused the bytes: the main thread's would too. */
+  | { id: number; kind: 'undecodable' }
   | { id: number; kind: 'error'; error: string }
 
 self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
@@ -95,7 +97,14 @@ self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
         if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
           throw new Error('OffscreenCanvas is unavailable in this worker.')
         }
-        const bitmap = await createImageBitmap(new Blob([msg.bytes as Uint8Array<ArrayBuffer>], { type: msg.mime }))
+        let bitmap: ImageBitmap
+        try {
+          bitmap = await createImageBitmap(new Blob([msg.bytes as Uint8Array<ArrayBuffer>], { type: msg.mime }))
+        } catch {
+          const res: MediaWorkerRes = { id: msg.id, kind: 'undecodable' }
+          self.postMessage(res)
+          return
+        }
         const width = bitmap.width
         const height = bitmap.height
         const canvas = new OffscreenCanvas(width, height)

@@ -223,10 +223,10 @@ async function convertRasterForPdf(
 ): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
   const guessedMime = guessImageMime(bytes, hint)
   const photo = guessedMime === 'image/heic' || guessedMime === 'image/webp' || guessedMime === 'image/avif'
-  // Whether the media worker already tried these bytes and failed. The main thread's
-  // createImageBitmap is the same decoder (and a worker has OffscreenCanvas wherever the main thread
-  // does), so it isn't tried again: the fallback goes straight to the <img> path and Writan's own
-  // decoders, and a picture is decoded at most twice instead of four times.
+  // Whether the web view's createImageBitmap already refused these bytes, in the media worker or
+  // here. It's the same decoder either way, so it isn't asked again: the fallback goes straight to
+  // the <img> path and Writan's own decoders. A worker that failed for another reason (it didn't
+  // start, or has no OffscreenCanvas) leaves the main thread's createImageBitmap to try.
   let nativeFailed = false
   if (typeof Worker !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
     try {
@@ -235,9 +235,9 @@ async function convertRasterForPdf(
       if (res.kind === 'convertRaster') {
         return { bytes: res.bytes, mime: res.mime, width: res.width, height: res.height }
       }
+      nativeFailed = res.kind === 'undecodable'
     } catch (err) {
       if (signal?.aborted) throw err
-      nativeFailed = true
     }
   }
   if (!nativeFailed && !photo && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined' && NATIVE_FIRST.has(guessedMime)) {
@@ -253,8 +253,7 @@ async function convertRasterForPdf(
         canvas.width = canvas.height = 0
       }
     } catch {
-      // The same decoder failed here: decodeImageToRgba goes straight to decodePicture.
-      nativeFailed = true
+      // Fall through to the full decode below.
     }
   }
   const rgba = await decodeImageToRgba(bytes, hint, nativeFailed)
