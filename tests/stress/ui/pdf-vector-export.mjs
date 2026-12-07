@@ -225,6 +225,142 @@ function tallWorkbook() {
 }
 const tallLabel = (n) => `Line ${String(n).padStart(3, '0')}`
 
+const mergedFirst = 'Merged alpha sentinel'
+const mergedSecond = 'Merged omega sentinel'
+const afterMerged = 'After merged sentinel'
+const mergedLower = 'Merged lower sentinel'
+
+function mergedWorkbook() {
+  const lines = [mergedFirst, mergedSecond, ...Array.from({ length: 6 }, (_, i) => `Merged filler ${i + 1}`), mergedLower, 'Merged filler last'].join('&#10;')
+  const fillerRows = Array.from({ length: 38 }, (_, i) => `<row r="${i + 2}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Merged" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="bottom" wrapText="1"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A41"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="40" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="A1" s="1" t="inlineStr"><is><t xml:space="preserve">${lines}</t></is></c></row>
+        ${fillerRows}
+        <row r="40"/>
+        <row r="41"><c r="A41" t="inlineStr"><is><t>${afterMerged}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A1:A40"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
+const overflowTop = 'Overflow top sentinel'
+const overflowBottom = 'Overflow bottom sentinel'
+const beforeOverflow = 'Before overflow sentinel'
+const afterOverflow = 'After overflow sentinel'
+
+// Ten bottom-aligned lines in A37:A38, two 15pt rows across the break after row 37 (a landscape
+// page holds 37 rows). The top lines sit above the merged cell, so its clip hides them on both pages.
+function overflowWorkbook() {
+  const lines = [overflowTop, ...Array.from({ length: 8 }, (_, i) => `Overflow filler ${i + 1}`), overflowBottom].join('&#10;')
+  const fillerRows = Array.from({ length: 35 }, (_, i) => `<row r="${i + 1}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Overflow" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="bottom" wrapText="1"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A39"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="40" customWidth="1"/></cols>
+      <sheetData>
+        ${fillerRows}
+        <row r="36"><c r="A36" t="inlineStr"><is><t>${beforeOverflow}</t></is></c></row>
+        <row r="37"><c r="A37" s="1" t="inlineStr"><is><t xml:space="preserve">${lines}</t></is></c></row>
+        <row r="38"/>
+        <row r="39"><c r="A39" t="inlineStr"><is><t>${afterOverflow}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A37:A38"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
+const beforeUnderline = 'Before underline sentinel'
+const afterUnderline = 'After underline sentinel'
+
+// One top-aligned, double-underlined 300pt letter merged across A15:A44. Its glyphs end above the
+// page break after row 37, and its second underline crosses it, so page 2 must still draw that line.
+function underlineWorkbook() {
+  const fillerRows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `<row r="${from + i}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Underline" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><u val="double"/><sz val="300"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:A46"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="60" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>${beforeUnderline}</t></is></c></row>
+        ${fillerRows(2, 14)}
+        <row r="15"><c r="A15" s="1" t="inlineStr"><is><t>U</t></is></c></row>
+        ${fillerRows(16, 45)}
+        <row r="46"><c r="A46" t="inlineStr"><is><t>${afterUnderline}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A15:A44"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
+const beforeItalic = 'Before italic sentinel'
+const afterItalic = 'After italic sentinel'
+
+// One top-aligned, italic 300pt "j" merged across A15:A44, in a column narrower than its indent of
+// 4. The run starts right of the cell's clip, but the j's hook swings back left into the cell above
+// the page break after row 37, so page 1 must draw it.
+function italicWorkbook() {
+  const fillerRows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `<row r="${from + i}"/>`).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Italic" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><i/><sz val="300"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" indent="4" vertical="top"/></xf></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}">
+      <dimension ref="A1:B46"/><sheetFormatPr defaultRowHeight="15" customHeight="1"/><cols><col min="1" max="1" width="4" customWidth="1"/><col min="2" max="2" width="40" customWidth="1"/></cols>
+      <sheetData>
+        <row r="1"><c r="B1" t="inlineStr"><is><t>${beforeItalic}</t></is></c></row>
+        ${fillerRows(2, 14)}
+        <row r="15"><c r="A15" s="1" t="inlineStr"><is><t>j</t></is></c></row>
+        ${fillerRows(16, 45)}
+        <row r="46"><c r="B46" t="inlineStr"><is><t>${afterItalic}</t></is></c></row>
+      </sheetData>
+      <mergeCells count="1"><mergeCell ref="A15:A44"/></mergeCells>
+    </worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+
 function wordSvg(svg) {
   return word(
     paragraph('Unsupported SVG sentinel') +
@@ -373,10 +509,10 @@ async function openFixture(page, file, base64) {
   assert.ok(id, `Could not open fixture ${file}`)
 }
 
-async function inspectExport(page, { sizes, expected, contiguous = [], imageCount = 0, smaskCount = 0, imageBound, absent = [], annotations = false, zoom = false }) {
+async function inspectExport(page, { sizes, expected, contiguous = [], imageCount = 0, smaskCount = 0, imageBound, absent = [], annotations = false, zoom = false, searchEverywhere = [] }) {
   const view = page.locator('.view[data-active=true] .pdf-pages [data-page-number="1"]')
   await view.waitFor()
-  const result = await page.evaluate(async ({ expected, absent, annotations, zoom }) => {
+  const result = await page.evaluate(async ({ expected, absent, annotations, zoom, searchEverywhere }) => {
     const { tabs, activeId } = window.__workspace.useWorkspace.getState()
     const tab = tabs.find((candidate) => candidate.id === activeId)
     if (tab?.kind !== 'pdf' || !tab.bytes?.length) throw new Error('No exported PDF in the active tab')
@@ -392,7 +528,7 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
       for (const [index, info] of pages.entries()) {
         const runs = await call('text', info.key)
         const hits = {}
-        for (const phrase of [...(expected[index] ?? []), ...absent]) {
+        for (const phrase of [...(expected[index] ?? []), ...searchEverywhere, ...absent]) {
           const matches = await call('search', info.key, phrase, true)
           hits[phrase] = matches.some((boxes) => boxes.some(({ w, h }) => w > 0 && h > 0))
         }
@@ -401,8 +537,8 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
       }
       let tile
       if (zoom) {
-        const rect = { x: 36, y: 36, w: 440, h: 92 }
-        const { width, height, bands } = await call('render', pages[0].key, 4, rect)
+        const { page = 0, rect = { x: 36, y: 36, w: 440, h: 92 } } = zoom === true ? {} : zoom
+        const { width, height, bands } = await call('render', pages[page].key, 4, rect)
         const canvas = new OffscreenCanvas(width, height)
         const ctx = canvas.getContext('2d', { willReadFrequently: true })
         for (const { y, height: rows, image, data } of bands) {
@@ -431,7 +567,7 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
     } finally {
       engine.destroy()
     }
-  }, { expected, absent, annotations, zoom })
+  }, { expected, absent, annotations, zoom, searchEverywhere })
   const bytes = Buffer.from(result.bytes)
   const binary = inspectBinary(bytes, sizes, imageCount, smaskCount, imageBound)
   assert.deepEqual(result.details.map(({ info }) => [info.width, info.height]), sizes, 'PDFium page dimensions and count')
@@ -620,6 +756,43 @@ try {
           const found = pages.flatMap((text, page) => text.includes(tallLabel(n)) ? [page + 1] : [])
           assert.equal(found.length, 1, `${tallLabel(n)} is on pages ${JSON.stringify(found)}`)
         }
+      },
+    },
+    {
+      name: 'Excel merged cell text is searchable once across pages', file: 'merged.xlsx', source: mergedWorkbook(),
+      sizes: [landscape, landscape], expected: [[mergedFirst, mergedSecond], [mergedLower, afterMerged]], searchEverywhere: [mergedFirst, mergedSecond, mergedLower],
+      check({ details }) {
+        assert.equal(details[1].hits[mergedFirst], false, 'Merged first line searched on the clipped continuation page')
+        assert.equal(details[1].hits[mergedSecond], false, 'Merged second line searched on the clipped continuation page')
+        assert.equal(details[0].hits[mergedLower], false, 'Merged lower line searched on the preceding page')
+      },
+    },
+    {
+      name: 'Excel merged cell text above its clip is not searchable on either page', file: 'overflow.xlsx', source: overflowWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeOverflow], [afterOverflow, overflowBottom]], absent: [overflowTop],
+      check({ details }) {
+        for (const [i, { runs }] of details.entries()) {
+          const text = runs.map(({ text }) => text).join('\n')
+          assert.ok(!text.includes(overflowTop), `The clipped top line is in page ${i + 1}'s text`)
+        }
+      },
+    },
+    {
+      name: 'Excel underline below a merged cell\'s glyphs still paints across a page break', file: 'underline.xlsx', source: underlineWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeUnderline, 'U'], [afterUnderline]],
+      // The top of page 2's content, where the second underline continues from page 1.
+      zoom: { page: 1, rect: { x: 28, y: 28, w: 300, h: 12 } },
+      check({ tile }) {
+        assert.ok(tile.ink > 1000, `Expected the double underline's second line at the top of page 2: ${JSON.stringify(tile)}`)
+      },
+    },
+    {
+      name: 'Excel italic overhang left of its run still paints in a merged cell across a page break', file: 'italic.xlsx', source: italicWorkbook(),
+      sizes: [landscape, landscape], expected: [[beforeItalic], [afterItalic]],
+      // Column A from row 15 to the break, on page 1: only the j can paint there.
+      zoom: { page: 0, rect: { x: 28, y: 236, w: 26, h: 344 } },
+      check({ tile }) {
+        assert.ok(tile.ink > 200, `Expected the italic j's hook in column A on page 1: ${JSON.stringify(tile)}`)
       },
     },
     {
