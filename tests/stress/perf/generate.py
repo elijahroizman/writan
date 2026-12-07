@@ -712,4 +712,173 @@ def build_large_pdf():
 with open(os.path.join(out, "large-document.pdf"), "wb") as f:
     f.write(build_large_pdf())
 
+
+# ---------------------------------------------------------------------------
+# 6. Large Markdown document (~250 KB, headings, tables, code fences, lists)
+# ---------------------------------------------------------------------------
+def build_large_markdown():
+    lines = ["# Operational Engineering Handbook", ""]
+    for sec in range(1, 121):
+        lines.append(f"## Section {sec:03d}: Subsystem Architecture and Metrics")
+        lines.append("")
+        lines.append(
+            f"This section tracks **quarterly latency** and *memory budgets* for service `svc-{sec:03d}` "
+            f"with unique marker `mdtoken{sec:03d}` and [reference anchor](#section-{sec:03d}-subsystem-architecture-and-metrics)."
+        )
+        lines.append("")
+        for b in range(1, 6):
+            lines.append(
+                f"- Item {sec}.{b}: Validate throughput target `{(sec * 13 + b * 7) % 950 + 50} ops/s` across worker pool {b}."
+            )
+        lines.append("")
+        lines.append("| Region | Throughput | P95 Latency | Status |")
+        lines.append("| --- | ---: | ---: | --- |")
+        for r, reg in enumerate(("North", "South", "East", "West"), 1):
+            lines.append(
+                f"| {reg} | {(sec * 19 + r * 31) % 8000 + 1000} | {(sec * 3 + r * 5) % 45 + 5} ms | OK |"
+            )
+        lines.append("")
+        lines.append("```ts")
+        lines.append(f"export function scoreService{sec:03d}(samples: number[]): number {{")
+        lines.append("  if (!samples.length) return 0")
+        lines.append("  return samples.reduce((acc, v) => acc + v, 0) / samples.length")
+        lines.append("}")
+        lines.append("```")
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+with open(os.path.join(out, "large-notes.md"), "wb") as f:
+    f.write(build_large_markdown())
+
+
+# ---------------------------------------------------------------------------
+# 7. Image-heavy Word document (24 pages, 16 embedded PNGs) + 12 batch PNGs
+# ---------------------------------------------------------------------------
+def build_image_heavy_docx():
+    WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+    R_IMG = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+
+    num_images = 16
+    num_pages = 24
+    parts = []
+    doc_rels = []
+    for i in range(1, num_images + 1):
+        parts.append((f"word/media/image{i}.png", make_png(420, 280, i + 10)))
+        doc_rels.append((f"rIdImg{i}", R_IMG, f"media/image{i}.png"))
+
+    body = []
+    cx = 420 * 9525
+    cy = 280 * 9525
+    for p in range(1, num_pages + 1):
+        img_i = ((p - 1) % num_images) + 1
+        body.append(
+            f'<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr>'
+            f'<w:t>Exhibit {p:02d}: Visual Performance Summary</w:t></w:r></w:p>'
+        )
+        for k in range(3):
+            body.append(
+                para(
+                    f"Exhibit {p:02d} paragraph {k + 1}: Deterministic layout prose with token imgdoc{p:02d}p{k} "
+                    f"describing quarterly export pipelines, font subsetting, and raster image embedding."
+                )
+            )
+        page_break = '<w:r><w:br w:type="page"/></w:r>' if p < num_pages else ""
+        body.append(
+            f'<w:p><w:r><w:drawing>'
+            f'<wp:inline xmlns:wp="{WP}" distT="0" distB="0" distL="0" distR="0">'
+            f'<wp:extent cx="{cx}" cy="{cy}"/>'
+            f'<wp:docPr id="{p}" name="Picture {p}"/>'
+            f'<a:graphic xmlns:a="{A}"><a:graphicData uri="{PIC}">'
+            f'<pic:pic xmlns:pic="{PIC}">'
+            f'<pic:nvPicPr><pic:cNvPr id="{p}" name="image{img_i}.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="rIdImg{img_i}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+            f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+            f'</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+            f'{page_break}</w:p>'
+        )
+
+    ct = (
+        f'{DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="png" ContentType="image/png"/>'
+        f'<Override PartName="/word/document.xml" ContentType="{MAIN_CT}"/>'
+        '</Types>'
+    )
+    all_parts = [
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels(doc_rels)),
+        (
+            "word/document.xml",
+            f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{"".join(body)}<w:sectPr/></w:body></w:document>',
+        ),
+    ] + parts
+    return zipped(all_parts)
+
+
+with open(os.path.join(out, "image-heavy.docx"), "wb") as f:
+    f.write(build_image_heavy_docx())
+
+img_dir = os.path.join(out, "images")
+os.makedirs(img_dir, exist_ok=True)
+for idx in range(1, 13):
+    with open(os.path.join(img_dir, f"img{idx:02d}.png"), "wb") as f:
+        f.write(make_png(640, 420, idx + 40))
+
+
+# ---------------------------------------------------------------------------
+# 8. 24-page structured vector PDF for PDF -> DOCX conversion benchmarks
+# ---------------------------------------------------------------------------
+def build_convert_pdf():
+    num_pages = 24
+    objs = [None, None, None, None]
+    objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    objs[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"
+    page_nums = []
+    for p in range(1, num_pages + 1):
+        pnum = len(objs) + 1
+        cnum = pnum + 1
+        page_nums.append(pnum)
+        cmds = [
+            f"BT /F2 15 Tf 54 736 Td (Conversion Report Section {p:02d}) Tj ET",
+        ]
+        y = 700
+        for line in range(16):
+            txt = f"Paragraph {line + 1} on page {p:02d}: Quarterly conversion telemetry and layout reconstruction token conv{p:02d}l{line:02d}."
+            cmds.append(f"BT /F1 10 Tf 54 {y} Td ({txt}) Tj ET")
+            y -= 18
+        stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
+        objs.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
+        )
+        objs.append(
+            f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"\nendstream"
+        )
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{n} 0 R" for n in page_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+with open(os.path.join(out, "convert-sample.pdf"), "wb") as f:
+    f.write(build_convert_pdf())
+
 print(out)

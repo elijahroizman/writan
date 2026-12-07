@@ -13,6 +13,121 @@ const budget = (name, value, env) => {
   if (limit && value > limit) failures.push(`${name} ${Math.round(value)}ms over ${limit}ms`)
 }
 
+function installPerfProbe() {
+  const longTasks = []
+  const rafGaps = []
+  let longTaskSupported = false
+  let lastRaf = performance.now()
+  let rafId = 0
+
+  const supportedTypes = typeof PerformanceObserver !== 'undefined' && Array.isArray(PerformanceObserver.supportedEntryTypes)
+    ? PerformanceObserver.supportedEntryTypes
+    : []
+  if (supportedTypes.includes('longtask')) {
+    try {
+      const observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          longTasks.push({ start: entry.startTime, duration: entry.duration })
+        }
+      })
+      observer.observe({ type: 'longtask', buffered: true })
+      longTaskSupported = true
+    } catch {
+      longTaskSupported = false
+    }
+  }
+
+  const tick = (now) => {
+    const gap = now - lastRaf
+    if (gap > 0) rafGaps.push({ at: now, gap })
+    lastRaf = now
+    rafId = requestAnimationFrame(tick)
+  }
+  rafId = requestAnimationFrame(tick)
+
+  const round1 = (n) => Math.round(n * 10) / 10
+  const flush = () =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      }, 0)
+    })
+
+  let markAt = performance.now()
+
+  window.__perfProbe = {
+    reset() {
+      longTasks.length = 0
+      rafGaps.length = 0
+      lastRaf = performance.now()
+      markAt = lastRaf
+    },
+    async finish() {
+      await flush()
+      const tasks = longTasks.filter((t) => t.start + t.duration >= markAt)
+      const gaps = rafGaps.filter((g) => g.at >= markAt)
+      let totalMs = 0
+      let maxMs = 0
+      for (const t of tasks) {
+        totalMs += t.duration
+        if (t.duration > maxMs) maxMs = t.duration
+      }
+      let rafMaxGapMs = 0
+      for (const g of gaps) {
+        if (g.gap > rafMaxGapMs) rafMaxGapMs = g.gap
+      }
+      return {
+        longTaskCount: longTaskSupported ? tasks.length : null,
+        longTaskTotalMs: longTaskSupported ? round1(totalMs) : null,
+        longTaskMaxMs: longTaskSupported ? round1(maxMs) : null,
+        rafMaxGapMs: round1(rafMaxGapMs),
+        longTaskSupported,
+      }
+    },
+    async measure(fn) {
+      this.reset()
+      const t0 = performance.now()
+      const result = await fn()
+      const ms = performance.now() - t0
+      const mainThread = await this.finish()
+      return { ms, result, mainThread }
+    },
+    stop() {
+      cancelAnimationFrame(rafId)
+    },
+  }
+}
+
+function summarizeMainThread(phases) {
+  const round1 = (n) => Math.round(n * 10) / 10
+  let longTaskCount = 0
+  let longTaskTotalMs = 0
+  let longTaskMaxMs = 0
+  let rafMaxGapMs = 0
+  let longTaskSupported = false
+  for (const p of Object.values(phases)) {
+    if (!p) continue
+    longTaskCount += p.longTaskCount ?? 0
+    longTaskTotalMs += p.longTaskTotalMs ?? 0
+    if ((p.longTaskMaxMs ?? 0) > longTaskMaxMs) longTaskMaxMs = p.longTaskMaxMs
+    if ((p.rafMaxGapMs ?? 0) > rafMaxGapMs) rafMaxGapMs = p.rafMaxGapMs
+    if (p.longTaskSupported) longTaskSupported = true
+  }
+  return {
+    ...phases,
+    total: {
+      longTaskCount: longTaskSupported ? longTaskCount : null,
+      longTaskTotalMs: longTaskSupported ? round1(longTaskTotalMs) : null,
+      longTaskMaxMs: longTaskSupported ? round1(longTaskMaxMs) : null,
+      rafMaxGapMs: round1(rafMaxGapMs),
+      longTaskSupported,
+    },
+  }
+}
+
+const resetProbe = (page) => page.evaluate(() => window.__perfProbe?.reset())
+const finishProbe = (page) => page.evaluate(() => window.__perfProbe?.finish())
+
 // The startup budget is for a session whose files are all Markdown: it must not load the Office
 // engine. (A new install with no files at all warms it, expecting an Office file first.)
 const init =
@@ -23,6 +138,7 @@ const init =
       }
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
+await page.addInitScript(installPerfProbe)
 const infos = []
 page.on('console', (m) => {
   if (m.type() === 'info' && m.text().startsWith('[engine]')) infos.push(m.text())
@@ -37,6 +153,7 @@ try {
 
   if (type === 'startup') {
     await page.waitForTimeout(2600)
+    const startupMainThread = await finishProbe(page)
     const resources = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => ({ encoded: r.encodedBodySize, transfer: r.transferSize })))
     const out = {
       type,
@@ -44,6 +161,7 @@ try {
       resources: resources.length,
       encodedBytes: resources.reduce((a, r) => a + r.encoded, 0),
       transferBytes: resources.reduce((a, r) => a + r.transfer, 0),
+      mainThread: summarizeMainThread({ startup: startupMainThread }),
       errors: logs,
     }
     const byteBudget = Number(process.env.PERF_BUDGET_STARTUP_BYTES)
@@ -53,52 +171,63 @@ try {
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__sheets, null, { timeout: 60000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
     const firstPaintMs = performance.now() - tOpen
-    const stats = await page.evaluate(() => {
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      const probe = window.__perfProbe
       const sheets = e.sheets
       const deptIdx = sheets.findIndex((s) => s.name === 'Dept01')
       const lookupIdx = sheets.findIndex((s) => s.name === 'Lookup')
 
-      // Measure switching across 10 sheets
-      const switchTimes = []
-      for (let i = 0; i < Math.min(10, sheets.length); i++) {
-        const t = performance.now()
-        e.run({ cmd: 'select', sheet: i, anchor: [0, 0], focus: [0, 0] })
-        e.geometryOf(i)
-        e.paint(i, 0, 40, 0, 12)
-        switchTimes.push(performance.now() - t)
-      }
-      switchTimes.sort((a, b) => a - b)
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
 
-      // Measure local sheet edits (Dept01!D2 -> cascades to Dept01 + Summary)
-      const localRuns = []
-      for (let i = 0; i < 10; i++) {
-        const t = performance.now()
-        e.run({ cmd: 'input', sheet: deptIdx, row: 1, col: 3, text: String(10 + i) })
-        localRuns.push(performance.now() - t)
-      }
-      localRuns.sort((a, b) => a - b)
+      const switchPhase = await probe.measure(async () => {
+        const switchTimes = []
+        for (let i = 0; i < Math.min(10, sheets.length); i++) {
+          const t = performance.now()
+          e.run({ cmd: 'select', sheet: i, anchor: [0, 0], focus: [0, 0] })
+          e.geometryOf(i)
+          e.paint(i, 0, 40, 0, 12)
+          switchTimes.push(performance.now() - t)
+          await nextTick()
+        }
+        return switchTimes.sort((a, b) => a - b)
+      })
 
-      // Measure global cascade edits (Lookup!C2 -> cascades across all 38 Dept sheets + Summary!)
-      const globalRuns = []
-      for (let i = 0; i < 5; i++) {
-        const t = performance.now()
-        e.run({ cmd: 'input', sheet: lookupIdx, row: 1, col: 2, text: String(25 + i) })
-        globalRuns.push(performance.now() - t)
-      }
-      globalRuns.sort((a, b) => a - b)
+      const localPhase = await probe.measure(async () => {
+        const localRuns = []
+        for (let i = 0; i < 10; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'input', sheet: deptIdx, row: 1, col: 3, text: String(10 + i) })
+          localRuns.push(performance.now() - t)
+          await nextTick()
+        }
+        return localRuns.sort((a, b) => a - b)
+      })
 
-      // Measure save
-      const tSave = performance.now()
-      const saved = e.save()
-      const saveMs = performance.now() - tSave
+      const globalPhase = await probe.measure(async () => {
+        const globalRuns = []
+        for (let i = 0; i < 5; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'input', sheet: lookupIdx, row: 1, col: 2, text: String(25 + i) })
+          globalRuns.push(performance.now() - t)
+          await nextTick()
+        }
+        return globalRuns.sort((a, b) => a - b)
+      })
 
+      const savePhase = await probe.measure(() => e.save())
+
+      const switchTimes = switchPhase.result
+      const localRuns = localPhase.result
+      const globalRuns = globalPhase.result
       return {
         sheetCount: sheets.length,
         switchMedianMs: switchTimes[Math.floor(switchTimes.length / 2)],
@@ -106,77 +235,93 @@ try {
         localEditP90Ms: localRuns[Math.floor(localRuns.length * 0.9)],
         globalEditMedianMs: globalRuns[Math.floor(globalRuns.length / 2)],
         globalEditMaxMs: globalRuns[globalRuns.length - 1],
-        saveMs,
-        savedBytes: saved.byteLength,
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          sheetSwitch: switchPhase.mainThread,
+          localEdit: localPhase.mainThread,
+          globalCascade: globalPhase.mainThread,
+          save: savePhase.mainThread,
+        },
       }
     })
-    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...stats, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pptx') {
     const file = target ?? `${root}generated/large-deck.pptx`
     if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
     const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__slides
+      const probe = window.__perfProbe
       const totalSlides = e.slides.length
 
-      // Measure switching across 20 slides
-      const switchTimes = []
-      for (let i = 0; i < Math.min(20, totalSlides); i++) {
-        const idx = (i * 6) % totalSlides
-        const t = performance.now()
-        e.run({ cmd: 'setActive', index: idx })
-        e.html(idx)
-        switchTimes.push(performance.now() - t)
-      }
-      switchTimes.sort((a, b) => a - b)
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
 
-      // Measure moving a shape 15 times on active slide
+      const switchPhase = await probe.measure(async () => {
+        const switchTimes = []
+        for (let i = 0; i < Math.min(20, totalSlides); i++) {
+          const idx = (i * 6) % totalSlides
+          const t = performance.now()
+          e.run({ cmd: 'setActive', index: idx })
+          e.html(idx)
+          switchTimes.push(performance.now() - t)
+          await nextTick()
+        }
+        return switchTimes.sort((a, b) => a - b)
+      })
+
       e.run({ cmd: 'setActive', index: 5 })
       const firstId = e.elements[0]?.id
-      const editRuns = []
-      if (firstId != null) {
-        const numericId = Number(firstId)
-        for (let i = 0; i < 15; i++) {
-          const t = performance.now()
-          e.run({ cmd: 'moveFrames', ids: [numericId], dx: 5, dy: 2 })
-          editRuns.push(performance.now() - t)
+      const editPhase = await probe.measure(async () => {
+        const editRuns = []
+        if (firstId != null) {
+          const numericId = Number(firstId)
+          for (let i = 0; i < 15; i++) {
+            const t = performance.now()
+            e.run({ cmd: 'moveFrames', ids: [numericId], dx: 5, dy: 2 })
+            editRuns.push(performance.now() - t)
+            await nextTick()
+          }
         }
-      }
-      editRuns.sort((a, b) => a - b)
+        return editRuns.sort((a, b) => a - b)
+      })
 
-      // Measure reordering a slide 5 times (exercises SStep::Deck + strip update)
-      const reorderRuns = []
-      for (let i = 0; i < 5; i++) {
-        const t = performance.now()
-        e.run({ cmd: 'moveSlide', from: i % 2 === 0 ? 5 : 10, to: i % 2 === 0 ? 10 : 5 })
-        reorderRuns.push(performance.now() - t)
-      }
-      reorderRuns.sort((a, b) => a - b)
+      const reorderPhase = await probe.measure(async () => {
+        const reorderRuns = []
+        for (let i = 0; i < 5; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'moveSlide', from: i % 2 === 0 ? 5 : 10, to: i % 2 === 0 ? 10 : 5 })
+          reorderRuns.push(performance.now() - t)
+          await nextTick()
+        }
+        return reorderRuns.sort((a, b) => a - b)
+      })
 
-      // Measure filmstrip scroll (scrolls `.sidebar-scroll`, the actual scroll container)
       const strip = document.querySelector('.view[data-active="true"] .sidebar-scroll')
-      let filmstripScrollMs = null
-      let filmstripScrollTop = 0
-      if (strip) {
+      const scrollPhase = await probe.measure(async () => {
+        if (!strip) return { filmstripScrollMs: null, filmstripScrollTop: 0 }
         const t = performance.now()
         strip.scrollTop = strip.scrollHeight * 0.5
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        filmstripScrollMs = performance.now() - t
-        filmstripScrollTop = strip.scrollTop
-      }
+        return { filmstripScrollMs: performance.now() - t, filmstripScrollTop: strip.scrollTop }
+      })
 
-      // Measure save
-      const tSave = performance.now()
-      const saved = e.save()
-      const saveMs = performance.now() - tSave
+      const savePhase = await probe.measure(() => e.save())
 
+      const switchTimes = switchPhase.result
+      const editRuns = editPhase.result
+      const reorderRuns = reorderPhase.result
       return {
         slides: totalSlides,
         switchMedianMs: switchTimes[Math.floor(switchTimes.length / 2)],
@@ -184,27 +329,39 @@ try {
         editMedianMs: editRuns.length ? editRuns[Math.floor(editRuns.length / 2)] : null,
         editP90Ms: editRuns.length ? editRuns[Math.floor(editRuns.length * 0.9)] : null,
         reorderMedianMs: reorderRuns[Math.floor(reorderRuns.length / 2)],
-        filmstripScrollMs,
-        filmstripScrollTop,
-        saveMs,
-        savedBytes: saved.byteLength,
+        filmstripScrollMs: scrollPhase.result.filmstripScrollMs,
+        filmstripScrollTop: scrollPhase.result.filmstripScrollTop,
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
         domThumbnails: document.querySelectorAll('.view[data-active="true"] .slide-item').length,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          slideSwitch: switchPhase.mainThread,
+          shapeEdit: editPhase.mainThread,
+          reorder: reorderPhase.mainThread,
+          filmstripScroll: scrollPhase.mainThread,
+          save: savePhase.mainThread,
+        },
       }
     })
     if (stats.slides > 20 && !(stats.filmstripScrollTop > 0)) {
       failures.push(`filmstrip did not scroll (filmstripScrollTop=${stats.filmstripScrollTop})`)
     }
-    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...stats, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
     const firstPaintMs = performance.now() - tOpen
-    // Trigger full-document Find across all 150 pages via UI FindBar
+    const openMT = await finishProbe(page)
+
+    await resetProbe(page)
     await page.keyboard.press('Control+f')
     const findInput = page.locator('.view[data-active="true"] .find-bar input, .find-bar input').first()
     await findInput.waitFor({ state: 'visible', timeout: 10000 })
@@ -221,7 +378,6 @@ try {
       { timeout: 30000 },
     )
     const searchMs = performance.now() - tSearch
-    // Follow-up search for a distinct term on page 140 (exercises cached search prefilter)
     const tRepeatSearch = performance.now()
     await findInput.fill('pdfpage140row05')
     await page.waitForFunction(
@@ -235,107 +391,381 @@ try {
       { timeout: 30000 },
     )
     const repeatSearchMs = performance.now() - tRepeatSearch
-    const stats = await page.evaluate(async () => {
-      const scroller = document.querySelector('.view[data-active="true"] .pdf-stage')
-      let scrollMidMs = null
-      let scrollEndMs = null
-      if (scroller) {
-        const tMid = performance.now()
-        scroller.scrollTop = scroller.scrollHeight * 0.5
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        scrollMidMs = performance.now() - tMid
+    const searchMT = await finishProbe(page)
 
-        const tEnd = performance.now()
-        scroller.scrollTop = scroller.scrollHeight * 0.95
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        scrollEndMs = performance.now() - tEnd
-      }
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-stage')
+      const scrollPhase = await probe.measure(async () => {
+        let scrollMidMs = null
+        let scrollEndMs = null
+        if (scroller) {
+          const tMid = performance.now()
+          scroller.scrollTop = scroller.scrollHeight * 0.5
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          scrollMidMs = performance.now() - tMid
+
+          const tEnd = performance.now()
+          scroller.scrollTop = scroller.scrollHeight * 0.95
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          scrollEndMs = performance.now() - tEnd
+        }
+        return { scrollMidMs, scrollEndMs }
+      })
       return {
         pages: document.querySelectorAll('.view[data-active="true"] .page').length,
         loadedPages: document.querySelectorAll('.view[data-active="true"] .page[data-loaded="true"]').length,
         canvasCount: document.querySelectorAll('.view[data-active="true"] canvas.page-base').length,
-        scrollMidMs,
-        scrollEndMs,
+        scrollMidMs: scrollPhase.result.scrollMidMs,
+        scrollEndMs: scrollPhase.result.scrollEndMs,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        scrollMT: scrollPhase.mainThread,
       }
     })
-    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...stats, errors: logs, failures }, null, 2))
+    const { scrollMT, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'xlsx') {
     const file = target ?? `${root}generated/large-sheet.xlsx`
     if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__sheets, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
     const firstPaintMs = performance.now() - tOpen
-    const stats = await page.evaluate(() => {
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
       const e = window.__sheets
+      const probe = window.__perfProbe
       const st = e.state
       const g = e.geometryOf(st.sheet)
-      const runs = []
-      for (let i = 0; i < 30; i++) {
-        const t = performance.now()
-        e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: '1' })
-        runs.push(performance.now() - t)
-      }
-      runs.sort((a, b) => a - b)
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const typingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 30; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: '1' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+      const savePhase = await probe.measure(() => e.save())
+      const runs = typingPhase.result
       return {
         rows: g.info.rows,
         cols: g.info.cols,
         medianKeyMs: runs[Math.floor(runs.length / 2)],
         p90KeyMs: runs[Math.floor(runs.length * 0.9)],
+        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          typing: typingPhase.mainThread,
+          save: savePhase.mainThread,
+        },
       }
     })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
     budget('first paint', firstPaintMs, 'PERF_BUDGET_PAINT_MS')
-    budget('median key', stats.medianKeyMs, 'PERF_BUDGET_KEY_MS')
-    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...stats, errors: logs, failures }, null, 2))
+    budget('median key', rest.medianKeyMs, 'PERF_BUDGET_KEY_MS')
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'markdown') {
+    const file = target ?? `${root}generated/large-notes.md`
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .md-body h1', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    // Switch to split view to measure live typing + preview update and dual-pane scrolling.
+    await page.evaluate(() => {
+      const ws = window.__workspace
+      const id = ws.useWorkspace.getState().activeId
+      ws.getEditor(id)?.viewMode?.('split')
+    })
+    await page.waitForSelector('.view[data-active="true"] .cm-content', { timeout: 15000 })
+    const cm = page.locator('.view[data-active="true"] .cm-content').first()
+    await cm.click()
+
+    await resetProbe(page)
+    const keyRuns = []
+    const mdMarker = 'writanmdperf'
+    const typingText = 'latency check for live markdown ' + mdMarker
+    for (const ch of typingText) {
+      const t = performance.now()
+      await page.keyboard.type(ch)
+      keyRuns.push(performance.now() - t)
+    }
+    keyRuns.sort((a, b) => a - b)
+    await page.waitForFunction(
+      (marker) => document.querySelector('.view[data-active="true"] .md-body')?.textContent?.includes(marker),
+      mdMarker,
+      { timeout: 15000 },
+    )
+    const typingMT = await finishProbe(page)
+
+    const scrollStats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const preview = document.querySelector('.view[data-active="true"] .md-preview')
+      const editorScroller = document.querySelector('.view[data-active="true"] .cm-scroller')
+      const scrollPhase = await probe.measure(async () => {
+        const times = []
+        for (const frac of [0.25, 0.5, 0.75, 0.95]) {
+          const t = performance.now()
+          if (preview) preview.scrollTop = preview.scrollHeight * frac
+          if (editorScroller) editorScroller.scrollTop = editorScroller.scrollHeight * frac
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          times.push(performance.now() - t)
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const times = scrollPhase.result
+      return {
+        scrollMedianMs: times[Math.floor(times.length / 2)],
+        scrollP99Ms: times[times.length - 1],
+        headings: document.querySelectorAll('.view[data-active="true"] .md-body h2').length,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        scrollMT: scrollPhase.mainThread,
+      }
+    })
+    const { scrollMT, ...rest } = scrollStats
+    const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, scroll: scrollMT })
+    console.log(
+      JSON.stringify(
+        {
+          type,
+          file,
+          appMs,
+          firstPaintMs,
+          medianKeyMs: keyRuns[Math.floor(keyRuns.length / 2)],
+          p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
+          p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],
+          ...rest,
+          mainThread,
+          errors: logs,
+          failures,
+        },
+        null,
+        2,
+      ),
+    )
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-export') {
+    const wordFile = `${root}generated/image-heavy.docx`
+    const slidesFile = `${root}generated/large-deck.pptx`
+    const imageFiles = Array.from({ length: 12 }, (_, i) => `${root}generated/images/img${String(i + 1).padStart(2, '0')}.png`)
+    const stats = await page.evaluate(async ({ wordFile, slidesFile, imageFiles }) => {
+      const api = await window.__loadPdfOcrTestApi()
+      const probe = window.__perfProbe
+      const readBytes = async (p) => {
+        const res = await fetch(`/__fs?path=${encodeURIComponent(p)}`)
+        if (!res.ok) throw new Error(`Failed to read ${p}: ${res.status}`)
+        return new Uint8Array(await res.arrayBuffer())
+      }
+      const isPdf = (bytes) => bytes.length > 100 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46
+
+      const [wordBytes, slidesBytes, imgBuffers] = await Promise.all([
+        readBytes(wordFile),
+        readBytes(slidesFile),
+        Promise.all(imageFiles.map((p, idx) => readBytes(p).then((bytes) => ({ bytes, nameOrMime: `img${idx + 1}.png` })))),
+      ])
+
+      const wordPhase = await probe.measure(() => api.exporter.exportWordToPdf(wordBytes, 'image-heavy.docx'))
+      if (!isPdf(wordPhase.result)) throw new Error('exportWordToPdf did not return valid PDF bytes')
+
+      const slidesPhase = await probe.measure(() => api.exporter.exportSlidesToPdf(slidesBytes, 'large-deck.pptx'))
+      if (!isPdf(slidesPhase.result)) throw new Error('exportSlidesToPdf did not return valid PDF bytes')
+
+      const imagesPhase = await probe.measure(() => api.exporter.exportImagesToPdf(imgBuffers))
+      if (!isPdf(imagesPhase.result)) throw new Error('exportImagesToPdf did not return valid PDF bytes')
+
+      return {
+        wordImageHeavy: {
+          ms: Math.round(wordPhase.ms * 10) / 10,
+          inputBytes: wordBytes.byteLength,
+          outputBytes: wordPhase.result.byteLength,
+          mainThread: wordPhase.mainThread,
+        },
+        slidesLarge: {
+          ms: Math.round(slidesPhase.ms * 10) / 10,
+          inputBytes: slidesBytes.byteLength,
+          outputBytes: slidesPhase.result.byteLength,
+          mainThread: slidesPhase.mainThread,
+        },
+        imagesBatch12: {
+          ms: Math.round(imagesPhase.ms * 10) / 10,
+          inputBytes: imgBuffers.reduce((a, b) => a + b.bytes.byteLength, 0),
+          outputBytes: imagesPhase.result.byteLength,
+          mainThread: imagesPhase.mainThread,
+        },
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+      }
+    }, { wordFile, slidesFile, imageFiles })
+
+    const mainThread = summarizeMainThread({
+      wordImageHeavy: stats.wordImageHeavy.mainThread,
+      slidesLarge: stats.slidesLarge.mainThread,
+      imagesBatch12: stats.imagesBatch12.mainThread,
+    })
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'convert') {
+    const docxFile = `${root}generated/large-document.docx`
+    const xlsxFile = `${root}generated/formula-workbook.xlsx`
+    const mdFile = `${root}generated/large-notes.md`
+    const pdfFile = `${root}generated/convert-sample.pdf`
+    const stats = await page.evaluate(async ({ docxFile, xlsxFile, mdFile, pdfFile }) => {
+      const api = await window.__loadPdfOcrTestApi()
+      const probe = window.__perfProbe
+      const readBytes = async (p) => {
+        const res = await fetch(`/__fs?path=${encodeURIComponent(p)}`)
+        if (!res.ok) throw new Error(`Failed to read ${p}: ${res.status}`)
+        return new Uint8Array(await res.arrayBuffer())
+      }
+      const isZip = (bytes) => bytes.length > 100 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+
+      const [docxBytes, xlsxBytes, mdBytes, pdfBytes] = await Promise.all([
+        readBytes(docxFile),
+        readBytes(xlsxFile),
+        readBytes(mdFile),
+        readBytes(pdfFile),
+      ])
+
+      const docxToMd = await probe.measure(() => api.convertClient.markdownOffThread(docxBytes, 'large-document.docx'))
+      if (!docxToMd.result || docxToMd.result.length < 1000) throw new Error('docx->md output unexpectedly short')
+
+      const xlsxToMd = await probe.measure(() => api.convertClient.markdownOffThread(xlsxBytes, 'formula-workbook.xlsx'))
+      if (!xlsxToMd.result || xlsxToMd.result.length < 1000) throw new Error('xlsx->md output unexpectedly short')
+
+      const mdToDocx = await probe.measure(() => api.convertClient.convertDocumentOffThread(mdBytes, 'large-notes.md', 'docx'))
+      if (!isZip(mdToDocx.result)) throw new Error('md->docx did not return valid DOCX zip')
+
+      const pdfToDocx = await probe.measure(() => api.pdfToDocx.pdfToDocx({ pdfBytes, title: 'convert-sample' }))
+      if (!isZip(pdfToDocx.result)) throw new Error('pdf->docx did not return valid DOCX zip')
+
+      return {
+        docxToMd: {
+          ms: Math.round(docxToMd.ms * 10) / 10,
+          inputBytes: docxBytes.byteLength,
+          outputChars: docxToMd.result.length,
+          mainThread: docxToMd.mainThread,
+        },
+        xlsxToMd: {
+          ms: Math.round(xlsxToMd.ms * 10) / 10,
+          inputBytes: xlsxBytes.byteLength,
+          outputChars: xlsxToMd.result.length,
+          mainThread: xlsxToMd.mainThread,
+        },
+        mdToDocx: {
+          ms: Math.round(mdToDocx.ms * 10) / 10,
+          inputBytes: mdBytes.byteLength,
+          outputBytes: mdToDocx.result.byteLength,
+          mainThread: mdToDocx.mainThread,
+        },
+        pdfToDocx: {
+          ms: Math.round(pdfToDocx.ms * 10) / 10,
+          inputBytes: pdfBytes.byteLength,
+          outputBytes: pdfToDocx.result.byteLength,
+          mainThread: pdfToDocx.mainThread,
+        },
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+      }
+    }, { docxFile, xlsxFile, mdFile, pdfFile })
+
+    const mainThread = summarizeMainThread({
+      docxToMd: stats.docxToMd.mainThread,
+      xlsxToMd: stats.xlsxToMd.mainThread,
+      mdToDocx: stats.mdToDocx.mainThread,
+      pdfToDocx: stats.pdfToDocx.mainThread,
+    })
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else {
     const file = target ?? `${root}generated/large-document.docx`
     if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     const firstPaintMs = performance.now() - tOpen
+    // Wait for progressive pagination to settle so startup layout stays in the open phase.
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
+    const fullLayoutMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__docxEditor
-      const runs = []
-      for (let i = 0; i < 30; i++) {
-        const t = performance.now()
-        e.run({ cmd: 'insertText', text: 'x' })
-        runs.push(performance.now() - t)
-      }
-      runs.sort((a, b) => a - b)
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+
+      const typingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 30; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'x' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
+      const pasteText = Array.from(
+        { length: 60 },
+        (_, i) => `Pasted paragraph ${i + 1}: Deterministic multi-paragraph paste payload exercising reflow and incremental pagination across lines.`,
+      ).join('\n')
+      const pastePhase = await probe.measure(() => {
+        e.run({ cmd: 'paste', text: pasteText })
+      })
+
       const scroller = document.querySelector('.view[data-active="true"] .canvas')?.parentElement
-      let scrollMs = null
-      if (scroller) {
+      const scrollPhase = await probe.measure(async () => {
+        if (!scroller) return null
         const t = performance.now()
         scroller.scrollTop = scroller.scrollHeight * 0.5
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        scrollMs = performance.now() - t
-      }
+        return performance.now() - t
+      })
+
+      const savePhase = await probe.measure(() => e.save())
+      const runs = typingPhase.result
       return {
         pages: e.state.page.total,
         medianKeyMs: runs[Math.floor(runs.length / 2)],
         p90KeyMs: runs[Math.floor(runs.length * 0.9)],
-        scrollMs,
+        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        pasteMs: pastePhase.ms,
+        scrollMs: scrollPhase.result,
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
         dom: {
           pageFrames: document.querySelectorAll('.docx-page').length,
           focusVeils: document.querySelectorAll('.wp-focus').length,
         },
+        phases: {
+          typing: typingPhase.mainThread,
+          paste: pastePhase.mainThread,
+          scroll: scrollPhase.mainThread,
+          save: savePhase.mainThread,
+        },
       }
     })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
     budget('first paint', firstPaintMs, 'PERF_BUDGET_PAINT_MS')
-    budget('median key', stats.medianKeyMs, 'PERF_BUDGET_KEY_MS')
-    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...stats, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    budget('median key', rest.medianKeyMs, 'PERF_BUDGET_KEY_MS')
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   }
 } finally {

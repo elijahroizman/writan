@@ -27,8 +27,60 @@ mod update;
 mod window_chrome;
 
 use std::sync::Mutex;
+use std::time::Instant;
 
 use tauri::{Emitter, Manager, RunEvent};
+
+/// Returns true when the process was started by `scripts/perf-desktop.mjs` to measure cold start.
+pub(crate) fn is_perf_startup_mode() -> bool {
+    std::env::var_os("WRITAN_PERF_STARTUP_FILE")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Process start timestamp for opt-in desktop startup benchmarks (`WRITAN_PERF_STARTUP_FILE`).
+struct PerfStartup {
+    started: Instant,
+    output_path: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn current_rss_kb() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|n| n.parse::<u64>().ok())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_rss_kb() -> Option<u64> {
+    None
+}
+
+#[tauri::command]
+fn perf_report_startup(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, PerfStartup>,
+    web_ms: f64,
+) -> Result<(), String> {
+    let Some(path) = state.output_path.as_deref() else {
+        return Err("perf startup benchmark is not enabled".into());
+    };
+    let elapsed_ms = state.started.elapsed().as_secs_f64() * 1000.0;
+    let payload = serde_json::json!({
+        "processToShellMountMs": (elapsed_ms * 10.0).round() / 10.0,
+        "webMs": (web_ms * 10.0).round() / 10.0,
+        "pid": std::process::id(),
+        "rssKb": current_rss_kb(),
+    });
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, format!("{payload}\n")).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
+}
 
 /// Paths the OS asked us to open (Finder "Open With", double-click, CLI args)
 /// that the frontend hasn't picked up yet. The frontend drains this on startup
@@ -147,6 +199,10 @@ fn set_window_chrome<R: tauri::Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let process_start = Instant::now();
+    let perf_startup_file = std::env::var("WRITAN_PERF_STARTUP_FILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     // WebKitGTK's DMA-BUF compositor leaves black rectangles behind on some X11 systems
     // (notably after menus or layered modals close). Use its GL path instead unless the user
     // already chose otherwise.
@@ -168,21 +224,63 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Windows and Linux start a second copy for `writan notes.md` (or the older `workspace` command) or a double-click; it hands
     // its paths to this one and quits. (A Mac sends them to the running app itself.)
+    // Skip during opt-in startup benchmarks so measuring cold start doesn't collide with an open app.
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-        queue_open(app, cli::paths_from_args(&args, &cwd));
-    }));
+    let builder = if perf_startup_file.is_none() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            queue_open(app, cli::paths_from_args(&args, &cwd));
+        }))
+    } else {
+        builder
+    };
     // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
     // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
     #[cfg(not(target_os = "linux"))]
     let builder = builder.menu(menu::build);
-    let app = builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_opener::init());
+    let builder = if perf_startup_file.is_none() {
+        builder.plugin(tauri_plugin_window_state::Builder::default().build())
+    } else {
+        builder
+    };
+    let perf_for_page_load = perf_startup_file.clone();
+    let perf_for_setup = perf_startup_file.is_some();
+    let app = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(PendingOpens(Mutex::new(cli_paths)))
+        .manage(PerfStartup {
+            started: process_start,
+            output_path: perf_startup_file,
+        })
+        .on_page_load(move |webview, payload| {
+            if perf_for_page_load.is_some()
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+                && webview.label() == "main"
+            {
+                let _ = webview.eval(
+                    r#"(function(){
+                        if (window.__writanPerfSent) return;
+                        function send(){
+                            if (window.__writanPerfSent) return;
+                            window.__writanPerfSent = true;
+                            var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+                            if (inv) inv('perf_report_startup', { webMs: performance.now() });
+                        }
+                        function check(){
+                            if (!document.querySelector('.app')) { setTimeout(check, 16); return; }
+                            var done = false;
+                            var finish = function(){ if (!done) { done = true; send(); } };
+                            requestAnimationFrame(finish);
+                            setTimeout(finish, 50);
+                        }
+                        check();
+                    })()"#,
+                );
+            }
+        })
         // Reading plugin files is disk I/O: answer off the thread that asked.
         .register_asynchronous_uri_scheme_protocol("wsplugin", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -190,18 +288,22 @@ pub fn run() {
                 responder.respond(plugins::serve(&app, &request))
             });
         })
-        .setup(|app| {
-            themes::watch(app.handle().clone());
+        .setup(move |app| {
+            if !perf_for_setup {
+                themes::watch(app.handle().clone());
+            }
             // A second Writan.app (an old install, a target/ build, a mounted
             // disk image) shows up in Open With as another version. Unregister
             // the others in the background. A dev run has no app bundle, so
             // there is nothing to register.
             #[cfg(target_os = "macos")]
             {
-                let bundle_id = app.config().identifier.clone();
-                let _ = std::thread::Builder::new()
-                    .name("launch-services".into())
-                    .spawn(move || launch_services::claim_single_open_with_entry(&bundle_id));
+                if !perf_for_setup {
+                    let bundle_id = app.config().identifier.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("launch-services".into())
+                        .spawn(move || launch_services::claim_single_open_with_entry(&bundle_id));
+                }
                 quit::install(app.handle());
             }
             #[cfg(windows)]
@@ -234,6 +336,7 @@ pub fn run() {
             history::history_usage,
             history::history_clear_all,
             take_pending_opens,
+            perf_report_startup,
             analytics::analytics_send,
             render_report::render_report_send,
             cli::cli_status,

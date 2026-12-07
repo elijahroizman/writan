@@ -15,6 +15,10 @@ office-engine = { path = "../../../crates/office-engine" }
 office-word = { path = "../../../crates/office-word" }
 office-slides = { path = "../../../crates/office-slides" }
 office-sheets = { path = "../../../crates/office-sheets" }
+office-pdf = { path = "../../../crates/office-pdf" }
+office-convert-wasm = { path = "../../../crates/office-convert-wasm" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]

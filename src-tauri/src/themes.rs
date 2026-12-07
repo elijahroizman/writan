@@ -134,6 +134,12 @@ pub fn read_folder(folder: &Path) -> Vec<ThemeEntry> {
 
 #[tauri::command]
 pub async fn themes_read<R: Runtime>(app: AppHandle<R>) -> Result<Themes, String> {
+    if crate::is_perf_startup_mode() {
+        return Ok(Themes {
+            dir: String::new(),
+            themes: Vec::new(),
+        });
+    }
     let folder = dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _ = fs::create_dir_all(&folder);
