@@ -9,6 +9,7 @@ import { PeerBox, PeerCaret, PeerSelection, together } from '../../collab/cursor
 import { usePlaces } from '../../collab/state'
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
+import { canAutoFocusEditor } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
@@ -113,7 +114,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   }, [px, onPixelScale])
 
   useEffect(() => {
-    if (active) inputRef.current?.focus({ preventScroll: true })
+    if (active && canAutoFocusEditor()) inputRef.current?.focus({ preventScroll: true })
   }, [active, engine])
 
   // WebKit validates native Copy and Cut before sending clipboard events. The

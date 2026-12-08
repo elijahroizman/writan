@@ -32,6 +32,7 @@ import { CanvasBar, FindBar, formatZoom, Workbench } from '../../components/Work
 import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
+import { canAutoFocusEditor } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { usePdfToWord } from '../../state/pdfToWord'
@@ -1251,7 +1252,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   // Arrow keys and Page Down scroll the pages as soon as the tab is shown.
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (active && store) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
+    if (active && store && canAutoFocusEditor()) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
   }, [active, store])
 
   const onPageChange = useCallback((i: number) => setPage(i), [])
@@ -1531,7 +1532,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <p className="muted">{error}</p>
         </CenterState>
       )}
-      {password && <PasswordPrompt retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
+      {password && <PasswordPrompt active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
       <FindBar
         open={findOpen}
         onClose={() => {
@@ -1598,11 +1599,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 }
 
-function PasswordPrompt({ retry, onSubmit }: { retry: boolean; onSubmit: (pw: string) => void }) {
+function PasswordPrompt({ active, retry, onSubmit }: { active: boolean; retry: boolean; onSubmit: (pw: string) => void }) {
   const [value, setValue] = useState('')
+  const formRef = useRef<HTMLFormElement>(null)
+  useEffect(() => {
+    if (active && canAutoFocusEditor()) formRef.current?.querySelector<HTMLInputElement>('input')?.focus()
+  }, [active])
   return (
     <div className="center-state">
       <form
+        ref={formRef}
         className="box password-box"
         onSubmit={(e) => {
           e.preventDefault()
@@ -1611,7 +1617,7 @@ function PasswordPrompt({ retry, onSubmit }: { retry: boolean; onSubmit: (pw: st
       >
         <h3>This PDF is password protected</h3>
         {retry && <p style={{ color: 'var(--danger)', margin: 0 }}>That password didn’t work. Try again.</p>}
-        <TextField type="password" autoFocus placeholder="Password" value={value} onChange={(e) => setValue(e.currentTarget.value)} />
+        <TextField type="password" placeholder="Password" value={value} onChange={(e) => setValue(e.currentTarget.value)} />
         <Button variant="primary" type="submit">
           Unlock
         </Button>
