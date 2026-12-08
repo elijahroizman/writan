@@ -597,7 +597,7 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
                 client: &client,
                 // Only an agent on this computer may have Writan read a file or an address for
                 // it; one elsewhere sends what it has.
-                local: stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()),
+                local: from_this_computer(stream, req),
             },
             method,
             &msg["params"],
@@ -611,6 +611,20 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
         &[("Content-Type", "application/json")],
         &reply.to_string(),
     );
+}
+
+/// Whether a request came from an agent on this computer. One from another device on the tailnet
+/// arrives from Tailscale on 127.0.0.1 too (`tailnet.rs`), with the headers Tailscale adds.
+fn from_this_computer(stream: &TcpStream, req: &Request) -> bool {
+    const FORWARDED: [&str; 5] = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "tailscale-user-login",
+        "tailscale-headers-info",
+    ];
+    stream.peer_addr().is_ok_and(|a| a.ip().is_loopback())
+        && !FORWARDED.iter().any(|h| req.header(h).is_some())
 }
 
 /// Who a call is from, for the page.

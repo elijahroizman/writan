@@ -25,6 +25,7 @@ pub mod p2p;
 pub mod relay;
 pub mod server;
 mod socket;
+pub mod tailnet;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -524,6 +525,31 @@ pub async fn agents_set_launch(on: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || background::set_launch(on))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Whether agents on the person's other devices can reach the MCP server through Tailscale.
+#[tauri::command]
+pub async fn agents_tailnet() -> tailnet::Tailnet {
+    tauri::async_runtime::spawn_blocking(|| tailnet::status(background::port()))
+        .await
+        .unwrap_or_default()
+}
+
+/// Lets agents on the person's other devices reach the MCP server through Tailscale, or stops.
+/// A link Tailscale needs the person to follow first opens in the browser.
+#[tauri::command]
+pub async fn agents_tailnet_set<R: Runtime>(
+    app: AppHandle<R>,
+    on: bool,
+) -> Result<tailnet::Tailnet, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tailnet::set(background::port(), on, |link| {
+            use tauri_plugin_opener::OpenerExt;
+            let _ = app.opener().open_url(link, None::<&str>);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Forgets what an earlier page started: its connections and the sessions it shared. The page
