@@ -25,9 +25,6 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
   )
 }
 
-/** An address in 100.64.0.0/10, the range Tailscale gives each device. */
-const onTailscale = (url: string) => /^http:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(url)
-
 /** An MCP address with most of its secret hidden, for showing on screen. */
 function masked(url: string) {
   return url.replace(/(\/mcp\/)([^/?#]{4})[^/?#]*/, '$1$2••••••')
@@ -36,7 +33,8 @@ function masked(url: string) {
 export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
-  const { setAgents, setMessages, newAddress } = useAi.getState()
+  const launch = useAi((s) => s.launch)
+  const { setAgents, setMessages, setLaunch, newAddress } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
   // Pi and Codex share one skill file, so a change in one row can change another's.
@@ -47,7 +45,7 @@ export function AiPage() {
       {on && status.local && (
         <SettingsSection title="Agents" hint="Connect adds Writan’s MCP server and skill. Start a new session in the agent afterwards.">
           {AGENT_IDS.map((id) => (
-            <AgentRow key={id} id={id} url={`${status.local}?agent=${id}`} changes={changes} onChange={changed} />
+            <AgentRow key={id} id={id} url={status.local!} changes={changes} onChange={changed} />
           ))}
           <div className="plugin-row">
             <span className="agent-logo generic" aria-hidden>
@@ -69,13 +67,24 @@ export function AiPage() {
         <div className="plugin-row">
           <span className="plugin-text">
             <span className="settings-label">Let agents into your documents</span>
-            <span className="settings-hint">Agents such as Claude Code and Codex join the documents you have open, while Writan is open.</span>
+            <span className="settings-hint">Agents such as Claude Code and Codex join the documents you have open.</span>
             {agents && status.state === 'error' && <span className="settings-hint error">{status.message}</span>}
           </span>
           <span className="plugin-control">
             {agents && status.state === 'starting' ? <Spinner size={16} /> : <Switch label="Let agents into your documents" checked={agents} onChange={setAgents} />}
           </span>
         </div>
+        {isTauri && agents && (
+          <div className="plugin-row">
+            <span className="plugin-text">
+              <span className="settings-label">Let agents open Writan</span>
+              <span className="settings-hint">When Writan is closed, an agent that needs it opens it.</span>
+            </span>
+            <span className="plugin-control">
+              <Switch label="Let agents open Writan" checked={launch} onChange={setLaunch} />
+            </span>
+          </div>
+        )}
         <div className="plugin-row">
           <span className="plugin-text">
             <span className="settings-label">Let agents message each other</span>
@@ -106,17 +115,6 @@ export function AiPage() {
               </Button>
             </span>
           </div>
-          {status.network.map((url) => (
-            <div key={url} className="plugin-row">
-              <span className="plugin-text">
-                <span className="settings-label">{onTailscale(url) ? 'On Tailscale' : 'On your network'}</span>
-                <code className="settings-hint settings-code">{masked(url)}</code>
-              </span>
-              <span className="settings-inline">
-                <CopyButton text={url} label="Copy" />
-              </span>
-            </div>
-          ))}
         </SettingsSection>
       )}
     </>

@@ -15,7 +15,7 @@ import {
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
 import { resetNative, useArrivals, useCollab } from './collab/state'
-import { useAgentsStatus } from './collab/agents/status'
+import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
 import { canShare } from './components/ShareButton'
@@ -817,16 +817,18 @@ export default function App() {
         .catch((err) => {
           loadingAgents = false
           if (disposed || !useAi.getState().agents) return
-          useAgentsStatus.setState({ state: 'error', local: null, network: [], message: err instanceof Error ? err.message : String(err) })
+          useAgentsStatus.setState({ state: 'error', local: null, message: err instanceof Error ? err.message : String(err) })
         })
     }
     stopAiWatch = useAi.subscribe((s) => {
       if (s.agents) loadAgents()
       else if (!stopAgents && useAgentsStatus.getState().state === 'error') {
-        useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
+        useAgentsStatus.setState({ state: 'off', local: null, message: null })
       }
     })
     if (useAi.getState().agents) loadAgents()
+    // Off since last time: make sure the background MCP server stopped, in case stopping it failed.
+    else if (platform.isTauri) void inOrder((invoke) => invoke('agents_disable')).catch(() => {})
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
     const stopFolderPalette = startFolderPalette()

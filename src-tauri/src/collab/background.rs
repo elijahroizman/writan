@@ -1,0 +1,606 @@
+//! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own (`writan --mcp-server`),
+//! so agents reach the same address whether Writan is open or not.
+//!
+//! The app starts it when agents are let in (`enable`), and it keeps running after Writan quits.
+//! It listens on 127.0.0.1 only, on a port that stays the same (`PORT`, or one picked once if
+//! something else has it), so every agent has one address: `http://127.0.0.1:<port>/mcp/<token>`.
+//!
+//! The app and the server share `mcp.json` in the app's data folder: the port, the secret in the
+//! address, the key to the page's bridge and the server's controls, and whether an agent may open
+//! Writan. The app writes it, then asks the server to read it again at `/control/<key>/reload`.
+//! The page answers agents' calls over `/bridge/<key>`. While Writan is closed, the server answers
+//! `tools/list` with the list the page last sent, kept in `mcp-tools.json`, and a tool call opens
+//! Writan if Settings › AI agents allows it.
+//!
+//! A login item starts the server when the person logs in, so agents find it after a restart. A
+//! newer app replaces an older server. Turning agents off stops it and removes the login item.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
+
+use super::mcp::{self, Mcp, Opener, SharedMcp};
+use super::server::{bridge, into_blocking_std, peek_path};
+use super::socket::runtime;
+
+/// The argument that runs Writan's executable as the server.
+pub const FLAG: &str = "--mcp-server";
+
+/// The server's port when it's free.
+pub const PORT: u16 = 47815;
+
+/// The app's identifier in `tauri.conf.json`, which names its data folder and login item.
+const IDENTIFIER: &str = "com.eliroizman.workspace";
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A request to the server has to arrive within this long.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Only one change to the server at a time.
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// What the app and the server share, in `mcp.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub port: u16,
+    /// The secret in the MCP address.
+    pub token: String,
+    /// The page's key to `/bridge/<key>`, and the app's to `/control/<key>/…`.
+    pub key: String,
+    /// A call that comes while Writan is closed may open it.
+    pub launch: bool,
+    /// Agents are let in. A server started while they aren't quits at once.
+    pub enabled: bool,
+}
+
+/// Writan's data folder, where Tauri keeps the app's own data too.
+fn data_dir() -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home()?.join("Library/Application Support")
+    } else if cfg!(windows) {
+        PathBuf::from(std::env::var_os("APPDATA")?)
+    } else {
+        match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => home()?.join(".local/share"),
+        }
+    };
+    Some(base.join(IDENTIFIER))
+}
+
+impl Config {
+    pub fn load() -> Option<Config> {
+        let bytes = std::fs::read(data_dir()?.join("mcp.json")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Writes it whole. A new temporary file is readable only by its owner, and so is the config.
+    fn save(&self) -> Result<(), String> {
+        let dir = data_dir().ok_or("Couldn't find Writan's data folder.")?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)
+            .map_err(|e| format!("Couldn't write in {}: {e}", dir.display()))?;
+        tmp.write_all(text.as_bytes())
+            .map_err(|e| format!("Couldn't write the MCP settings: {e}"))?;
+        tmp.persist(dir.join("mcp.json"))
+            .map_err(|e| format!("Couldn't write the MCP settings: {e}"))?;
+        Ok(())
+    }
+}
+
+/// The server's executable, as it was when the server started. After a Mac update swaps the
+/// bundle, finding it again can follow the old copy into the folder it was moved to.
+static STARTED_AS: OnceLock<PathBuf> = OnceLock::new();
+
+/// This app's executable, as it can be started again: an AppImage's own file, not the copy it
+/// mounted for this run.
+fn executable() -> Result<PathBuf, String> {
+    if let Some(exe) = STARTED_AS.get() {
+        return Ok(exe.clone());
+    }
+    match std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        Some(file) => Ok(PathBuf::from(file)),
+        None => std::env::current_exe().map_err(|e| e.to_string()),
+    }
+}
+
+/// Starts `cmd` on its own: it keeps running when this process ends, and it isn't left a zombie
+/// when it ends first.
+fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("WRITAN_PERF_STARTUP_FILE");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Out of the terminal's process group, so Ctrl+C on `npm run app:dev` leaves it.
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+// ── The app's side
+
+/// What `/health/<nonce>` says: that this is Writan's server, which build runs it, and its proof
+/// that it holds the key.
+#[derive(Serialize, Deserialize, Debug)]
+struct Health {
+    app: String,
+    version: String,
+    exe: String,
+    proof: String,
+}
+
+/// Proves the server holds `key` without sending it: a hash of the key and the app's nonce.
+fn proof(key: &str, nonce: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("writan-mcp:{key}:{nonce}"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Sends a request with no body to the server on `port` and returns the body of a 200 answer.
+fn ask(port: u16, method: &str, path: &str) -> Option<String> {
+    let addr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .ok()?;
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_owned())
+}
+
+/// The server on `config.port`, if it's Writan's and holds `config.key`. Anything else there is
+/// sent neither the key nor the page's bridge.
+fn health(config: &Config) -> Option<Health> {
+    let nonce = super::random_text(16).ok()?;
+    serde_json::from_str::<Health>(&ask(config.port, "GET", &format!("/health/{nonce}"))?)
+        .ok()
+        .filter(|h| h.app == "writan-mcp" && mcp::same(&h.proof, &proof(&config.key, &nonce)))
+}
+
+/// Asks the server for `action`, once it has proved it holds the key it's sent.
+fn control(config: &Config, action: &str) -> bool {
+    health(config).is_some()
+        && ask(
+            config.port,
+            "POST",
+            &format!("/control/{}/{action}", config.key),
+        )
+        .is_some()
+}
+
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// Starts this build's server and waits until it answers.
+fn start(config: &Config, exe: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    cmd.arg(FLAG);
+    spawn_detached(cmd).map_err(|e| format!("Couldn't start the MCP server: {e}"))?;
+    let by = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < by {
+        if health(config).is_some() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("The MCP server didn't start.".into())
+}
+
+/// Lets agents in: keeps `token` and `launch` for the server, and makes sure this build's server
+/// runs. Returns what it runs with.
+pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let old = Config::load();
+    let key = match old
+        .as_ref()
+        .map(|c| c.key.clone())
+        .filter(|k| k.len() >= 32)
+    {
+        Some(key) => key,
+        None => super::random_text(24)?,
+    };
+    let mut config = Config {
+        port: old.as_ref().map_or(PORT, |c| c.port),
+        token: token.to_owned(),
+        key,
+        launch,
+        enabled: true,
+    };
+    config.save()?;
+    let exe = executable()?;
+    let running = health(&config);
+    let current = running
+        .as_ref()
+        .is_some_and(|h| h.version == VERSION && Path::new(&h.exe) == exe);
+    if current && control(&config, "reload") {
+        login_item(Some(&exe));
+        return Ok(config);
+    }
+    if running.is_some() {
+        // Another build's: it makes way for this one.
+        control(&config, "stop");
+        let by = Instant::now() + Duration::from_secs(3);
+        while !port_free(config.port) && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if !port_free(config.port) {
+        // Something else has the port: take another, and keep it from now on.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+        config.port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        drop(listener);
+        config.save()?;
+    }
+    start(&config, &exe)?;
+    login_item(Some(&exe));
+    Ok(config)
+}
+
+/// Stops letting agents in: the server quits and no longer starts at login.
+pub fn disable() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut config) = Config::load() else {
+        return;
+    };
+    config.enabled = false;
+    let _ = config.save();
+    control(&config, "stop");
+    login_item(None);
+}
+
+/// Whether a call that comes while Writan is closed may open it.
+pub fn set_launch(on: bool) -> Result<(), String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = Config::load().ok_or("Agents aren't let in.")?;
+    config.launch = on;
+    config.save()?;
+    if config.enabled && !control(&config, "reload") {
+        return Err("The MCP server didn't answer.".into());
+    }
+    Ok(())
+}
+
+/// The port agents reach the server on.
+pub fn port() -> u16 {
+    Config::load().map_or(PORT, |c| c.port)
+}
+
+// ── Starting at login
+
+/// Makes the server start when the person logs in (`Some`, with this executable), or stops it
+/// starting then (`None`). A development build never adds itself.
+fn login_item(exe: Option<&Path>) {
+    let exe = exe.filter(|_| !cfg!(debug_assertions));
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let file = PathBuf::from(home).join(format!("Library/LaunchAgents/{IDENTIFIER}.mcp.plist"));
+        write_or_remove(&file, exe.map(launch_agent));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => match std::env::var_os("HOME") {
+                Some(home) => PathBuf::from(home).join(".config"),
+                None => return,
+            },
+        };
+        let file = dir.join(format!("autostart/{IDENTIFIER}.mcp.desktop"));
+        write_or_remove(&file, exe.map(autostart_entry));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE: &str = "Writan MCP server";
+        let mut cmd = Command::new("reg");
+        match exe {
+            Some(exe) => cmd.args([
+                "add",
+                RUN,
+                "/v",
+                VALUE,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &format!("\"{}\" {FLAG}", exe.display()),
+                "/f",
+            ]),
+            None => cmd.args(["delete", RUN, "/v", VALUE, "/f"]),
+        };
+        let _ = cmd.creation_flags(CREATE_NO_WINDOW).output();
+    }
+}
+
+/// Writes `text` to `file` unless it's there already, or removes `file` for `None`. Rewriting the
+/// same login item would make macOS tell the person about it again.
+#[cfg(unix)]
+fn write_or_remove(file: &Path, text: Option<String>) {
+    match text {
+        Some(text) => {
+            if std::fs::read_to_string(file).is_ok_and(|t| t == text) {
+                return;
+            }
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(file, text);
+        }
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// A launchd agent that starts the server at login, once.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn launch_agent(exe: &Path) -> String {
+    let xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{IDENTIFIER}.mcp</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{}</string>
+		<string>{FLAG}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>
+"#,
+        xml(&exe.to_string_lossy())
+    )
+}
+
+/// An XDG autostart entry that starts the server at login.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn autostart_entry(exe: &Path) -> String {
+    // The Exec key's quoting, then the escapes every string value has.
+    let mut quoted = String::new();
+    for c in exe.to_string_lossy().chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {FLAG}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+// ── The server's side
+
+/// Opens Writan for an agent's call. On a Mac it opens behind the window the person is using.
+fn open_app() -> Result<(), String> {
+    let exe = executable()?;
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = crate::launch_services::bundle_app_dir(&exe) {
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.arg("-g").arg(bundle);
+        return spawn_detached(cmd).map_err(|e| e.to_string());
+    }
+    spawn_detached(Command::new(exe)).map_err(|e| e.to_string())
+}
+
+fn opener(launch: bool) -> Option<Opener> {
+    launch.then(|| Arc::new(open_app) as Opener)
+}
+
+/// Runs the server until the app stops it. Returns the process's exit code.
+pub fn serve() -> i32 {
+    let Some(config) = Config::load().filter(|c| c.enabled) else {
+        return 0;
+    };
+    if let Ok(exe) = executable() {
+        let _ = STARTED_AS.set(exe);
+    }
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", config.port)) else {
+        // Another server has the port, likely this one started twice.
+        return 1;
+    };
+    let mut state = Mcp::new(&config.token, &config.key);
+    if let Some(dir) = data_dir() {
+        state.keep_tools_in(dir.join("mcp-tools.json"));
+    }
+    state.set_opener(opener(config.launch));
+    let mcp: SharedMcp = Arc::new(Mutex::new(Some(state)));
+    let key: Arc<str> = config.key.into();
+    runtime().block_on(async move {
+        if listener.set_nonblocking(true).is_err() {
+            return 1;
+        }
+        let Ok(listener) = AsyncTcpListener::from_std(listener) else {
+            return 1;
+        };
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nodelay(true);
+                    tokio::spawn(connection(stream, mcp.clone(), key.clone()));
+                }
+                // Out of file handles, say: wait rather than spin.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+}
+
+async fn connection(stream: AsyncTcpStream, mcp: SharedMcp, key: Arc<str>) {
+    let by = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    let Some(path) = peek_path(&stream, by).await else {
+        return;
+    };
+    if path.starts_with("/mcp/") {
+        if let Some(s) = into_blocking_std(stream) {
+            tokio::task::spawn_blocking(move || mcp::serve_http(s, &mcp));
+        }
+    } else if path.starts_with("/bridge/") {
+        bridge(stream, mcp, &path, by).await;
+    } else {
+        controls(stream, &mcp, &key, &path, by).await;
+    }
+}
+
+/// `/health/<nonce>`, which says this is Writan's server, and the app's `/control/<key>/reload` and
+/// `/control/<key>/stop`. Like the MCP address, a request a web page sends (with `Origin`) is
+/// refused.
+async fn controls(
+    mut stream: AsyncTcpStream,
+    mcp: &SharedMcp,
+    key: &str,
+    path: &str,
+    by: tokio::time::Instant,
+) {
+    // The whole head, so unread bytes don't cut the answer off when the connection closes.
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 16 << 10 {
+        match tokio::time::timeout_at(by, stream.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => head.extend_from_slice(&buf[..n]),
+            _ => return,
+        }
+    }
+    let from_page = String::from_utf8_lossy(&head)
+        .to_ascii_lowercase()
+        .contains("\norigin:");
+    let action = path
+        .strip_prefix("/control/")
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(k, _)| mcp::same(k, key))
+        .map(|(_, action)| action);
+    let mut stop = false;
+    let body = match (path, action) {
+        _ if from_page => None,
+        (p, _) if p.starts_with("/health/") => Some(
+            serde_json::json!({
+                "app": "writan-mcp",
+                "version": VERSION,
+                "exe": executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                "proof": proof(key, &p["/health/".len()..]),
+            })
+            .to_string(),
+        ),
+        (_, Some("reload")) => {
+            reload(mcp);
+            Some(String::new())
+        }
+        (_, Some("stop")) => {
+            stop = true;
+            Some(String::new())
+        }
+        _ => None,
+    };
+    let status = if body.is_some() {
+        "200 OK"
+    } else {
+        "404 Not Found"
+    };
+    let body = body.unwrap_or_default();
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.flush().await;
+    if stop {
+        let _ = stream.shutdown().await;
+        std::process::exit(0);
+    }
+}
+
+/// Takes up what the app changed in the config: a new address, or whether calls may open Writan.
+fn reload(mcp: &SharedMcp) {
+    let Some(config) = Config::load() else {
+        return;
+    };
+    if let Some(m) = mcp.lock().unwrap().as_mut() {
+        m.set_token(&config.token);
+        m.set_opener(opener(config.launch));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_identifier_is_the_apps() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], IDENTIFIER);
+    }
+
+    #[test]
+    fn the_proof_needs_the_key_and_the_nonce() {
+        assert_eq!(proof("k", "n"), proof("k", "n"));
+        assert_ne!(proof("k", "n"), proof("k2", "n"));
+        assert_ne!(proof("k", "n"), proof("k", "n2"));
+    }
+
+    #[test]
+    fn login_items_quote_the_path() {
+        let plist = launch_agent(Path::new("/Applications/A & B.app/Contents/MacOS/writan"));
+        assert!(
+            plist.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/writan</string>")
+        );
+        assert!(plist.contains("<string>--mcp-server</string>"));
+        let entry = autostart_entry(Path::new("/opt/My $Apps/100%/writan"));
+        assert!(
+            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" --mcp-server\n"),
+            "{entry}"
+        );
+    }
+}
