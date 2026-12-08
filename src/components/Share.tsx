@@ -71,6 +71,10 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }, [anchor, state?.status, state?.waiting?.length])
 
   useEffect(() => {
+    // Keep keyboard focus inside the panel when opened in the live-sharing view (which has no autoFocus field).
+    if (panel.current && !panel.current.contains(document.activeElement)) {
+      panel.current.focus({ preventScroll: true })
+    }
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node
@@ -270,7 +274,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }
 
   return createPortal(
-    <div ref={panel} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
+    <div ref={panel} tabIndex={-1} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
       {body}
     </div>,
     document.body,
@@ -308,11 +312,16 @@ export function JoinDialog() {
     // Closing the dialog (or trying again) makes this attempt stale: it opens nothing then,
     // and says nothing.
     const attempt = ++attempts.current
-    const cancelled = () => attempts.current !== attempt || !useSharePanel.getState().joining
+    let opened = false
+    const cancelled = () => attempts.current !== attempt || (!opened && !useSharePanel.getState().joining)
     try {
       await askForNetwork()
       const joined = await whileNetworkAllowed(
-        () => join(code, who, cancelled).then(() => true),
+        () =>
+          join(code, who, cancelled, () => {
+            opened = true
+            useSharePanel.setState({ joining: false })
+          }).then(() => true),
         (on) => !cancelled() && setNetwork(on ? 'waiting' : null),
         cancelled,
       )

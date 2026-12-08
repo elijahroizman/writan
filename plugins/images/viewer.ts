@@ -6,6 +6,7 @@
 // back byte for byte. Only PNG and JPEG can be written, so the others open for viewing, with a
 // button that makes a JPEG or PNG copy to mark up.
 
+import { canAutoFocusEditor } from '../../src/lib/editorFocus'
 import { decodePicture, isOpaque } from '../../src/lib/images/decode'
 import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../src/lib/images/formats'
 import type { ImageOcrResult, PluginEditor, PluginEditorContext, SearchResult } from '../../src/plugins/api'
@@ -940,7 +941,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       if (destroyed) return
       showWork(source)
       refreshToolbar()
-      root.focus({ preventScroll: true })
+      if (canAutoFocusEditor()) root.focus({ preventScroll: true })
       // Once the picture is up, so it doesn't wait for this.
       if (!checkedOpacity) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || checkOpacity())
     } catch (err) {

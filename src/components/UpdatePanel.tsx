@@ -150,6 +150,7 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
   }, [anchor, html, sections, phase])
 
   useEffect(() => {
+    panel.current?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeUpdatePanel()
     }
@@ -181,6 +182,7 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
   return createPortal(
     <div
       ref={panel}
+      tabIndex={-1}
       className="update-panel"
       role="dialog"
       aria-labelledby="update-title"

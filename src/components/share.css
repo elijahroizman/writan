@@ -11,6 +11,7 @@
   background: var(--raised);
   box-shadow: var(--shadow-pop);
   overflow: hidden;
+  outline: none;
 }
 
 .share-head {
