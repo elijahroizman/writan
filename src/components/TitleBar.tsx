@@ -50,6 +50,11 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
       title={path ?? title}
       style={dragging ? { transform: `translateX(${dragDx}px)` } : undefined}
       onPointerDown={(e) => onStartDrag(e, id)}
+      // Prevent mousedown from blurring the newly activated tab's editor back to document.body
+      // right after onPointerDown activates and focuses it.
+      onMouseDown={(e) => {
+        if (e.button === 0 && !(e.target as HTMLElement).closest('.tab-close')) e.preventDefault()
+      }}
       onAuxClick={(e) => {
         if (e.button === 1) void closeEntry(id, group)
       }}
@@ -248,6 +253,11 @@ export function TitleBar() {
   /** Pointer-driven reordering (HTML5 drag-and-drop is owned by the native file drop handler). */
   const startDrag = useCallback((e: React.PointerEvent, id: string) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('.tab-close')) return
+    // Clicking a tab runs on pointerdown, before mousedown blurs an input in a floating panel
+    // (such as the Theme Editor). Blur first so the clicked tab's editor can take focus.
+    if (document.activeElement instanceof HTMLElement && !e.currentTarget.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
     // Activating the tab can scroll it into view, and the strip can scroll mid-drag; the tab moves with it.
     const scroll0 = scrollRef.current?.scrollLeft ?? 0
     activate(id)
@@ -302,7 +312,12 @@ export function TitleBar() {
           aria-label="Home"
           className={`tab tab-home ${activeId === HOME_TAB_ID ? 'active' : ''}`}
           title={shortcut('Home (⌘1)')}
-          onPointerDown={() => activate(HOME_TAB_ID)}
+          onPointerDown={(e) => {
+            if (document.activeElement instanceof HTMLElement && !e.currentTarget.contains(document.activeElement)) {
+              document.activeElement.blur()
+            }
+            activate(HOME_TAB_ID)
+          }}
         >
           <Logo size={18} variant="mark" />
         </div>
