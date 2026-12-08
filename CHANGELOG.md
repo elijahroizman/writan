@@ -2,6 +2,50 @@
 
 Every release's notes. The release workflow copies a version's section into its GitHub release, and the app's update panel shows it.
 
+## 1.1.0 — 2026-12-09
+
+78 changes since 1.0.0.
+
+- **macOS 13.3 or later.** Writan now needs macOS 13.3 or later, up from 12. People joining a shared document in Safari need Safari 16.4 or later.
+
+### New
+
+- **Track changes in Word.** Turn on **Track changes** and your edits are saved as tracked changes that Word reads. Insertions and deletions show in each author's color, with a bar beside changed lines, and **Show markup** hides them. It works while you share a document too.
+- **Review one at a time.** Step through tracked changes and comments in order, and accept or reject each change. Posting, replying to, resolving and deleting a comment can be undone.
+- **A new look.** The window is redesigned with docked blocks in the sidebars, one accent color and a footer for zoom and page count. Drag the sidebar blocks to reorder them. Home shows a picture of each file's first page. Settings is rebuilt and opens straight away.
+- **Themes that stay readable.** Writan's own theme plus Clay, Saffron, Fern, Tide and Lilac, each with a light and a dark version. Where any theme's text would be hard to read, including an imported theme, Writan uses a shade that reads. The app icon takes the accent color. Iris, Rose, Grove, Ocean and Ember are gone. If you used one, Writan switches to its own theme.
+- **Join in a browser.** **Copy link** in the Share panel copies a link that opens the document in a browser, with nothing to install. Browser guests can type a six-digit code instead and download a copy. A guest whose connection drops comes back with their edits, without asking to join again. When sharing stops, they keep the document as their own copy.
+- **Codes that last.** A join code now works until you stop sharing. Everyone who uses it asks to join, AI agents included, and you let them in.
+- **Agents can always reach Writan.** Writan's MCP server keeps running in the background at one address for every agent. An agent can open Writan when it's closed; turn that off with **Let agents open Writan** in **Settings › AI agents**. **Share on Tailscale** lets agents on your other computers reach it over your tailnet. Each agent has its own **Connect** button.
+- **Many pictures in one tab.** Select several pictures and they open in one tab, and **Export as PDF** makes one PDF of them. Writan also opens GIF, BMP, TIFF, AVIF, SVG, ICO, EMF and WMF pictures. EMF, WMF, TIFF and HEIC pictures inside Word, PowerPoint and Excel files now show, print and export.
+- **PowerPoint.** Animations that start when you click a shape play in the slideshow. Imported charts keep their axis limits and reversed axes instead of showing a placeholder.
+- **Linux.** The menus and window buttons sit in the tab strip, popups follow the theme, and Writan can make itself the default app for your documents.
+- **Report a document that looks wrong.** **File › This Document Looks Wrong…** sends us the file and a screenshot privately, so we can fix how Writan draws it. Both are deleted after 30 days.
+- **Focus mode** is now ⌘. (Ctrl+. on Windows and Linux), and it also hides speaker notes and the formula bar.
+
+### Faster and lighter
+
+The numbers come from Writan's benchmarks, mostly in Chromium on Linux.
+
+- **Opening Office files.** A Word document is ready in about 200 ms instead of 530 ms, and a workbook opens in 250 ms instead of 590 ms. Reading a 20,000-row worksheet takes a quarter of the time it did.
+- **New documents.** A new Word document or workbook appears in about 210 ms instead of 440 ms.
+- **Big workbooks.** A 40-sheet workbook full of formulas opens in 0.7 seconds instead of 1.5, and changing a cell recalculates in under a millisecond instead of 0.8 seconds. Typing in a cell takes 0.1 ms instead of 6.
+- **Typing in long documents.** Word lays out again only the pages an edit changes. Spell checking a 300-page document takes 22 ms instead of 376, so typing no longer stalls. Moving a shape on a slide takes half the time.
+- **Smaller downloads.** Word, PowerPoint and Excel each load their own engine, about 2.6 MB instead of 5.5 MB for all three. The built-in fonts shrank from 8.7 MB to 3 MB.
+- **Less memory.** Writan frees the Office engine's memory 30 seconds after you close the last Office document. In our test, memory fell from 269 MB to 141 MB.
+- **Saving.** A 120-slide presentation saves in 11 ms instead of 79.
+- **PDFs.** Searching a 150-page PDF again takes 46 ms instead of 159, and Find no longer stops you scrolling. Pages that are photos draw sooner, and getting one ready for text recognition takes 0.3 seconds instead of 1.1. **Edit as Word document** runs in the background.
+- **Crash recovery** saves only what changed instead of the whole file, so big workbooks no longer stutter while you edit. Version history takes less space on disk.
+- **Markdown** notes with many pictures no longer stutter while you type.
+- **Settings and the command palette** open in under 20 ms instead of about 350 ms.
+- **Sharing** sends documents in a smaller form, and combines everyone's caret moves into fewer messages.
+- **LaTeX** stops a compile when you've already changed the file again, and reuses the preamble between compiles.
+- **Files and folders** are read without holding up the window.
+
+### Plus 44 more fixes and improvements.
+
+[All changes since 1.0.0](https://github.com/elijahroizman/writan/compare/v1.0.0...v1.1.0)
+
 ## 1.0.0 — 2026-11-28
 
 8 changes since 0.19.0.
