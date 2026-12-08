@@ -4,6 +4,7 @@
 //! The app starts it when agents are let in (`enable`), and it keeps running after Writan quits.
 //! It listens on 127.0.0.1 only, on a port that stays the same (`PORT`, or one picked once if
 //! something else has it), so every agent has one address: `http://127.0.0.1:<port>/mcp/<token>`.
+//! Agents on the person's other devices reach it through Tailscale (`tailnet.rs`).
 //!
 //! The app and the server share `mcp.json` in the app's data folder: the port, the secret in the
 //! address, the key to the page's bridge and the server's controls, and whether an agent may open

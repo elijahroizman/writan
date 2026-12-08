@@ -34,6 +34,7 @@ export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
   const launch = useAi((s) => s.launch)
+  const token = useAi((s) => s.token)
   const { setAgents, setMessages, setLaunch, newAddress } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
@@ -115,9 +116,76 @@ export function AiPage() {
               </Button>
             </span>
           </div>
+          {isTauri && <TailnetRow token={token} />}
         </SettingsSection>
       )}
     </>
+  )
+}
+
+/** Whether agents on the person's other devices reach the MCP server through Tailscale
+ * (src-tauri/src/collab/tailnet.rs). */
+interface Tailnet {
+  installed: boolean
+  running: boolean
+  on: boolean
+  /** Without `/mcp/<token>`: `https://macbook.tail1234.ts.net:47815`. */
+  url: string | null
+}
+
+/**
+ * One button that lets agents on your other devices in through Tailscale, at this computer's name
+ * on the tailnet. Hidden where Tailscale isn't installed.
+ */
+function TailnetRow({ token }: { token: string }) {
+  const [tailnet, setTailnet] = useState<Tailnet | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke<Tailnet>('agents_tailnet'))
+      .then((t) => live && setTailnet(t))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
+  if (!tailnet?.installed) return null
+  const url = tailnet.on && tailnet.url ? `${tailnet.url}/mcp/${token}` : null
+  const set = async (on: boolean) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      setTailnet(await invoke<Tailnet>('agents_tailnet_set', { on }))
+    } catch (err) {
+      setError(String((err as Error)?.message ?? err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const hint = !tailnet.running ? 'Tailscale isn’t connected.' : busy && !url ? 'If Tailscale asks, finish in your browser.' : 'For agents on your other devices.'
+  return (
+    <div className="plugin-row">
+      <span className="plugin-text">
+        <span className="settings-label">On Tailscale</span>
+        {url ? <code className="settings-hint settings-code">{masked(url)}</code> : <span className="settings-hint">{hint}</span>}
+        {error && <span className="settings-hint error">{error}</span>}
+      </span>
+      <span className="settings-inline">
+        {url && <CopyButton text={url} label="Copy" />}
+        {url ? (
+          <Button variant="quiet" disabled={busy} onClick={() => void set(false)}>
+            {busy ? <Spinner size={14} /> : null} Turn off
+          </Button>
+        ) : (
+          <Button disabled={busy || !tailnet.running} onClick={() => void set(true)}>
+            {busy ? <Spinner size={14} /> : null} Share on Tailscale
+          </Button>
+        )}
+      </span>
+    </div>
   )
 }
 

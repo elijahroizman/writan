@@ -722,8 +722,29 @@ mod tests {
         );
         assert_eq!(call["local"], true);
 
-        // The page's list of tools answers tools/list once the page is gone.
+        // Tailscale passes a call from another device on from 127.0.0.1, with X-Forwarded-For.
         let session = call["session"].as_str().unwrap().to_owned();
+        let session2 = session.clone();
+        let caller = std::thread::spawn(move || {
+            let headers = [
+                ("Mcp-Session-Id", session2.as_str()),
+                ("X-Forwarded-For", "100.100.1.2"),
+            ];
+            http(port, "POST", "/mcp/tok", &headers, list)
+        });
+        let call: Value = loop {
+            if let Message::Text(t) = page.read().unwrap() {
+                break serde_json::from_str(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(call["local"], false);
+        page.send(Message::text(
+            json!({ "t": "result", "id": call["id"], "result": { "tools": [] } }).to_string(),
+        ))
+        .unwrap();
+        caller.join().unwrap();
+
+        // The page's list of tools answers tools/list once the page is gone.
         page.send(Message::text(
             json!({ "t": "tools", "tools": [{ "name": "list_documents" }] }).to_string(),
         ))
