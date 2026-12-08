@@ -1,17 +1,23 @@
 //! Writan's MCP server: how an AI agent (Claude Code, Codex, Antigravity, Grok, Hermes, Pi…) joins
 //! the documents open in Writan, shared or not, and edits them alongside people.
 //!
-//! It's served by the relay's server (`server.rs`) on the same port, at `/mcp/<token>`, speaking
-//! MCP's Streamable HTTP transport: each JSON-RPC message is a POST, answered with one JSON
-//! response. This file only handles the transport and the session handshake. The tools are the
-//! page's (`src/collab/agents/tools.ts`), because the page has the document engine: every `tools/list`
+//! The app serves it from a process of its own that keeps running after Writan quits
+//! (`background.rs`), at `/mcp/<token>`. The standalone relay (`examples/collab_relay.rs`) serves
+//! it on its own port (`server.rs`) for the browser build. Either way it speaks MCP's Streamable
+//! HTTP transport: each JSON-RPC message is a POST, answered with one JSON response. This file
+//! only handles the transport and the session handshake. The tools are the page's
+//! (`src/collab/agents/tools.ts`), because the page has the document engine: every `tools/list`
 //! and `tools/call` goes to it over a WebSocket at `/bridge/<key>`, which only this computer can
 //! open, and its answer comes back the same way. An agent then joins a document through the
 //! relay like any other copy, so people see it, its caret and its changes like anyone else's.
+//!
+//! While Writan is closed, `tools/list` gets the list the page last sent, and a tool call opens
+//! Writan when Settings › AI agents allows it (`Mcp::set_opener`) and waits for its page.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -70,6 +76,16 @@ const IDLE: Duration = Duration::from_secs(4 * 60 * 60);
 /// Maximum concurrent MCP sessions kept in memory; oldest idle ones are evicted first.
 const MAX_SESSIONS: usize = 64;
 
+/// How long a call waits for Writan's page after the server opened Writan for it.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// What an agent is told when Writan is closed and the server may not open it.
+const CLOSED: &str =
+    "Writan is closed. Ask your person to open it, or to let agents open it in Settings › AI agents.";
+
+/// Opens Writan, for a call that came while it was closed.
+pub type Opener = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 /// What the server says about itself to every agent.
 const INSTRUCTIONS: &str = "Writan is a word processor, presentation and spreadsheet app. \
 These tools edit the documents open in it while people edit them too. People see your name, \
@@ -90,7 +106,8 @@ line.
 
 /// An agent connected through MCP.
 struct Session {
-    /// Which agent, as the URL it was installed with says (`?agent=codex`), if it does.
+    /// Which agent, if its URL says (`?agent=codex`). Writan no longer adds this, so every agent
+    /// has the same address and is known by `client`; older setups and tests still send it.
     agent: Option<String>,
     /// The name the agent's MCP client gave in `initialize` (`clientInfo.name`).
     client: String,
@@ -110,6 +127,14 @@ pub struct Mcp {
     sessions: HashMap<String, Session>,
     /// Tool calls waiting for the page, by id.
     calls: HashMap<u64, Sender<Value>>,
+    /// The tools the page last listed, for `tools/list` while Writan is closed.
+    tools: Option<Value>,
+    /// Where `tools` is kept between runs, if anywhere.
+    tools_file: Option<PathBuf>,
+    /// Opens Writan for a call that came while it was closed, if that's allowed.
+    opener: Option<Opener>,
+    /// When the server last opened Writan, so calls that come together open it once.
+    opened: Option<Instant>,
 }
 
 pub type SharedMcp = Arc<Mutex<Option<Mcp>>>;
@@ -124,7 +149,50 @@ impl Mcp {
             next_bridge: 1,
             sessions: HashMap::new(),
             calls: HashMap::new(),
+            tools: None,
+            tools_file: None,
+            opener: None,
+            opened: None,
         }
+    }
+
+    /// A new secret in the address: agents' sessions end, and requests checked against the old
+    /// one are turned away. The page's bridge stays.
+    pub fn set_token(&mut self, token: &str) {
+        if same(token, &self.token) {
+            return;
+        }
+        let ids: Vec<String> = self.sessions.keys().cloned().collect();
+        for id in ids {
+            self.end(&id);
+        }
+        self.token = token.to_owned();
+        self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Lets a call that comes while Writan is closed open it (`Some`), or not.
+    pub fn set_opener(&mut self, opener: Option<Opener>) {
+        self.opener = opener;
+    }
+
+    /// Keeps the page's tool list in `file`, and starts with the one already there.
+    pub fn keep_tools_in(&mut self, file: PathBuf) {
+        self.tools = std::fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(Value::is_array);
+        self.tools_file = Some(file);
+    }
+
+    /// The page listed its tools.
+    fn set_tools(&mut self, tools: Value) {
+        if !tools.is_array() || self.tools.as_ref() == Some(&tools) {
+            return;
+        }
+        if let Some(file) = &self.tools_file {
+            let _ = std::fs::write(file, tools.to_string());
+        }
+        self.tools = Some(tools);
     }
 
     /// Tells the page an agent's session is over, so it leaves its documents.
@@ -145,7 +213,7 @@ fn current(guard: &mut Option<Mcp>, generation: u64) -> Option<&mut Mcp> {
 }
 
 /// Compares secrets in time that doesn't depend on where they differ.
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -174,6 +242,7 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
     };
     let id = m.next_bridge;
     m.next_bridge += 1;
+    m.opened = None;
     // A page that loaded again replaces the old connection.
     if let Some((_, old)) = m.bridge.replace((id, tx)) {
         let _ = old.send(Cmd::Close);
@@ -181,11 +250,17 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
     id
 }
 
-/// A message from the page: the answer to a call.
+/// A message from the page: the answer to a call, or its list of tools.
 pub fn bridge_text(mcp: &SharedMcp, text: &str) {
-    let Ok(msg) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut msg) = serde_json::from_str::<Value>(text) else {
         return;
     };
+    if msg["t"] == "tools" {
+        if let Some(m) = mcp.lock().unwrap().as_mut() {
+            m.set_tools(msg["tools"].take());
+        }
+        return;
+    }
     if msg["t"] != "result" {
         return;
     }
@@ -556,14 +631,21 @@ fn call_page(
     params: &Value,
     id: &Value,
 ) -> Value {
+    if let Err(reply) = wait_for_page(mcp, generation, method, id) {
+        return reply;
+    }
     let (tx, rx) = channel();
     let call = {
         let mut guard = mcp.lock().unwrap();
         let Some(m) = current(&mut guard, generation) else {
             return json_rpc_error(id, -32603, "Writan stopped letting agents in.");
         };
+        // Ended while it waited for Writan to open: the page mustn't start it again.
+        if !m.sessions.contains_key(session) {
+            return json_rpc_error(id, -32603, "This MCP session ended. Start a new one.");
+        }
         let Some((_, bridge)) = &m.bridge else {
-            return json_rpc_error(id, -32603, "Writan's window isn't open.");
+            return json_rpc_error(id, -32603, CLOSED);
         };
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let text = json!({
@@ -572,7 +654,7 @@ fn call_page(
         })
         .to_string();
         if bridge.send(Cmd::Text(Utf8Bytes::from(text))).is_err() {
-            return json_rpc_error(id, -32603, "Writan's window isn't open.");
+            return json_rpc_error(id, -32603, CLOSED);
         }
         m.calls.insert(call, tx);
         call
@@ -590,6 +672,72 @@ fn call_page(
         },
         Err(_) => json_rpc_error(id, -32603, "Writan took too long to answer."),
     }
+}
+
+/// Returns once Writan's page is connected. While Writan is closed, `tools/list` gets the list
+/// the page last sent, and a call opens Writan if that's allowed and waits for the page. Either
+/// answer comes back as the `Err`.
+fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> Result<(), Value> {
+    let opener = {
+        let mut guard = mcp.lock().unwrap();
+        let Some(m) = current(&mut guard, generation) else {
+            return Err(json_rpc_error(
+                id,
+                -32603,
+                "Writan stopped letting agents in.",
+            ));
+        };
+        if m.bridge.is_some() {
+            return Ok(());
+        }
+        if method == "tools/list" {
+            if let Some(tools) = &m.tools {
+                return Err(json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } }));
+            }
+        }
+        let Some(opener) = m.opener.clone() else {
+            return Err(json_rpc_error(id, -32603, CLOSED));
+        };
+        // Calls that come together open Writan once.
+        let opening = m.opened.is_some_and(|at| at.elapsed() < OPEN_TIMEOUT);
+        if !opening {
+            m.opened = Some(Instant::now());
+        }
+        (!opening).then_some(opener)
+    };
+    if let Some(open) = opener {
+        if let Err(e) = open() {
+            if let Some(m) = mcp.lock().unwrap().as_mut() {
+                m.opened = None;
+            }
+            return Err(json_rpc_error(
+                id,
+                -32603,
+                &format!("Couldn't open Writan: {e}"),
+            ));
+        }
+    }
+    let by = Instant::now() + OPEN_TIMEOUT;
+    while Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut guard = mcp.lock().unwrap();
+        match current(&mut guard, generation) {
+            Some(m) if m.bridge.is_some() => return Ok(()),
+            Some(_) => {}
+            None => {
+                return Err(json_rpc_error(
+                    id,
+                    -32603,
+                    "Writan stopped letting agents in.",
+                ))
+            }
+        }
+    }
+    Err(json_rpc_error(
+        id,
+        -32603,
+        "Writan didn't open in time. Try again.",
+    ))
 }
 
 fn new_session_id() -> Result<String, getrandom::Error> {

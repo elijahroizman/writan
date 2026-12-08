@@ -166,6 +166,9 @@
   WriteRegStr HKCU "Software\RegisteredApplications" "Writan" "Software\Writan\Capabilities"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Workspace"
   DeleteRegKey HKCU "Software\Workspace\Capabilities"
+  ; Closing Writan for the install ended its MCP server for agents too. Start it again, so agents
+  ; reach it before Writan opens. It quits at once when agents aren't let in.
+  Exec '"$INSTDIR\${MAINBINARYNAME}.exe" --mcp-server'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

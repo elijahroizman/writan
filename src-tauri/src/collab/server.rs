@@ -5,14 +5,15 @@
 //! in the order the relay numbered them. Nothing here needs Tauri, so the standalone relay in
 //! `examples/collab_relay.rs` runs the same code.
 //!
-//! The same port serves Writan's MCP server for AI agents (`mcp.rs`): `/mcp/<token>` is plain
-//! HTTP, and `/bridge/<key>` is the page's WebSocket that answers agents' tool calls.
+//! The standalone relay serves Writan's MCP server for AI agents on the same port (`mcp.rs`), for
+//! the browser build: `/mcp/<token>` is plain HTTP, and `/bridge/<key>` is the page's WebSocket
+//! that answers agents' tool calls. The app serves MCP from `background.rs` instead.
 //!
 //! Join codes are looked up on it too: `GET /join/<code>`, and UDP broadcasts on
 //! `codes::DISCOVERY_PORT` (see `codes.rs`).
 //!
-//! The app starts a server when the first document is shared, or agents are let in, and drops
-//! it when neither is true any more, which closes the port. Connections already open finish on
+//! The app starts a server when the first document is shared, and drops it when nothing is
+//! shared any more, which closes the port. Connections already open finish on
 //! their own.
 
 use std::collections::HashMap;
@@ -245,10 +246,6 @@ impl Server {
     pub fn set_mcp(&self, token_and_key: Option<(&str, &str)>) {
         *self.mcp.lock().unwrap() = token_and_key.map(|(token, key)| Mcp::new(token, key));
     }
-
-    pub fn has_mcp(&self) -> bool {
-        self.mcp.lock().unwrap().is_some()
-    }
 }
 
 impl Drop for Server {
@@ -290,7 +287,7 @@ async fn accept(
 
 /// The path a request is for, read without taking it off the socket, so the WebSocket
 /// handshake can still read the whole request.
-async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<String> {
+pub(super) async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<String> {
     let mut buf = [0u8; 4096];
     loop {
         let n = tokio::time::timeout_at(by, stream.peek(&mut buf))
@@ -312,7 +309,7 @@ async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<String> {
     }
 }
 
-fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
+pub(super) fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
     let std_stream = stream.into_std().ok()?;
     std_stream.set_nonblocking(false).ok()?;
     std_stream.set_read_timeout(Some(HELLO_TIMEOUT)).ok()?;
@@ -322,7 +319,7 @@ fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
 
 /// The page's end of the MCP server: agents' tool calls go out on it, and answers come back.
 /// Only this computer can open it.
-async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Instant) {
+pub(super) async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Instant) {
     let local = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
     if !local || !mcp::bridge_allowed(&mcp, path) {
         let _ = stream
@@ -687,7 +684,7 @@ mod tests {
             &[("Mcp-Session-Id", &session)],
             list,
         );
-        assert!(body.contains("window isn't open"), "{body}");
+        assert!(body.contains("Writan is closed"), "{body}");
 
         // The page's bridge: the wrong key is refused, the right one gets the call.
         assert!(tungstenite::connect(format!("ws://127.0.0.1:{port}/bridge/nope")).is_err());
@@ -722,6 +719,29 @@ mod tests {
         assert_eq!(
             reply,
             json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [] } })
+        );
+        assert_eq!(call["local"], true);
+
+        // The page's list of tools answers tools/list once the page is gone.
+        let session = call["session"].as_str().unwrap().to_owned();
+        page.send(Message::text(
+            json!({ "t": "tools", "tools": [{ "name": "list_documents" }] }).to_string(),
+        ))
+        .unwrap();
+        page.close(None).unwrap();
+        while page.read().is_ok() {}
+        std::thread::sleep(Duration::from_millis(100));
+        let (_, _, body) = http(
+            port,
+            "POST",
+            "/mcp/tok",
+            &[("Mcp-Session-Id", &session)],
+            list,
+        );
+        let reply: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            reply["result"]["tools"][0]["name"], "list_documents",
+            "{body}"
         );
 
         // A notification gets no answer; an unknown session starts over.

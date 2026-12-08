@@ -388,6 +388,7 @@ pub fn run() {
             collab::collab_network_settings,
             collab::agents_enable,
             collab::agents_disable,
+            collab::agents_set_launch,
             agents::agents_installed,
             agents::agents_install_mcp,
             agents::agents_install_skill,

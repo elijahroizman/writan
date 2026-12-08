@@ -16,6 +16,7 @@
 //! it has the client's hello, so no message arrives before `collab_connect` has returned the conn
 //! id.
 
+pub mod background;
 pub mod client;
 pub mod codes;
 pub mod directory;
@@ -232,24 +233,6 @@ fn lan_addresses() -> Vec<Ipv4Addr> {
         }
     }
     found
-}
-
-/// Whether `ip` is in 100.64.0.0/10, the shared range Tailscale gives each device.
-fn is_tailscale(ip: Ipv4Addr) -> bool {
-    let [a, b, _, _] = ip.octets();
-    a == 100 && (64..128).contains(&b)
-}
-
-/// This machine's Tailscale address while Tailscale is up: the one the system would send from
-/// to reach Tailscale's own 100.100.100.100. Connecting a UDP socket sends nothing. Only agents
-/// use it; looking for a share code stays on the local network (`lan_addresses`).
-fn tailscale_address() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("100.100.100.100:53").ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if is_tailscale(ip) => Some(ip),
-        _ => None,
-    }
 }
 
 /// Makes macOS ask whether Writan may reach the local network, if nobody has answered yet.
@@ -473,8 +456,8 @@ fn running(slot: &mut Option<Server>) -> std::io::Result<&Server> {
 }
 
 /// Stops sharing: everyone in the session is told and disconnected, and its code leaves the
-/// directory. When nothing else is shared and agents aren't let in, the relay stops listening,
-/// and when nothing is shared over the internet, so does this app's endpoint.
+/// directory. When nothing else is shared, the relay stops listening, and when nothing is shared
+/// over the internet, so does this app's endpoint.
 #[tauri::command]
 pub async fn collab_unshare(session: String) {
     // The relay first, so guests over the internet get its `end` before the endpoint closes.
@@ -482,7 +465,7 @@ pub async fn collab_unshare(session: String) {
         let mut slot = SERVER.lock().unwrap();
         if let Some(server) = slot.as_ref() {
             server.end_session(&session);
-            if server.session_count() == 0 && !server.has_mcp() {
+            if server.session_count() == 0 {
                 *slot = None;
             }
         }
@@ -502,14 +485,14 @@ pub struct AgentsInfo {
     pub port: u16,
     /// The page's key to `/bridge/<key>`.
     pub bridge_key: String,
-    /// This machine's addresses on the network and on Tailscale, for agents on other computers.
-    pub addresses: Vec<String>,
 }
 
-/// Lets AI agents in through Writan's MCP server, at `/mcp/<token>` on the relay's port (see
-/// `mcp.rs`). The page then connects to `/bridge/<bridgeKey>` to answer their tool calls.
+/// Lets AI agents in through Writan's MCP server, at `/mcp/<token>` on its own port, from a
+/// process that keeps running after Writan quits (`background.rs`). With `launch`, a call that
+/// comes while Writan is closed opens it. The page then connects to `/bridge/<bridgeKey>` to
+/// answer their tool calls.
 #[tauri::command]
-pub fn agents_enable(token: String) -> Result<AgentsInfo, String> {
+pub async fn agents_enable(token: String, launch: Option<bool>) -> Result<AgentsInfo, String> {
     if token.len() < 16
         || !token
             .bytes()
@@ -517,31 +500,30 @@ pub fn agents_enable(token: String) -> Result<AgentsInfo, String> {
     {
         return Err("That isn't a usable token.".into());
     }
-    let mut slot = SERVER.lock().unwrap();
-    let server = running(&mut slot).map_err(|e| format!("Couldn't let agents in: {e}"))?;
-    let bridge_key = random_text(24)?;
-    server.set_mcp(Some((&token, &bridge_key)));
-    let mut addresses = lan_addresses();
-    if let Some(ip) = tailscale_address().filter(|ip| !addresses.contains(ip)) {
-        addresses.push(ip);
-    }
+    let config = tauri::async_runtime::spawn_blocking(move || {
+        background::enable(&token, launch.unwrap_or(true))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("Couldn't let agents in: {e}"))?;
     Ok(AgentsInfo {
-        port: server.port(),
-        bridge_key,
-        addresses: addresses.iter().map(Ipv4Addr::to_string).collect(),
+        port: config.port,
+        bridge_key: config.key,
     })
 }
 
-/// Stops letting agents in. When nothing is shared either, the relay stops listening.
+/// Stops letting agents in: the MCP server quits, and doesn't start at login any more.
 #[tauri::command]
-pub fn agents_disable() {
-    let mut slot = SERVER.lock().unwrap();
-    if let Some(server) = slot.as_ref() {
-        server.set_mcp(None);
-        if server.session_count() == 0 {
-            *slot = None;
-        }
-    }
+pub async fn agents_disable() {
+    let _ = tauri::async_runtime::spawn_blocking(background::disable).await;
+}
+
+/// Whether a call that comes while Writan is closed may open it.
+#[tauri::command]
+pub async fn agents_set_launch(on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || background::set_launch(on))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Forgets what an earlier page started: its connections and the sessions it shared. The page
@@ -731,16 +713,6 @@ pub fn collab_close(conn: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tailscale_addresses_are_the_shared_100_64_range() {
-        assert!(is_tailscale(Ipv4Addr::new(100, 64, 0, 1)));
-        assert!(is_tailscale(Ipv4Addr::new(100, 101, 7, 9)));
-        assert!(is_tailscale(Ipv4Addr::new(100, 127, 255, 254)));
-        assert!(!is_tailscale(Ipv4Addr::new(100, 63, 0, 1)));
-        assert!(!is_tailscale(Ipv4Addr::new(100, 128, 0, 1)));
-        assert!(!is_tailscale(Ipv4Addr::new(192, 168, 1, 20)));
-    }
 
     #[test]
     fn collab_ids_are_url_safe_and_long_enough() {
