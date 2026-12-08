@@ -1,6 +1,7 @@
 // Who an AI agent is, as people see it in a shared document: its name, its color and its
-// product's logo. An agent installed from Settings › AI says which it is in its URL
-// (`?agent=codex`); any other is known by the name its MCP client gives (`clientInfo.name`).
+// product's logo. Every agent has the same MCP address, so an agent is known by the name its MCP
+// client gives (`clientInfo.name`). Setups from before then still say which it is in the URL
+// (`?agent=codex`) until Writan brings them up to date.
 
 import antigravity from './logos/antigravity.svg'
 import claude from './logos/claude.svg'

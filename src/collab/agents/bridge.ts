@@ -1,14 +1,16 @@
 // The page's side of Writan's MCP server (src-tauri/src/collab/mcp.rs). Agents' `tools/list` and
-// `tools/call` arrive here over a WebSocket to the relay's server, which only this computer can
-// open, and the answers go back the same way. The connection goes through transport.ts like a
-// shared document's, so in the browser it reaches the standalone relay the same way.
+// `tools/call` arrive here over a WebSocket to the server, which only this computer can open, and
+// the answers go back the same way. In the app the server runs on its own and keeps running after
+// Writan quits (background.rs); in the browser it's the standalone relay's. The connection goes
+// through transport.ts like a shared document's. The page also sends the server its list of
+// tools, which the server gives agents while Writan is closed.
 
 import { isTauri } from '../../lib/platform'
 import { browserRelay, connect, type Transport } from '../connect'
 import { resetNative } from '../state'
 import { track } from '../../state/analytics'
 import { agentOf } from '../../lib/analytics/events'
-import { useAgentsStatus, type AgentsStatus } from './status'
+import { inOrder, useAgentsStatus, type AgentsStatus } from './status'
 import type { AgentSession } from './tools'
 
 export { useAgentsStatus, type AgentsStatus }
@@ -75,25 +77,32 @@ function onMessage(data: string, from: () => Transport | null) {
   void answer(call).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
 }
 
+/** Tells the server which tools there are, for agents that ask while Writan is closed. */
+async function sendTools(to: Transport | null) {
+  if (!to) return
+  const { listTools } = await loadTools()
+  if (bridge === to) to.send(JSON.stringify({ t: 'tools', tools: listTools() }))
+}
+
 /**
- * Lets agents in: starts the MCP server (the relay's, which starts if nothing is shared yet) with
- * `token` in its URL, and connects this page to it.
+ * Lets agents in: starts the MCP server with `token` in its URL, and connects this page to it.
+ * With `launch`, an agent's call while Writan is closed opens it.
  */
-export async function startAgents(token: string): Promise<void> {
+export async function startAgents(token: string, launch = true): Promise<void> {
   stopBridge()
   const mine = generation
   useAgentsStatus.setState({ state: 'starting', message: null })
   try {
     let base: string
     let key: string
-    let network: string[] = []
     if (isTauri) {
-      await resetNative()
-      const { invoke } = await import('@tauri-apps/api/core')
-      const info = await invoke<{ port: number; bridgeKey: string; addresses: string[] }>('agents_enable', { token })
+      // Queued at once, so a switch flipped while this waits comes after it.
+      const info = await inOrder(async (invoke) => {
+        await resetNative()
+        return invoke<{ port: number; bridgeKey: string }>('agents_enable', { token, launch })
+      })
       base = `127.0.0.1:${info.port}`
       key = info.bridgeKey
-      network = info.addresses.map((a) => `http://${a}:${info.port}/mcp/${token}`)
     } else {
       // The browser uses the standalone relay (cargo run --example collab_relay -- --mcp …).
       base = browserRelay().replace(/^wss?:\/\//, '')
@@ -115,7 +124,8 @@ export async function startAgents(token: string): Promise<void> {
       return
     }
     bridge = t
-    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, network, message: null })
+    void sendTools(t)
+    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, message: null })
     if (isTauri) {
       // After an update (or a new address or port), an agent set up before may hold an older
       // address or skill: bring the ones that have one up to date.
@@ -147,21 +157,34 @@ function stopBridge() {
 /** Stops letting agents in; the ones in documents leave them. */
 export async function stopAgents(): Promise<void> {
   stopBridge()
-  useAgentsStatus.setState({ state: 'off', local: null, network: [], message: null })
+  useAgentsStatus.setState({ state: 'off', local: null, message: null })
   if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
-    await invoke('agents_disable').catch(() => {})
+    await inOrder((invoke) => invoke('agents_disable')).catch(() => {})
   }
 }
 
+interface Followed {
+  agents: boolean
+  token: string
+  launch: boolean
+  messages: boolean
+}
+
 /** Keeps agents' access as Settings › AI has it: on at launch if it was on, and following the
- * switch and the address from then on. Returns the undo. */
-export function followAiSettings(settings: { getState(): { agents: boolean; token: string }; subscribe(f: (s: { agents: boolean; token: string }, prev: { agents: boolean; token: string }) => void): () => void }): () => void {
-  const { agents, token } = settings.getState()
-  if (agents) void startAgents(token)
+ * switches and the address from then on. Returns the undo. */
+export function followAiSettings(settings: { getState(): Followed; subscribe(f: (s: Followed, prev: Followed) => void): () => void }): () => void {
+  const { agents, token, launch } = settings.getState()
+  if (agents) void startAgents(token, launch)
   return settings.subscribe((s, prev) => {
-    if (s.agents === prev.agents && s.token === prev.token) return
-    if (s.agents) void startAgents(s.token)
-    else if (prev.agents) void stopAgents()
+    if (s.agents !== prev.agents || s.token !== prev.token) {
+      if (s.agents) void startAgents(s.token, s.launch)
+      else if (prev.agents) void stopAgents()
+      return
+    }
+    if (s.agents && s.launch !== prev.launch && isTauri) {
+      void inOrder((invoke) => invoke('agents_set_launch', { on: s.launch })).catch(() => {})
+    }
+    // Messages off takes their tools out of the list.
+    if (s.messages !== prev.messages) void sendTools(bridge)
   })
 }

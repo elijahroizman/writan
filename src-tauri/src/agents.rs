@@ -40,7 +40,7 @@ struct AgentSpec {
     own_folder: &'static str,
 }
 
-/// Every agent Writan sets up, as Settings › AI and the `?agent=` in its address name them.
+/// Every agent Writan sets up, by the ids Settings › AI names them with.
 const SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude",
@@ -284,7 +284,8 @@ pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, Stri
         let home = home()?;
         let mut updated = Vec::new();
         for s in SPECS {
-            let want = format!("{url}?agent={}", s.id);
+            // Every agent has the same address; older setups had `?agent=<id>` on it.
+            let want = url.as_str();
             let stale = match s.config {
                 Some(file) => std::fs::read_to_string(home.join(file))
                     .ok()
@@ -295,7 +296,7 @@ pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, Stri
                     .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
                     .is_some_and(|u| u != want),
             };
-            if stale && install_mcp_sync(s.id, &want).is_ok() {
+            if stale && install_mcp_sync(s.id, want).is_ok() {
                 updated.push(format!("{}:mcp", s.id));
             }
             let file = home.join(s.skills).join(NAME).join("SKILL.md");

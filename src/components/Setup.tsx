@@ -210,7 +210,7 @@ function Done({ children = 'Done' }: { children?: ReactNode }) {
 }
 
 function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; changes: number; onChange: () => void; onConnected: (id: AgentId) => void }) {
-  const { agent, installed, busy, note, connect } = useAgentSetup(id, async () => `${await agentsAddress()}?agent=${id}`, changes, onChange)
+  const { agent, installed, busy, note, connect } = useAgentSetup(id, agentsAddress, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
   const configured = !!installed?.mcp && !!installed?.skill

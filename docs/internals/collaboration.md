@@ -77,7 +77,9 @@ The receiving engine places it in its own document (`remote_overlay` in each lay
 
 ## AI agents
 
-Agents join through Writan's MCP server (`src-tauri/src/collab/mcp.rs`), which the relay's server also serves, on the same port. A request with an `Origin` header is refused, so a web page can't drive it. The tools run in the page (`src/collab/agents/tools.ts`), because the page has the engine; the server passes each call to it and waits.
+Agents join through Writan's MCP server (`src-tauri/src/collab/mcp.rs`). In the app it runs in a process of its own, `writan --mcp-server` (`background.rs`), on 127.0.0.1 and one port that stays the same, so every agent has the same address. The app starts it when agents are let in, a login item starts it after a restart, and it keeps running after Writan quits. A newer app replaces an older server; turning agents off stops it. The standalone relay serves the same MCP server on its own port, for the browser build. A request with an `Origin` header is refused, so a web page can't drive it. The tools run in the page (`src/collab/agents/tools.ts`), because the page has the engine; the server passes each call to it over the page's bridge and waits. While Writan is closed, the server answers `tools/list` with the list the page last sent, and a tool call opens Writan, unless Settings › AI agents says not to, and waits for its page.
+
+An agent is known by the name its MCP client gives in `initialize`.
 
 An agent works on a copy of its own, with no tab, that joins through the relay like a guest. Its edits are the editor's own commands, so they reach everyone as ops, and its caret as presence, like anyone's. Each app shows its own agents by their names ("Claude") and everyone else's with the owner's ("Yoav's Claude"; `peerOf` in `session.ts`).
 
