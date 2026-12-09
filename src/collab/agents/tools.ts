@@ -54,6 +54,8 @@ export class AgentSession {
   /** The copies that have joined, by tab. */
   private readonly joined = new Map<string, Copy>()
   private ended = false
+  /** The ask Writan started this agent for (agents/ask.ts), if it did. */
+  ask: string | null = null
   constructor(readonly who: Agent | OtherAgent) {
     sessions.add(this)
   }
@@ -142,6 +144,12 @@ export class AgentSession {
       }, rejectEngine)
     }).catch((err) => Promise.reject(err instanceof ToolError ? err : new ToolError(String((err as Error)?.message ?? err))))
     const copy = { id, tab, kind: doc.kind, engine }
+    // An ask's agent: its caret shows it's working (cursors.tsx). One whose run had no address
+    // of its own is known by joining the ask's document.
+    void import('./ask').then((m) => {
+      this.ask ??= m.claimAsk(null, who.id, this, tab)
+      if (this.ask) m.askJoined(this.ask, tab, id.slice('agent:'.length))
+    })
     // A copy whose document didn't open leaves again, and the next call joins afresh.
     engine.catch(() => {
       leaveAsAgent(id)
@@ -725,7 +733,8 @@ function whereIsEveryone(copy: Copy, engine: Engine): string {
 
 const samePath = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
-function describe(kind: Copy['kind'], engine: Engine, at: Record<string, unknown>): string {
+/** Where someone is in a document, from their presence. */
+export function describe(kind: Copy['kind'], engine: Engine, at: Record<string, unknown>): string {
   if (kind === 'docx') {
     if (at.s !== 'b') return 'in a header, footer or note'
     const e = engine as WordEngine

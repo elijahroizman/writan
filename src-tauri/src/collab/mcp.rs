@@ -110,6 +110,8 @@ struct Session {
     /// Which agent, if its URL says (`?agent=codex`). Writan no longer adds this, so every agent
     /// has the same address and is known by `client`; older setups and tests still send it.
     agent: Option<String>,
+    /// The run Writan started this agent for (`?ask=<run>`, agent_launch.rs), if it did.
+    ask: Option<String>,
     /// The name the agent's MCP client gave in `initialize` (`clientInfo.name`).
     client: String,
     used: Instant,
@@ -511,6 +513,11 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
                 session.clone(),
                 Session {
                     agent: query_value(&req.query, "agent").filter(|a| !a.is_empty()),
+                    ask: query_value(&req.query, "ask").filter(|a| {
+                        !a.is_empty()
+                            && a.len() <= 64
+                            && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    }),
                     client: msg["params"]["clientInfo"]["name"]
                         .as_str()
                         .unwrap_or("")
@@ -572,11 +579,11 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
         current(&mut guard, req.generation).and_then(|m| {
             m.sessions.get_mut(&session).map(|s| {
                 s.used = Instant::now();
-                (s.agent.clone(), s.client.clone())
+                (s.agent.clone(), s.ask.clone(), s.client.clone())
             })
         })
     };
-    let Some((agent, client)) = who else {
+    let Some((agent, ask, client)) = who else {
         // Forgotten (Writan restarted, or it sat idle): the client starts a new one.
         respond(stream, "404 Not Found", &[], "");
         return;
@@ -595,6 +602,7 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
             &session,
             Caller {
                 agent,
+                ask,
                 client: &client,
                 // Only an agent on this computer may have Writan read a file or an address for
                 // it; one elsewhere sends what it has.
@@ -631,6 +639,7 @@ fn from_this_computer(stream: &TcpStream, req: &Request) -> bool {
 /// Who a call is from, for the page.
 struct Caller<'a> {
     agent: Option<String>,
+    ask: Option<String>,
     client: &'a str,
     /// Whether the agent connected from this computer.
     local: bool,
@@ -664,7 +673,7 @@ fn call_page(
         };
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let text = json!({
-            "t": "call", "id": call, "session": session, "agent": who.agent, "client": who.client,
+            "t": "call", "id": call, "session": session, "agent": who.agent, "ask": who.ask, "client": who.client,
             "local": who.local, "method": method, "params": params,
         })
         .to_string();

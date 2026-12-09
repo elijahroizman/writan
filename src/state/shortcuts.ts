@@ -93,6 +93,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'copy', label: 'Copy', group: 'Editing', scope: 'app', keys: '⌘C', fixed: true },
   { id: 'paste', label: 'Paste', group: 'Editing', scope: 'app', keys: '⌘V', fixed: true },
   { id: 'select-all', label: 'Select all', group: 'Editing', scope: 'app', keys: '⌘A', fixed: true },
+  { id: 'ask-agent', label: 'Ask an agent at the selection…', group: 'Editing', scope: 'app', keys: '⌘J' },
 
   // ── Text, in documents and presentations
   { id: 'text.bold', label: 'Bold', group: 'Text (documents and presentations)', scope: 'text', keys: '⌘B', builtIn: true },

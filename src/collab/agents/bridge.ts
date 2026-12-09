@@ -30,6 +30,8 @@ interface Call {
   id: number
   session: string
   agent: string | null
+  /** The ask Writan started the agent for (`?ask=` in its address; agents/ask.ts). */
+  ask?: string | null
   client: string
   /** Whether the agent connected from this computer. */
   local?: boolean
@@ -45,6 +47,8 @@ async function answer(call: Call): Promise<unknown> {
     const agent = agentFrom(call.agent, call.client)
     session = new AgentSession(agent)
     sessions.set(call.session, session)
+    // Sessions come rarely, so ask.ts loads only once an agent connects.
+    if (call.ask) session.ask = (await import('./ask')).claimAsk(call.ask, agent.id, session)
     track('agent_connected', { agent: agentOf(agent.id), local: call.local === true })
   }
   const name = call.params?.name ?? ''

@@ -1,8 +1,9 @@
 // Where everyone else is in a shared document: their caret or picked frames in their color,
 // with their name. The editors place these; session.ts keeps where each person is.
 
-import { Bot } from 'lucide-react'
+import { Bot, Square } from 'lucide-react'
 import type { CSSProperties, ReactNode } from 'react'
+import { stopAsk, useAsk } from './agents/ask'
 import { logoOf } from './agents/identity'
 import type { Peer, Place } from './state'
 import './cursors.css'
@@ -16,13 +17,43 @@ const nameOf = (peer: Peer) => peer.name || 'Someone'
  * (a slide's overlay is scaled).
  */
 export function PeerTags({ peers, moves, scale = 1, below = false }: { peers: Peer[]; moves: number; scale?: number; below?: boolean }) {
+  const asks = useAsk((s) => s.asks)
+  // An agent the person asked for something (agents/ask.ts): it says it's working, with a button
+  // that stops it, and stays shown until it's done.
+  const askOf = (p: Peer) => (p.agent ? Object.values(asks).find((a) => a.state === 'working' && a.client === p.client) : undefined)
+  const working = peers.some((p) => askOf(p))
   return (
-    <span key={moves} className={`peer-tags ${below ? 'below' : ''}`} style={{ '--peer-scale': scale } as CSSProperties}>
-      {peers.map((p) => (
-        <span key={p.client} className="peer-tag" style={{ '--peer': p.color } as CSSProperties}>
-          {nameOf(p)}
-        </span>
-      ))}
+    <span key={moves} className={`peer-tags ${below ? 'below' : ''} ${working ? 'working' : ''}`} style={{ '--peer-scale': scale } as CSSProperties}>
+      {peers.map((p) => {
+        const ask = askOf(p)
+        return (
+          <span key={p.client} className={`peer-tag ${ask ? 'working' : ''}`} style={{ '--peer': p.color } as CSSProperties}>
+            {ask && <span className="peer-working" aria-hidden />}
+            {nameOf(p)}
+            {ask && (
+              <button
+                type="button"
+                className="peer-stop"
+                data-ask={ask.id}
+                title={`Stop ${nameOf(p)}`}
+                aria-label={`Stop ${nameOf(p)}`}
+                // The document under it keeps its selection.
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void stopAsk(ask.id)
+                }}
+              >
+                <Square size={8} fill="currentColor" />
+              </button>
+            )}
+          </span>
+        )
+      })}
     </span>
   )
 }
