@@ -1,4 +1,4 @@
-import { Search, X, ChevronUp, ChevronDown, ChevronRight, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
+import { Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -6,6 +6,7 @@ import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
+import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
 import { shortcut } from '../lib/platform'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
@@ -365,6 +366,24 @@ export function UndoRedoButtons({
       <IconButton label={shortcut('Redo (⇧⌘Z)')} size="sm" disabled={!canRedo} onMouseDown={onMouseDown} onClick={onRedo}>
         <Redo2 size={14} />
       </IconButton>
+    </>
+  )
+}
+
+/**
+ * In dark mode, switches pages between dark and their real colors, to check how a document
+ * prints (engine/pageColors.ts). Nothing in light mode, where pages are always real.
+ */
+export function PageColorsButton() {
+  const dark = useWorkspace((s) => s.theme === 'dark')
+  const real = useAppearance((s) => s.realPages)
+  if (!dark) return null
+  return (
+    <>
+      <IconButton label={real ? 'Dark pages' : 'Real page colors'} size="sm" active={real} onClick={() => useAppearance.getState().setRealPages(!real)}>
+        <Contrast size={14} />
+      </IconButton>
+      <span className="sep" />
     </>
   )
 }

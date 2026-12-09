@@ -4,6 +4,7 @@ import { Priority } from './engine/client'
 import type { OutlineItem, PageInfo } from './engine/protocol'
 import type { DocStore } from './engine/store'
 import { THUMB_WIDTH } from './engine/store'
+import { useDarkPage } from '../../engine/pageColors'
 
 /** Space around each thumbnail: padding, the page number, and the gap to the next one. */
 const ITEM_EXTRA = 8 + 6 + 14 + 6
@@ -220,12 +221,14 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
     (cb) => store.subscribeThumb(page.key, cb),
     () => store.thumb(indexRef.current),
   )
+  // Drawn again in a dark page's colors when they change (engine/pageColors.ts).
+  const dark = useDarkPage()
 
   useEffect(() => {
     const job = new AbortController()
     void store.loadThumb(indexRef.current, job.signal, priorityRef.current)
     return () => job.abort()
-  }, [store, page.key, page.rotation, rev])
+  }, [store, page.key, page.rotation, rev, dark])
 
   const height = (THUMB_WIDTH * page.height) / page.width
   // An older thumbnail (from before a rotation) stands in, turned, until the new one is drawn.
@@ -237,7 +240,7 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
         ? { transform: 'rotate(180deg)' }
         : undefined
   return (
-    <div className="thumb-page" style={{ height }} data-ready={thumb && !turn && thumb.rev === rev ? '' : undefined}>
+    <div className="thumb-page" style={{ height }} data-page-colors={dark ? '' : undefined} data-ready={thumb && !turn && thumb.rev === rev ? '' : undefined}>
       {thumb && <img src={thumb.url} alt="" draggable={false} style={style} decoding="async" />}
     </div>
   )

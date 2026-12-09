@@ -174,7 +174,7 @@ function ThemeEditorPanel({ session }: { session: Session }) {
 
   const q = query.trim().toLowerCase()
   // The accent has its own row at the top.
-  const roles = ROLES.filter((r) => r.key !== 'accent' && (!q || `${r.label} ${r.hint} ${r.key}`.toLowerCase().includes(q)))
+  const roles = ROLES.filter((r) => r.key !== 'accent' && (!('only' in r) || r.only === mode) && (!q || `${r.label} ${r.hint} ${r.key}`.toLowerCase().includes(q)))
   // One accent for both appearances, unless this one has its own (an imported theme's can).
   const accentRow = (
     <ColorRow

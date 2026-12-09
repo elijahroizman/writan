@@ -2,6 +2,7 @@ import './command-palette.css'
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowDown,
+  Contrast,
   ArrowRight,
   ArrowRightLeft,
   ArrowUp,
@@ -376,6 +377,14 @@ function commandItems(): PaletteItem[] {
       keywords: 'analytics privacy help make writan better',
       on: analyticsShownOn(useAnalytics.getState().choice),
       set: setAnalytics,
+    },
+    {
+      id: 'toggle:dark-pages',
+      label: 'Dark pages in dark mode',
+      icon: <Contrast size={14} />,
+      keywords: 'dark mode page paper white real colors colours print night',
+      on: !useAppearance.getState().realPages,
+      set: (on) => useAppearance.getState().setRealPages(!on),
     },
   ]
   for (const { set, on, ...t } of toggles) items.push({ ...t, on, group: 'Commands', section: 'Settings', run: () => set(!on) })

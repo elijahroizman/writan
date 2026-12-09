@@ -56,6 +56,8 @@ export interface RoleDef {
   group: 'Surfaces' | 'Text' | 'Lines' | 'Accent' | 'Status' | 'Documents'
   /** Where it shows, for the editor. */
   hint: string
+  /** Used in this appearance only. */
+  only?: Appearance
 }
 
 export const ROLES = [
@@ -85,6 +87,7 @@ export const ROLES = [
   { key: 'mdCodeBg', css: '--md-code-bg', label: 'Markdown code', group: 'Documents', hint: 'Code blocks in Markdown' },
   { key: 'mdCode', css: '--md-code', label: 'Markdown code text', group: 'Documents', hint: 'Text in Markdown code blocks' },
   { key: 'txtPaper', css: '--txt-paper', label: 'Text page', group: 'Documents', hint: 'The page behind plain text files' },
+  { key: 'page', css: '--page', label: 'Dark page', group: 'Documents', hint: 'Word, PowerPoint, Excel and PDF pages in dark mode', only: 'dark' },
 ] as const satisfies readonly RoleDef[]
 
 export type Role = (typeof ROLES)[number]['key']
@@ -387,6 +390,15 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
   const codeBg = codeGiven ? over(codeGiven, block) : dark ? step(block, 1.12, true) : under(panel, 1.06)
   put('--md-code-bg', codeBg, codeGiven)
   put('--md-code', shift(set('mdCode') ? over(set('mdCode') as string, codeBg) : fg, (c) => contrast(c, codeBg) >= MARGIN + CONTRAST.fgMuted, luminance(codeBg) < 0.18), set('mdCode'))
+
+  // Word, PowerPoint, Excel and PDF pages in dark mode (engine/pageColors.ts): a shade over the
+  // canvas, with the light text the documents' black turns into. Light mode shows real paper.
+  if (dark) {
+    const pageGiven = set('page')
+    const page = clamp(pageGiven ? over(pageGiven, canvas) : step(canvas, 1.13, true), bounds.page)
+    put('--page', page, pageGiven)
+    put('--page-ink', shift(fg, (c) => contrast(c, page) >= MARGIN + CONTRAST.fg, true))
+  }
 
   const logo = logoShades(hexOf(accent))
   if (out['--accent'] !== PRESET_THEMES[0].accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })

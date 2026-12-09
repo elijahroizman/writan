@@ -4,6 +4,7 @@
 // a few thousand elements.
 
 import { host } from './host'
+import { darkPage, pageColor, subscribePageColors } from './pageColors'
 import { needsWebPicture, pictureFormat } from '../lib/images/formats'
 
 export interface PaintStyle {
@@ -41,12 +42,49 @@ export class StyleSheet {
   private shifts: number[] = []
   private sent: PaintStyle[] = []
   private sheet: HTMLStyleElement
+  /** The text colors on a dark page (pageColors.ts), for the styles up to `darkCount`. */
+  private darkSheet: HTMLStyleElement
+  private darkCount = 0
+  private stopDark: () => void
   readonly prefix: string
 
   constructor(prefix: string) {
     this.prefix = prefix
     this.sheet = document.createElement('style')
-    document.head.appendChild(this.sheet)
+    this.darkSheet = document.createElement('style')
+    document.head.append(this.sheet, this.darkSheet)
+    this.stopDark = subscribePageColors(() => {
+      this.darkCount = 0
+      this.darkSheet.textContent = ''
+      this.addDark()
+    })
+  }
+
+  /**
+   * Rules for the styles that don't have one yet, while pages are dark: in a page marked
+   * `data-page-colors`, outside a chart, which keeps its real colors.
+   */
+  private addDark() {
+    const dark = darkPage()
+    if (!dark) return
+    const sheet = this.darkSheet.sheet
+    let css = ''
+    for (; this.darkCount < this.sent.length; this.darkCount++) {
+      const s = this.sent[this.darkCount]
+      let rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){color:${pageColor(s.color, 'ink', dark)}`
+      if (s.background) rule += `;background:${pageColor(s.background, 'fill', dark)}`
+      rule += '}'
+      if (sheet) {
+        try {
+          sheet.insertRule(rule, sheet.cssRules.length)
+          continue
+        } catch {
+          // Added as text below.
+        }
+      }
+      css += rule + '\n'
+    }
+    if (css) this.darkSheet.textContent += css
   }
 
   get size() {
@@ -86,6 +124,7 @@ export class StyleSheet {
       css += rule + '\n'
     }
     if (css) this.sheet.textContent += css
+    this.addDark()
   }
 
   /** Starts over: the engine numbers its styles from 0 again. */
@@ -94,6 +133,8 @@ export class StyleSheet {
     this.shifts = []
     this.sent = []
     this.sheet.textContent = ''
+    this.darkCount = 0
+    this.darkSheet.textContent = ''
   }
 
   /** Keep style ids stable while replacing fallback font metrics with the loaded font's. */
@@ -116,7 +157,9 @@ export class StyleSheet {
   }
 
   dispose() {
+    this.stopDark()
     this.sheet.remove()
+    this.darkSheet.remove()
   }
 }
 

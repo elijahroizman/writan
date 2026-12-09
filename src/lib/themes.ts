@@ -326,7 +326,7 @@ export const THEME_CSS_HOOKS = [
 ] as const
 
 export const THEME_GUIDE = [
-  'Themes restyle Writan: its window, sidebars, menus and dialogs. They don’t change the documents themselves.',
+  'Themes restyle Writan: its window, sidebars, menus and dialogs. They don’t change the documents themselves. In dark mode, Word, PowerPoint, Excel and PDF pages are dark: the `page` role sets their color in `variants.dark`, and the documents’ text and colors are worked out to read on it.',
   '',
   'A theme has an `accent` (hex, for buttons, switches and focus rings) and two tones: `light` and `dark` (hex). Each appearance’s surfaces, borders and text are worked out from its tone, so text stays readable. Pick tones that carry the theme’s hue: Writan tints every surface with them. Give only one tone and the other is made from it.',
   '`variants.light` and `variants.dark` set single color roles for one appearance, over what the tones give. Prefer the tones; use roles to fix what they can’t. Values are hex, rgb() or hsl().',

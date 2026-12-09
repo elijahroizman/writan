@@ -676,3 +676,118 @@ test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent b
   translucent[7] = 254
   assert.equal(isOpaqueRgba(translucent), false)
 })
+
+// ── engine/pageColorMap.ts and pageColors.ts: dark pages
+
+const { mapCss, PixelMap } = await load('engine/pageColorMap.ts')
+const { darkHtml, slidePaper } = await load('engine/pageColors.ts')
+
+const rgbOf = (css) => cssColor(css, {}).slice(0, 3)
+const DARK = { page: rgbOf(APP_VARS.dark['--page']), ink: rgbOf(APP_VARS.dark['--page-ink']) }
+const hueOf = ([r, g, b]) => {
+  const max = Math.max(r, g, b)
+  const d = max - Math.min(r, g, b)
+  return d === 0 ? null : ((max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60)
+}
+const hueGap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b))
+
+test('every theme’s dark page is dark, and its text reads at 7:1', () => {
+  const themes = [...PRESETS, ...fixtures.map((data) => ({ ...parseThemeFile(data), id: 'imported' }))]
+  for (const vars of [APP_VARS.dark, ...themes.map((t) => ({ ...APP_VARS.dark, ...themeVars(t, 'dark') }))]) {
+    const page = cssColor(vars['--page'], vars)
+    const ink = cssColor(vars['--page-ink'], vars)
+    assert.ok(lum(page) <= 0.06, `the page ${vars['--page']} isn't dark`)
+    assert.ok(ratio(ink, page) >= 7 - 0.01, `${vars['--page-ink']} on ${vars['--page']} is ${ratio(ink, page).toFixed(2)}:1`)
+  }
+})
+
+property(
+  'a theme’s page color stays dark, with text that reads on it',
+  tuple(hexColor, hexColor),
+  ([dark, page]) => {
+    const vars = { ...APP_VARS.dark, ...themeVars({ id: 'random', name: 'Random', accent: '#4f8cff', light: '#eeeeee', dark, variants: { dark: { page } } }, 'dark') }
+    const p = cssColor(vars['--page'], vars)
+    assert.ok(lum(p) <= 0.06)
+    assert.ok(ratio(cssColor(vars['--page-ink'], vars), p) >= 7 - 0.01)
+  },
+)
+
+test('paper turns into the page, black text into its ink', () => {
+  assert.deepEqual(rgbOf(mapCss('#ffffff', 'fill', DARK)), DARK.page)
+  assert.deepEqual(rgbOf(mapCss('#000000', 'ink', DARK)), DARK.ink)
+  // A dark-blue heading: light blue.
+  const heading = rgbOf(mapCss('#1f3864', 'ink', DARK))
+  assert.ok(lum(heading) > lum(rgbOf('#1f3864')) && ratio(heading, DARK.page) >= 4.5)
+  assert.ok(hueGap(hueOf(heading), hueOf(rgbOf('#1f3864'))) < 8)
+  // A see-through fill keeps its alpha.
+  assert.match(mapCss('rgba(255, 255, 0, 0.5)', 'fill', DARK), /^rgba\(\d+, \d+, \d+, 0\.5\)$/)
+  assert.equal(mapCss('none', 'fill', DARK), 'none')
+})
+
+property('any text color reads on the dark page as well as it read on paper, in its own hue', hexColor, (hex) => {
+  const c = rgbOf(hex)
+  const out = rgbOf(mapCss(hex, 'ink', DARK))
+  const onPaper = ratio(c, [255, 255, 255])
+  // Near white: light text on a dark fill, which stays dark.
+  if (onPaper < 1.15) return assert.deepEqual(out, c)
+  assert.ok(ratio(out, DARK.page) >= Math.min(onPaper, 4.5) - 0.01, `${hex} became ${out} on the page`)
+  const [h0, h1] = [hueOf(c), hueOf(out)]
+  const chroma = Math.max(...c) - Math.min(...c)
+  if (h0 !== null && h1 !== null && chroma > 40 && lum(out) < 0.9) assert.ok(hueGap(h0, h1) < 12, `${hex}'s hue moved to ${out}`)
+})
+
+property('any fill keeps the page’s text as readable as black was on it, or stays as it is when the text already reads', hexColor, (hex) => {
+  const c = rgbOf(hex)
+  const out = rgbOf(mapCss(hex, 'fill', DARK))
+  if (ratio(c, DARK.ink) >= 4.5) return assert.deepEqual(out, c)
+  assert.ok(ratio(DARK.ink, out) >= Math.min(ratio(c, [0, 0, 0]), 4.5) - 0.01, `${hex} became ${out} under the ink`)
+})
+
+test('black text on a mid-gray fill still reads once both are mapped', () => {
+  const fill = rgbOf(mapCss('#949494', 'fill', DARK))
+  const text = rgbOf(mapCss('#000000', 'ink', DARK))
+  assert.ok(ratio(fill, text) >= 4.5, `${fill} under ${text}`)
+})
+
+test('a dark page maps a page’s colors, and leaves pictures, text, links and charts alone', () => {
+  const html =
+    '<div class="rc" style="left:1px;top:2px;width:30px;height:40px;background:#ffffff"></div>' +
+    '<div class="ln-h" style="left:0px;top:9px;width:100px;border-top:2px dashed #000000"></div>' +
+    '<svg class="pa"><line x1="0" y1="0" x2="10" y2="10" stroke="#000000" stroke-width="1.5"/></svg>' +
+    '<svg class="pa" style="left:0px;top:0px"><path d="M0 0" fill="#ffffff" stroke="#000000"/></svg>' +
+    '<span class="w0_0 ln" style="left:0px;top:0px" data-link="https://a.test/px;background:#ffffff">px;background:#ffffff&quot; fill=&quot;#ffffff&quot;</span>' +
+    '<div class="im" style="left:5px;top:6px;width:10px;height:10px"><img src="blob:x" draggable="false" style="left:0px;top:0px;width:10px;height:10px" alt=""></div>' +
+    '<div class="gr" style="left:0px;top:0px;width:9px;height:9px" data-id="7"><div class="gr clip" style="left:0px;top:0px;width:9px;height:9px" data-id="chart"><div class="rc" style="left:0px;top:0px;width:1px;height:1px;background:#ffffff"></div><div class="gr" style="left:0px;top:0px;width:1px;height:1px"></div></div><div class="rc" style="left:0px;top:0px;width:1px;height:1px;background:#ffffff"></div></div>'
+  const dark = { ...DARK, key: 'test' }
+  const out = darkHtml(html, dark)
+  const page = mapCss('#ffffff', 'fill', DARK)
+  const ink = mapCss('#000000', 'ink', DARK)
+  assert.ok(out.startsWith(`<div class="rc" style="left:1px;top:2px;width:30px;height:40px;background:${page}"></div>`))
+  assert.ok(out.includes(`border-top:2px dashed ${ink}"`))
+  assert.ok(out.includes(`stroke="${ink}" stroke-width="1.5"`))
+  assert.ok(out.includes(`<path d="M0 0" fill="${page}" stroke="${ink}"/>`))
+  assert.ok(out.includes('data-link="https://a.test/px;background:#ffffff">px;background:#ffffff&quot; fill=&quot;#ffffff&quot;</span>'))
+  assert.ok(out.includes('<img src="blob:x"'))
+  // The chart keeps its white; the frame's own rectangle after it is mapped.
+  assert.ok(out.includes('data-id="chart"><div class="rc" style="left:0px;top:0px;width:1px;height:1px;background:#ffffff"></div><div class="gr" style="left:0px;top:0px;width:1px;height:1px"></div></div>'))
+  assert.ok(out.endsWith(`background:${page}"></div></div>`))
+  assert.equal(darkHtml(html, null), html)
+})
+
+test('light slides take the dark page; dark and picture ones keep their colors', () => {
+  const bg = (fill) => `<div class="rc" style="left:0px;top:0px;width:960px;height:540px;background:${fill}"></div>`
+  assert.equal(slidePaper(bg('#ffffff') + '<span>Title</span>'), '#ffffff')
+  assert.equal(slidePaper(bg('#f2f2f2')), '#f2f2f2')
+  assert.equal(slidePaper(bg('#1f3864')), null)
+  assert.equal(slidePaper(bg('#ffffff') + '<div class="im" style="left:0px;top:0px;width:960px;height:540px"><img src="blob:x"></div>'), null)
+})
+
+test('a PDF page’s pixels turn over: paper to the page, black to the ink', () => {
+  const px = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 255, 128])
+  new PixelMap(DARK).apply(px)
+  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 8)
+  assert.ok(near([...px.slice(0, 3)], DARK.page), String(px.slice(0, 3)))
+  assert.ok(near([...px.slice(4, 7)], DARK.ink), String(px.slice(4, 7)))
+  // Pure blue would be too dark to read: lighter, still blue, alpha kept.
+  assert.ok(ratio([...px.slice(8, 11)], DARK.page) >= 4.5 - 0.05 && px[10] > px[8] && px[11] === 128)
+})
