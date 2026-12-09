@@ -6,12 +6,11 @@
 // until the person presses Enter.
 
 import { create } from 'zustand'
-import { stripExtension } from '../../lib/kinds'
 import { isTauri } from '../../lib/platform'
 import { useAi } from '../../state/ai'
 import { useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
-import { AGENTS, type AgentId } from './identity'
+import type { AgentId } from './identity'
 import { useAgentsStatus } from './status'
 
 /** The agents Writan can start: the ones whose command line runs a job with no window and lets
@@ -46,8 +45,8 @@ export interface Ask {
 }
 
 interface AskState {
-  /** The box, while it's open. */
-  asking: { tab: string; anchor: Anchor } | null
+  /** The box, while it's open, and what had the focus before it. */
+  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null } | null
   asks: Record<string, Ask>
 }
 
@@ -83,7 +82,8 @@ export function toggleAsk() {
   if (useAsk.getState().asking) return closeAsk()
   if (!canAsk()) return
   const tab = useWorkspace.getState().activeId
-  useAsk.setState({ asking: { tab, anchor: anchorIn(tab) } })
+  const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  useAsk.setState({ asking: { tab, anchor: anchorIn(tab), focus } })
 }
 
 export function closeAsk({ refocus = true } = {}) {
@@ -91,9 +91,8 @@ export function closeAsk({ refocus = true } = {}) {
   if (!asking) return
   useAsk.setState({ asking: null })
   if (!refocus) return
-  // Back to the document, where the person was.
-  const input = document.querySelector<HTMLElement>(`.view[data-report-tab="${CSS.escape(asking.tab)}"] [data-engine-input]`)
-  input?.focus({ preventScroll: true })
+  // Back to where the person was.
+  asking.focus?.focus({ preventScroll: true })
 }
 
 /** The selection's place on screen. Each editor keeps its text field at the caret or the current
@@ -164,6 +163,8 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   try {
     const { invoke } = await native()
     await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
+    // Stopped while Writan was still finding the command: it started anyway, so it stops now.
+    if (!useAsk.getState().asks[id]) await invoke('agents_stop', { run: id }).catch(() => false)
   } catch (err) {
     ended(id, 'failed', String((err as Error)?.message ?? err))
   }
@@ -188,12 +189,13 @@ export function dismissAsk(id: string) {
 const sessions = new Map<string, { end(): void }>()
 
 /**
- * The ask an agent's new MCP session is for: the one its address names, or for an agent whose
- * run can't have an address of its own, the oldest of its asks still waiting for it.
+ * The ask an agent's MCP session is for: the one its address names, when it connects. An agent
+ * whose run can't have an address of its own is known when it joins a document: the oldest of its
+ * asks in that document still waiting for it.
  */
-export function claimAsk(ask: string | null | undefined, agent: string | null, session: { end(): void }): string | null {
+export function claimAsk(ask: string | null | undefined, agent: string | null, session: { end(): void }, joining?: string): string | null {
   const asks = useAsk.getState().asks
-  const mine = ask ? asks[ask] : Object.values(asks).find((a) => a.agent === agent && NO_RUN_ADDRESS.has(a.agent) && a.state === 'starting' && !sessions.has(a.id))
+  const mine = ask ? asks[ask] : Object.values(asks).find((a) => a.agent === agent && a.tab === joining && NO_RUN_ADDRESS.has(a.agent) && a.state === 'starting' && !sessions.has(a.id))
   if (!mine || mine.state !== 'starting' || sessions.has(mine.id)) return null
   sessions.set(mine.id, session)
   return mine.id
@@ -217,6 +219,16 @@ function ended(id: string, state: 'done' | 'failed' | 'stopped', note: string | 
   if (state === 'stopped' || (state === 'done' && !note)) return dismissAsk(id)
   useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { ...s.asks[id], state, client: null, note } } }))
 }
+
+// A tab that closes takes its asks along: their agents stop, and their notes go.
+useWorkspace.subscribe((state, prev) => {
+  if (state.tabs === prev.tabs) return
+  for (const a of Object.values(useAsk.getState().asks)) {
+    if (state.tabs.some((t) => t.id === a.tab)) continue
+    if (a.state === 'starting' || a.state === 'working') void stopAsk(a.id)
+    else dismissAsk(a.id)
+  }
+})
 
 let listener: Promise<unknown> | null = null
 
@@ -268,7 +280,10 @@ async function selectionIn(tab: string, kind: 'docx' | 'pptx' | 'xlsx'): Promise
   }
   if (kind === 'docx') return wordSelection(engine as unknown as { doc: { paragraphs(): string } }, at, (await import('./ids')).idsOf)
   const { describe } = await import('./tools')
-  return describe(kind, engine as never, at)
+  const place = describe(kind, engine as never, at)
+  // Words picked inside a shape's text.
+  const words = kind === 'pptx' && at.e ? (engine as unknown as { doc: { copyText(): string } }).doc.copyText() : ''
+  return words ? `${place}, this text:\n“${words.length > MAX_TEXT ? `${words.slice(0, MAX_TEXT)}…` : words}”` : place
 }
 
 /** In Word: the paragraphs by number and id, and the text selected or the caret's place. */
@@ -294,12 +309,3 @@ function wordSelection(e: { doc: { paragraphs(): string } }, at: Record<string, 
   const shown = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text
   return `${i === j ? name(i) : `${name(i)} to ${name(j)}`}, this text:\n“${shown}”`
 }
-
-/** The document's name as people see it, for the box. */
-export function titleOf(tab: string): string {
-  const t = useWorkspace.getState().tabs.find((x) => x.id === tab)
-  return t ? stripExtension(t.title) : ''
-}
-
-/** An ask's agent as people see it. */
-export const agentOf = (a: AskAgent) => AGENTS[a]
