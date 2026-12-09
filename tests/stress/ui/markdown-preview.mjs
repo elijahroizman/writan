@@ -156,12 +156,17 @@ try {
   await page.keyboard.press('Enter')
   await page.keyboard.press('Enter')
 
+  // The preview renders on a timer, so a render can include the typed text before the two
+  // new lines. Wait for the shifted data-line itself instead of the text plus a fixed delay.
   await page.waitForFunction(
-    () => document.querySelector('.view[data-active="true"] .md-preview .md-body')?.textContent?.includes('EDITED_TOP'),
-    null,
+    (expected) => {
+      const body = document.querySelector('.view[data-active="true"] .md-preview .md-body')
+      const img0 = body?.querySelector('img[data-writan-src$=".png"]')
+      return !!body?.textContent?.includes('EDITED_TOP') && Number(img0?.closest('[data-line]')?.getAttribute('data-line') ?? -1) === expected
+    },
+    beforeEdit.fig0Line + 2,
     { timeout: 10000 },
   )
-  await page.waitForTimeout(150)
 
   const afterEdit = await page.evaluate(() => {
     const imgs = Array.from(document.querySelectorAll('.view[data-active="true"] .md-preview img[data-writan-src$=".png"]'))
