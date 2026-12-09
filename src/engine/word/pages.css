@@ -283,6 +283,44 @@
   background: none;
 }
 
+/* Dark pages in dark mode (src/engine/pageColors.ts): the page, and what's drawn over it. The
+   document's own colors are mapped where it's drawn. */
+.docx-content-mount[data-page-colors] {
+  --fg-on-page: var(--page-ink);
+}
+
+[data-page-colors] .docx-page {
+  background: var(--page);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 4px 14px rgb(0 0 0 / 0.35);
+}
+
+/* Multiplying darkens, which a dark page can't show: the selection and highlights lie over it. */
+[data-page-colors] .wp-sel,
+[data-page-colors] .wp-mark {
+  mix-blend-mode: normal;
+}
+
+[data-page-colors] .wp-sel {
+  background: color-mix(in srgb, var(--ws-accent, #4f8cff) 38%, transparent);
+}
+
+[data-page-colors] .wp-focus.veiled {
+  background: color-mix(in srgb, var(--page) 70%, transparent);
+}
+
+[data-page-colors] .wp-focus-band {
+  box-shadow: 0 0 0 100000px color-mix(in srgb, var(--page) 70%, transparent);
+}
+
+[data-page-colors] .wp-input.composing {
+  color: var(--page-ink);
+  background: var(--page);
+}
+
+[data-page-colors] .docx-page-content .im.missing {
+  background: repeating-linear-gradient(45deg, rgb(255 255 255 / 0.08) 0 6px, rgb(255 255 255 / 0.04) 6px 12px);
+}
+
 @media print {
   .docx-page {
     contain: none;

@@ -54,10 +54,13 @@ export async function sheetPreview(e: SheetsEngine): Promise<HTMLCanvasElement |
   return draw({ width: g.width, height: g.height, items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / view.w, [], view)
 }
 
-/** PDF: page 1's sidebar thumbnail, made (at low priority, and kept for the sidebar) if there isn't one yet. */
+/**
+ * PDF: page 1's sidebar thumbnail, made (at low priority, and kept for the sidebar) if there isn't
+ * one yet. In its real colors: with dark pages, that's one made for the preview alone.
+ */
 export async function pdfPreview(store: DocStore): Promise<HTMLCanvasElement | null> {
   if (!store.pages.length) return null
-  const thumb = await store.loadThumb(0, new AbortController().signal, Priority.thumbnails + 5)
+  const thumb = await store.loadThumb(0, new AbortController().signal, Priority.thumbnails + 5, true)
   if (!thumb) return null
   const img = new Image()
   img.src = thumb.url
@@ -65,6 +68,8 @@ export async function pdfPreview(store: DocStore): Promise<HTMLCanvasElement | n
     await img.decode()
   } catch {
     return null
+  } finally {
+    if (thumb.uncached) URL.revokeObjectURL(thumb.url)
   }
   const width = Math.min(PREVIEW_WIDTH, img.naturalWidth)
   const scale = width / img.naturalWidth

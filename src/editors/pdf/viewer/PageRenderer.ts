@@ -6,6 +6,7 @@
 import { discardBitmap, isCancelled, Priority } from '../engine/client'
 import type { Bitmap, Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
+import type { DarkPage } from '../../../engine/pageColorMap'
 import { devicePixelRatioCapped, drawBitmap } from '../engine/store'
 
 /** Biggest whole-page bitmap, in pixels (about 16 MB). */
@@ -18,6 +19,8 @@ const TILE_MARGIN = 200
 export interface RenderParams {
   page: PageInfo
   rev: number
+  /** Drawn for a dark page in these colors (engine/pageColors.ts), or in its real colors. */
+  dark: (DarkPage & { key: string }) | null
   /** CSS pixels per point. */
   unit: number
   priority: number
@@ -54,11 +57,11 @@ export class PageRenderer {
 
   update(params: RenderParams) {
     this.params = params
-    const { page, rev, unit, priority } = params
+    const { page, rev, dark, unit, priority } = params
     const dpr = devicePixelRatioCapped()
     const full = unit * dpr
     const baseScale = Math.min(full, Math.sqrt(MAX_BASE_PIXELS / (page.width * page.height)))
-    const contentSig = `${page.key}:${page.rotation}:${rev}`
+    const contentSig = `${page.key}:${page.rotation}:${rev}:${dark?.key ?? ''}`
     const sig = `${contentSig}:${baseScale.toFixed(5)}`
     if (sig !== this.baseSig) {
       if (this.base && page.rotation !== this.baseRotation) this.rotateStale(page.rotation - this.baseRotation, page)
@@ -71,7 +74,7 @@ export class PageRenderer {
       this.pageEl.dataset.loaded = 'false'
       if (!this.base) this.standIn(page)
       this.store.engine
-        .call('render', [page.key, baseScale, null], { priority, signal: job.signal })
+        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }], { priority, signal: job.signal })
         .then((bitmap) => {
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
           this.showBase(bitmap, page.rotation)
@@ -79,7 +82,7 @@ export class PageRenderer {
           this.pageEl.dispatchEvent(new CustomEvent('pagerendered', { bubbles: true, detail: { key: page.key, rev } }))
           if (this.params && this.wantedTiles().size === 0) this.dropTiles(() => true)
           const index = this.store.pages.findIndex((p) => p.key === page.key)
-          if (index !== -1 && this.base && this.store.hasThumbSubscribers()) this.store.offerThumb(index, this.base)
+          if (index !== -1 && this.base && this.store.hasThumbSubscribers()) this.store.offerThumb(index, this.base, dark?.key ?? '')
         })
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)
@@ -117,7 +120,7 @@ export class PageRenderer {
       const index = this.store.pages.findIndex((p) => p.key === page.key)
       const thumb = index === -1 ? undefined : this.store.thumb(index)
       // Only a thumbnail of the page as it is now: one from before a turn or an edit goes.
-      if (!thumb || thumb.rotation !== this.params?.page.rotation || thumb.rev !== this.store.rev(page.key)) {
+      if (!thumb || thumb.rotation !== this.params?.page.rotation || thumb.rev !== this.store.rev(page.key) || thumb.colors !== (this.params?.dark?.key ?? '')) {
         this.placeholder?.remove()
         this.placeholder = null
         return
@@ -204,7 +207,7 @@ export class PageRenderer {
       if (this.pageEl.dataset.loaded === 'true') this.dropTiles(() => true)
       return
     }
-    const { page, unit } = this.params
+    const { page, unit, dark } = this.params
     const dpr = devicePixelRatioCapped()
     const W = Math.round(page.width * unit * dpr)
     const scale = W / page.width
@@ -217,7 +220,7 @@ export class PageRenderer {
       this.tileJobs.set(id, job)
       const distance = Math.hypot(rect.x + rect.w / 2 - cx, rect.y + rect.h / 2 - cy) / Math.max(page.width, page.height)
       this.store.engine
-        .call('render', [page.key, scale, rect], { priority: Priority.tiles + distance, signal: job.signal })
+        .call('render', [page.key, scale, rect, dark && { page: dark.page, ink: dark.ink }], { priority: Priority.tiles + distance, signal: job.signal })
         .then((bitmap) => {
           this.tileJobs.delete(id)
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)

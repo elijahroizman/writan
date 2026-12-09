@@ -107,6 +107,17 @@
   overflow: hidden;
 }
 
+/* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
+   they're drawn. Charts keep theirs, on their white. */
+.sg-body[data-page-colors] {
+  background: var(--page);
+}
+
+.sg-body[data-page-colors] .sg-editor {
+  background: var(--page);
+  color: var(--page-ink);
+}
+
 .sg-cells {
   position: absolute;
   left: 0;

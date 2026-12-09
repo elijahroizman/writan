@@ -1,9 +1,11 @@
 // One slide, drawn from the engine's display list at slide size and scaled to `width`: the
-// thumbnails, the slideshow, transition previews and printing all use it. Lazy ones are drawn
-// only when near the screen.
+// thumbnails, the slideshow and transition previews use it. Lazy ones are drawn only when near the
+// screen. With a dark page (engine/pageColors.ts), a light slide shows in its colors, except in the
+// slideshow (`real`), which shows the slides as the audience sees them.
 
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SlidesEngine } from './engine'
+import { useDarkPage } from '../pageColors'
 import './slides.css'
 
 const visibleCallbacks = new WeakMap<Element, (v: boolean) => void>()
@@ -18,9 +20,10 @@ function getObserver(): IntersectionObserver {
   ))
 }
 
-export const SlideImage = memo(function SlideImage({ engine, index, revision, width, lazy = true }: { engine: SlidesEngine; index: number; revision: number; width: number; lazy?: boolean }) {
+export const SlideImage = memo(function SlideImage({ engine, index, revision, width, lazy = true, real = false }: { engine: SlidesEngine; index: number; revision: number; width: number; lazy?: boolean; real?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(!lazy)
+  useDarkPage()
   // Memoized by revision, so it listens only to late media/equation arrivals instead of every edit.
   useSyncExternalStore(engine.subscribeMedia, engine.getMediaVersion)
   useEffect(() => {
@@ -35,9 +38,15 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
     }
   }, [lazy])
   const scale = width / engine.width
+  const shown = visible ? (real ? { html: engine.html(index), paper: null } : engine.screenHtml(index)) : null
   return (
-    <div ref={ref} className="slide-preview" style={{ width, height: engine.height * scale }}>
-      {visible && (
+    <div
+      ref={ref}
+      className="slide-preview"
+      data-page-colors={shown?.paper ? '' : undefined}
+      style={{ width, height: engine.height * scale, ...(shown?.paper ? { ['--slide-paper' as string]: shown.paper } : {}) }}
+    >
+      {shown && (
         <div
           className="slide-surface"
           // zoom scales like a transform without making a layer of its own. Inside a rounded
@@ -45,7 +54,7 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
           // white background shows as a bright crescent at the corners.
           style={{ width: engine.width, height: engine.height, zoom: scale }}
           // Drawn per revision, so this changes only when the slide does.
-          dangerouslySetInnerHTML={{ __html: engine.html(index) }}
+          dangerouslySetInnerHTML={{ __html: shown.html }}
           data-revision={revision}
         />
       )}

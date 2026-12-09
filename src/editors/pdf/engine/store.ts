@@ -7,6 +7,7 @@ import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
 import { fold, withRecognized } from '../ocr'
 import type { Annot, Bitmap, PageInfo, TextRun } from './protocol'
+import { darkPage } from '../../../engine/pageColors'
 
 export const THUMB_WIDTH = 150
 
@@ -86,6 +87,10 @@ export interface Thumb {
   url: string
   rotation: number
   rev: number
+  /** The dark page's colors it was drawn in (engine/pageColors.ts), or '' for the real ones. */
+  colors: string
+  /** Drawn in colors the sidebar isn't showing (a preview's real ones): not kept, so its URL is the caller's to free. */
+  uncached?: true
 }
 
 export class DocStore {
@@ -359,13 +364,19 @@ export class DocStore {
     return page && this.thumbs.get(String(page.key))
   }
 
-  /** Make an up-to-date thumbnail (low priority; cancelled with `signal`). */
-  loadThumb(index: number, signal: AbortSignal, priority: number = Priority.thumbnails): Promise<Thumb | null> {
+  /**
+   * Make an up-to-date thumbnail (low priority; cancelled with `signal`): on a dark page when
+   * there is one, unless it's `real`, for the file's preview.
+   */
+  loadThumb(index: number, signal: AbortSignal, priority: number = Priority.thumbnails, real = false): Promise<Thumb | null> {
     const page = this.pages[index]
     const rev = this.rev(page.key)
+    const dark = real ? null : darkPage()
+    const colors = dark?.key ?? ''
     const have = this.thumbs.get(String(page.key))
-    if (have && have.rotation === page.rotation && have.rev === rev) return Promise.resolve(have)
-    const job = `${page.key}:${page.rotation}:${rev}`
+    if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return Promise.resolve(have)
+    // A file preview's real one is its own job: the sidebar's would drop it when the colors change.
+    const job = `${page.key}:${page.rotation}:${rev}:${colors}${real ? ':real' : ''}`
     let pending = this.thumbJobs.get(job)
     if (!pending) {
       const ctrl = new AbortController()
@@ -374,8 +385,8 @@ export class DocStore {
       signal.addEventListener('abort', onCallerAbort, { once: true })
       const scale = (THUMB_WIDTH * devicePixelRatioCapped()) / page.width
       pending = this.engine
-        .call('render', [page.key, scale, null], { priority, signal: ctrl.signal })
-        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, bitmap))
+        .call('render', [page.key, scale, null, dark && { page: dark.page, ink: dark.ink }], { priority, signal: ctrl.signal })
+        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap, real))
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)
           return null
@@ -397,14 +408,15 @@ export class DocStore {
   }
 
   /** Reuse a full-size page render for the thumbnail, so scanned pages aren't decoded twice. */
-  offerThumb(index: number, source: HTMLCanvasElement) {
+  offerThumb(index: number, source: HTMLCanvasElement, colors: string) {
     if (!this.hasThumbSubscribers()) return
     const page = this.pages[index]
-    if (!page) return
+    // Drawn in colors that have changed since.
+    if (!page || colors !== (darkPage()?.key ?? '')) return
     const rev = this.rev(page.key)
     const have = this.thumbs.get(String(page.key))
-    if (have && have.rotation === page.rotation && have.rev === rev) return
-    const job = `${page.key}:${page.rotation}:${rev}`
+    if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return
+    const job = `${page.key}:${page.rotation}:${rev}:${colors}`
     this.thumbAborters.get(job)?.abort()
     const w = Math.round(THUMB_WIDTH * devicePixelRatioCapped())
     const h = Math.max(1, Math.round((w * source.height) / source.width))
@@ -414,16 +426,16 @@ export class DocStore {
     const ctx = canvas.getContext('2d')!
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(source, 0, 0, w, h)
-    void this.encode(canvas).then((blob) => blob && this.putThumb(page.key, page.rotation, rev, blob))
+    void this.encode(canvas).then((blob) => blob && this.putThumb(page.key, page.rotation, rev, colors, blob))
   }
 
-  private async storeThumb(key: number, rotation: number, rev: number, bitmap: Bitmap): Promise<Thumb | null> {
+  private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap, real: boolean): Promise<Thumb | null> {
     const canvas = document.createElement('canvas')
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     drawBitmap(canvas, bitmap)
     const blob = await this.encode(canvas)
-    return blob ? this.putThumb(key, rotation, rev, blob) : null
+    return blob ? this.putThumb(key, rotation, rev, colors, blob, real) : null
   }
 
   private encode(canvas: HTMLCanvasElement) {
@@ -432,11 +444,16 @@ export class DocStore {
     })
   }
 
-  private putThumb(key: number, rotation: number, rev: number, blob: Blob): Thumb | null {
+  /**
+   * Keeps a thumbnail drawn in the colors pages show now. One in other colors is dropped, unless
+   * it's the `real` one a file preview asked for, which gets it to free.
+   */
+  private putThumb(key: number, rotation: number, rev: number, colors: string, blob: Blob, real = false): Thumb | null {
     if (this.destroyed) return null
     const have = this.thumbs.get(String(key))
-    if (have && have.rev > rev) return have
-    const thumb = { url: URL.createObjectURL(blob), rotation, rev }
+    if (have && have.rev > rev && have.colors === colors) return have
+    if (colors !== (darkPage()?.key ?? '')) return real ? { url: URL.createObjectURL(blob), rotation, rev, colors, uncached: true } : null
+    const thumb: Thumb = { url: URL.createObjectURL(blob), rotation, rev, colors }
     this.thumbs.set(String(key), thumb, blob.size)
     this.emitThumb(key)
     return thumb

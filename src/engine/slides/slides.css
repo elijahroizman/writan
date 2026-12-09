@@ -163,6 +163,31 @@
   white-space: pre;
 }
 
+/* A light slide on a dark page (src/engine/pageColors.ts): its colors are mapped where it's
+   drawn. A chart keeps its own, on the slide's real background (--slide-paper). */
+[data-page-colors] .sc-slide,
+.slide-preview[data-page-colors] {
+  background: var(--page);
+}
+
+[data-page-colors] [data-id='chart'] {
+  background: var(--slide-paper, #fff);
+}
+
+[data-page-colors] .sc-caret {
+  background: var(--page-ink);
+}
+
+[data-page-colors] .sc-text-sel {
+  mix-blend-mode: normal;
+  background: color-mix(in srgb, var(--accent, #4f8cff) 38%, transparent);
+}
+
+[data-page-colors] .sc-input.composing {
+  background: var(--page);
+  color: var(--page-ink);
+}
+
 .sc-input.composing {
   width: auto;
   opacity: 1;
