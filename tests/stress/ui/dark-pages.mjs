@@ -111,11 +111,14 @@ try {
   const pixels = await view.locator('canvas.page-base').first().evaluate((c) => {
     const ctx = c.getContext('2d')
     const at = (fx, fy) => [...ctx.getImageData(Math.round(c.width * fx), Math.round(c.height * fy), 1, 1).data.slice(0, 3)]
-    // A corner is paper; the picture's yellow sun is at about (0.58, 0.55) of the page.
-    return { corner: at(0.03, 0.97), sun: at(0.585, 0.555) }
+    // A corner is paper; the picture's yellow sun is at about (0.58, 0.55) of the page. The logo
+    // at the top right is a red circle whose corners are see-through (a soft mask).
+    return { corner: at(0.03, 0.97), sun: at(0.585, 0.555), logoCorner: at(0.712, 0.072), logo: at(0.804, 0.1035) }
   })
   check('a PDF page is dark', lum(pixels.corner) < 0.06, JSON.stringify(pixels.corner))
   check('a PDF picture keeps its colors', pixels.sun[0] > 200 && pixels.sun[1] > 150 && pixels.sun[2] < 120, JSON.stringify(pixels.sun))
+  check('the paper through a see-through PDF picture is dark', lum(pixels.logoCorner) < 0.06, JSON.stringify(pixels.logoCorner))
+  check('a see-through PDF picture still shows', pixels.logo[0] > 150 && pixels.logo[0] > pixels.logo[2] + 60, JSON.stringify(pixels.logo))
   await page.screenshot({ path: join(TMP, 'dark-pages-pdf.png') })
 
   // ── Light mode: real pages, no button.
