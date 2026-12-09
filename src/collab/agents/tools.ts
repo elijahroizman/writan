@@ -13,6 +13,7 @@ import { useWorkspace } from '../../state/workspace'
 import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Opened, type Peer } from '../session'
 import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
+import { FRONTEND_TOOL_NAMES, FRONTEND_TOOLS, runFrontendTool } from './frontend'
 import { AGENTS, type Agent, type OtherAgent } from './identity'
 import { ago, MAX_WAIT, MESSAGE_TOOL_NAMES, MESSAGE_TOOLS, messagesOn, newMessages, nextMessage, OFF, readMessages, sendMessage } from './messages'
 import { describeSheetsPlace, findInSheets, readSheets, replaceInSheets, SHEETS_TOOLS, sheetsTool, viewSheet } from './sheets'
@@ -389,7 +390,7 @@ const AFTER_TOOLS: Tool[] = [
   },
 ]
 
-export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...AFTER_TOOLS, ...MESSAGE_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS]
+export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...AFTER_TOOLS, ...MESSAGE_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS, ...FRONTEND_TOOLS]
 
 /** Tools Writan had before, and what does their work now, for an agent that still calls them. */
 export const RENAMED: Record<string, string> = {
@@ -431,6 +432,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   const began = Date.now()
   if (name === 'list_documents' && !str(args, 'document')) return { text: listDocuments(session) }
   if (THEME_TOOLS.some((t) => t.name === name)) return runThemeTool(name, args, local)
+  if (FRONTEND_TOOL_NAMES.has(name)) return runFrontendTool(name, args, local, session.who.name)
   if (name === 'open_document') return { text: await openDocument(args, local, documents) }
   if (MESSAGE_TOOL_NAMES.has(name) && !messagesOn()) throw new ToolError(OFF)
   const tab = need(str(args, 'document'), 'the document')
