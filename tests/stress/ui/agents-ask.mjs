@@ -32,13 +32,20 @@ const { browser, page, logs } = await launch({
         if (cmd === 'agents_launch') {
           if (window.__launchError) throw window.__launchError
           // Finding the command can take a while (a login shell); the run counts from then on.
+          window.__pending = args.run
           if (window.__launchDelay) await new Promise((r) => setTimeout(r, window.__launchDelay))
+          window.__pending = null
+          // Stopped while its command was being found: it never starts.
+          if (window.__stops.includes(args.run)) {
+            window.__ended({ run: args.run, code: null, stopped: true, reply: '', error: '' })
+            return null
+          }
           window.__launches.push(args)
           return null
         }
         if (cmd === 'agents_stop') {
           window.__stops.push(args.run)
-          if (!window.__launches.some((l) => l.run === args.run)) return false
+          if (window.__pending === args.run) return true
           window.__ended({ run: args.run, code: null, stopped: true, reply: '', error: '' })
           return true
         }
@@ -191,10 +198,9 @@ try {
   await page.keyboard.type('Shorten this')
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: 'Stop Codex' }).click()
-  await page.waitForFunction(() => window.__launches.length === 3)
-  const l3 = (await launches())[2]
-  await page.waitForFunction((run) => window.__stops.filter((r) => r === run).length === 2, l3.run)
-  check('a run stopped while starting is stopped once it starts', true)
+  await page.waitForFunction(() => window.__pending === null && window.__stops.length === 2)
+  await page.waitForTimeout(300)
+  check('a run stopped while its command is found never starts', (await launches()).length === 2 && (await page.locator('.ask-note').count()) === 0)
   await page.evaluate(() => (window.__launchDelay = 0))
 
   // Closing the document stops its agent.
@@ -202,8 +208,8 @@ try {
   await box.waitFor()
   await page.keyboard.type('Shorten this')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 4)
-  const l4 = (await launches())[3]
+  await page.waitForFunction(() => window.__launches.length === 3)
+  const l4 = (await launches())[2]
   // Closed without asking about saving it.
   await page.evaluate((tab) => {
     const ws = window.__workspace.useWorkspace
@@ -225,8 +231,8 @@ try {
   await box.waitFor()
   await page.keyboard.type('Make it shorter')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 5)
-  const l5 = (await launches())[4]
+  await page.waitForFunction(() => window.__launches.length === 4)
+  const l5 = (await launches())[3]
   check('the prompt has the words picked in the shape', /slide 1, shape "[^"]+" “[^”]+”, typing, this text:\n“Presentation title”/.test(l5.prompt), l5.prompt)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))

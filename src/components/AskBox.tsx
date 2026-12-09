@@ -196,20 +196,22 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
 
 /** Whether the stop button on the agent's caret (cursors.tsx) can be clicked: drawn, and not
  * scrolled out of view or under a panel. Checked twice a second: carets move without telling this. */
-function useInView(client: string | null): boolean {
+function useInView(ask: string | null): boolean {
   const [seen, setSeen] = useState(false)
   useEffect(() => {
-    if (!client) return setSeen(false)
-    const check = () => {
-      const stop = document.querySelector(`[data-peer="${CSS.escape(client)}"] .peer-stop`)
-      const r = stop?.getBoundingClientRect()
-      const hit = r && r.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
-      setSeen(!!hit && !!stop?.contains(hit))
-    }
+    if (!ask) return setSeen(false)
+    const check = () =>
+      setSeen(
+        [...document.querySelectorAll(`.peer-stop[data-ask="${CSS.escape(ask)}"]`)].some((stop) => {
+          const r = stop.getBoundingClientRect()
+          const hit = r.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
+          return !!hit && stop.contains(hit)
+        }),
+      )
     check()
     const t = window.setInterval(check, 500)
     return () => window.clearInterval(t)
-  }, [client])
+  }, [ask])
   return seen
 }
 
@@ -217,7 +219,7 @@ function useInView(client: string | null): boolean {
  * something to say. While its caret is in view, the caret says it's working. */
 function AskNote({ ask: a }: { ask: Ask }) {
   const name = AGENTS[a.agent].name
-  const caretShown = useInView(a.state === 'working' ? a.client : null)
+  const caretShown = useInView(a.state === 'working' ? a.id : null)
   // A reply goes after a while; a failure stays until it's read and closed.
   useEffect(() => {
     if (a.state !== 'done') return

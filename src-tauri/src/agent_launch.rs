@@ -40,7 +40,8 @@ const KEEP: usize = 4000;
 static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
 
 struct Run {
-    pid: u32,
+    /// None while Writan is still finding its command.
+    pid: Option<u32>,
     stopped: Arc<Mutex<bool>>,
 }
 
@@ -238,24 +239,39 @@ fn launch(
         return Err("That isn't a run id.".into());
     }
     let plan = plan(agent, url, prompt)?;
+    // Counted from now, so Stop works while the command is being found.
+    let stopped = Arc::new(Mutex::new(false));
     {
-        let runs = RUNS.lock().unwrap();
-        let runs = runs.as_ref();
-        if runs.is_some_and(|r| r.contains_key(&run)) {
+        let mut runs = RUNS.lock().unwrap();
+        let runs = runs.get_or_insert_with(HashMap::new);
+        if runs.contains_key(&run) {
             return Err("That run has started already.".into());
         }
-        if runs.is_some_and(|r| r.len() >= MAX_RUNS) {
+        if runs.len() >= MAX_RUNS {
             return Err(format!(
                 "{MAX_RUNS} agents are working already. Wait for one to finish."
             ));
         }
+        runs.insert(
+            run.clone(),
+            Run {
+                pid: None,
+                stopped: stopped.clone(),
+            },
+        );
     }
-    let (path, program) = locate(plan.program).ok_or_else(|| {
-        format!(
+    let forget = |run: &str| {
+        if let Some(runs) = RUNS.lock().unwrap().as_mut() {
+            runs.remove(run);
+        }
+    };
+    let Some((path, program)) = locate(plan.program) else {
+        forget(&run);
+        return Err(format!(
             "Couldn't find the {} command. Is it installed?",
             plan.program
-        )
-    })?;
+        ));
+    };
     let dir = cwd
         .map(PathBuf::from)
         .filter(|d| d.is_dir())
@@ -285,27 +301,44 @@ fn launch(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Couldn't start {}: {e}", program.display()))?;
-    if let Some(text) = plan.stdin {
+    // Stopped while the command was being found: it never starts.
+    if *stopped.lock().unwrap() {
+        forget(&run);
+        let _ = app.emit(
+            ENDED,
+            Ended {
+                run,
+                code: None,
+                stopped: true,
+                reply: String::new(),
+                error: String::new(),
+            },
+        );
+        return Ok(());
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            forget(&run);
+            return Err(format!("Couldn't start {}: {e}", program.display()));
+        }
+    };
+    {
+        let mut runs = RUNS.lock().unwrap();
+        if let Some(r) = runs.as_mut().and_then(|r| r.get_mut(&run)) {
+            r.pid = Some(child.id());
+        }
+    }
+    // Stopped in the moment it took to start: it gets no prompt.
+    if *stopped.lock().unwrap() {
+        kill(child.id());
+    } else if let Some(text) = plan.stdin {
         if let Some(mut stdin) = child.stdin.take() {
             std::thread::spawn(move || {
                 let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
             });
         }
     }
-    let stopped = Arc::new(Mutex::new(false));
-    RUNS.lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            run.clone(),
-            Run {
-                pid: child.id(),
-                stopped: stopped.clone(),
-            },
-        );
     std::thread::spawn(move || wait(app, run, child, stopped));
     Ok(())
 }
@@ -343,7 +376,10 @@ pub fn agents_stop(run: String) -> bool {
         *r.stopped.lock().unwrap() = true;
         r.pid
     };
-    kill(pid);
+    // One still being found stops before it starts (launch).
+    if let Some(pid) = pid {
+        kill(pid);
+    }
     true
 }
 
@@ -353,7 +389,7 @@ pub fn stop_all() {
         .lock()
         .unwrap()
         .as_ref()
-        .map(|r| r.values().map(|r| r.pid).collect())
+        .map(|r| r.values().filter_map(|r| r.pid).collect())
         .unwrap_or_default();
     for pid in pids {
         kill(pid);
