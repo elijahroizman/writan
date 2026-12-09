@@ -164,14 +164,14 @@
 }
 
 /* A light slide on a dark page (src/engine/pageColors.ts): its colors are mapped where it's
-   drawn. A chart keeps its own, on the white it was made for. */
+   drawn. A chart keeps its own, on the slide's real background (--slide-paper). */
 [data-page-colors] .sc-slide,
 .slide-preview[data-page-colors] {
   background: var(--page);
 }
 
 [data-page-colors] [data-id='chart'] {
-  background: #fff;
+  background: var(--slide-paper, #fff);
 }
 
 [data-page-colors] .sc-caret {

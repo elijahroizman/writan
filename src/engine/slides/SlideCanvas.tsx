@@ -140,7 +140,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const st = engine.state
   // With a dark page, a light slide is drawn in its colors (engine/pageColors.ts).
   useDarkPage()
-  const { html, dark: darkSlide } = engine.screenHtml(canvasState.active)
+  const { html, paper } = engine.screenHtml(canvasState.active)
 
   /** A client point in slide pixels. */
   const toSlide = (cx: number, cy: number) => {
@@ -491,7 +491,13 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         if (viewportRef) viewportRef.current = el
       }}
     >
-      <div className="sc-stage" data-page-colors={darkSlide ? '' : undefined} style={{ width: stageW, height: stageH }} onMouseDown={onMouseDown} onContextMenu={onContext}>
+      <div
+        className="sc-stage"
+        data-page-colors={paper ? '' : undefined}
+        style={{ width: stageW, height: stageH, ...(paper ? { ['--slide-paper' as string]: paper } : {}) }}
+        onMouseDown={onMouseDown}
+        onContextMenu={onContext}
+      >
         <div
           className="sc-slide"
           ref={(el) => {
