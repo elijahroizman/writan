@@ -10,7 +10,7 @@ import { isTauri } from '../../lib/platform'
 import { useAi } from '../../state/ai'
 import { useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
-import { AGENTS, type AgentId } from './identity'
+import type { AgentId } from './identity'
 import { useAgentsStatus } from './status'
 
 /** The agents Writan can start: the ones whose command line runs a job with no window and lets
@@ -161,7 +161,8 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   // Such an agent is known by joining the document, so two starting in one would be mixed up.
   // Checked and recorded together, with nothing to wait for between.
   if (NO_RUN_ADDRESS.has(agent) && Object.values(useAsk.getState().asks).some((a) => a.agent === agent && a.tab === tab && a.state === 'starting')) {
-    throw new Error(`${AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
+    // The agents' names and logos load with the first agent, not with Writan.
+    throw new Error(`${(await import('./identity')).AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
   }
   useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, state: 'starting', client: null, note: null } } }))
   await listening()
