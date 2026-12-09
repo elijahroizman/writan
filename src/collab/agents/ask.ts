@@ -1,0 +1,305 @@
+// Ask at the caret: the person selects something in a Word document, presentation or workbook,
+// presses ⌘J and types what they want. Writan starts the agent they connected, as a run of its own
+// command line with no window (src-tauri/src/agent_launch.rs), told which document and what's
+// selected. The agent joins the document through Writan's MCP server like any agent, and its
+// caret shows it's working, with a button that stops it (cursors.tsx). Nothing goes anywhere
+// until the person presses Enter.
+
+import { create } from 'zustand'
+import { stripExtension } from '../../lib/kinds'
+import { isTauri } from '../../lib/platform'
+import { useAi } from '../../state/ai'
+import { useWorkspace } from '../../state/workspace'
+import { tabEngines } from '../state'
+import { AGENTS, type AgentId } from './identity'
+import { useAgentsStatus } from './status'
+
+/** The agents Writan can start: the ones whose command line runs a job with no window and lets
+ * Writan allow its own tools for that run (agent_launch.rs). */
+export const ASK_AGENTS = ['claude', 'codex', 'antigravity'] as const satisfies readonly AgentId[]
+export type AskAgent = (typeof ASK_AGENTS)[number]
+
+/** Agents that can't be given an address of their own for one run, so their session is known by
+ * which agent it is and when it came. */
+const NO_RUN_ADDRESS: ReadonlySet<string> = new Set<AskAgent>(['antigravity'])
+
+/** Where on screen the box opens: the selection's line, in window pixels, and the document's
+ * pane it stays inside of. */
+export interface Anchor {
+  left: number
+  top: number
+  bottom: number
+  paneLeft: number
+  paneRight: number
+}
+
+export interface Ask {
+  id: string
+  agent: AskAgent
+  tab: string
+  anchor: Anchor
+  state: 'starting' | 'working' | 'done' | 'failed' | 'stopped'
+  /** The agent's copy in the document once it joined, as its peer's `client`. */
+  client: string | null
+  /** At the end: the agent's reply, or what went wrong. */
+  note: string | null
+}
+
+interface AskState {
+  /** The box, while it's open. */
+  asking: { tab: string; anchor: Anchor } | null
+  asks: Record<string, Ask>
+}
+
+export const useAsk = create<AskState>(() => ({ asking: null, asks: {} }))
+
+const KINDS = new Set(['docx', 'pptx', 'xlsx'])
+
+/** The app's side of asking (src-tauri/src/agent_launch.rs, agents.rs). */
+interface Native {
+  invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
+  listen<T>(event: string, f: (e: { payload: T }) => void): Promise<unknown>
+}
+
+/** A browser test's stand-in for the app's side (tests/stress/ui/agents-ask.mjs), in development builds. */
+const stand = (): Native | undefined => (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS ? (window as { __askNative?: Native }).__askNative : undefined)
+
+async function native(): Promise<Native> {
+  const fake = stand()
+  if (fake) return fake
+  const [{ invoke }, { listen }] = await Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/api/event')])
+  return { invoke, listen }
+}
+
+/** Whether Ask works in the tab in front. */
+export function canAsk(): boolean {
+  const ws = useWorkspace.getState()
+  const kind = ws.tabs.find((t) => t.id === ws.activeId)?.kind
+  return (isTauri || !!stand()) && !!kind && KINDS.has(kind)
+}
+
+/** Opens the box at the selection in the tab in front, or closes it. */
+export function toggleAsk() {
+  if (useAsk.getState().asking) return closeAsk()
+  if (!canAsk()) return
+  const tab = useWorkspace.getState().activeId
+  useAsk.setState({ asking: { tab, anchor: anchorIn(tab) } })
+}
+
+export function closeAsk({ refocus = true } = {}) {
+  const asking = useAsk.getState().asking
+  if (!asking) return
+  useAsk.setState({ asking: null })
+  if (!refocus) return
+  // Back to the document, where the person was.
+  const input = document.querySelector<HTMLElement>(`.view[data-report-tab="${CSS.escape(asking.tab)}"] [data-engine-input]`)
+  input?.focus({ preventScroll: true })
+}
+
+/** The selection's place on screen. Each editor keeps its text field at the caret or the current
+ * cell, so an input method opens there; with none in view, the top of the document. The box
+ * stays over the document, which scrolls, rather than the panels beside it. */
+function anchorIn(tab: string): Anchor {
+  const view = document.querySelector<HTMLElement>(`.view[data-report-tab="${CSS.escape(tab)}"]`)
+  const el = document.activeElement
+  const input = el instanceof HTMLElement && el.closest('[data-engine-input]') && view?.contains(el) ? el : null
+  let doc: HTMLElement | null = input?.parentElement ?? null
+  while (doc && doc !== view && !/(auto|scroll)/.test(getComputedStyle(doc).overflowY)) doc = doc.parentElement
+  const area = (doc ?? view)?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+  const bounds = { paneLeft: area.left, paneRight: area.right }
+  // In a presentation with shapes picked and no text caret, the field isn't at them: their outlines are.
+  const picked = view && !view.querySelector('.sc-caret') ? [...view.querySelectorAll('.sc-box')].map((b) => b.getBoundingClientRect()) : []
+  const at = picked.length
+    ? new DOMRect(Math.min(...picked.map((r) => r.left)), Math.min(...picked.map((r) => r.top)), 0, Math.max(...picked.map((r) => r.bottom)) - Math.min(...picked.map((r) => r.top)))
+    : input?.getBoundingClientRect()
+  if (at && at.bottom > area.top && at.top < area.bottom && at.left >= area.left && at.left < area.right) {
+    return { left: at.left, top: at.top, bottom: at.bottom, ...bounds }
+  }
+  return { left: area.left + area.width / 2 - 200, top: area.top + 48, bottom: area.top + 48, ...bounds }
+}
+
+const LAST = 'workspace.askAgent'
+
+/** The agent picked last, if there was one. */
+export function lastAgent(): AskAgent | null {
+  try {
+    const id = localStorage.getItem(LAST)
+    return ASK_AGENTS.find((a) => a === id) ?? null
+  } catch {
+    return null
+  }
+}
+
+function remember(agent: AskAgent) {
+  try {
+    localStorage.setItem(LAST, agent)
+  } catch {
+    // Not kept: the next box starts with the first connected agent.
+  }
+}
+
+/** The agents Writan's MCP server is set up in (Settings › AI agents › Connect). */
+export async function connectedAgents(): Promise<AskAgent[]> {
+  const { invoke } = await native()
+  const found = await Promise.all(ASK_AGENTS.map((agent) => invoke<{ mcp: boolean }>('agents_installed', { agent }).then((i) => i.mcp, () => false)))
+  return ASK_AGENTS.filter((_, i) => found[i])
+}
+
+/** Asks `agent` to do `instruction` at the selection in `tab`. Resolves once it has started. */
+export async function ask(tab: string, agent: AskAgent, instruction: string, anchor: Anchor): Promise<void> {
+  const local = useAgentsStatus.getState().local
+  if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
+  const { documents } = await import('./tools')
+  const doc = documents().find((d) => d.document === tab)
+  if (!doc) throw new Error('Agents can’t work in this document.')
+  remember(agent)
+  const id = crypto.randomUUID()
+  const prompt = promptFor(doc.document, doc.title, instruction, await selectionIn(tab, doc.kind))
+  const url = `${local}?agent=${agent}&ask=${id}`
+  const path = useWorkspace.getState().tabs.find((t) => t.id === tab)?.path
+  // The document's folder, so "the numbers from Q3.xlsx next to it" means something.
+  const cwd = path && !path.startsWith('browser:') ? path.replace(/[\\/][^\\/]*$/, '') || null : null
+  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, state: 'starting', client: null, note: null } } }))
+  await listening()
+  try {
+    const { invoke } = await native()
+    await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
+  } catch (err) {
+    ended(id, 'failed', String((err as Error)?.message ?? err))
+  }
+}
+
+/** Stops an ask's agent. */
+export async function stopAsk(id: string) {
+  const { invoke } = await native()
+  // Its end comes as agent-run-ended; one that already ended is just let go.
+  if (!(await invoke<boolean>('agents_stop', { run: id }).catch(() => false))) ended(id, 'stopped', null)
+}
+
+/** Lets go of an ended ask's note. */
+export function dismissAsk(id: string) {
+  useAsk.setState((s) => {
+    const { [id]: _gone, ...asks } = s.asks
+    return { asks }
+  })
+}
+
+/** Each ask's MCP session, once its agent connected, to leave the document when its run ends. */
+const sessions = new Map<string, { end(): void }>()
+
+/**
+ * The ask an agent's new MCP session is for: the one its address names, or for an agent whose
+ * run can't have an address of its own, the oldest of its asks still waiting for it.
+ */
+export function claimAsk(ask: string | null | undefined, agent: string | null, session: { end(): void }): string | null {
+  const asks = useAsk.getState().asks
+  const mine = ask ? asks[ask] : Object.values(asks).find((a) => a.agent === agent && NO_RUN_ADDRESS.has(a.agent) && a.state === 'starting' && !sessions.has(a.id))
+  if (!mine || mine.state !== 'starting' || sessions.has(mine.id)) return null
+  sessions.set(mine.id, session)
+  return mine.id
+}
+
+/** An ask's agent joined a document as `client`. */
+export function askJoined(id: string, tab: string, client: string) {
+  useAsk.setState((s) => {
+    const a = s.asks[id]
+    if (!a || a.tab !== tab || a.state !== 'starting') return s
+    return { asks: { ...s.asks, [id]: { ...a, state: 'working', client } } }
+  })
+}
+
+function ended(id: string, state: 'done' | 'failed' | 'stopped', note: string | null) {
+  const session = sessions.get(id)
+  sessions.delete(id)
+  // A run that's over leaves the document, even if the agent didn't say so.
+  session?.end()
+  if (!useAsk.getState().asks[id]) return
+  if (state === 'stopped' || (state === 'done' && !note)) return dismissAsk(id)
+  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { ...s.asks[id], state, client: null, note } } }))
+}
+
+let listener: Promise<unknown> | null = null
+
+/** Hears when runs end, from the first ask on. */
+function listening() {
+  listener ??= native().then(({ listen }) =>
+    listen<{ run: string; code: number | null; stopped: boolean; reply: string; error: string }>('agent-run-ended', ({ payload: p }) => {
+      if (p.stopped) return ended(p.run, 'stopped', null)
+      if (p.code === 0) return ended(p.run, 'done', lastLine(p.reply))
+      ended(p.run, 'failed', lastLine(p.error) || lastLine(p.reply) || `It stopped with code ${p.code ?? 'unknown'}.`)
+    }),
+  )
+  return listener
+}
+
+/** The last thing a command said, short enough for a note. */
+function lastLine(text: string): string | null {
+  const t = text.trim()
+  if (!t) return null
+  const para = t.split(/\n\s*\n/).pop()!.replace(/\s+/g, ' ').trim()
+  return para.length > 280 ? `${para.slice(0, 279)}…` : para
+}
+
+/** What the agent is told. */
+export function promptFor(document: string, title: string, instruction: string, selection: string): string {
+  return [
+    `I'm working in Writan, in “${title}”, and I asked you this about what I have selected there:`,
+    '',
+    instruction.trim(),
+    '',
+    `What I have selected: ${selection}.`,
+    '',
+    `Do it in that document with Writan's MCP tools, as document "${document}". I'm not watching a terminal, so don't ask me anything: read the part you need, make the change, and keep to what I asked. When you're done, call leave_document and reply with one short sentence saying what you did.`,
+  ].join('\n')
+}
+
+/** How much selected text goes in the prompt. */
+const MAX_TEXT = 4000
+
+/** The person's selection in a tab, in the words an agent's tools use. */
+async function selectionIn(tab: string, kind: 'docx' | 'pptx' | 'xlsx'): Promise<string> {
+  const engine = tabEngines.get(tab)
+  if (!engine) return 'nothing yet: the document hasn’t opened'
+  let at: Record<string, unknown>
+  try {
+    at = JSON.parse(engine.presence())
+  } catch {
+    return 'not known'
+  }
+  if (kind === 'docx') return wordSelection(engine as unknown as { doc: { paragraphs(): string } }, at, (await import('./ids')).idsOf)
+  const { describe } = await import('./tools')
+  return describe(kind, engine as never, at)
+}
+
+/** In Word: the paragraphs by number and id, and the text selected or the caret's place. */
+function wordSelection(e: { doc: { paragraphs(): string } }, at: Record<string, unknown>, idsOf: (texts: string[]) => (string | null)[]): string {
+  if (at.s !== 'b') return 'in a header, footer or note'
+  const paras = JSON.parse(e.doc.paragraphs()) as { path: number[]; text: string }[]
+  const ids = idsOf(paras.map((p) => p.text))
+  const same = (a: number[], b: number[]) => a.length === b.length && a.every((x, i) => x === b[i])
+  const [ap, ao] = at.a as [number[], number]
+  const [fp, fo] = at.f as [number[], number]
+  let [i, io, j, jo] = [paras.findIndex((p) => same(p.path, ap)), ao, paras.findIndex((p) => same(p.path, fp)), fo]
+  if (i < 0 || j < 0) return 'not known'
+  if (i > j || (i === j && io > jo)) [i, io, j, jo] = [j, jo, i, io]
+  const name = (n: number) => `paragraph ${n + 1}${ids[n] ? ` (${ids[n]})` : ''}`
+  // Offsets are bytes of UTF-8.
+  const bytes = (n: number) => new TextEncoder().encode(paras[n].text)
+  const cut = (n: number, from: number, to?: number) => new TextDecoder().decode(bytes(n).slice(from, to))
+  if (i === j && io === jo) {
+    const before = cut(i, 0, io)
+    return `the caret in ${name(i)}${before ? `, after “${before.slice(-60)}”` : ', at its start'}`
+  }
+  const text = i === j ? cut(i, io, jo) : [cut(i, io), ...paras.slice(i + 1, j).map((p) => p.text), cut(j, 0, jo)].join('\n')
+  const shown = text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text
+  return `${i === j ? name(i) : `${name(i)} to ${name(j)}`}, this text:\n“${shown}”`
+}
+
+/** The document's name as people see it, for the box. */
+export function titleOf(tab: string): string {
+  const t = useWorkspace.getState().tabs.find((x) => x.id === tab)
+  return t ? stripExtension(t.title) : ''
+}
+
+/** An ask's agent as people see it. */
+export const agentOf = (a: AskAgent) => AGENTS[a]

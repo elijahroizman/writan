@@ -1,0 +1,450 @@
+//! Starts an agent someone connected in Settings › AI agents, as a run of its own command line
+//! with no window: Ask at the caret (`src/collab/agents/ask.ts`) uses it. The agent joins the
+//! document through Writan's MCP server (`collab/mcp.rs`) like any agent, with its caret and name.
+//!
+//! Each run uses the agent's own command and its documented headless mode, signed in as the
+//! person is, with their own settings and permissions. Writan adds only permission to use its
+//! own MCP server's tools, since the person asked for the job, and an address with the run's id
+//! (`?ask=<run>`) where the agent can take it for one run, so the page knows which session is
+//! the run's:
+//!
+//! | Agent | Command | Writan's tools allowed with | Address for the run |
+//! | --- | --- | --- | --- |
+//! | Claude Code | `claude -p`, the prompt on stdin | `--allowedTools mcp__writan` | `--mcp-config` |
+//! | Codex | `codex exec -`, the prompt on stdin | `default_tools_approval_mode="approve"` | `-c mcp_servers.writan.url` |
+//! | Antigravity | `agy --print=<prompt>` | `--settings` `mcp(writan/*)` | none: its configured one |
+//!
+//! Nothing here knows about documents, so a later feature can start several agents with it.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use crate::agents::{valid_mcp_url, NAME};
+
+/// What the page hears when a run ends.
+pub const ENDED: &str = "agent-run-ended";
+
+/// At most this many runs at once.
+const MAX_RUNS: usize = 8;
+
+/// How much of what a run prints is kept, from the end.
+const KEEP: usize = 4000;
+
+/// Runs going now, by id, with their process's id.
+static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
+
+struct Run {
+    pid: u32,
+    stopped: Arc<Mutex<bool>>,
+}
+
+/// How to start one agent's run.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Plan {
+    program: &'static str,
+    args: Vec<String>,
+    /// The prompt, when it goes on stdin.
+    stdin: Option<String>,
+}
+
+/// The command line for `agent`, with Writan's server at `url` (which already says the run).
+pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String> {
+    if !valid_mcp_url(url) {
+        return Err("That isn't a Writan MCP address.".into());
+    }
+    match agent {
+        "claude" => {
+            let config =
+                serde_json::json!({ "mcpServers": { NAME: { "type": "http", "url": url } } });
+            Ok(Plan {
+                program: "claude",
+                // Both take several values, so nothing comes after them: the prompt is on stdin.
+                args: vec![
+                    "-p".into(),
+                    "--allowedTools".into(),
+                    format!("mcp__{NAME}"),
+                    "--mcp-config".into(),
+                    config.to_string(),
+                ],
+                stdin: Some(prompt.to_owned()),
+            })
+        }
+        "codex" => Ok(Plan {
+            program: "codex",
+            args: vec![
+                "exec".into(),
+                "--skip-git-repo-check".into(),
+                "-c".into(),
+                // valid_mcp_url leaves no quote or backslash to escape.
+                format!("mcp_servers.{NAME}.url=\"{url}\""),
+                "-c".into(),
+                format!("mcp_servers.{NAME}.default_tools_approval_mode=\"approve\""),
+                "-".into(),
+            ],
+            stdin: Some(prompt.to_owned()),
+        }),
+        "antigravity" => Ok(Plan {
+            program: "agy",
+            args: vec![
+                "--settings".into(),
+                serde_json::json!({ "permissions": { "allow": [format!("mcp({NAME}/*)")] } })
+                    .to_string(),
+                // Attached with `=`, so a prompt that starts with a dash is still the prompt.
+                format!("--print={prompt}"),
+            ],
+            stdin: None,
+        }),
+        _ => Err("Writan can't start that agent.".into()),
+    }
+}
+
+/// The PATH to find `program` on, and where it is. Writan's own PATH, if it's there: Writan was
+/// started from a terminal. An app opened from the Dock or a desktop menu has a short one, without
+/// the folders that hold `claude` or a Node install's `codex`, so then it's the PATH the person's
+/// shell gives a new terminal, asked once.
+fn locate(program: &str) -> Option<(std::ffi::OsString, PathBuf)> {
+    static LOGIN: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+    let own = std::env::var_os("PATH");
+    if let Some(found) = own.as_deref().and_then(|p| find(program, p)) {
+        return Some((own?, found));
+    }
+    let login = LOGIN.get_or_init(login_path).clone()?;
+    let found = find(program, &login)?;
+    Some((login, found))
+}
+
+/// The PATH a new terminal gets from the person's shell.
+fn login_path() -> Option<std::ffi::OsString> {
+    if cfg!(windows) {
+        return None;
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mark = "__WRITAN_PATH__";
+    let mut child = Command::new(&shell)
+        .args([
+            "-l",
+            "-i",
+            "-c",
+            &format!("printf '\\n{mark}%s\\n' \"$PATH\""),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // A shell whose startup files wait for something is given up on.
+    let out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::BufReader::new(out).read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    let text = rx.recv_timeout(std::time::Duration::from_secs(10)).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    text?
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix(mark).map(str::to_owned))
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
+}
+
+/// Where `program` is on `path`.
+fn find(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let names: Vec<String> = if cfg!(windows) {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|ext| format!("{program}.{ext}"))
+            .collect()
+    } else {
+        vec![program.to_owned()]
+    };
+    std::env::split_paths(path)
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| p.is_file()))
+}
+
+#[derive(Serialize, Clone)]
+struct Ended {
+    run: String,
+    /// The command's exit code; none when it was stopped or killed by a signal.
+    code: Option<i32>,
+    stopped: bool,
+    /// The end of what it printed: its last reply.
+    reply: String,
+    /// The end of what it printed as errors.
+    error: String,
+}
+
+fn tail(bytes: &[u8]) -> String {
+    let start = bytes.len().saturating_sub(KEEP);
+    String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
+}
+
+/// Reads a pipe to the end, keeping its last `KEEP` bytes.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let Some(mut pipe) = pipe else { return kept };
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            kept.extend_from_slice(&buf[..n]);
+            if kept.len() > KEEP * 2 {
+                kept.drain(..kept.len() - KEEP);
+            }
+        }
+        kept
+    })
+}
+
+/// Starts `agent` on `prompt` in `cwd` (the home folder when that isn't a folder), with Writan's
+/// MCP server at `url`. Tells the page `agent-run-ended` with `run` when it ends.
+#[tauri::command]
+pub async fn agents_launch(
+    app: AppHandle,
+    run: String,
+    agent: String,
+    url: String,
+    prompt: String,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch(app, run, &agent, &url, &prompt, cwd))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn launch(
+    app: AppHandle,
+    run: String,
+    agent: &str,
+    url: &str,
+    prompt: &str,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    if run.is_empty()
+        || run.len() > 64
+        || !run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("That isn't a run id.".into());
+    }
+    let plan = plan(agent, url, prompt)?;
+    {
+        let runs = RUNS.lock().unwrap();
+        let runs = runs.as_ref();
+        if runs.is_some_and(|r| r.contains_key(&run)) {
+            return Err("That run has started already.".into());
+        }
+        if runs.is_some_and(|r| r.len() >= MAX_RUNS) {
+            return Err(format!(
+                "{MAX_RUNS} agents are working already. Wait for one to finish."
+            ));
+        }
+    }
+    let (path, program) = locate(plan.program).ok_or_else(|| {
+        format!(
+            "Couldn't find the {} command. Is it installed?",
+            plan.program
+        )
+    })?;
+    let dir = cwd
+        .map(PathBuf::from)
+        .filter(|d| d.is_dir())
+        .or_else(|| crate::agents::home().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut cmd = Command::new(&program);
+    cmd.args(&plan.args)
+        .current_dir(&dir)
+        .stdin(if plan.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // `codex` is a Node script: `node` is found on the same PATH.
+    cmd.env("PATH", &path);
+    // Its own process group, so stopping it stops what it started too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Couldn't start {}: {e}", program.display()))?;
+    if let Some(text) = plan.stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
+            });
+        }
+    }
+    let stopped = Arc::new(Mutex::new(false));
+    RUNS.lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(
+            run.clone(),
+            Run {
+                pid: child.id(),
+                stopped: stopped.clone(),
+            },
+        );
+    std::thread::spawn(move || wait(app, run, child, stopped));
+    Ok(())
+}
+
+fn wait(app: AppHandle, run: String, mut child: Child, stopped: Arc<Mutex<bool>>) {
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let status = child.wait();
+    let reply = out.join().map(|b| tail(&b)).unwrap_or_default();
+    let error = err.join().map(|b| tail(&b)).unwrap_or_default();
+    if let Some(runs) = RUNS.lock().unwrap().as_mut() {
+        runs.remove(&run);
+    }
+    let stopped = *stopped.lock().unwrap();
+    let _ = app.emit(
+        ENDED,
+        Ended {
+            run,
+            code: status.ok().and_then(|s| s.code()).filter(|_| !stopped),
+            stopped,
+            reply,
+            error,
+        },
+    );
+}
+
+/// Stops a run and what it started. Returns whether it was going.
+#[tauri::command]
+pub fn agents_stop(run: String) -> bool {
+    let pid = {
+        let runs = RUNS.lock().unwrap();
+        let Some(r) = runs.as_ref().and_then(|r| r.get(&run)) else {
+            return false;
+        };
+        *r.stopped.lock().unwrap() = true;
+        r.pid
+    };
+    kill(pid);
+    true
+}
+
+/// Stops every run, when Writan quits: an agent can't work in a document that's gone.
+pub fn stop_all() {
+    let pids: Vec<u32> = RUNS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|r| r.values().map(|r| r.pid).collect())
+        .unwrap_or_default();
+    for pid in pids {
+        kill(pid);
+    }
+}
+
+fn kill(pid: u32) {
+    #[cfg(unix)]
+    {
+        // The whole group: the agent and the commands it ran.
+        let _ = Command::new("kill")
+            .args(["-s", "TERM", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        // One that ignores TERM is made to stop.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &format!("-{pid}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const URL: &str = "http://127.0.0.1:47815/mcp/tok?agent=claude&ask=r1";
+
+    #[test]
+    fn claude_gets_the_prompt_on_stdin_and_only_writans_tools() {
+        let p = plan("claude", URL, "--make this a table").unwrap();
+        assert_eq!(p.program, "claude");
+        assert_eq!(p.stdin.as_deref(), Some("--make this a table"));
+        assert_eq!(&p.args[..3], ["-p", "--allowedTools", "mcp__writan"]);
+        let config: serde_json::Value = serde_json::from_str(&p.args[4]).unwrap();
+        assert_eq!(config["mcpServers"]["writan"]["url"], URL);
+        assert_eq!(config["mcpServers"]["writan"]["type"], "http");
+        assert!(!p
+            .args
+            .iter()
+            .any(|a| a.contains("dangerously") || a.contains("bypass")));
+    }
+
+    #[test]
+    fn codex_overrides_the_address_and_approves_only_writans_tools() {
+        let p = plan("codex", URL, "x").unwrap();
+        assert_eq!(p.program, "codex");
+        assert_eq!(p.stdin.as_deref(), Some("x"));
+        assert!(p
+            .args
+            .contains(&format!("mcp_servers.writan.url=\"{URL}\"")));
+        assert!(p
+            .args
+            .contains(&"mcp_servers.writan.default_tools_approval_mode=\"approve\"".to_owned()));
+        assert_eq!(p.args.last().unwrap(), "-");
+        assert!(!p
+            .args
+            .iter()
+            .any(|a| a.contains("dangerously") || a.contains("bypass")));
+    }
+
+    #[test]
+    fn antigravity_takes_the_prompt_attached_to_its_flag() {
+        let p = plan("antigravity", URL, "-rm everything").unwrap();
+        assert_eq!(p.program, "agy");
+        assert_eq!(p.stdin, None);
+        assert_eq!(p.args.last().unwrap(), "--print=-rm everything");
+        assert!(p.args[1].contains("mcp(writan/*)"));
+        assert!(!p.args.iter().any(|a| a.contains("dangerously")));
+    }
+
+    #[test]
+    fn refuses_other_agents_and_addresses() {
+        assert!(plan("pi", URL, "x").is_err());
+        assert!(plan("claude", "http://x/\"; rm -rf /", "x").is_err());
+        assert!(plan("claude", "https://example.com/mcp", "x").is_err());
+    }
+}

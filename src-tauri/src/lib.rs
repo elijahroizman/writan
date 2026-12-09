@@ -1,3 +1,4 @@
+mod agent_launch;
 mod agents;
 mod analytics;
 mod cli;
@@ -395,6 +396,8 @@ pub fn run() {
             agents::agents_install_mcp,
             agents::agents_remove,
             agents::agents_sync,
+            agent_launch::agents_launch,
+            agent_launch::agents_stop,
             themes::themes_read,
             themes::theme_background,
             themes::theme_publish,
@@ -430,6 +433,7 @@ pub fn run() {
         // Quitting ends what's shared, as stopping would, and lets the last usage events go.
         RunEvent::Exit => {
             collab::end_on_exit();
+            agent_launch::stop_all();
             analytics::wait_on_exit();
         }
         _ => {
