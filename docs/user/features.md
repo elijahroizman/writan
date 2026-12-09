@@ -159,7 +159,7 @@ Every theme stays readable, whether it's built in, imported or your own. Where a
 
 ### Dark pages
 
-In dark mode, Word, PowerPoint, Excel and PDF documents show dark pages with light text. Colors the author picked are turned to the same hue at a lightness that reads on the dark page: a dark-blue heading becomes light blue, a black table border becomes a light line, and a pale cell fill becomes a dark one. Pictures and charts keep their real colors. A slide with a dark or picture background, and a scanned PDF page, stays as it is.
+In dark mode, Word, PowerPoint, Excel and PDF documents show dark pages with light text. Colors the author picked are turned to the same hue at a lightness that reads on the dark page: a dark-blue heading becomes light blue, a black table border becomes a light line, and a pale cell fill becomes a dark one. Pictures and charts keep their real colors. A slide with a dark or picture background, and a scanned PDF page, stays as it is. In a PDF, a picture with see-through parts, like a logo, turns with the page, so a black logo stays readable.
 
 The file never changes. Saving, printing, exporting, sharing and what others see in light mode all use the real colors. To check how a page prints, click the half-filled circle in the bar under the document to see the real white page, and click it again to go back. **Dark pages in dark mode** in the command palette does the same. A theme sets the dark page's color with `page` in its dark colors, like `"variants": { "dark": { "page": "#202124" } }`.
 

@@ -329,7 +329,7 @@ function pixelMap(dark: DarkPage) {
   return pixels.map
 }
 
-/** Whether a picture has see-through pixels, by page, place and size. Cleared with the document. */
+/** Whether a picture has see-through pixels, by page, object path, bounds and size. Cleared with the document. */
 const seeThroughs = new Map<string, boolean>()
 const MAX_SEE_THROUGHS = 2048
 
@@ -388,18 +388,19 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, 
       mod.FPDF_PageToDevice(pagePtr, 0, 0, across, down, 0, x, y, point, point + 4)
       return [(mod.pdfium.getValue(point, 'i32') * p.size.width) / across, (mod.pdfium.getValue(point + 4, 'i32') * p.size.height) / down]
     }
-    const visit = (obj: number, toPage: Matrix, depth: number) => {
+    // `path`: the object's index on the page, then in each drawing it's inside.
+    const visit = (obj: number, toPage: Matrix, path: string, depth: number) => {
       const type = mod.FPDFPageObj_GetType(obj)
       if (type === 5 /* FPDF_PAGEOBJ_FORM */ && depth < 4) {
         if (!mod.FPDFPageObj_GetMatrix(obj, m)) return
         const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(m + o)) as Matrix)
         const n = mod.FPDFFormObj_CountObjects(obj)
-        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
+        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, `${path}/${i}`, depth + 1)
         return
       }
       if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const [l, b, r, t] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-      if (seeThrough(pagePtr, obj, `${key}:${depth}:${[l, b, r, t].join()}:${mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)}`)) return
+      if (seeThrough(pagePtr, obj, `${key}:${path}:${[l, b, r, t].join()}:${mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)}`)) return
       const [ma, mb, mc, md, me, mf] = toPage
       const corners = [
         [l, b],
@@ -412,7 +413,7 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, 
       out.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
     }
     const n = mod.FPDFPage_CountObjects(pagePtr)
-    for (let i = 0; i < n; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), [1, 0, 0, 1, 0, 0], 0)
+    for (let i = 0; i < n; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), [1, 0, 0, 1, 0, 0], String(i), 0)
     return out
   } finally {
     free(m)
