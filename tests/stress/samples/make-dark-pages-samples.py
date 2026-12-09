@@ -141,4 +141,9 @@ c.setFillColor(HexColor('#FFFFFF')); c.drawString(382, y - 35, 'White on dark bl
 from reportlab.lib.utils import ImageReader
 c.drawImage(ImageReader(picture()), 54, y - 330, width=400, height=225)
 c.setFillColor(HexColor('#000000')); c.drawString(54, y - 355, 'The picture above keeps its real colors.')
+# A logo with see-through corners (a soft mask): the paper around it turns dark with the page.
+logo = Image.new('RGBA', (240, 120), (0, 0, 0, 0))
+ImageDraw.Draw(logo).ellipse([60, 0, 180, 120], fill=(230, 60, 40, 255))
+lb = BytesIO(); logo.save(lb, 'PNG'); lb.seek(0)
+c.drawImage(ImageReader(lb), 432, H - 112, width=120, height=60, mask='auto')
 c.showPage(); c.save()

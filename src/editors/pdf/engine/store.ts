@@ -375,7 +375,8 @@ export class DocStore {
     const colors = dark?.key ?? ''
     const have = this.thumbs.get(String(page.key))
     if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return Promise.resolve(have)
-    const job = `${page.key}:${page.rotation}:${rev}:${colors}`
+    // A file preview's real one is its own job: the sidebar's would drop it when the colors change.
+    const job = `${page.key}:${page.rotation}:${rev}:${colors}${real ? ':real' : ''}`
     let pending = this.thumbJobs.get(job)
     if (!pending) {
       const ctrl = new AbortController()

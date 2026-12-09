@@ -329,12 +329,52 @@ function pixelMap(dark: DarkPage) {
   return pixels.map
 }
 
+/** Whether a picture has see-through pixels, by page, place and size. Cleared with the document. */
+const seeThroughs = new Map<string, boolean>()
+const MAX_SEE_THROUGHS = 2048
+
+/**
+ * Whether a picture lets the paper show through: a soft mask or an alpha channel, which
+ * FPDFPageObj_HasTransparency doesn't see, shows in the picture drawn on its own.
+ */
+function seeThrough(pagePtr: number, obj: number, id: string): boolean {
+  if (mod.FPDFPageObj_HasTransparency(obj)) return true
+  const known = seeThroughs.get(id)
+  if (known !== undefined) return known
+  let found = false
+  const bitmap = mod.FPDFImageObj_GetRenderedBitmap(ctx().docPtr, pagePtr, obj)
+  if (bitmap) {
+    try {
+      if (mod.FPDFBitmap_GetFormat(bitmap) === 4 /* FPDFBitmap_BGRA */) {
+        const width = mod.FPDFBitmap_GetWidth(bitmap)
+        const height = mod.FPDFBitmap_GetHeight(bitmap)
+        const stride = mod.FPDFBitmap_GetStride(bitmap)
+        const buf = mod.FPDFBitmap_GetBuffer(bitmap)
+        const bytes = heap().HEAPU8
+        for (let y = 0; y < height && !found; y++) {
+          for (let i = buf + y * stride + 3, end = i + width * 4; i < end; i += 4) {
+            if (bytes[i] < 255) {
+              found = true
+              break
+            }
+          }
+        }
+      }
+    } finally {
+      mod.FPDFBitmap_Destroy(bitmap)
+    }
+  }
+  if (seeThroughs.size >= MAX_SEE_THROUGHS) seeThroughs.clear()
+  seeThroughs.set(id, found)
+  return found
+}
+
 /**
  * Where the page's pictures are, in display points (left, top, right, bottom): a dark page
  * leaves them in their real colors. Pictures inside drawings (form XObjects) count too. One with
  * see-through parts (a logo) shows the paper through them, so it's mapped with the page.
  */
-function pictureBoxes(pagePtr: number, p: PdfPageObject): [number, number, number, number][] {
+function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, number, number, number][] {
   const out: [number, number, number, number][] = []
   const m = scratch(24)
   const rect = scratch(16)
@@ -357,8 +397,9 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject): [number, number, numbe
         for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
         return
       }
-      if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || mod.FPDFPageObj_HasTransparency(obj) || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
+      if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const [l, b, r, t] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+      if (seeThrough(pagePtr, obj, `${key}:${depth}:${[l, b, r, t].join()}:${mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)}`)) return
       const [ma, mb, mc, md, me, mf] = toPage
       const corners = [
         [l, b],
@@ -418,7 +459,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   const form = hasForms ? openForm(pc.pagePtr) : null
   const map = dark ? pixelMap(dark) : null
   // The pictures, in device pixels of the whole rendering.
-  const pictures = map ? pictureBoxes(pc.pagePtr, p).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
+  const pictures = map ? pictureBoxes(pc.pagePtr, p, key).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
   try {
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
@@ -1601,6 +1642,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   forgetPhotos()
   forgetPages()
+  seeThroughs.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
