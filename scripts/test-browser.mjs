@@ -83,6 +83,7 @@ if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no test
 // Browser tests kept out of `all`, each with why. scripts/check-repo-files.mjs requires every
 // tests/stress/{ui,native}/*.mjs file except ui/harness.mjs to appear in `all` or here.
 export const notInCI = [
+  ['tests/stress/ui/agents-ask.mjs', 'needs standalone collab_relay with MCP and a development build'],
   ['tests/stress/ui/agents.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-editing.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-messages.mjs', 'needs two standalone collab_relay instances with MCP'],

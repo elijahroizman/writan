@@ -7,6 +7,7 @@ On Windows and Linux, use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. There, Ct
 | | |
 | --- | --- |
 | Command palette: search commands, open tabs and recent files | ⌘K |
+| Ask an agent at the selection (Word, PowerPoint, Excel, in the app) | ⌘J |
 | New file (pick the kind) | ⌘N |
 | Open files or a folder (the dialog's **Open Folder** button, or pick a folder on a Mac) | ⌘O |
 | Show or hide the folder | ⇧⌘E |

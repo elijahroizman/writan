@@ -73,6 +73,62 @@
   border-top-left-radius: 0;
 }
 
+/* An agent working on what the person asked: its name stays, with a pulse and a stop button. */
+.peer-tags.working {
+  animation: none;
+  opacity: 1;
+}
+
+.peer-tag.working {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--peer-scale, 1));
+  padding-right: calc(2px * var(--peer-scale, 1));
+}
+
+.peer-working {
+  width: calc(6px * var(--peer-scale, 1));
+  height: calc(6px * var(--peer-scale, 1));
+  border-radius: 50%;
+  background: #fff;
+  animation: peer-working 1.2s ease-in-out infinite;
+}
+
+@keyframes peer-working {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.peer-stop {
+  display: inline-grid;
+  place-items: center;
+  width: calc(14px * var(--peer-scale, 1));
+  height: calc(14px * var(--peer-scale, 1));
+  padding: 0;
+  border: 0;
+  border-radius: calc(2px * var(--peer-scale, 1));
+  background: rgb(255 255 255 / 0.22);
+  color: #fff;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.peer-stop svg {
+  width: calc(8px * var(--peer-scale, 1));
+  height: calc(8px * var(--peer-scale, 1));
+}
+
+.peer-stop:hover {
+  background: rgb(255 255 255 / 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .peer-working {
+    animation: none;
+  }
+}
+
 .peer-caret:hover .peer-tags {
   animation: none;
   opacity: 1;

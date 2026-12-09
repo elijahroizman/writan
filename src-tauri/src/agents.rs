@@ -87,7 +87,7 @@ fn spec(agent: &str) -> Result<&'static AgentSpec, String> {
         .ok_or_else(|| "Writan doesn't know that agent.".to_owned())
 }
 
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home() -> Result<PathBuf, String> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .ok_or_else(|| "Couldn't find your home folder.".to_owned())

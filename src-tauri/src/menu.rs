@@ -193,6 +193,8 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Item("find", "Find…", Some("CmdOrCtrl+F")),
             // Word's keys: Control-H on a Mac, where ⌘H hides the app.
             Item("replace", "Find and Replace…", Some(replace_accel)),
+            Sep,
+            Item("ask-agent", "Ask an Agent…", Some("CmdOrCtrl+J")),
         ],
     )?
     .build()?;
