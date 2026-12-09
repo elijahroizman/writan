@@ -3,6 +3,7 @@ import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, I
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
+import { focusActiveEditorIfIdle } from '../lib/editorFocus'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
@@ -136,7 +137,10 @@ export default function SettingsPanel() {
       }
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      focusActiveEditorIfIdle()
+    }
   }, [setOpen])
 
   const q = query.trim().toLowerCase()

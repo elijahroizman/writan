@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, UndoRedoButtons, Workbench } from '../../components/Workbench'
 import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
-import { canAutoFocusEditor } from '../../lib/editorFocus'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { TextFile } from '../../lib/textcodec'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
@@ -67,7 +67,10 @@ export default function TextEditor({ tab, active }: EditorProps) {
   }, [])
 
   useEffect(() => {
-    if (active && canAutoFocusEditor()) viewRef.current?.focus()
+    if (!active) return
+    const focus = () => viewRef.current?.focus()
+    if (canAutoFocusEditor()) focus()
+    return registerActiveEditorFocus(focus)
   }, [active])
 
   useEffect(

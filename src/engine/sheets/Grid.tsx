@@ -4,7 +4,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
-import { canAutoFocusEditor } from '../../lib/editorFocus'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import { ChartSvg } from './Chart'
@@ -145,6 +145,13 @@ export const Grid = memo(function Grid({
   useEffect(() => {
     if (active && editing === null && canAutoFocusEditor()) inputRef.current?.focus({ preventScroll: true })
   }, [active, editing, engine])
+
+  const focusGridRef = useRef(() => {})
+  focusGridRef.current = () => {
+    if (selectedChart !== null) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
+    else if (editing === null) inputRef.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => (active ? registerActiveEditorFocus(() => focusGridRef.current()) : undefined), [active])
 
   const st = engine.state
   const sheet = st.sheet
