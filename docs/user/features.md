@@ -194,11 +194,19 @@ Themes saved as `<name>.json` in the themes folder show up in Settings as you sa
 }
 ```
 
-An agent on this computer with Writan's MCP server can restyle Writan for you: ask it, for example, to "give Writan a solarized theme". It publishes a theme to the themes folder and switches Writan to it. Ask it to go back to Writan's own theme to undo it.
+An agent on this computer with Writan's MCP server can restyle Writan for you: ask it, for example, to "give Writan a solarized theme". It publishes a theme to the themes folder, switches Writan to it and looks at the window to check. Ask it to go back to Writan's own theme to undo it. A theme is for colors, a background picture and CSS. For anything else, the agent changes the interface itself, as the next section says.
 
 This all follows [T3 Code](https://github.com/pingdotgg/t3code)'s themes.
 
 **App icon** offers Dark (the default), Blue and Light, with the logo in the theme's accent color. On macOS, it changes the Dock icon while the app is open. Finder always uses the default, as does the Dock when the app is closed. On Windows and Linux, it changes the window and taskbar icon. The choice is saved and applied each time the app opens.
+
+### Changing the interface
+
+Themes change colors. For anything else, an agent on this computer can change Writan's interface itself. Ask it to put the sidebar on the other side, below the document or floating over it, to square off the tabs, or to add a button. Writan's interface is open source, so the agent gets the source of your version, changes it, builds it and asks Writan to load the build. Only the interface changes. Opening and saving files, sharing and the agents' server stay as installed, and the agent builds with the Office engines of the Writan you have.
+
+Writan asks you before it loads a changed interface, because one can do anything Writan's own can, including opening, changing and deleting your files. Use one only if you or your agent made it. While it's in use, Writan reloads it each time the agent builds it again, and the agent looks at the window to check its work. Your settings, open tabs and unsaved changes carry over. A **Changed interface** badge sits in the window's corner.
+
+To go back to Writan's own, click the badge, choose **View › Use Writan's Own Interface** on macOS and Windows, or use **Settings › Appearance › Interface**. If the changed interface hides those, hold Shift while Writan starts, or run `writan --default-frontend`. On a Mac, the command works when Writan isn't open, and a command line installed before this version needs installing again to know it. A changed interface that doesn't show anything within 20 seconds is replaced by Writan's own until the agent builds it again. It works only with the version of Writan it was built from, so after an update Writan starts with its own and says so, and the agent builds it again from the new version. To load a build yourself, click **Load…** under **Settings › Appearance › Interface** and pick the folder that `npm run frontend` wrote. Agents read the steps from Writan's MCP server, in `read_app_frontend` with `guide: true`.
 
 ## Command line
 
@@ -208,6 +216,7 @@ Like `code` for VS Code, `writan` opens things from a terminal:
 writan .              # this folder, in the folder sidebar
 writan notes.md       # a file; a new Markdown, text or LaTeX file is created empty
 writan a.pdf b.docx   # several files, each in a tab
+writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
 On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It finds Writan by its app ID, so moving the app doesn't break it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.

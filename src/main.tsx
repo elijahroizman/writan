@@ -4,6 +4,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import Root from 'virtual:app-shell'
 import { startAppIcon } from './lib/app-icon'
+import { startFrontendReload } from './lib/frontend'
 import { startAppearance } from './state/appearance'
 import { getEditor, useWorkspace } from './state/workspace'
 import { useChat, useCollab } from './collab/state'
@@ -20,6 +21,7 @@ import './styles/app.css'
 
 startAppearance()
 startAppIcon()
+startFrontendReload()
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.

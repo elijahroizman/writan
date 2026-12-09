@@ -1,11 +1,20 @@
 import { build, defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, normalize, relative, resolve } from 'node:path'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+/** The commit being built, so agents can fetch the source that matches the app (`frontendKit`). */
+const commit = (() => {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+})()
 const { version: mathjaxVersion } = JSON.parse(readFileSync(new URL('./node_modules/mathjax-full/package.json', import.meta.url), 'utf8')) as { version: string }
 
 const host = process.env.TAURI_DEV_HOST
@@ -178,8 +187,66 @@ function bundledPlugins(): Plugin {
   }
 }
 
+/** The Office engines' WebAssembly, built from crates/ by scripts/engine.mjs. */
+const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm']
+
+/** A changed frontend's build (`npm run frontend`, scripts/frontend.mjs), loaded into the installed app. */
+const changedFrontend = process.env.WRITAN_FRONTEND === '1'
+
+/**
+ * What get_frontend_source copies into a checkout of the source, so a changed frontend builds
+ * without Rust (src-tauri/src/frontend.rs `frontend_source`): each engine's JavaScript and types,
+ * kept in frontend-kit/, and its WebAssembly, which the app already has in assets/.
+ * frontend-kit/manifest.json names the commit the app was built from, so agents fetch the same source,
+ * and lists each file's place in the source and in the app.
+ */
+function frontendKit(): Plugin {
+  let outDir = 'dist'
+  return {
+    name: 'writan:frontend-kit',
+    apply: 'build',
+    configResolved: (config) => void (outDir = resolve(config.root, config.build.outDir)),
+    closeBundle() {
+      const assets = existsSync(join(outDir, 'assets')) ? readdirSync(join(outDir, 'assets')) : []
+      const files: { to: string; from: string }[] = []
+      for (const dir of ENGINE_DIRS) {
+        const source = join(import.meta.dirname, dir)
+        if (!existsSync(source)) throw new Error(`${dir} is missing. Run npm run engine first.`)
+        for (const name of readdirSync(source).sort()) {
+          if (name.endsWith('.stamp.json')) continue
+          const to = `${dir}/${name}`
+          if (name.endsWith('.wasm')) {
+            const stem = name.slice(0, -'.wasm'.length)
+            const built = assets.filter((a) => a.startsWith(`${stem}-`) && a.endsWith('.wasm'))
+            if (built.length !== 1) throw new Error(`Expected one built copy of ${to} in assets/, found ${built.length}.`)
+            files.push({ to, from: `assets/${built[0]}` })
+          } else {
+            mkdirSync(join(outDir, 'frontend-kit', dir), { recursive: true })
+            cpSync(join(source, name), join(outDir, 'frontend-kit', dir, name))
+            files.push({ to, from: `frontend-kit/${to}` })
+          }
+        }
+      }
+      writeFileSync(join(outDir, 'frontend-kit', 'manifest.json'), `${JSON.stringify({ commit, files }, null, 2)}\n`)
+    },
+  }
+}
+
+/** Says which Writan a changed frontend was built for. The app loads only its own version's. */
+function frontendManifest(): Plugin {
+  let outDir = 'dist-frontend'
+  return {
+    name: 'writan:frontend-manifest',
+    apply: 'build',
+    configResolved: (config) => void (outDir = resolve(config.root, config.build.outDir)),
+    closeBundle() {
+      writeFileSync(join(outDir, 'writan-frontend.json'), `${JSON.stringify({ writan: version, commit, built: new Date().toISOString() }, null, 2)}\n`)
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), servePlugins(), bundledPlugins()],
+  plugins: [react(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
   define: { __APP_VERSION__: JSON.stringify(version), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
   clearScreen: false,
   resolve: {
