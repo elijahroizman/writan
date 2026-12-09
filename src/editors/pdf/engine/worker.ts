@@ -331,7 +331,8 @@ function pixelMap(dark: DarkPage) {
 
 /**
  * Where the page's pictures are, in display points (left, top, right, bottom): a dark page
- * leaves them in their real colors. Pictures inside drawings (form XObjects) count too.
+ * leaves them in their real colors. Pictures inside drawings (form XObjects) count too. One with
+ * see-through parts (a logo) shows the paper through them, so it's mapped with the page.
  */
 function pictureBoxes(pagePtr: number, p: PdfPageObject): [number, number, number, number][] {
   const out: [number, number, number, number][] = []
@@ -356,7 +357,7 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject): [number, number, numbe
         for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
         return
       }
-      if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
+      if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || mod.FPDFPageObj_HasTransparency(obj) || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const [l, b, r, t] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
       const [ma, mb, mc, md, me, mf] = toPage
       const corners = [

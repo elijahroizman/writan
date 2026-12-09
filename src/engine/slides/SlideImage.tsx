@@ -38,9 +38,14 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
     }
   }, [lazy])
   const scale = width / engine.width
-  const shown = visible ? (real ? { html: engine.html(index), dark: false } : engine.screenHtml(index)) : null
+  const shown = visible ? (real ? { html: engine.html(index), paper: null } : engine.screenHtml(index)) : null
   return (
-    <div ref={ref} className="slide-preview" data-page-colors={shown?.dark ? '' : undefined} style={{ width, height: engine.height * scale }}>
+    <div
+      ref={ref}
+      className="slide-preview"
+      data-page-colors={shown?.paper ? '' : undefined}
+      style={{ width, height: engine.height * scale, ...(shown?.paper ? { ['--slide-paper' as string]: shown.paper } : {}) }}
+    >
       {shown && (
         <div
           className="slide-surface"

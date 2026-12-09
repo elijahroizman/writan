@@ -63,8 +63,8 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // The colors in a page's HTML, as paint.ts and crates/office-engine/src/html.rs write them: a
 // rectangle's background, a line's border or stroke, and a path's fill and stroke. Text colors
 // are classes (the style sheet's). Characters in text and links are escaped, so `"` only ever
-// closes an attribute.
-const COLORS = /(px;background:)([^"<>]*)(")|(px;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+// closes an attribute and `<` only ever opens an element.
+const COLORS = /(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
 function mapAll(html: string, dark: DarkPage): string {
   return html.replace(COLORS, (all, bgA, bg, bgZ, lineA, line, lineZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
@@ -109,13 +109,16 @@ export function darkHtml(html: string, dark = current): string {
   return out + mapAll(html.slice(at), dark)
 }
 
-/** Whether a slide is drawn dark: one on white or a light fill is; a dark or picture one stays as it is. */
-export function slideTakesDarkPage(html: string): boolean {
+/**
+ * The background a slide drawn dark had, or null for a slide that stays as it is: one on white or
+ * a light fill is drawn dark; a dark or picture one isn't. A chart keeps it behind it.
+ */
+export function slidePaper(html: string): string | null {
   const bg = /^<div class="rc" style="[^"]*;background:([^"<>]*)"><\/div>(<div class="im" style="left:0px;top:0px)?/.exec(html)
-  if (!bg || bg[2]) return false
+  if (!bg || bg[2]) return null
   const c = parseColor(bg[1])
   // Light enough that black text was meant to read on it.
-  return !!c && c[3] === 1 && 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) > 0.4
+  return c && c[3] === 1 && 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) > 0.4 ? bg[1] : null
 }
 
 const lin = (v: number) => {

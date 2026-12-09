@@ -385,7 +385,7 @@ export class DocStore {
       const scale = (THUMB_WIDTH * devicePixelRatioCapped()) / page.width
       pending = this.engine
         .call('render', [page.key, scale, null, dark && { page: dark.page, ink: dark.ink }], { priority, signal: ctrl.signal })
-        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap))
+        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap, real))
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)
           return null
@@ -428,13 +428,13 @@ export class DocStore {
     void this.encode(canvas).then((blob) => blob && this.putThumb(page.key, page.rotation, rev, colors, blob))
   }
 
-  private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap): Promise<Thumb | null> {
+  private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap, real: boolean): Promise<Thumb | null> {
     const canvas = document.createElement('canvas')
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     drawBitmap(canvas, bitmap)
     const blob = await this.encode(canvas)
-    return blob ? this.putThumb(key, rotation, rev, colors, blob) : null
+    return blob ? this.putThumb(key, rotation, rev, colors, blob, real) : null
   }
 
   private encode(canvas: HTMLCanvasElement) {
@@ -443,12 +443,16 @@ export class DocStore {
     })
   }
 
-  private putThumb(key: number, rotation: number, rev: number, colors: string, blob: Blob): Thumb | null {
+  /**
+   * Keeps a thumbnail drawn in the colors pages show now. One in other colors is dropped, unless
+   * it's the `real` one a file preview asked for, which gets it to free.
+   */
+  private putThumb(key: number, rotation: number, rev: number, colors: string, blob: Blob, real = false): Thumb | null {
     if (this.destroyed) return null
     const have = this.thumbs.get(String(key))
-    if (have && have.rev > rev) return have
+    if (have && have.rev > rev && have.colors === colors) return have
+    if (colors !== (darkPage()?.key ?? '')) return real ? { url: URL.createObjectURL(blob), rotation, rev, colors, uncached: true } : null
     const thumb: Thumb = { url: URL.createObjectURL(blob), rotation, rev, colors }
-    if (colors !== (darkPage()?.key ?? '')) return { ...thumb, uncached: true }
     this.thumbs.set(String(key), thumb, blob.size)
     this.emitThumb(key)
     return thumb

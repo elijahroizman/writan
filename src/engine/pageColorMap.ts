@@ -27,8 +27,6 @@ const WHITE: Rgb = [255, 255, 255]
 const BLACK: Rgb = [0, 0, 0]
 /** A color this close to white is light text or a line drawn for a dark fill: it stays. */
 const PALE = 1.15
-/** A fill at least this dark under white text is left as it is, and so is its white text. */
-const DARK_FILL = 3
 /** Text reads at 4.5:1; colors that read better than that on paper keep that much on the page. */
 const READS = 4.5
 
@@ -62,7 +60,8 @@ export function mapRgb(c: Rgb, role: PageRole, dark: DarkPage): Rgb {
     const need = Math.min(onPaper, READS)
     return shade(turn(c, dark), (x) => contrast(x, dark.page) >= need, true)
   }
-  if (contrast(c, WHITE) >= DARK_FILL) return c
+  // Dark enough that the ink reads on it: it stays, and so does white text on it.
+  if (contrast(c, dark.ink) >= READS) return c
   const need = Math.min(contrast(c, BLACK), READS)
   return shade(turn(c, dark), (x) => contrast(x, dark.ink) >= need, false)
 }
@@ -77,7 +76,8 @@ export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
 
 /**
  * A table for a picture's pixels (a PDF page, where nothing says what's text and what's a fill):
- * every color turned over, and lightened where it's colored and too dark to read on the page.
+ * every color turned over, and lightened where it's colored and reads less well on the page than
+ * it did on paper.
  * Indexed by 5-6-5 bits of red, green and blue; built as it's used.
  */
 export class PixelMap {
@@ -107,7 +107,8 @@ export class PixelMap {
     let c = turn([r, g, b], this.dark)
     // Colored text (a pure blue link) can turn over to a shade too dark to read; grays can't. Pale
     // colors are fills, which stay dark under the text on them.
-    if (Math.max(r, g, b) - Math.min(r, g, b) > 24 && contrast([r, g, b], WHITE) >= 3) c = shade(c, (x) => contrast(x, this.dark.page) >= 3, true)
+    const onPaper = contrast([r, g, b], WHITE)
+    if (Math.max(r, g, b) - Math.min(r, g, b) > 24 && onPaper >= 3) c = shade(c, (x) => contrast(x, this.dark.page) >= Math.min(onPaper, READS), true)
     const [x, y, z] = c.map((v) => Math.round(Math.min(255, Math.max(0, v))))
     // The top bit marks the entry as built (alpha isn't stored).
     return (x | (y << 8) | (z << 16) | (1 << 24)) >>> 0
