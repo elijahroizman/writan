@@ -31,11 +31,14 @@ const { browser, page, logs } = await launch({
         if (cmd === 'agents_installed') return { mcp: args.agent !== 'antigravity', skill: true, present: true }
         if (cmd === 'agents_launch') {
           if (window.__launchError) throw window.__launchError
+          // Finding the command can take a while (a login shell); the run counts from then on.
+          if (window.__launchDelay) await new Promise((r) => setTimeout(r, window.__launchDelay))
           window.__launches.push(args)
           return null
         }
         if (cmd === 'agents_stop') {
           window.__stops.push(args.run)
+          if (!window.__launches.some((l) => l.run === args.run)) return false
           window.__ended({ run: args.run, code: null, stopped: true, reply: '', error: '' })
           return true
         }
@@ -176,6 +179,55 @@ try {
   await page.locator('.ask-note.failed').waitFor()
   check('a launch that fails says why', (await page.locator('.ask-note.failed').innerText()).includes('Couldn’t find the codex command'))
   if (shots) await shot(page, `${shots}/ask-failed.png`, page.locator('.view[data-active="true"]'))
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+
+  // Stop pressed while Writan is still finding the command: the run is stopped once it starts.
+  await page.evaluate(() => {
+    window.__launchError = null
+    window.__launchDelay = 1500
+  })
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  await page.keyboard.type('Shorten this')
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'Stop Codex' }).click()
+  await page.waitForFunction(() => window.__launches.length === 3)
+  const l3 = (await launches())[2]
+  await page.waitForFunction((run) => window.__stops.filter((r) => r === run).length === 2, l3.run)
+  check('a run stopped while starting is stopped once it starts', true)
+  await page.evaluate(() => (window.__launchDelay = 0))
+
+  // Closing the document stops its agent.
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  await page.keyboard.type('Shorten this')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => window.__launches.length === 4)
+  const l4 = (await launches())[3]
+  // Closed without asking about saving it.
+  await page.evaluate((tab) => {
+    const ws = window.__workspace.useWorkspace
+    ws.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab ? { ...t, dirty: false } : t)) }))
+    void ws.getState().closeTab(tab)
+  }, tab)
+  await page.waitForFunction((tab) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.id === tab), tab)
+  await page.waitForFunction((run) => window.__stops.includes(run), l4.run)
+  check('closing the document stops its agent', true)
+
+  // In a presentation, the words picked inside a shape go with the slide and shape.
+  await page.getByRole('button', { name: /New presentation/ }).first().click()
+  await page.locator('.sc-slide').first().waitFor()
+  // The new presentation's title, a little left of the middle of the slide.
+  const slide = await page.locator('.sc-slide').first().boundingBox()
+  await page.mouse.dblclick(slide.x + slide.width * 0.28, slide.y + slide.height * 0.4)
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  await page.keyboard.type('Make it shorter')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => window.__launches.length === 5)
+  const l5 = (await launches())[4]
+  check('the prompt has the words picked in the shape', /slide 1, shape "[^"]+" “[^”]+”, typing, this text:\n“Presentation title”/.test(l5.prompt), l5.prompt)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))
 } finally {

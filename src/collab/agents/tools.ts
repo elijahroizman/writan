@@ -144,8 +144,12 @@ export class AgentSession {
       }, rejectEngine)
     }).catch((err) => Promise.reject(err instanceof ToolError ? err : new ToolError(String((err as Error)?.message ?? err))))
     const copy = { id, tab, kind: doc.kind, engine }
-    // An ask's agent: its caret shows it's working (cursors.tsx).
-    if (this.ask) void import('./ask').then((m) => this.ask && m.askJoined(this.ask, tab, id.slice('agent:'.length)))
+    // An ask's agent: its caret shows it's working (cursors.tsx). One whose run had no address
+    // of its own is known by joining the ask's document.
+    void import('./ask').then((m) => {
+      this.ask ??= m.claimAsk(null, who.id, this, tab)
+      if (this.ask) m.askJoined(this.ask, tab, id.slice('agent:'.length))
+    })
     // A copy whose document didn't open leaves again, and the next call joins afresh.
     engine.catch(() => {
       leaveAsAgent(id)

@@ -194,21 +194,22 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
   )
 }
 
-/** Whether the agent's caret, or the outline of what it picked, is in view (cursors.tsx draws them
- * with `data-peer`). Checked twice a second: carets move without telling this. */
-function useInView(client: string | null, tab: string): boolean {
+/** Whether the stop button on the agent's caret (cursors.tsx) can be clicked: drawn, and not
+ * scrolled out of view or under a panel. Checked twice a second: carets move without telling this. */
+function useInView(client: string | null): boolean {
   const [seen, setSeen] = useState(false)
   useEffect(() => {
     if (!client) return setSeen(false)
     const check = () => {
-      const pane = document.querySelector(`.view[data-report-tab="${CSS.escape(tab)}"]`)?.getBoundingClientRect()
-      const r = document.querySelector(`.view[data-report-tab="${CSS.escape(tab)}"] [data-peer="${CSS.escape(client)}"]`)?.getBoundingClientRect()
-      setSeen(!!pane && !!r && r.bottom > pane.top && r.top < pane.bottom && r.right > pane.left && r.left < pane.right)
+      const stop = document.querySelector(`[data-peer="${CSS.escape(client)}"] .peer-stop`)
+      const r = stop?.getBoundingClientRect()
+      const hit = r && r.width ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
+      setSeen(!!hit && !!stop?.contains(hit))
     }
     check()
     const t = window.setInterval(check, 500)
     return () => window.clearInterval(t)
-  }, [client, tab])
+  }, [client])
   return seen
 }
 
@@ -216,7 +217,7 @@ function useInView(client: string | null, tab: string): boolean {
  * something to say. While its caret is in view, the caret says it's working. */
 function AskNote({ ask: a }: { ask: Ask }) {
   const name = AGENTS[a.agent].name
-  const caretShown = useInView(a.state === 'working' ? a.client : null, a.tab)
+  const caretShown = useInView(a.state === 'working' ? a.client : null)
   // A reply goes after a while; a failure stays until it's read and closed.
   useEffect(() => {
     if (a.state !== 'done') return
