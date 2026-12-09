@@ -10,7 +10,7 @@ import { isTauri } from '../../lib/platform'
 import { useAi } from '../../state/ai'
 import { useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
-import type { AgentId } from './identity'
+import { AGENTS, type AgentId } from './identity'
 import { useAgentsStatus } from './status'
 
 /** The agents Writan can start: the ones whose command line runs a job with no window and lets
@@ -144,13 +144,17 @@ export async function connectedAgents(): Promise<AskAgent[]> {
   return ASK_AGENTS.filter((_, i) => found[i])
 }
 
-/** Asks `agent` to do `instruction` at the selection in `tab`. Resolves once it has started. */
+/** Asks `agent` to do `instruction` at the selection in `tab`. Resolves once the ask is under way. */
 export async function ask(tab: string, agent: AskAgent, instruction: string, anchor: Anchor): Promise<void> {
   const local = useAgentsStatus.getState().local
   if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
   const { documents } = await import('./tools')
   const doc = documents().find((d) => d.document === tab)
   if (!doc) throw new Error('Agents can’t work in this document.')
+  // Such an agent is known by joining the document, so two starting in one would be mixed up.
+  if (NO_RUN_ADDRESS.has(agent) && Object.values(useAsk.getState().asks).some((a) => a.agent === agent && a.tab === tab && a.state === 'starting')) {
+    throw new Error(`${AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
+  }
   remember(agent)
   const id = crypto.randomUUID()
   const prompt = promptFor(doc.document, doc.title, instruction, await selectionIn(tab, doc.kind))
@@ -160,14 +164,10 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   const cwd = path && !path.startsWith('browser:') ? path.replace(/[\\/][^\\/]*$/, '') || null : null
   useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, state: 'starting', client: null, note: null } } }))
   await listening()
-  try {
-    const { invoke } = await native()
-    await invoke('agents_launch', { run: id, agent, url, prompt, cwd })
-    // Stopped while Writan was still finding the command: it started anyway, so it stops now.
-    if (!useAsk.getState().asks[id]) await invoke('agents_stop', { run: id }).catch(() => false)
-  } catch (err) {
-    ended(id, 'failed', String((err as Error)?.message ?? err))
-  }
+  // Finding the command can take a few seconds (a login shell): the note shows meanwhile, with Stop.
+  void native()
+    .then(({ invoke }) => invoke('agents_launch', { run: id, agent, url, prompt, cwd }))
+    .catch((err) => ended(id, 'failed', String((err as Error)?.message ?? err)))
 }
 
 /** Stops an ask's agent. */

@@ -34,6 +34,7 @@ export function PeerTags({ peers, moves, scale = 1, below = false }: { peers: Pe
               <button
                 type="button"
                 className="peer-stop"
+                data-ask={ask.id}
                 title={`Stop ${nameOf(p)}`}
                 aria-label={`Stop ${nameOf(p)}`}
                 // The document under it keeps its selection.
