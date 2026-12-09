@@ -128,12 +128,10 @@ export async function startAgents(token: string, launch = true): Promise<void> {
     useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, message: null })
     if (isTauri) {
       // After an update (or a new address or port), an agent set up before may hold an older
-      // address or skill: bring the ones that have one up to date.
-      const [{ invoke }, { default: skill }] = await Promise.all([
-        import('@tauri-apps/api/core'),
-        import('./SKILL.md?raw'),
-      ])
-      void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}`, skill })
+      // address, or the skill older versions installed: bring its address up to date and take
+      // that skill out.
+      const { invoke } = await import('@tauri-apps/api/core')
+      void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}` })
         .then((updated) => updated.length && console.info(`Agents updated: ${updated.join(', ')}`))
         .catch(() => {})
     }

@@ -1,22 +1,22 @@
 //! Setting up AI agents to work with Writan (Settings › AI): adding Writan's MCP server
-//! (`collab/mcp.rs`) and its skill to the agent someone picks.
+//! (`collab/mcp.rs`) to the agent someone picks.
 //!
-//! Each agent keeps these in its own place. Claude Code is told through its CLI, which keeps
-//! its large state file itself. The others' config files are edited here, changing only
-//! Writan's own entry and leaving everything else as it was:
+//! Each agent keeps it in its own place. Claude Code is told through its CLI, which keeps its
+//! large state file itself. The others' config files are edited here, changing only Writan's own
+//! entry and leaving everything else as it was:
 //!
-//! | Agent | MCP server | Skills |
-//! | --- | --- | --- |
-//! | Claude Code | `claude mcp add --transport http --scope user` | `~/.claude/skills` |
-//! | Codex | `~/.codex/config.toml`, `[mcp_servers.writan] url` | `~/.agents/skills` |
-//! | Antigravity | `~/.gemini/config/mcp_config.json`, `mcpServers.writan.serverUrl` | `~/.gemini/config/skills` |
-//! | Grok Build | `~/.grok/config.toml`, `[mcp_servers.writan] url` | `~/.grok/skills` |
-//! | Hermes Agent | `~/.hermes/config.yaml`, `mcp_servers.writan.url` | `~/.hermes/skills` |
-//! | Pi | `~/.pi/agent/mcp.json`, `mcpServers.writan.url` | `~/.agents/skills` |
+//! | Agent | MCP server |
+//! | --- | --- |
+//! | Claude Code | `claude mcp add --transport http --scope user` |
+//! | Codex | `~/.codex/config.toml`, `[mcp_servers.writan] url` |
+//! | Antigravity | `~/.gemini/config/mcp_config.json`, `mcpServers.writan.serverUrl` |
+//! | Grok Build | `~/.grok/config.toml`, `[mcp_servers.writan] url` |
+//! | Hermes Agent | `~/.hermes/config.yaml`, `mcp_servers.writan.url` |
+//! | Pi | `~/.pi/agent/mcp.json`, `mcpServers.writan.url` |
 //!
-//! Pi reads skills from `~/.agents/skills` as well as its own folder, and warns at every start
-//! when the two have a skill with the same name. So it shares Codex's copy, and taking Writan
-//! out of one of them leaves that copy while the other still has Writan's server.
+//! Writan 1.1 and earlier also installed a skill, `writan/SKILL.md`, in each agent's skills
+//! folder. The MCP server's instructions now carry what agents need from it, so `agents_sync`
+//! takes those copies back out (`remove_old_skill`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,15 +28,15 @@ use serde::Serialize;
 /// cannot race with `agents_remove` or concurrent installs.
 static AGENT_MUTATION_LOCK: Mutex<()> = Mutex::new(());
 
-/// The name Writan's server and skill go by in every agent.
+/// The name Writan's server goes by in every agent.
 pub(crate) const NAME: &str = "writan";
 
 struct AgentSpec {
     id: &'static str,
-    product: &'static str,
     /// Relative path under HOME for MCP config, or None when managed via CLI (Claude Code).
     config: Option<&'static str>,
-    skills: &'static str,
+    /// Relative path under HOME where Writan 1.1 and earlier put its skill.
+    old_skills: &'static str,
     own_folder: &'static str,
 }
 
@@ -44,44 +44,38 @@ struct AgentSpec {
 const SPECS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude",
-        product: "Claude Code",
         config: None,
-        skills: ".claude/skills",
+        old_skills: ".claude/skills",
         own_folder: ".claude",
     },
     AgentSpec {
         id: "codex",
-        product: "Codex",
         config: Some(".codex/config.toml"),
-        skills: ".agents/skills",
+        old_skills: ".agents/skills",
         own_folder: ".codex",
     },
     AgentSpec {
         id: "antigravity",
-        product: "Antigravity",
         config: Some(".gemini/config/mcp_config.json"),
-        skills: ".gemini/config/skills",
+        old_skills: ".gemini/config/skills",
         own_folder: ".gemini",
     },
     AgentSpec {
         id: "grok",
-        product: "Grok Build",
         config: Some(".grok/config.toml"),
-        skills: ".grok/skills",
+        old_skills: ".grok/skills",
         own_folder: ".grok",
     },
     AgentSpec {
         id: "hermes",
-        product: "Hermes Agent",
         config: Some(".hermes/config.yaml"),
-        skills: ".hermes/skills",
+        old_skills: ".hermes/skills",
         own_folder: ".hermes",
     },
     AgentSpec {
         id: "pi",
-        product: "Pi",
         config: Some(".pi/agent/mcp.json"),
-        skills: ".agents/skills",
+        old_skills: ".agents/skills",
         own_folder: ".pi",
     },
 ];
@@ -102,23 +96,19 @@ fn home() -> Result<PathBuf, String> {
 #[derive(Serialize)]
 pub struct Installed {
     pub mcp: bool,
-    pub skill: bool,
     /// The agent has run on this computer: its own folder is in the home folder.
     pub present: bool,
 }
 
-/// Whether Writan's MCP server and skill are set up in `agent`, and whether the agent is there.
+/// Whether Writan's MCP server is set up in `agent`, and whether the agent is there.
 #[tauri::command]
 pub async fn agents_installed(agent: String) -> Result<Installed, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = spec(&agent)?;
         let home = home()?;
-        let skill = home.join(s.skills).join(NAME).join("SKILL.md").is_file();
-        let present = home.join(s.own_folder).is_dir();
         Ok(Installed {
             mcp: has_mcp(&home, s.config),
-            skill,
-            present,
+            present: home.join(s.own_folder).is_dir(),
         })
     })
     .await
@@ -183,26 +173,7 @@ pub async fn agents_install_mcp(agent: String, url: String) -> Result<String, St
     .map_err(|e| e.to_string())?
 }
 
-/// Puts Writan's skill (`SKILL.md`, from the page) where `agent` finds skills.
-#[tauri::command]
-pub async fn agents_install_skill(agent: String, skill: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = AGENT_MUTATION_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let s = spec(&agent)?;
-        let dir = home()?.join(s.skills).join(NAME);
-        write(&dir.join("SKILL.md"), &skill)?;
-        Ok(format!(
-            "Added to {}.",
-            tilde(&format!("{}/{NAME}", s.skills))
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Takes Writan's MCP server and skill back out of `agent`. Everything else stays.
+/// Takes Writan's MCP server back out of `agent`. Everything else stays.
 #[tauri::command]
 pub async fn agents_remove(agent: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -217,24 +188,7 @@ pub async fn agents_remove(agent: String) -> Result<String, String> {
 
 fn remove(home: &Path, agent: &str) -> Result<String, String> {
     let s = spec(agent)?;
-    let mut gone: Vec<&str> = Vec::new();
-    let dir = home.join(s.skills).join(NAME);
-    // Another agent that reads skills from the same folder and still has Writan keeps the skill.
-    let sharing = SPECS
-        .iter()
-        .find(|other| other.id != agent && other.skills == s.skills && has_mcp(home, other.config));
-    let mut kept = None;
-    if dir.exists() {
-        match sharing {
-            Some(other) => kept = Some(other.product),
-            None => {
-                std::fs::remove_dir_all(&dir)
-                    .map_err(|e| format!("Couldn't remove {}: {e}", dir.display()))?;
-                gone.push("skill");
-            }
-        }
-    }
-    let mcp = match s.config {
+    let removed = match s.config {
         Some(file) => {
             let path = home.join(file);
             let before = std::fs::read_to_string(&path).unwrap_or_default();
@@ -254,26 +208,46 @@ fn remove(home: &Path, agent: &str) -> Result<String, String> {
         }
         None => claude_remove()?,
     };
-    if mcp {
-        gone.insert(0, "MCP server");
-    }
-    let done = match gone.len() {
-        0 if kept.is_none() => "Nothing was set up.".into(),
-        0 => String::new(),
-        _ => format!("Removed its {}.", gone.join(" and ")),
-    };
-    Ok(match kept {
-        Some(other) => format!("{done} Kept the skill, which {other} uses too.")
-            .trim_start()
-            .to_owned(),
-        None => done,
+    Ok(if removed {
+        "Removed its MCP server.".into()
+    } else {
+        "Nothing was set up.".into()
     })
 }
 
-/// A new version's MCP address or skill isn't what an agent has: bring the ones that have it up
-/// to date. Runs at startup, so after the app updates, every agent set up before follows.
+/// How every skill Writan installed began: its front matter's name and the start of its
+/// description, the same in each version.
+const OLD_SKILL_START: &str = "---\nname: writan\ndescription: Edit Word documents, PowerPoint presentations and Excel workbooks together with people in Writan,";
+
+/// Takes the skill Writan 1.1 and earlier installed out of the skills folder `skills`, if it's
+/// there and is Writan's: a `writan` folder holding only `SKILL.md`, which starts the way
+/// Writan's skill did. A skill someone else made, or one with other files beside it, stays.
+/// Returns whether it removed it.
+fn remove_old_skill(skills: &Path) -> bool {
+    let dir = skills.join(NAME);
+    let file = dir.join("SKILL.md");
+    let real = |p: &Path, dir: bool| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+    };
+    if !real(&dir, true) || !real(&file, false) {
+        return false;
+    }
+    let only_skill = std::fs::read_dir(&dir).is_ok_and(|entries| {
+        entries
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<Vec<_>, _>>()
+            .is_ok_and(|names| names == ["SKILL.md"])
+    });
+    let ours = std::fs::read_to_string(&file)
+        .is_ok_and(|t| t.replace("\r\n", "\n").starts_with(OLD_SKILL_START));
+    only_skill && ours && std::fs::remove_file(&file).is_ok() && std::fs::remove_dir(&dir).is_ok()
+}
+
+/// A new version's MCP address isn't what an agent has: bring the ones that have it up to date,
+/// and take out the skill older versions installed. Runs at startup, so after the app updates,
+/// every agent set up before follows.
 #[tauri::command]
-pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, String> {
+pub async fn agents_sync(url: String) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = AGENT_MUTATION_LOCK
             .lock()
@@ -299,12 +273,8 @@ pub async fn agents_sync(url: String, skill: String) -> Result<Vec<String>, Stri
             if stale && install_mcp_sync(s.id, want).is_ok() {
                 updated.push(format!("{}:mcp", s.id));
             }
-            let file = home.join(s.skills).join(NAME).join("SKILL.md");
-            if file.is_file()
-                && std::fs::read_to_string(&file).is_ok_and(|t| t != skill)
-                && write(&file, &skill).is_ok()
-            {
-                updated.push(format!("{}:skill", s.id));
+            if remove_old_skill(&home.join(s.old_skills)) {
+                updated.push(format!("{}:skill removed", s.id));
             }
         }
         Ok(updated)
@@ -856,28 +826,70 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_skill_goes_with_the_last_agent_that_has_writan() {
+    fn removing_takes_out_only_the_server() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        let skill = home.join(".agents/skills/writan/SKILL.md");
-        let setup = || {
-            write(&skill, "skill").unwrap();
-            write(&home.join(".codex/config.toml"), &set_toml_server("", URL)).unwrap();
-            let pi = set_json_server(PI, "", URL).unwrap();
-            write(&home.join(PI), &pi).unwrap();
-        };
-        for (first, then, other) in [("pi", "codex", "Codex"), ("codex", "pi", "Pi")] {
-            setup();
-            assert_eq!(
-                remove(home, first).unwrap(),
-                format!("Removed its MCP server. Kept the skill, which {other} uses too.")
-            );
-            assert!(skill.is_file());
-            assert_eq!(
-                remove(home, then).unwrap(),
-                "Removed its MCP server and skill."
-            );
-            assert!(!skill.exists());
+        write(
+            &home.join(".codex/config.toml"),
+            &set_toml_server("model = \"x\"\n", URL),
+        )
+        .unwrap();
+        assert_eq!(remove(home, "codex").unwrap(), "Removed its MCP server.");
+        assert_eq!(
+            std::fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
+            "model = \"x\"\n"
+        );
+        assert_eq!(remove(home, "codex").unwrap(), "Nothing was set up.");
+    }
+
+    #[test]
+    fn only_writans_old_skill_is_removed() {
+        let skills = tempfile::tempdir().unwrap();
+        let skills = skills.path();
+        let skill = skills.join("writan/SKILL.md");
+        // Both descriptions Writan's skill had, one with Windows line ends.
+        let old = format!("{OLD_SKILL_START} live, through Writan's MCP server. Use when...\n---\n\n# Working in Writan\n");
+        let older = old.replace('\n', "\r\n");
+        for text in [&old, &older] {
+            write(&skill, text).unwrap();
+            assert!(remove_old_skill(skills));
+            assert!(!skills.join("writan").exists());
+        }
+        // Nothing there.
+        assert!(!remove_old_skill(skills));
+        // Someone else's skill named writan stays.
+        write(
+            &skill,
+            "---\nname: writan\ndescription: My own notes on writing.\n---\n",
+        )
+        .unwrap();
+        assert!(!remove_old_skill(skills));
+        assert!(skill.is_file());
+        // Writan's, with a file someone added beside it, stays.
+        write(&skill, &old).unwrap();
+        write(&skills.join("writan/notes.md"), "mine").unwrap();
+        assert!(!remove_old_skill(skills));
+        assert!(skill.is_file());
+        // A skill folder that links elsewhere stays.
+        #[cfg(unix)]
+        {
+            let elsewhere = tempfile::tempdir().unwrap();
+            write(&elsewhere.path().join("SKILL.md"), &old).unwrap();
+            std::fs::remove_dir_all(skills.join("writan")).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), skills.join("writan")).unwrap();
+            assert!(!remove_old_skill(skills));
+            assert!(elsewhere.path().join("SKILL.md").is_file());
+        }
+    }
+
+    #[test]
+    fn the_shipped_skills_all_start_the_same() {
+        // The two descriptions Writan's skill had, from git history.
+        for description in [
+            "Edit Word documents, PowerPoint presentations and Excel workbooks together with people in Writan, live, through Writan's MCP server. Use when someone asks you to work in a document they have open or shared in Writan.",
+            "Edit Word documents, PowerPoint presentations and Excel workbooks together with people in Writan, live, through Writan's MCP server, and restyle Writan itself. Use when someone asks you to work in a document they have open or shared in Writan, or to change how Writan looks.",
+        ] {
+            assert!(format!("---\nname: writan\ndescription: {description}\n---\n").starts_with(OLD_SKILL_START));
         }
     }
 

@@ -213,7 +213,7 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
   const { agent, installed, busy, note, connect } = useAgentSetup(id, agentsAddress, changes, onChange)
   // Set up before, but agents are turned off in Settings › AI agents: it can't connect until they're on.
   const agentsOn = useAi((s) => s.agents)
-  const configured = !!installed?.mcp && !!installed?.skill
+  const configured = !!installed?.mcp
   const [waking, setWaking] = useState(false)
   const [wakeError, setWakeError] = useState<string | null>(null)
   const turnOn = async () => {
