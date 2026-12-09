@@ -64,7 +64,7 @@ const PAGES: PageDef[] = [
   { id: 'history', group: 'Documents', label: 'Version history', icon: <History {...ic} />, keywords: 'versions copies space delete restore' },
   { id: 'sidebars', group: 'Documents', label: 'Sidebars', icon: <PanelRight {...ic} />, keywords: 'inspector blocks sections panels order hide show customise customize' },
   { id: 'ocr', group: 'Documents', label: 'Scanned PDFs', icon: <ScanText {...ic} />, keywords: 'ocr text recognition languages scans pdf' },
-  { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex skill address messages' },
+  { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address messages' },
   { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex images formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },

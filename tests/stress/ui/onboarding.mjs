@@ -22,11 +22,14 @@ function setup(saved, files = {}) {
         }
         if (cmd === 'agents_installed') {
           const has = window.agentFiles[args.agent] ?? {}
-          return { mcp: !!has.mcp, skill: !!has.skill, present: args.agent === 'claude' || args.agent === 'codex' }
+          return { mcp: !!has.mcp, present: args.agent === 'claude' || args.agent === 'codex' }
         }
-        if (cmd === 'agents_install_mcp' || cmd === 'agents_install_skill') {
-          const what = cmd === 'agents_install_mcp' ? 'mcp' : 'skill'
-          ;(window.agentFiles[args.agent] ??= {})[what] = what === 'mcp' ? args.url : true
+        if (cmd === 'agents_install_mcp') {
+          ;(window.agentFiles[args.agent] ??= {}).mcp = args.url
+          return 'Added.'
+        }
+        if (cmd === 'agents_install_skill') {
+          ;(window.agentFiles[args.agent] ??= {}).skill = true
           return 'Added.'
         }
         return invoke(cmd, args, opts)
@@ -123,7 +126,7 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
 {
   const { browser, page, logs } = await open(
     { 'workspace.setupDone': '1', 'workspace.session': '{"paths":[],"active":null}', 'workspace.ai': JSON.stringify({ agents: false, token: 'test-token-0123456789', messages: true }) },
-    { codex: { mcp: 'http://127.0.0.1:47800/mcp/old', skill: true } },
+    { codex: { mcp: 'http://127.0.0.1:47800/mcp/old' } },
   )
   try {
     await dialog(page).waitFor()
@@ -144,6 +147,7 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.getByRole('button', { name: 'Connect Claude Code' }).click()
     await page.locator('.welcome-agent', { hasText: 'Claude Code' }).getByText('Connected').waitFor()
     check('Connect adds the same MCP address every agent has', (await page.evaluate(() => window.agentFiles.claude?.mcp)) === 'http://127.0.0.1:47800/mcp/test')
+    check('Connect adds no skill', (await page.evaluate(() => window.agentFiles.claude?.skill)) === undefined)
     check('every agent is listed', (await page.locator('.welcome-agent').count()) === 6)
     check('the ones not found here say so', (await page.locator('.welcome-agent', { hasText: 'Not installed' }).count()) === 4)
 
