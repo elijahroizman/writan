@@ -151,10 +151,6 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   const { documents } = await import('./tools')
   const doc = documents().find((d) => d.document === tab)
   if (!doc) throw new Error('Agents can’t work in this document.')
-  // Such an agent is known by joining the document, so two starting in one would be mixed up.
-  if (NO_RUN_ADDRESS.has(agent) && Object.values(useAsk.getState().asks).some((a) => a.agent === agent && a.tab === tab && a.state === 'starting')) {
-    throw new Error(`${AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
-  }
   remember(agent)
   const id = crypto.randomUUID()
   const prompt = promptFor(doc.document, doc.title, instruction, await selectionIn(tab, doc.kind))
@@ -162,6 +158,11 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   const path = useWorkspace.getState().tabs.find((t) => t.id === tab)?.path
   // The document's folder, so "the numbers from Q3.xlsx next to it" means something.
   const cwd = path && !path.startsWith('browser:') ? path.replace(/[\\/][^\\/]*$/, '') || null : null
+  // Such an agent is known by joining the document, so two starting in one would be mixed up.
+  // Checked and recorded together, with nothing to wait for between.
+  if (NO_RUN_ADDRESS.has(agent) && Object.values(useAsk.getState().asks).some((a) => a.agent === agent && a.tab === tab && a.state === 'starting')) {
+    throw new Error(`${AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
+  }
   useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, state: 'starting', client: null, note: null } } }))
   await listening()
   // Finding the command can take a few seconds (a login shell): the note shows meanwhile, with Stop.

@@ -39,6 +39,31 @@ const KEEP: usize = 4000;
 /// Runs going now, by id, with their process's id.
 static RUNS: Mutex<Option<HashMap<String, Run>>> = Mutex::new(None);
 
+/// Runs stopped before they were started, newest last: Stop can come before the launch does.
+static STOPPED_EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Whether Writan is quitting: nothing starts any more.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Remembers that `run` was stopped before it started, keeping the last few.
+fn stop_early(run: &str) {
+    let mut early = STOPPED_EARLY.lock().unwrap();
+    if early.len() >= 64 {
+        early.remove(0);
+    }
+    early.push(run.to_owned());
+}
+
+/// Whether `run` was stopped before it started, forgetting it.
+fn stopped_early(run: &str) -> bool {
+    let mut early = STOPPED_EARLY.lock().unwrap();
+    let Some(i) = early.iter().position(|r| r == run) else {
+        return false;
+    };
+    early.remove(i);
+    true
+}
+
 struct Run {
     /// None while Writan is still finding its command.
     pid: Option<u32>,
@@ -240,7 +265,9 @@ fn launch(
     }
     let plan = plan(agent, url, prompt)?;
     // Counted from now, so Stop works while the command is being found.
-    let stopped = Arc::new(Mutex::new(false));
+    let stopped = Arc::new(Mutex::new(
+        stopped_early(&run) || QUITTING.load(std::sync::atomic::Ordering::SeqCst),
+    ));
     {
         let mut runs = RUNS.lock().unwrap();
         let runs = runs.get_or_insert_with(HashMap::new);
@@ -371,6 +398,7 @@ pub fn agents_stop(run: String) -> bool {
     let pid = {
         let runs = RUNS.lock().unwrap();
         let Some(r) = runs.as_ref().and_then(|r| r.get(&run)) else {
+            stop_early(&run);
             return false;
         };
         *r.stopped.lock().unwrap() = true;
@@ -385,11 +413,20 @@ pub fn agents_stop(run: String) -> bool {
 
 /// Stops every run, when Writan quits: an agent can't work in a document that's gone.
 pub fn stop_all() {
+    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
     let pids: Vec<u32> = RUNS
         .lock()
         .unwrap()
         .as_ref()
-        .map(|r| r.values().filter_map(|r| r.pid).collect())
+        .map(|r| {
+            // One still finding its command doesn't start (launch).
+            r.values()
+                .filter_map(|r| {
+                    *r.stopped.lock().unwrap() = true;
+                    r.pid
+                })
+                .collect()
+        })
         .unwrap_or_default();
     for pid in pids {
         kill(pid);
@@ -475,6 +512,14 @@ mod tests {
         assert_eq!(p.args.last().unwrap(), "--print=-rm everything");
         assert!(p.args[1].contains("mcp(writan/*)"));
         assert!(!p.args.iter().any(|a| a.contains("dangerously")));
+    }
+
+    #[test]
+    fn a_stop_before_the_launch_is_kept_for_it() {
+        assert!(!agents_stop("early-1".into()));
+        assert!(stopped_early("early-1"));
+        assert!(!stopped_early("early-1"));
+        assert!(!stopped_early("never-stopped"));
     }
 
     #[test]
