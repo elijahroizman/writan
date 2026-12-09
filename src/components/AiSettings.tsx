@@ -5,7 +5,6 @@ import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import SKILL from '../collab/agents/SKILL.md?raw'
 import { confirmDialog, isTauri } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { Button, SettingsSection, Spinner, Switch } from './ui'
@@ -38,13 +37,13 @@ export function AiPage() {
   const { setAgents, setMessages, setLaunch, newAddress } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
-  // Pi and Codex share one skill file, so a change in one row can change another's.
+  // Bumped after any row changes, so every row checks its agent again.
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
   return (
     <>
       {on && status.local && (
-        <SettingsSection title="Agents" hint="Connect adds Writan’s MCP server and skill. Start a new session in the agent afterwards.">
+        <SettingsSection title="Agents" hint="Connect adds Writan’s MCP server. Start a new session in the agent afterwards.">
           {AGENT_IDS.map((id) => (
             <AgentRow key={id} id={id} url={status.local!} changes={changes} onChange={changed} />
           ))}
@@ -55,11 +54,11 @@ export function AiPage() {
             <span className="plugin-text">
               <span className="settings-label">Another AI</span>
               <span className="settings-hint">
-                Add the address as a remote MCP server, and the skill as <code>writan/SKILL.md</code>.
+                Add the address as a remote MCP server.
               </span>
             </span>
             <span className="settings-inline">
-              <CopyButton text={SKILL} label="Copy skill" />
+              <CopyButton text={status.local} label="Copy address" />
             </span>
           </div>
         </SettingsSection>
@@ -192,15 +191,14 @@ function TailnetRow({ token }: { token: string }) {
 /** What Writan has put in an agent, and whether the agent is on this computer. */
 export interface AgentInstalled {
   mcp: boolean
-  skill: boolean
   /** The agent has run here: its own folder is in the home folder. */
   present: boolean
 }
 
 /**
  * One agent's setup, for Settings › AI and the onboarding: what Writan has added to it, and
- * adding or taking out its MCP server and skill. `url` gives the MCP address to add, with the
- * agent in it. `changes` counts changes anywhere, as Pi and Codex share one skill file.
+ * adding or taking out its MCP server. `url` gives the MCP address to add. `changes` counts
+ * changes anywhere, so each row checks its agent again.
  */
 export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: number, onChange: () => void) {
   const agent = AGENTS[id]
@@ -230,37 +228,33 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   }
 
   const addMcp = async (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
-  const addSkill = (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_skill', { agent: id, skill: SKILL })
 
   return {
     agent,
     installed,
     busy,
     note,
-    /** Adds both, the MCP server first. */
     connect: () =>
       run('connect', async (invoke) => {
         await addMcp(invoke)
-        await addSkill(invoke)
         return `Connected ${agent.product}.`
       }),
     remove: async () => {
-      if (!(await confirmDialog(`Takes Writan’s MCP server and skill back out of ${agent.product}. Everything else stays.`, { title: `Remove Writan from ${agent.product}?`, okLabel: 'Remove', danger: true }))) return
+      if (!(await confirmDialog(`Takes Writan’s MCP server back out of ${agent.product}. Everything else stays.`, { title: `Remove Writan from ${agent.product}?`, okLabel: 'Remove', danger: true }))) return
       await run('remove', (invoke) => invoke<string>('agents_remove', { agent: id }))
     },
   }
 }
 
 /**
- * One agent: Connect adds Writan's MCP server and skill to it, and then it says Connected. There's
- * nothing to update by hand: each time agents start, Writan brings an agent's address and skill
- * up to date (agents_sync in src-tauri/src/agents.rs).
+ * One agent: Connect adds Writan's MCP server to it, and then it says Connected. There's nothing
+ * to update by hand: each time agents start, Writan brings an agent's address up to date
+ * (agents_sync in src-tauri/src/agents.rs).
  */
 function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; changes: number; onChange: () => void }) {
   const { agent, installed, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
-  const connected = !!installed?.mcp && !!installed?.skill
-  const partly = !connected && (!!installed?.mcp || !!installed?.skill)
-  const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected && !partly ? 'Not installed' : null
+  const connected = !!installed?.mcp
+  const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected ? 'Not installed' : null
 
   return (
     <div className="plugin-row">
@@ -282,7 +276,7 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
             {busy === 'connect' ? <Spinner size={14} /> : null} Connect
           </Button>
         )}
-        {(connected || partly) && (
+        {connected && (
           <Button variant="quiet" disabled={!isTauri || busy !== null} onClick={() => void remove()} aria-label={`Remove Writan from ${agent.product}`}>
             {busy === 'remove' ? <Spinner size={14} /> : null} Remove
           </Button>

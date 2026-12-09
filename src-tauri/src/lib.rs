@@ -393,7 +393,6 @@ pub fn run() {
             collab::agents_tailnet_set,
             agents::agents_installed,
             agents::agents_install_mcp,
-            agents::agents_install_skill,
             agents::agents_remove,
             agents::agents_sync,
             themes::themes_read,
