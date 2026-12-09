@@ -48,6 +48,7 @@ import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '..
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController, LinkedDocumentTarget } from '../../links/excelLinks'
@@ -323,7 +324,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   useEffect(() => () => window.clearTimeout(relocateTimer.current), [])
 
   useEffect(() => {
-    if (active) editorRef.current?.focus()
+    if (!active || !editor) return
+    const focus = () => editorRef.current?.focus()
+    if (canAutoFocusEditor()) focus()
+    return registerActiveEditorFocus(focus)
   }, [active, editor])
 
   useLinks(stageRef)

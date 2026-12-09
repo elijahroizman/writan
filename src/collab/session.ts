@@ -886,7 +886,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
  * Joins a document someone shared, from its six-digit code or its link: opens it in a new tab
  * once it arrives.
  */
-export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false): Promise<void> {
+export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false, onOpened?: () => void): Promise<void> {
   const code = parseCode(codeOrLink)
   const found = code ? await findInvite(code) : { invite: parseInvite(codeOrLink), link: codeOrLink.trim() }
   if (cancelled()) return
@@ -898,6 +898,7 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
     const file = fileName.endsWith(`.${kind}`) ? fileName : `${stripExtension(fileName)}.${kind}`
     const id = SHAREABLE.has(kind) ? useWorkspace.getState().openUnsaved(bytes, file) : null
     if (!id) throw new Error('Writan can’t open this kind of document.')
+    onOpened?.()
     return id
   })
   update(tabId, { invite: found.link })

@@ -27,6 +27,7 @@ import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
 import type { DocKind } from './lib/kinds'
 import { kindFromPath } from './lib/kinds'
 import { engineKindOf, type EngineKind } from './engine/kind'
+import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
 import { useAi } from './state/ai'
@@ -560,12 +561,18 @@ export async function runCommand(id: string) {
     case 'change-theme':
       void import('./components/CommandPalette').then((m) => m.openThemePicker())
       break
-    case 'next-tab':
+    case 'next-tab': {
+      const prev = ws.activeId
       ws.activateOffset(1)
+      if (useWorkspace.getState().activeId !== prev) blurNonModalOverlay()
       break
-    case 'prev-tab':
+    }
+    case 'prev-tab': {
+      const prev = ws.activeId
       ws.activateOffset(-1)
+      if (useWorkspace.getState().activeId !== prev) blurNonModalOverlay()
       break
+    }
     case 'quit':
       // The Dock's Quit can arrive while Quit is already asking.
       if (quitting) break
@@ -873,7 +880,10 @@ export default function App() {
       const mod = platform.isMac ? e.metaKey : e.ctrlKey
       if (mod && (platform.isMac || !e.metaKey) && /^Digit[1-9]$/.test(e.code) && !e.shiftKey && !e.altKey) {
         e.preventDefault()
-        useWorkspace.getState().activateIndex(Number(e.code.slice(5)) - 1)
+        const ws = useWorkspace.getState()
+        const prev = ws.activeId
+        ws.activateIndex(Number(e.code.slice(5)) - 1)
+        if (useWorkspace.getState().activeId !== prev) blurNonModalOverlay()
         return
       }
       const keys = keysFromEvent(e)
