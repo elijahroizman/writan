@@ -80,6 +80,18 @@ try {
   await page.getByRole('button', { name: 'Dark pages' }).click()
   await view.locator('.docx-content-mount[data-page-colors]').waitFor()
   check('the dark page comes back', (await textColor('.view[data-active=true] .docx-page-content', 'Quarterly')) === heading)
+  // Settings › Appearance switches the same choice, and shows it.
+  await page.keyboard.press('Control+Comma')
+  await page.getByRole('button', { name: /Appearance/ }).first().click()
+  const setting = page.getByRole('switch', { name: 'Dark pages in dark mode' })
+  check('Settings shows dark pages on', (await setting.getAttribute('aria-checked')) === 'true')
+  await setting.click()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('.view[data-active=true] [data-page-colors]'))
+  check('turning dark pages off in Settings shows white pages', (await view.locator('.docx-page').first().evaluate((el) => getComputedStyle(el).backgroundColor)) === 'rgb(255, 255, 255)')
+  check('the footer button follows Settings', (await page.getByRole('button', { name: 'Dark pages' }).getAttribute('aria-pressed')) === 'true')
+  await page.getByRole('button', { name: 'Dark pages' }).click()
+  await view.locator('.docx-content-mount[data-page-colors]').waitFor()
   check('the document is unchanged', await page.evaluate(() => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.title === 'dark-pages')?.dirty))
 
   // ── PowerPoint

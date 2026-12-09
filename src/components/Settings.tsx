@@ -58,7 +58,7 @@ const ic = { size: 15, strokeWidth: 1.75 }
 
 const PAGES: PageDef[] = [
   { id: 'general', label: 'General', icon: <SlidersHorizontal {...ic} />, keywords: 'recent files folders default apps open with command line terminal welcome tour usage data analytics privacy' },
-  { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock' },
+  { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock pages paper white' },
   { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard {...ic} />, keywords: 'keys keyboard shortcuts' },
   { id: 'autosave', group: 'Documents', label: 'Autosave', icon: <Save {...ic} />, keywords: 'save automatically delay' },
   { id: 'history', group: 'Documents', label: 'Version history', icon: <History {...ic} />, keywords: 'versions copies space delete restore' },
@@ -79,6 +79,7 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
   const mode = useWorkspace((w) => w.themeMode)
   const light = useAppearance((a) => a.light)
   const dark = useAppearance((a) => a.dark)
+  const realPages = useAppearance((a) => a.realPages)
   const custom = useShortcuts((k) => k.custom)
   const d = DEFAULT_SETTINGS
   switch (page) {
@@ -86,11 +87,12 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
       return { changed: s.recentDays !== d.recentDays, restore: () => s.setRecentDays(d.recentDays) }
     case 'appearance':
       return {
-        changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID,
+        changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID || realPages,
         restore: () => {
           useWorkspace.getState().setThemeMode('system')
           s.setAppIcon(d.appIcon)
           useAppearance.getState().use(DEFAULT_THEME_ID)
+          useAppearance.getState().setRealPages(false)
         },
       }
     case 'shortcuts':
@@ -962,6 +964,7 @@ function AppearancePage() {
   const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
   const themesDir = useAppearance((s) => s.themesDir)
+  const realPages = useAppearance((s) => s.realPages)
   const [adding, setAdding] = useState(false)
   const themes = allThemes(custom, published)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
@@ -971,6 +974,10 @@ function AppearancePage() {
       <SettingsSection title="Appearance">
         <SettingsRow label="Light and dark" hint={shortcut(keysFor('toggle-theme') ? `System follows your computer. ${keysFor('toggle-theme')} switches.` : 'System follows your computer.')}>
           <ModePicker />
+        </SettingsRow>
+
+        <SettingsRow label="Dark pages in dark mode" hint="Word, PowerPoint, Excel and PDF pages turn dark, with their colors worked out to read. Off, they stay white, as they print.">
+          <Switch label="Dark pages in dark mode" checked={!realPages} onChange={(on) => useAppearance.getState().setRealPages(!on)} />
         </SettingsRow>
 
         <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'The Dock icon while Writan is open.' : 'The window and taskbar icon while Writan is open.'}>
