@@ -15,6 +15,7 @@ import {
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
 import { resetNative, useArrivals, useCollab } from './collab/state'
+import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
 import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
@@ -61,6 +62,7 @@ const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 const FocusMode = lazy(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
 const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
+const AskLayer = lazy(() => import('./components/AskBox'))
 
 let recoveryPromise: Promise<typeof import('./lib/recovery')> | null = null
 const loadRecovery = () =>
@@ -68,6 +70,17 @@ const loadRecovery = () =>
     recoveryPromise = null
     throw err
   }))
+
+/** Mounts Ask at the caret's box and notes only while there's one to show. */
+function AskHost() {
+  const shown = useAsk((s) => !!s.asking || Object.keys(s.asks).length > 0)
+  if (!shown) return null
+  return (
+    <LazyBoundary>
+      <AskLayer />
+    </LazyBoundary>
+  )
+}
 
 /** Mounts the corner arrivals/join-requests overlay only when there is something to show. */
 function ArrivalsHost() {
@@ -546,6 +559,9 @@ export async function runCommand(id: string) {
     case 'command-palette':
       usePalette.getState().setOpen(!usePalette.getState().open)
       break
+    case 'ask-agent':
+      toggleAsk()
+      break
     case 'install-cli':
       try {
         if (await platform.setCliInstalled(true)) {
@@ -688,6 +704,8 @@ export function commandAvailable(command: string) {
       return !!useFolder.getState().root
     case 'install-cli':
       return platform.isTauri && platform.isMac
+    case 'ask-agent':
+      return canAsk()
   }
   return true
 }
@@ -702,6 +720,8 @@ export function editorHandles(command: string) {
   if (command === 'replace') return !!editor?.replace
   if (command === 'print') return !!editor?.print
   if (command === 'ocr-document') return !!editor?.actions?.[command]
+  // Elsewhere ⌘J is the editor's (or the browser's).
+  if (command === 'ask-agent') return canAsk()
   return true
 }
 
@@ -1030,6 +1050,7 @@ export default function App() {
         </Suspense>
       )}
       <ArrivalsHost />
+      <AskHost />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

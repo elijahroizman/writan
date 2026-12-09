@@ -1,0 +1,207 @@
+/* Ask at the caret (AskBox.tsx): the box at the selection, and the note that stands in for an
+   agent until its caret shows. */
+
+.ask-box,
+.ask-note {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: var(--shadow-pop);
+  font: 14px/1.35 var(--font-ui);
+}
+
+.ask-box {
+  padding: 8px;
+  animation: ask-in 0.14s ease-out;
+}
+
+@keyframes ask-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.ask-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ask-agents {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--field);
+}
+
+.ask-agent {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.ask-agent:hover {
+  opacity: 0.85;
+}
+
+.ask-agent.on {
+  background: var(--press);
+  opacity: 1;
+}
+
+.ask-logo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent);
+}
+
+.ask-row > .ask-logo {
+  margin: 5px 2px 5px 4px;
+}
+
+.ask-logo img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.ask-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  max-height: 120px;
+  padding: 6px 4px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+
+.ask-input::placeholder {
+  color: var(--fg-faint);
+}
+
+.ask-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+
+.ask-send:disabled {
+  background: var(--press);
+  color: var(--fg-faint);
+  cursor: default;
+}
+
+.ask-blocked {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 6px;
+  color: var(--fg-muted);
+}
+
+.ask-link {
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--press);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ask-error {
+  padding: 6px 6px 2px;
+  color: var(--menu-danger);
+  font-size: 13px;
+}
+
+.ask-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: auto !important;
+  max-width: 420px;
+  padding: 8px 8px 8px 10px;
+  animation: ask-in 0.14s ease-out;
+}
+
+.ask-note.starting .ask-logo,
+.ask-note.working .ask-logo {
+  animation: ask-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes ask-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ask-note.failed {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--danger) 60%, transparent), var(--shadow-pop);
+}
+
+.ask-note-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ask-note-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--press);
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.ask-note-button:hover {
+  color: var(--fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-box,
+  .ask-note,
+  .ask-note.starting .ask-logo,
+  .ask-note.working .ask-logo {
+    animation: none;
+  }
+}

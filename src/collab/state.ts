@@ -137,6 +137,10 @@ export const usePresence = create<Record<string, Record<string, Place>>>(() => (
 /** The tab each attached engine belongs to. */
 export const engineTabs = new WeakMap<object, string>()
 
+/** Each open Word document's, presentation's and workbook's engine, by tab (useShared.ts), for
+ * reading where the person's selection is (Ask at the caret, agents/ask.ts). */
+export const tabEngines = new Map<string, CollabEngine>()
+
 /** Everyone else's place in the document an engine has open, while it's shared. */
 export function usePlaces(engine: object | null): Place[] {
   // Looked up on each change: the engine is attached after the editor first draws.
