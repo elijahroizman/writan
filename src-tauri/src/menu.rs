@@ -90,6 +90,7 @@ pub fn set_menu_shortcuts<R: Runtime>(
     if cfg!(target_os = "linux") {
         return Ok(());
     }
+    crate::frontend::remember_shortcuts(&shortcuts);
     let menu = build_with(&app, &shortcuts).map_err(|e| e.to_string())?;
     app.set_menu(menu).map_err(|e| e.to_string())?;
     #[cfg(windows)]
@@ -263,6 +264,20 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Sep,
         ],
     )?;
+    // The way back from a changed interface, handled in lib.rs without the page.
+    let view_menu = if crate::frontend::in_use() {
+        view_menu
+            .item(&item(
+                app,
+                keys,
+                "default-frontend",
+                "Use Writan's Own Interface",
+                None,
+            )?)
+            .separator()
+    } else {
+        view_menu
+    };
     #[cfg(target_os = "macos")]
     let view_menu = view_menu.fullscreen();
     #[cfg(not(target_os = "macos"))]

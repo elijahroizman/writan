@@ -20,13 +20,16 @@ With no arguments, brings Writan to the front.
   writan a.pdf b.docx  open several files
 
 Options:
-  -h, --help     show this help
-  -v, --version  show the version
+  -h, --help            show this help
+  -v, --version         show the version
+  --default-frontend    start with Writan's own interface instead of a changed one
+                        (if Writan is open, choose View > Use Writan's Own Interface)
 USAGE
 }
 
 status=0
 options=1
+default_frontend=0
 for arg do
   shift
   [ $options -eq 1 ] && case "$arg" in
@@ -37,6 +40,10 @@ for arg do
     -v | --version)
       echo "Writan $VERSION"
       exit 0
+      ;;
+    --default-frontend)
+      default_frontend=1
+      continue
       ;;
     --)
       options=0
@@ -70,6 +77,10 @@ for arg do
 done
 
 if [ $# -eq 0 ] && [ $status -ne 0 ]; then
+  exit $status
+fi
+if [ $default_frontend -eq 1 ]; then
+  open -b "$BUNDLE_ID" "$@" --args --default-frontend || exit 1
   exit $status
 fi
 open -b "$BUNDLE_ID" "$@" || exit 1

@@ -14,7 +14,7 @@ export const THEME_TOOLS: Tool[] = [
   {
     name: 'read_app_theme',
     description:
-      'Reads how Writan itself looks: the themes in use, every theme, and the themes folder. Agents on this computer only.',
+      'Reads how Writan itself looks: the themes in use, every theme, and the themes folder. A theme is for colors, a background picture and a little CSS. To move or reshape parts of the interface, change the frontend instead (read_app_frontend). Agents on this computer only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -26,7 +26,7 @@ export const THEME_TOOLS: Tool[] = [
   {
     name: 'set_app_theme',
     description:
-      'Changes how Writan itself looks, only when your person asks. Publishes `theme` as `theme_id` and switches to it, switches to an existing `theme_id`, or sets `appearance`. Agents on this computer only.',
+      'Changes Writan’s colors and CSS, only when your person asks. Publishes `theme` as `theme_id` and switches to it, switches to an existing `theme_id`, or sets `appearance`. view_app shows the result. Agents on this computer only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -114,6 +114,6 @@ async function setTheme(args: Args): Promise<string> {
     useWorkspace.getState().setThemeMode(appearance as 'light' | 'dark' | 'system')
     done.push(`Appearance: ${appearance}.`)
   }
-  done.push('Ask the person how it looks; you can’t see it.')
+  done.push('Call view_app to see it.')
   return done.join(' ')
 }

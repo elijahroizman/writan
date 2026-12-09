@@ -6,6 +6,7 @@ mod cli;
 pub mod collab;
 mod defaults;
 mod files;
+mod frontend;
 mod history;
 mod icon;
 // Helpers below are called from the macOS launch path. Other targets still
@@ -220,7 +221,9 @@ pub fn run() {
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let cli_paths = cli::paths_from_args(&std::env::args().collect::<Vec<_>>(), &cwd);
+    let args: Vec<String> = std::env::args().collect();
+    let cli_paths = cli::paths_from_args(&args, &cwd);
+    let default_frontend = args.iter().any(|a| a == frontend::FLAG);
 
     let builder = tauri::Builder::default();
     // Windows and Linux start a second copy for `writan notes.md` (or the older `workspace` command) or a double-click; it hands
@@ -229,6 +232,9 @@ pub fn run() {
     #[cfg(not(target_os = "macos"))]
     let builder = if perf_startup_file.is_none() {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if args.iter().any(|a| a == frontend::FLAG) {
+                frontend::back_to_own(app);
+            }
             queue_open(app, cli::paths_from_args(&args, &cwd));
         }))
     } else {
@@ -257,6 +263,14 @@ pub fn run() {
             output_path: perf_startup_file,
         })
         .on_page_load(move |webview, payload| {
+            if webview.label() == "main" {
+                match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => {
+                        frontend::page_started(webview.app_handle())
+                    }
+                    tauri::webview::PageLoadEvent::Finished => frontend::page_finished(webview),
+                }
+            }
             if perf_for_page_load.is_some()
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && webview.label() == "main"
@@ -290,6 +304,10 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            // Before the window loads anything: which interface it loads.
+            if !perf_for_setup && !tauri::is_dev() {
+                frontend::start(app.handle(), default_frontend);
+            }
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
             }
@@ -320,6 +338,11 @@ pub fn run() {
             Ok(())
         })
         .on_menu_event(|app, event| {
+            // Handled here, so it works whatever the interface's code does.
+            if event.id().0 == "default-frontend" {
+                frontend::back_to_own(app);
+                return;
+            }
             let _ = app.emit("menu", event.id().0.as_str());
         })
         .invoke_handler(tauri::generate_handler![
@@ -402,8 +425,19 @@ pub fn run() {
             themes::theme_background,
             themes::theme_publish,
             themes::theme_delete,
+            frontend::frontend_status,
+            frontend::frontend_use,
+            frontend::frontend_default,
+            frontend::frontend_offer_default,
+            frontend::frontend_ready,
+            frontend::frontend_error,
+            frontend::frontend_source,
         ])
-        .build(tauri::generate_context!())
+        .build({
+            let mut context = tauri::generate_context!();
+            frontend::wrap_assets(&mut context);
+            context
+        })
         .expect("error while building Writan");
 
     app.run(|app, event| match event {

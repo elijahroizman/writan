@@ -635,6 +635,22 @@ export function startRecovery(): () => void {
   }
 }
 
+/** Copies the changes still waiting for their timer now, before the window reloads. */
+export async function flushRecovery(): Promise<void> {
+  // A copy already under way schedules another when it ends, so go round until nothing waits, for
+  // a few seconds at most: the app reloads a page that takes longer.
+  const by = Date.now() + 4000
+  while ((timers.size || inFlightTabs.size) && Date.now() < by) {
+    const pending = [...timers.entries()]
+    for (const [, { timer }] of pending) window.clearTimeout(timer)
+    await Promise.all(pending.map(([id, { asRecovered }]) => store(id, asRecovered)))
+    // A busy editor puts its copy off: give it a moment, and the page its input, before trying again.
+    if (timers.size || inFlightTabs.size) await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  // Writes and deletions already queued.
+  await queue
+}
+
 /**
  * The user saved or discarded every unsaved tab and the app is about to quit: drop the copies, and
  * take no more until resumeRecovery() (the quit didn't happen after all).
