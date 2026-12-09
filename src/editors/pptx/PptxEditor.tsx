@@ -25,7 +25,7 @@ import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
+import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
 import type { PaintItem } from '../../engine/paint'
@@ -899,6 +899,7 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
         <ChevronRight size={14} />
       </IconButton>
       <span className="sep" />
+      <PageColorsButton />
       <ZoomControls
         zoom={scale}
         canZoomOut={scale > ZOOM_STEPS[0] + 0.001}

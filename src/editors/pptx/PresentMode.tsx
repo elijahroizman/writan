@@ -270,13 +270,13 @@ export function PresentMode({
             outgoing={
               outgoing && (
                 <Steps engine={engine} steps={outgoing.s.animations ?? NO_STEPS} done={outgoing.s.animations?.length ?? 0} play={false}>
-                  <SlideImage engine={engine} index={outgoing.i} revision={outgoing.s.revision} width={width} lazy={false} />
+                  <SlideImage engine={engine} index={outgoing.i} revision={outgoing.s.revision} width={width} lazy={false} real />
                 </Steps>
               )
             }
             incoming={
               <Steps key={current.s.id} engine={engine} steps={playbackSteps} done={playbackDone} play={build.play}>
-                <SlideImage engine={engine} index={current.i} revision={current.s.revision} width={width} lazy={false} />
+                <SlideImage engine={engine} index={current.i} revision={current.s.revision} width={width} lazy={false} real />
               </Steps>
             }
           />

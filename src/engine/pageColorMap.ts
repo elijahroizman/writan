@@ -1,0 +1,115 @@
+// Dark pages: how a document's colors are drawn on a dark page (see pageColors.ts). Lightness is
+// turned over and the hue kept, so white paper becomes the dark page, black text becomes the light
+// ink and a dark-blue heading becomes a light-blue one. Then each color moves to the nearest shade
+// that reads as well as it did on white paper (at most 4.5:1, WCAG's ratio for text). Pictures
+// aren't colors, so they're never mapped.
+//
+// No DOM here: the PDF worker uses it too.
+
+import { contrast, hsl, parseColor, toHsl } from '../lib/themeRuntime'
+
+export type Rgb = [number, number, number]
+
+/**
+ * What a color paints. `ink` is text, lines and outlines, which go light; `fill` is what they sit
+ * on (shading, highlights, shapes), which goes dark.
+ */
+export type PageRole = 'ink' | 'fill'
+
+export interface DarkPage {
+  /** The page. */
+  page: Rgb
+  /** Text in the document's automatic color, black on paper. */
+  ink: Rgb
+}
+
+const WHITE: Rgb = [255, 255, 255]
+const BLACK: Rgb = [0, 0, 0]
+/** A color this close to white is light text or a line drawn for a dark fill: it stays. */
+const PALE = 1.15
+/** A fill at least this dark under white text is left as it is, and so is its white text. */
+const DARK_FILL = 3
+/** Text reads at 4.5:1; colors that read better than that on paper keep that much on the page. */
+const READS = 4.5
+
+const hexOf = (c: Rgb) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`
+
+/** The color with its lightness turned over: white is the page, black the ink. */
+export function turn(c: Rgb, { page, ink }: DarkPage): Rgb {
+  // Adding the same amount to each channel keeps the hue and saturation; this amount turns the
+  // HSL lightness over.
+  const k = 255 - Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])
+  return [0, 1, 2].map((i) => page[i] + ((ink[i] - page[i]) * (c[i] + k)) / 255) as Rgb
+}
+
+/** The nearest shade of `c`, same hue and saturation, that passes `ok`: lighter when `up`. */
+function shade(c: Rgb, ok: (c: Rgb) => boolean, up: boolean): Rgb {
+  const exact = parseColor(hexOf(c))!.slice(0, 3) as Rgb
+  if (ok(exact)) return exact
+  const [h, s, l] = toHsl(hexOf(exact))
+  for (let step = 1; step <= 50; step++) {
+    const next = parseColor(hsl(h, s, up ? l + ((1 - l) * step) / 50 : l - (l * step) / 50))!.slice(0, 3) as Rgb
+    if (ok(next)) return next
+  }
+  return up ? WHITE : BLACK
+}
+
+/** One color as the dark page shows it. */
+export function mapRgb(c: Rgb, role: PageRole, dark: DarkPage): Rgb {
+  if (role === 'ink') {
+    const onPaper = contrast(c, WHITE)
+    if (onPaper < PALE) return c
+    const need = Math.min(onPaper, READS)
+    return shade(turn(c, dark), (x) => contrast(x, dark.page) >= need, true)
+  }
+  if (contrast(c, WHITE) >= DARK_FILL) return c
+  const need = Math.min(contrast(c, BLACK), READS)
+  return shade(turn(c, dark), (x) => contrast(x, dark.ink) >= need, false)
+}
+
+/** A CSS color as the dark page shows it; anything that isn't a color it can read stays as it is. */
+export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
+  const c = parseColor(css)
+  if (!c || c[3] === 0) return css
+  const out = mapRgb([c[0], c[1], c[2]], role, dark)
+  return c[3] >= 1 ? hexOf(out) : `rgba(${out.map(Math.round).join(', ')}, ${c[3]})`
+}
+
+/**
+ * A table for a picture's pixels (a PDF page, where nothing says what's text and what's a fill):
+ * every color turned over, and lightened where it's colored and too dark to read on the page.
+ * Indexed by 5-6-5 bits of red, green and blue; built as it's used.
+ */
+export class PixelMap {
+  private table = new Uint32Array(1 << 16)
+  private dark: DarkPage
+  constructor(dark: DarkPage) {
+    this.dark = dark
+  }
+
+  /** Maps RGBA bytes in place. */
+  apply(px: Uint8ClampedArray | Uint8Array, from = 0, to = px.length) {
+    const table = this.table
+    for (let i = from; i < to; i += 4) {
+      const r = px[i]
+      const g = px[i + 1]
+      const b = px[i + 2]
+      const key = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+      let v = table[key]
+      if (v === 0) v = table[key] = this.build(r, g, b)
+      px[i] = v & 255
+      px[i + 1] = (v >> 8) & 255
+      px[i + 2] = (v >> 16) & 255
+    }
+  }
+
+  private build(r: number, g: number, b: number): number {
+    let c = turn([r, g, b], this.dark)
+    // Colored text (a pure blue link) can turn over to a shade too dark to read; grays can't. Pale
+    // colors are fills, which stay dark under the text on them.
+    if (Math.max(r, g, b) - Math.min(r, g, b) > 24 && contrast([r, g, b], WHITE) >= 3) c = shade(c, (x) => contrast(x, this.dark.page) >= 3, true)
+    const [x, y, z] = c.map((v) => Math.round(Math.min(255, Math.max(0, v))))
+    // The top bit marks the entry as built (alpha isn't stored).
+    return (x | (y << 8) | (z << 16) | (1 << 24)) >>> 0
+  }
+}

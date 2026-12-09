@@ -157,6 +157,12 @@ Besides Writan's own, five built-in themes each take one color: Clay, Saffron, F
 
 Every theme stays readable, whether it's built in, imported or your own. Where a theme's text would be hard to read on a panel, field, menu or selection, Writan uses the nearest shade of the same color that reads: at least 7:1 contrast for text on the sidebars and blocks, and at least 4.5:1 for text everywhere else. The accent and the sidebars get the same treatment, so buttons stand out and the panels keep their layers. The Writan logo takes the theme's accent color.
 
+### Dark pages
+
+In dark mode, Word, PowerPoint, Excel and PDF documents show dark pages with light text. Colors the author picked are turned to the same hue at a lightness that reads on the dark page: a dark-blue heading becomes light blue, a black table border becomes a light line, and a pale cell fill becomes a dark one. Pictures and charts keep their real colors. A slide with a dark or picture background, and a scanned PDF page, stays as it is.
+
+The file never changes. Saving, printing, exporting, sharing and what others see in light mode all use the real colors. To check how a page prints, click the half-filled circle in the bar under the document to see the real white page, and click it again to go back. **Dark pages in dark mode** in the command palette does the same. A theme sets the dark page's color with `page` in its dark colors, like `"variants": { "dark": { "page": "#202124" } }`.
+
 ### Your own themes
 
 **Create theme** opens the theme editor beside the app, starting from the theme you're using, and the whole window shows your changes as you make them. A theme is an accent and two tones, one for light and one for dark, that tint every panel, border and piece of text. Turn on **Every color** to set any single color for one appearance, like the sidebars or the selection. The pointer button picks a color from the app: click anything in Writan and the editor jumps to the color that paints it. **Custom CSS** changes what colors can't, after Writan's own styles. It can't load files: `@import`, `image-set()` and `url()` other than `data:` are left out, so a theme someone sends you can't send what's on your screen anywhere.

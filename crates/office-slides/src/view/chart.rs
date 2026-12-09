@@ -84,7 +84,8 @@ pub(super) fn draw(ctx: &mut Ctx, doc: &Document, paint: &Paint<'_>, target: &st
         axes(ctx, labels, &chart, &series, AxisOptions { blanks, x, y }, bounds, &mut items)?;
     }
 
-    Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items })
+    // Marked, so a dark page leaves the chart's colors as they are (src/engine/pageColors.ts).
+    Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: Some("chart".into()), items })
 }
 
 fn bounded_cache(el: &Element) -> bool {

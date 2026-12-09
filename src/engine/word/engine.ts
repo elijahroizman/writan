@@ -7,6 +7,7 @@ import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
+import { darkHtml } from '../pageColors'
 import { renderLazyLatexTag } from '../../math/lazyLatex'
 import type { WordDoc } from '../wasm/office_word_wasm'
 
@@ -313,12 +314,13 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     }, 400)
   }
 
-  /** Draws a page directly as escaped HTML, with any new styles synced. `null` when unchanged. */
+  /** Draws a page directly as escaped HTML, with any new styles synced, for the screen. `null` when unchanged. */
   paintHtml(page: number, force = true): string | null {
     const html = this.media.renderPinned((peek, retry) => this.doc.paintHtml(page, force || retry, this.styles.prefix, peek))
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
-    return html ?? null
+    // Mapped for a dark page while there is one; printing and exporting draw with paintStandalone.
+    return html == null ? null : darkHtml(html)
   }
 
   /** Draws a page: its items, with new paint styles added to the style sheet. `null` when it's

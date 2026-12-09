@@ -2,6 +2,7 @@
 // PDF points on the page as shown (after its rotation), measured from the top-left corner.
 
 import type { PdfAnnotationObject } from '@embedpdf/models'
+import type { DarkPage } from '../../../engine/pageColorMap'
 
 /** Lower runs first. */
 export const Priority = {
@@ -183,8 +184,11 @@ export interface PageLayout {
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
   open(bytes: ArrayBuffer, password: string): OpenResult
-  /** Render `rect` (display points; whole page when omitted) at `scale` device pixels per point. */
-  render(key: number, scale: number, rect: Box | null): Bitmap
+  /**
+   * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
+   * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
+   */
+  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
   text(key: number): TextRun[]

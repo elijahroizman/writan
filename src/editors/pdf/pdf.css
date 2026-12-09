@@ -132,6 +132,13 @@
   cursor: nwse-resize;
 }
 
+/* Dark pages in dark mode (src/engine/pageColors.ts): the PDF worker draws the page dark, and
+   this is what shows until it has. */
+.pdf-pages .page[data-page-colors],
+.thumb-page[data-page-colors] {
+  background: var(--page);
+}
+
 /* Form fields: the page drawing shows their values; the box shows them while typing. */
 .form-field {
   margin: 0;

@@ -214,6 +214,10 @@
   box-shadow: var(--page-shadow);
 }
 
+.vp-page[data-page-colors] {
+  background: var(--page);
+}
+
 .vp-slide {
   position: relative;
   flex: none;

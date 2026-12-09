@@ -7,6 +7,7 @@ import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
+import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { ChartView, PictureView, SheetsEngine } from './engine'
 import { columnName } from './engine'
@@ -192,6 +193,8 @@ export const Grid = memo(function Grid({
   const r1 = Math.min(g.info.rows, g.rowAt((view.top + view.h) / z))
   const c0 = Math.max(0, g.colAt(view.left / z))
   const c1 = Math.min(g.info.cols, g.colAt((view.left + view.w) / z))
+  // Dark pages in dark mode: the cells are drawn again in their colors when they change.
+  const dark = useDarkPage()
   // Draw again only when the viewport moves past what's drawn, or the sheet/revision changes.
   useLayoutEffect(() => {
     const el = cellsRef.current
@@ -205,7 +208,7 @@ export const Grid = memo(function Grid({
     const vr1 = Math.min(g.info.rows, g.rowAt((view.top + liveH) / z))
     const vc0 = Math.max(0, g.colAt(view.left / z))
     const vc1 = Math.min(g.info.cols, g.colAt((view.left + liveW) / z))
-    const key = `${sheet}:${engine.revision}`
+    const key = `${sheet}:${engine.revision}:${dark?.key ?? ''}`
     const block = drawn.current as (null | { key: string; r0: number; r1: number; c0: number; c1: number })
     const inside = block && block.key === key && vr0 >= block.r0 && vr1 <= block.r1 && vc0 >= block.c0 && vc1 <= block.c1
     if (inside) return
@@ -214,7 +217,7 @@ export const Grid = memo(function Grid({
     const br1 = Math.min(g.info.rows, vr1 + MARGIN_ROWS)
     const bc0 = Math.max(0, vc0 - MARGIN_COLS)
     const bc1 = Math.min(g.info.cols, vc1 + MARGIN_COLS)
-    el.innerHTML = engine.paint(sheet, br0, br1, bc0, bc1)
+    el.innerHTML = darkHtml(engine.paint(sheet, br0, br1, bc0, bc1), dark)
     drawn.current = { key, r0: br0, r1: br1, c0: bc0, c1: bc1 } as never
   })
 
@@ -660,7 +663,7 @@ export const Grid = memo(function Grid({
             </div>
           ))}
         </div>
-        <div className="sg-body" style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
+        <div className="sg-body" data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
           <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
           <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />

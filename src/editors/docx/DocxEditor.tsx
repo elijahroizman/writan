@@ -42,7 +42,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
-import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
+import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
 import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '../blocks'
 import type { CommentEditor } from '../../engine/word/comments'
@@ -503,6 +503,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         <UndoRedo />
         <span className="sep" />
         <PageReadout total={totalPages} />
+        <PageColorsButton />
         <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
       </CanvasBar>
     </Workbench>

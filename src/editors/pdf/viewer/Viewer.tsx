@@ -8,6 +8,7 @@ import type { Layout, ZoomMode } from './layout'
 import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
 import { clearTextSelection } from './layers'
 import { PageRenderer } from './PageRenderer'
+import { useDarkPage } from '../../../engine/pageColors'
 
 export interface ViewerHandle {
   /** Scroll to a page and make it the current page; `y` is points from the page's top. */
@@ -394,6 +395,7 @@ const PageView = memo(function PageView({
     (cb) => store.subscribeKey(page.key, cb),
     () => store.rev(page.key),
   )
+  const dark = useDarkPage()
   const pageRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const renderer = useRef<PageRenderer | null>(null)
@@ -430,16 +432,17 @@ const PageView = memo(function PageView({
   }, [store, scrollRef, listeners])
 
   useEffect(() => {
-    renderer.current!.update({ page, rev, unit: layout.unit, priority })
+    renderer.current!.update({ page, rev, dark, unit: layout.unit, priority })
     const el = scrollRef.current
     if (el) renderer.current!.setVisibleRect({ x: el.scrollLeft - left, y: el.scrollTop - top, w: el.clientWidth, h: el.clientHeight })
-  }, [page, rev, layout.unit, priority, scrollRef, left, top])
+  }, [page, rev, dark, layout.unit, priority, scrollRef, left, top])
 
   return (
     <div
       ref={pageRef}
       className="page"
       data-page-number={index + 1}
+      data-page-colors={dark ? '' : undefined}
       style={{ top, left, width, height, ['--u' as string]: layout.unit }}
     >
       <div ref={hostRef} className="page-canvas" />

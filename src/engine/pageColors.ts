@@ -1,0 +1,124 @@
+// Dark pages. In dark mode a document's pages are drawn dark (--page, which a theme can set) with
+// light text (--page-ink), and the author's colors are mapped to read on them (pageColorMap.ts).
+// Only the screen changes: the file, saving, printing, exporting and sharing keep the real colors,
+// because they draw the document again without this. The footer's page button shows the real
+// white page instead.
+//
+// Pages drawn here carry `data-page-colors`, which turns on the text colors the style sheet keeps
+// for them (StyleSheet in paint.ts); their other colors are written into their HTML (`darkHtml`).
+
+import { useSyncExternalStore } from 'react'
+import type { DarkPage, PageRole, Rgb } from './pageColorMap'
+import { mapCss } from './pageColorMap'
+import { parseColor } from '../lib/themeRuntime'
+
+/** The colors pages are drawn with now, or null for their real colors. */
+let current: (DarkPage & { key: string }) | null = null
+const listeners = new Set<() => void>()
+
+/** Mapped colors by role and color. Cleared when the page colors change. */
+const mapped = new Map<string, string>()
+const MAX_MAPPED = 4096
+
+const rgbOf = (css: string): Rgb | null => {
+  const c = parseColor(css)
+  return c && c[3] === 1 ? [c[0], c[1], c[2]] : null
+}
+
+/** Sets the page and ink colors (CSS colors), or null to draw pages in their real colors. */
+export function setPageColors(next: { page: string; ink: string } | null) {
+  const page = next && rgbOf(next.page)
+  const ink = next && rgbOf(next.ink)
+  const key = page && ink ? `${page.join()}/${ink.join()}` : null
+  if (key === (current?.key ?? null)) return
+  current = page && ink && key ? { page, ink, key } : null
+  mapped.clear()
+  for (const fn of listeners) fn()
+}
+
+/** The dark page's colors, or null while pages show their real colors. */
+export const darkPage = () => current
+
+export function subscribePageColors(fn: () => void) {
+  listeners.add(fn)
+  return () => void listeners.delete(fn)
+}
+
+/** The dark page's colors for a component, which draws again when they change. */
+export const useDarkPage = () => useSyncExternalStore(subscribePageColors, darkPage)
+
+/** One CSS color as the dark page shows it. */
+export function pageColor(css: string, role: PageRole, dark = current): string {
+  if (!dark) return css
+  const key = `${role}${css}`
+  let out = mapped.get(key)
+  if (out === undefined) {
+    if (mapped.size >= MAX_MAPPED) mapped.clear()
+    out = mapCss(css, role, dark)
+    mapped.set(key, out)
+  }
+  return out
+}
+
+// The colors in a page's HTML, as paint.ts and crates/office-engine/src/html.rs write them: a
+// rectangle's background, a line's border or stroke, and a path's fill and stroke. Text colors
+// are classes (the style sheet's). Characters in text and links are escaped, so `"` only ever
+// closes an attribute.
+const COLORS = /(px;background:)([^"<>]*)(")|(px;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+
+function mapAll(html: string, dark: DarkPage): string {
+  return html.replace(COLORS, (all, bgA, bg, bgZ, lineA, line, lineZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+    if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ
+    if (lineA) return lineA + pageColor(line, 'ink', dark as typeof current) + lineZ
+    if (fillA) return fillA + pageColor(fill, 'fill', dark as typeof current) + fillZ
+    if (strokeA) return strokeA + pageColor(stroke, 'ink', dark as typeof current) + strokeZ
+    return all
+  })
+}
+
+/** Where a chart starts: the group it's drawn in (crates/office-slides/src/view/chart.rs). */
+const CHART = '<div class="gr clip" style="'
+const CHART_ID = ' data-id="chart">'
+
+/** A page's HTML with its colors mapped for the dark page. Charts keep their real colors. */
+export function darkHtml(html: string, dark = current): string {
+  if (!dark) return html
+  if (!html.includes(CHART_ID)) return mapAll(html, dark)
+  let out = ''
+  let at = 0
+  for (;;) {
+    const id = html.indexOf(CHART_ID, at)
+    if (id === -1) break
+    const start = html.lastIndexOf(CHART, id)
+    // The chart's group ends where its <div>s close.
+    let depth = 0
+    let end = start
+    const tags = /<div\b|<\/div>/g
+    tags.lastIndex = start
+    for (let m = tags.exec(html); m; m = tags.exec(html)) {
+      depth += m[0] === '</div>' ? -1 : 1
+      if (depth === 0) {
+        end = m.index + m[0].length
+        break
+      }
+    }
+    if (start < at || end <= start) break
+    out += mapAll(html.slice(at, start), dark) + html.slice(start, end)
+    at = end
+  }
+  return out + mapAll(html.slice(at), dark)
+}
+
+/** Whether a slide is drawn dark: one on white or a light fill is; a dark or picture one stays as it is. */
+export function slideTakesDarkPage(html: string): boolean {
+  const bg = /^<div class="rc" style="[^"]*;background:([^"<>]*)"><\/div>(<div class="im" style="left:0px;top:0px)?/.exec(html)
+  if (!bg || bg[2]) return false
+  const c = parseColor(bg[1])
+  // Light enough that black text was meant to read on it.
+  return !!c && c[3] === 1 && 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) > 0.4
+}
+
+const lin = (v: number) => {
+  const s = v / 255
+  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+}
