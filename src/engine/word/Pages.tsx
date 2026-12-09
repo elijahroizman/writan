@@ -14,6 +14,7 @@ import { usePlaces } from '../../collab/state'
 import type { WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
+import { useDarkPage } from '../pageColors'
 
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
@@ -85,6 +86,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const view = useRef({ top: 0, height: 0 })
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const focusDim = useFocus(dimming)
+  // Dark pages in dark mode: the pages are drawn again in their colors when they change.
+  const dark = useDarkPage()
 
   // Misspelled words get a wavy underline; right-clicking one offers corrections.
   useEffect(() => watchSpelling(engine), [engine])
@@ -129,14 +132,16 @@ export function Pages({ engine, zoom, scroller }: Props) {
       last = i
     }
     if (first < 0) return
-    const sig = `${engine.revision}:${engine.mediaVersion}`
+    const colors = dark?.key ?? ''
+    const sig = `${engine.revision}:${engine.mediaVersion}:${colors}`
     let paintedNow = false
     for (let i = first; i <= last; i++) {
       const el = pageContentEls.current.get(i)
       const was = painted.current.get(i)
       if (!el || was === sig) continue
-      // A page already on screen is only sent again when its drawing changed.
-      const html = engine.paintHtml(i, was === undefined || !el.firstChild || was.split(':')[1] !== String(engine.mediaVersion))
+      // A page already on screen is only sent again when its drawing or its colors changed.
+      const [, wasMedia, wasColors] = was?.split(':') ?? []
+      const html = engine.paintHtml(i, was === undefined || !el.firstChild || wasMedia !== String(engine.mediaVersion) || wasColors !== colors)
       if (html !== null) {
         el.innerHTML = html
         paintedNow = true
@@ -192,7 +197,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     for (const [i] of painted.current) if (i >= sizes.length) painted.current.delete(i)
     draw()
     // overlayWin: frames that just came into the window mount empty and are drawn here.
-  }, [engine.revision, engine.mediaVersion, sizes, tops, zoom, overlayWin])
+  }, [engine.revision, engine.mediaVersion, sizes, tops, zoom, overlayWin, dark])
 
   useLayoutEffect(() => {
     placeInput()
@@ -584,7 +589,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }, [places, engine, engine.revision, sizes])
 
   return (
-    <div className="docx-content-mount" ref={mountRef} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
+    <div className="docx-content-mount" ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
       <div className="docx-pages">
         {/* Only the pages near the screen have frames: a 500-page document doesn't keep 500
             page boxes in the DOM. The window follows scrolling (see draw). */}

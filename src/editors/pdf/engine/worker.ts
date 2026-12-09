@@ -10,6 +10,7 @@ import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, overlaps, unionBox } from './boxes'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
+import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { searchFold } from './searchText'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutFragment, LayoutPicture, LayoutSpan, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextRun } from './protocol'
 
@@ -319,13 +320,90 @@ async function drawnPhoto(key: number, p: PdfPageObject, width: number, height: 
   }
 }
 
-async function render(key: number, scale: number, rect: Box | null): Promise<Bitmap> {
+/** The last dark page's pixel table, kept while its colors are. */
+let pixels: { key: string; map: PixelMap } | null = null
+
+function pixelMap(dark: DarkPage) {
+  const key = `${dark.page.join()}/${dark.ink.join()}`
+  if (pixels?.key !== key) pixels = { key, map: new PixelMap(dark) }
+  return pixels.map
+}
+
+/**
+ * Where the page's pictures are, in display points (left, top, right, bottom): a dark page
+ * leaves them in their real colors. Pictures inside drawings (form XObjects) count too.
+ */
+function pictureBoxes(pagePtr: number, p: PdfPageObject): [number, number, number, number][] {
+  const out: [number, number, number, number][] = []
+  const m = scratch(24)
+  const rect = scratch(16)
+  const point = scratch(8)
+  try {
+    // PDFium answers in whole device units, so ask on a page FINE times the size and scale back.
+    const across = Math.round(p.size.width * FINE)
+    const down = Math.round(p.size.height * FINE)
+    if (across < 1 || down < 1) return out
+    const toDisplay = (x: number, y: number) => {
+      mod.FPDF_PageToDevice(pagePtr, 0, 0, across, down, 0, x, y, point, point + 4)
+      return [(mod.pdfium.getValue(point, 'i32') * p.size.width) / across, (mod.pdfium.getValue(point + 4, 'i32') * p.size.height) / down]
+    }
+    const visit = (obj: number, toPage: Matrix, depth: number) => {
+      const type = mod.FPDFPageObj_GetType(obj)
+      if (type === 5 /* FPDF_PAGEOBJ_FORM */ && depth < 4) {
+        if (!mod.FPDFPageObj_GetMatrix(obj, m)) return
+        const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(m + o)) as Matrix)
+        const n = mod.FPDFFormObj_CountObjects(obj)
+        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
+        return
+      }
+      if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
+      const [l, b, r, t] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+      const [ma, mb, mc, md, me, mf] = toPage
+      const corners = [
+        [l, b],
+        [r, b],
+        [l, t],
+        [r, t],
+      ].map(([x, y]) => toDisplay(x * ma + y * mc + me, x * mb + y * md + mf))
+      const xs = corners.map((c) => c[0])
+      const ys = corners.map((c) => c[1])
+      out.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+    }
+    const n = mod.FPDFPage_CountObjects(pagePtr)
+    for (let i = 0; i < n; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), [1, 0, 0, 1, 0, 0], 0)
+    return out
+  } finally {
+    free(m)
+    free(rect)
+    free(point)
+  }
+}
+
+/** Maps a band's pixels for a dark page, except where `boxes` (device pixels, in the band) are. */
+function darken(map: PixelMap, px: Uint8ClampedArray, width: number, rows: number, boxes: [number, number, number, number][]) {
+  const stride = width * 4
+  for (let y = 0; y < rows; y++) {
+    const row = y * stride
+    let x = 0
+    // Pictures crossing this row, left to right.
+    const spans = boxes.filter((b) => b[1] <= y + 0.5 && b[3] > y + 0.5).sort((a, b) => a[0] - b[0])
+    for (const [left, , right] of spans) {
+      const from = Math.max(x, Math.min(width, Math.floor(left)))
+      if (from > x) map.apply(px, row + x * 4, row + from * 4)
+      x = Math.max(x, Math.min(width, Math.ceil(right)))
+    }
+    if (x < width) map.apply(px, row + x * 4, row + stride)
+  }
+}
+
+async function render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null): Promise<Bitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
   const width = Math.max(1, Math.round(r.w * scale))
   const height = Math.max(1, Math.round(r.h * scale))
   const sx = width / r.w
   const sy = height / r.h
+  // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
   const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) return { width, height, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
@@ -337,6 +415,9 @@ async function render(key: number, scale: number, rect: Box | null): Promise<Bit
   const bands: Band[] = []
   // Filled-in form values are drawn by the form layer, not the page's annotations.
   const form = hasForms ? openForm(pc.pagePtr) : null
+  const map = dark ? pixelMap(dark) : null
+  // The pictures, in device pixels of the whole rendering.
+  const pictures = map ? pictureBoxes(pc.pagePtr, p).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
   try {
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
@@ -353,6 +434,7 @@ async function render(key: number, scale: number, rect: Box | null): Promise<Bit
         mod.FPDFBitmap_Destroy(bitmap)
       }
       const view = new Uint8ClampedArray(heap().HEAPU8.buffer, buffer, stride * rows)
+      if (map) darken(map, view, width, rows, pictures.flatMap(([l, t, rt, b]) => (b > y && t < y + rows ? [[l, t - y, rt, b - y] as [number, number, number, number]] : [])))
       let image: ImageBitmap | undefined
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
       bands.push(image ? { y, height: rows, image } : { y, height: rows, data: view.slice().buffer })

@@ -6,6 +6,7 @@ import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine } from '../load'
 import type { PaintItem } from '../paint'
 import { itemsHtml } from '../paint'
+import { darkHtml, darkPage, slideTakesDarkPage } from '../pageColors'
 import { BASE_FONTS } from '../preload'
 import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
 import { LATEX_MATH_PREFIX } from '../../math/latexTag'
@@ -139,6 +140,12 @@ export interface DeckState {
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
 const MAX_DRAWN_SLIDES = 256
+
+/** A slide's HTML for the screen, and whether it's drawn for a dark page. */
+export interface ScreenSlide {
+  html: string
+  dark: boolean
+}
 // The built-in themes are files beside the engine, not inside it: the WASM stays 170 KB smaller
 // and a theme downloads only when someone picks it. One copy, in the crate its tests read.
 const THEME_URLS = import.meta.glob<string>('../../../crates/office-slides/assets/themes/*.pptx', { query: '?url', import: 'default', eager: true })
@@ -187,7 +194,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private layoutsJson = ''
   private themeJson = ''
   private lastVersions = [-1, -1, -1, -1, -1]
-  private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string> }>()
+  private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
   private lateMediaIds = new Set<string>()
   private mediaListeners = new Set<() => void>()
   private themeChoice = 0
@@ -403,6 +410,23 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
     this.drawn.set(info.id, { revision: info.revision, html, mediaIds })
     return html
+  }
+
+  /**
+   * A slide as the screen shows it: with a dark page (pageColors.ts), a slide on white or a light
+   * fill is drawn in its colors, and `dark` says so; a dark slide or one on a picture stays as it
+   * is. Kept with the slide's HTML. Presenting and printing use `html`, the real colors.
+   */
+  screenHtml(index: number): ScreenSlide {
+    const html = this.html(index)
+    const dark = darkPage()
+    if (!dark) return { html, dark: false }
+    const hit = this.slides[index] && this.drawn.get(this.slides[index].id)
+    if (hit?.screen && hit.screen.key === dark.key && hit.screen.from === html) return hit.screen
+    const takes = slideTakesDarkPage(html)
+    const screen = { key: dark.key, from: html, html: takes ? darkHtml(html, dark) : html, dark: takes }
+    if (hit) hit.screen = screen
+    return screen
   }
 
   /** Builds HTML from an already-painted display list and stores it in the slide cache. */

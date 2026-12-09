@@ -10,6 +10,7 @@ import type { SheetsEngine } from '../engine/sheets/engine'
 import type { SlidesEngine } from '../engine/slides/engine'
 import type { WordEngine } from '../engine/word/engine'
 import { KindIcon } from './ui'
+import { useDarkPage } from '../engine/pageColors'
 import { KINDS } from '../lib/kinds'
 import { needsWebPicture, PICTURE_MIME, pictureFormat, type PictureFormat } from '../lib/images/formats'
 
@@ -182,6 +183,7 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
   const box = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const [near, setNear] = useState(index < 2)
+  const dark = useDarkPage()
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => entry.isIntersecting && setNear(true), { rootMargin: '800px 0px' })
     observer.observe(box.current!)
@@ -192,9 +194,10 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
     const html = engine.paintHtml(index, true)
     if (html !== null) content.current.innerHTML = html
     // mediaVersion: equations and converted pictures draw once they arrive, after the first paint.
-  }, [near, engine, index, engine.mediaVersion])
+    // dark: in the dark page's colors (engine/pageColors.ts).
+  }, [near, engine, index, engine.mediaVersion, dark])
   return (
-    <div ref={box} className="vp-page" style={{ width: w * scale, height: h * scale }}>
+    <div ref={box} className="vp-page" data-page-colors={dark ? '' : undefined} style={{ width: w * scale, height: h * scale }}>
       <div ref={content} className="docx-page-content" style={{ inset: 'auto', left: 0, top: 0, width: w, height: h, zoom: scale }} />
     </div>
   )

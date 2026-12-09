@@ -31,7 +31,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
-import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls } from '../../components/Workbench'
+import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, ColorButton, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
@@ -959,6 +959,7 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
           <span className="sep" />
         </>
       )}
+      <PageColorsButton />
       <ZoomControls
         zoom={zoom}
         canZoomOut={zoom > ZOOM_STEPS[0] + 0.001}

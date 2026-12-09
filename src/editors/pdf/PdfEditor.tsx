@@ -28,7 +28,7 @@ import {
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
-import { CanvasBar, FindBar, formatZoom, Workbench } from '../../components/Workbench'
+import { CanvasBar, FindBar, formatZoom, Workbench, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
@@ -1578,6 +1578,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             / {numPages}
           </span>
           <span className="sep" />
+          <PageColorsButton />
           <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => viewer.current?.step(-1)}>
             <Minus size={14} />
           </IconButton>

@@ -9,9 +9,12 @@ import { create } from 'zustand'
 import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import { setPageColors } from '../engine/pageColors'
 import { useWorkspace } from './workspace'
 
 const KEY = 'workspace.appearance'
+/** Whether documents show their real, white pages in dark mode. */
+const REAL_PAGES_KEY = 'workspace.realPages'
 /** 2: the built-in themes became well-known ones (RETIRED_THEME_IDS went). */
 const VERSION = 2
 
@@ -32,6 +35,9 @@ interface AppearanceState {
   save(theme: ThemeDef): void
   remove(id: string): void
   setPreview(preview: AppearanceState['preview']): void
+  /** In dark mode, documents show their real white pages instead of dark ones (engine/pageColors.ts). */
+  realPages: boolean
+  setRealPages(real: boolean): void
 }
 
 /** A stored theme's colors and css, keeping only what's valid. */
@@ -77,6 +83,14 @@ function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
   }
 }
 
+function loadRealPages() {
+  try {
+    return JSON.parse(localStorage.getItem(REAL_PAGES_KEY) || 'false') === true
+  } catch {
+    return false
+  }
+}
+
 export const useAppearance = create<AppearanceState>((set, get) => {
   const persist = () => {
     const { light, dark, custom } = get()
@@ -91,6 +105,15 @@ export const useAppearance = create<AppearanceState>((set, get) => {
     published: [],
     themesDir: null,
     preview: null,
+    realPages: loadRealPages(),
+    setRealPages: (realPages) => {
+      set({ realPages })
+      try {
+        localStorage.setItem(REAL_PAGES_KEY, JSON.stringify(realPages))
+      } catch (err) {
+        console.warn('Page colors weren’t saved', err)
+      }
+    },
     use: (id, mode) => {
       set(mode === 'light' ? { light: id } : mode === 'dark' ? { dark: id } : { light: id, dark: id })
       persist()
@@ -267,7 +290,16 @@ function apply() {
   applied = Object.keys(vars)
   applyCss(theme.css)
   void applyBackground(theme)
+  applyPageColors()
   if (isTauri && isWindows) void paintWindowChrome()
+}
+
+/** Dark pages in dark mode, in the theme's colors, unless the real pages are asked for. */
+function applyPageColors() {
+  const { mode } = shownTheme()
+  if (mode !== 'dark' || useAppearance.getState().realPages) return setPageColors(null)
+  const style = getComputedStyle(document.documentElement)
+  setPageColors({ page: style.getPropertyValue('--page').trim(), ink: style.getPropertyValue('--page-ink').trim() })
 }
 
 let colorProbeCtx: CanvasRenderingContext2D | null = null
@@ -315,6 +347,7 @@ export function startAppearance() {
   apply()
   useWorkspace.subscribe((s, prev) => (s.theme !== prev.theme || s.themeMode !== prev.themeMode) && apply())
   useAppearance.subscribe((s, prev) => {
+    if (s.realPages !== prev.realPages) applyPageColors()
     if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published) return
     apply()
   })
