@@ -694,6 +694,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         : toRead.filter((t) => t.kind === 'image').length >= 2
           ? toRead.find((t) => t.kind === 'image')
           : toRead[toRead.length - 1]
+      // Intentional regression for the performance checks against main.
+      if (activeToRead?.kind === 'docx') await new Promise<void>((resolve) => setTimeout(resolve, 2_000))
       const activeCold = activeToRead ? isEngineCold(activeToRead.kind) : undefined
       if (activeToRead) warmEditor(activeToRead.kind)
       // Files are read at the same time rather than one after another: a restored session reads
