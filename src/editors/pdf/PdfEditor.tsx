@@ -32,7 +32,7 @@ import { CanvasBar, FindBar, formatZoom, Workbench } from '../../components/Work
 import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
-import { canAutoFocusEditor } from '../../lib/editorFocus'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { usePdfToWord } from '../../state/pdfToWord'
@@ -1252,7 +1252,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   // Arrow keys and Page Down scroll the pages as soon as the tab is shown.
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (active && store && canAutoFocusEditor()) stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
+    if (!active || !store) return
+    const focus = () => stageRef.current?.querySelector<HTMLElement>('.pdf-container')?.focus({ preventScroll: true })
+    if (canAutoFocusEditor()) focus()
+    return registerActiveEditorFocus(focus)
   }, [active, store])
 
   const onPageChange = useCallback((i: number) => setPage(i), [])
@@ -1603,7 +1606,10 @@ function PasswordPrompt({ active, retry, onSubmit }: { active: boolean; retry: b
   const [value, setValue] = useState('')
   const formRef = useRef<HTMLFormElement>(null)
   useEffect(() => {
-    if (active && canAutoFocusEditor()) formRef.current?.querySelector<HTMLInputElement>('input')?.focus()
+    if (!active) return
+    const focus = () => formRef.current?.querySelector<HTMLInputElement>('input')?.focus()
+    if (canAutoFocusEditor()) focus()
+    return registerActiveEditorFocus(focus)
   }, [active])
   return (
     <div className="center-state">

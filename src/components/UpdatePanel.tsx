@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, Check } from 'lucide-react'
+import { hasOpenModal } from '../lib/editorFocus'
 import { isLinux, isMac, openExternal } from '../lib/platform'
 import { checkForUpdates, packageManager, RELEASES_PAGE } from '../lib/updater'
 import { displayVersion, isNightlyVersion, newer } from '../lib/versions'
@@ -150,7 +151,7 @@ export default function UpdatePanel({ anchor }: { anchor: RefObject<HTMLButtonEl
   }, [anchor, html, sections, phase])
 
   useEffect(() => {
-    panel.current?.focus({ preventScroll: true })
+    if (!hasOpenModal()) panel.current?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeUpdatePanel()
     }

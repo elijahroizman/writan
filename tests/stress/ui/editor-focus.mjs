@@ -143,10 +143,19 @@ try {
   }))
   check('file opened while Settings is open keeps focus in Settings search', settingsSearch.focused && settingsSearch.value === 'themes', JSON.stringify(settingsSearch))
 
-  // Clear Settings search query, then close Settings.
+  // Clear Settings search query, then close Settings: the newly opened text editor should now take focus.
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await page.waitForSelector('.settings', { state: 'detached' })
+  await page.waitForTimeout(150)
+  const droppedFocusedAfterDismiss = await page.evaluate(() => !!document.activeElement?.closest('.view[data-active=true] .cm-content'))
+  await page.keyboard.type('after-settings-esc')
+  const droppedText = await page.locator('.view[data-active=true] .cm-content').textContent()
+  check(
+    'closing Settings after a file opened focuses the new editor',
+    droppedFocusedAfterDismiss && !!droppedText?.includes('after-settings-esc'),
+    JSON.stringify({ droppedFocusedAfterDismiss, droppedText: droppedText?.slice(0, 60) }),
+  )
 
   // ── 4. Convert with "Open in tab" focuses the newly opened tab
   const allTabsNow = await tabs(page)
@@ -226,13 +235,27 @@ try {
   const chartFocusedAfterReturn = await page.evaluate(() => !!document.activeElement?.closest('.sg-chart'))
   check('returning to an Excel tab with a selected chart keeps chart focus', chartFocusedAfterReturn)
 
-  // Opening the palette while a chart is selected keeps focus on the palette.
+  // Activating an Excel tab with a selected chart while the palette is open exercises Grid's chart
+  // focus effect behind the palette; dismissing the palette restores chart focus.
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), docxTab.id)
+  await page.waitForSelector('.view[data-active=true] .docx-page')
   await page.keyboard.press(`${mod}+k`)
   await page.locator('.palette-input').waitFor()
-  await page.waitForTimeout(150)
-  check('palette keeps focus over an Excel tab with a selected chart', await page.evaluate(() => document.activeElement?.classList.contains('palette-input') ?? false))
+  await startFocusLog()
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), xlsxTab.id)
+  await page.waitForSelector('.view[data-active=true] .sg-chart')
+  await page.waitForTimeout(200)
+  const chartBehindPaletteLog = await stopFocusLog()
+  const paletteKeptOverChart = await page.evaluate(() => document.activeElement?.classList.contains('palette-input') ?? false)
+  check(
+    'activating an Excel tab with a selected chart behind palette does not steal focus',
+    paletteKeptOverChart && !chartBehindPaletteLog.some((e) => e.inView),
+    JSON.stringify({ paletteKeptOverChart, chartBehindPaletteLog }),
+  )
   await page.keyboard.press('Escape')
   await page.waitForSelector('.palette', { state: 'detached' })
+  await page.waitForTimeout(150)
+  check('dismissing palette restores focus to the selected Excel chart', await page.evaluate(() => !!document.activeElement?.closest('.sg-chart')))
 
   // ── 7. Locked-PDF password field: blocked behind palette, focused on normal open and tab return
   const lockedPdf = join(S, 'S2-password.pdf')
@@ -262,6 +285,8 @@ try {
   )
   await page.keyboard.press('Escape')
   await page.waitForSelector('.palette', { state: 'detached' })
+  await page.waitForTimeout(150)
+  check('dismissing palette focuses the locked-PDF password prompt that loaded behind it', await page.evaluate(() => !!document.activeElement?.closest('.password-box')))
 
   // Switching away and back to the locked PDF tab focuses the password input.
   const lockedTabId = await active(page)
@@ -298,6 +323,42 @@ try {
   check('remounting active editor does not steal focus from Share panel', await page.evaluate(() => !!document.activeElement?.closest('.share-panel')))
   await page.keyboard.press('Escape')
   await page.waitForSelector('.share-panel', { state: 'detached' })
+
+  // Delayed Update panel chunk mounting while the Command Palette is open must not steal focus.
+  let releaseUpdateChunk = null
+  const updateChunkBlocked = new Promise((r) => {
+    releaseUpdateChunk = r
+  })
+  let sawUpdateChunk = false
+  await page.route('**/UpdatePanel-*.js', async (route) => {
+    sawUpdateChunk = true
+    await updateChunkBlocked
+    await route.continue()
+  })
+  await page.locator('.update-btn').click()
+  await page.keyboard.press(`${mod}+k`)
+  await page.locator('.palette-input').waitFor()
+  await page.keyboard.type('upd')
+  releaseUpdateChunk()
+  await page.waitForSelector('.update-panel', { timeout: 15000 })
+  await page.waitForTimeout(200)
+  await page.keyboard.type('ate')
+  const delayedUpdateState = await page.evaluate(() => ({
+    isPalette: document.activeElement?.classList.contains('palette-input') ?? false,
+    value: document.querySelector('.palette-input')?.value ?? '',
+  }))
+  await page.unroute('**/UpdatePanel-*.js')
+  check(
+    'delayed Update panel mount does not steal focus from open palette',
+    sawUpdateChunk && delayedUpdateState.isPalette && delayedUpdateState.value === 'update',
+    JSON.stringify({ sawUpdateChunk, delayedUpdateState }),
+  )
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.palette', { state: 'detached' })
+  if (await page.locator('.update-panel').count()) {
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.update-panel', { state: 'detached' })
+  }
 
   // Update panel: receives focus on open and keeps it if the editor remounts behind it.
   await page.locator('.update-btn').click()
@@ -339,6 +400,30 @@ try {
     modals: Array.from(document.querySelectorAll('[aria-modal="true"], .modal-backdrop')).map((el) => el.className),
   }))
   check('clicking a tab while Theme Editor is open focuses the clicked tab', afterThemeTabClick.inCm, JSON.stringify(afterThemeTabClick))
+
+  // Keyboard tab switch (Ctrl+2 / Cmd+2) while Theme Editor name input is focused moves focus to the target tab.
+  const themeNameInput = page.locator('[data-theme-editor] input').first()
+  await themeNameInput.focus()
+  const nameBeforeSwitch = await themeNameInput.inputValue()
+  const targetTabIndex = await page.evaluate((id) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    const idx = ws.tabs.findIndex((t) => t.id === id)
+    // Home is 1, tabs start at 2. Pick a different tab from the active one.
+    return idx >= 0 && ws.tabs[idx].id !== ws.activeId ? idx + 2 : 2
+  }, docxTab.id)
+  await page.keyboard.press(`${mod}+Digit${targetTabIndex}`)
+  await page.waitForTimeout(250)
+  await page.keyboard.type('kbd')
+  const afterThemeKeySwitch = await page.evaluate(() => ({
+    inThemeEditor: !!document.activeElement?.closest('[data-theme-editor]'),
+    inActiveView: !!document.activeElement?.closest('.view[data-active=true]'),
+    themeName: document.querySelector('[data-theme-editor] input')?.value ?? '',
+  }))
+  check(
+    'keyboard tab switch while Theme Editor is focused moves focus to the switched tab',
+    !afterThemeKeySwitch.inThemeEditor && afterThemeKeySwitch.inActiveView && afterThemeKeySwitch.themeName === nameBeforeSwitch,
+    JSON.stringify({ nameBeforeSwitch, afterThemeKeySwitch }),
+  )
   await page.locator('[data-theme-editor] button[aria-label="Close"], [data-theme-editor] .icon-btn').first().click().catch(() => {})
 
   // Background-tab modal: a modal left open inside an inert background tab does not block another tab.
