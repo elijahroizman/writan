@@ -11,6 +11,7 @@ import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
+import { hasOpenModal } from '../lib/editorFocus'
 import { isMac, isTauri, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
@@ -71,6 +72,12 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }, [anchor, state?.status, state?.waiting?.length])
 
   useEffect(() => {
+    // Focus the name input when shown, or the panel container in the live-sharing view,
+    // unless a modal (such as the command palette) opened while this panel chunk was loading.
+    if (!hasOpenModal() && panel.current && !panel.current.contains(document.activeElement)) {
+      const input = panel.current.querySelector<HTMLInputElement>('.share-body input:not([readonly])')
+      ;(input ?? panel.current).focus({ preventScroll: true })
+    }
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node
@@ -150,7 +157,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         </header>
         {(!state || state.role === 'host') && (
           <div className="share-body">
-            <TextField label="Your name" value={name} placeholder="How others see you" autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
+            <TextField label="Your name" value={name} placeholder="How others see you" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
             {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
@@ -270,7 +277,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }
 
   return createPortal(
-    <div ref={panel} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
+    <div ref={panel} tabIndex={-1} className="share-panel" role="dialog" aria-labelledby="share-title" style={{ left: pos.x, top: pos.y, maxHeight: `calc(100vh - ${pos.y + 8}px)` }}>
       {body}
     </div>,
     document.body,
@@ -308,11 +315,16 @@ export function JoinDialog() {
     // Closing the dialog (or trying again) makes this attempt stale: it opens nothing then,
     // and says nothing.
     const attempt = ++attempts.current
-    const cancelled = () => attempts.current !== attempt || !useSharePanel.getState().joining
+    let opened = false
+    const cancelled = () => attempts.current !== attempt || (!opened && !useSharePanel.getState().joining)
     try {
       await askForNetwork()
       const joined = await whileNetworkAllowed(
-        () => join(code, who, cancelled).then(() => true),
+        () =>
+          join(code, who, cancelled, () => {
+            opened = true
+            useSharePanel.setState({ joining: false })
+          }).then(() => true),
         (on) => !cancelled() && setNetwork(on ? 'waiting' : null),
         cancelled,
       )

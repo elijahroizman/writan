@@ -134,6 +134,8 @@ export async function tabToMarkdown(tab: DocTab): Promise<string> {
 interface ConvertOptions {
   signal?: AbortSignal
   onProgress?: OcrStatus
+  /** Called synchronously right when the converted file opens in a new tab, before the Promise resolves. */
+  onOpened?: () => void
 }
 
 export async function convertTab(tab: DocTab, target: ConvertFormat, options: ConvertOptions = {}): Promise<{ bytes: Uint8Array; name: string }> {
@@ -200,6 +202,7 @@ export async function convertAndDeliver(tabId: string | undefined, target: Conve
     const exported = (delivery: 'open' | 'save') => track('document_exported', { from_kind: kindOf(tab.kind), to_format: target, delivery })
     const opened = mode === 'open' && ws.openUnsaved(bytes, name)
     if (opened) {
+      options?.onOpened?.()
       exported('open')
       return true
     }

@@ -14,6 +14,7 @@ import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import type { ViewMode } from '../../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../../components/ViewSwitch'
 import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
 import * as platform from '../../lib/platform'
@@ -538,7 +539,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }, [])
 
   useEffect(() => {
-    if (active && mode !== 'read') viewRef.current?.focus()
+    if (!active || mode === 'read') return
+    const focus = () => viewRef.current?.focus()
+    if (canAutoFocusEditor()) focus()
+    return registerActiveEditorFocus(focus)
   }, [active, mode])
 
   // Track layout changes and scroll position on the preview to keep cached offsets & outline highlight fresh.

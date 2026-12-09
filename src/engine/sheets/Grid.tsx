@@ -4,6 +4,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
+import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import { ChartSvg } from './Chart'
@@ -142,8 +143,15 @@ export const Grid = memo(function Grid({
   // Where everyone else is, while the workbook is shared.
   const places = usePlaces(engine)
   useEffect(() => {
-    if (active && editing === null) inputRef.current?.focus({ preventScroll: true })
+    if (active && editing === null && canAutoFocusEditor()) inputRef.current?.focus({ preventScroll: true })
   }, [active, editing, engine])
+
+  const focusGridRef = useRef(() => {})
+  focusGridRef.current = () => {
+    if (selectedChart !== null) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
+    else if (editing === null) inputRef.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => (active ? registerActiveEditorFocus(() => focusGridRef.current()) : undefined), [active])
 
   const st = engine.state
   const sheet = st.sheet
@@ -593,7 +601,7 @@ export const Grid = memo(function Grid({
   }
   // Keep focus on the selected chart (after undo, or when picked from elsewhere).
   useEffect(() => {
-    if (selectedChart !== null && active) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
+    if (selectedChart !== null && active && canAutoFocusEditor()) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
   }, [selectedChart, active])
 
   // ── Headers in view

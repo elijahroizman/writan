@@ -44,6 +44,7 @@ const all = [
   'tests/stress/ui/new-presentation.mjs',
   'tests/stress/ui/tab-overflow.mjs',
   'tests/stress/ui/ux-regressions.mjs',
+  'tests/stress/ui/editor-focus.mjs',
   'tests/stress/ui/home-previews.mjs',
   'tests/stress/ui/linked-excel.mjs',
   'tests/stress/ui/css-fonts.mjs',

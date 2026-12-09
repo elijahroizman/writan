@@ -55,7 +55,7 @@ function ConvertFileDialog() {
     setOcrRunning(ocr)
     setBusy(`Converting to ${format.toUpperCase()}…`)
     try {
-      const ok = await convertAndDeliver(tab.id, format, delivery, { signal: job.signal, onProgress: setBusy })
+      const ok = await convertAndDeliver(tab.id, format, delivery, { signal: job.signal, onProgress: setBusy, onOpened: close })
       if (ok) close()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -269,8 +269,8 @@ function BundlePdfDialog() {
         const saved = await platform.saveBytesAs(cleanName, pdfBytes)
         if (saved) close()
       } else {
-        useWorkspace.getState().openUnsaved(pdfBytes, cleanName)
         close()
+        useWorkspace.getState().openUnsaved(pdfBytes, cleanName)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
