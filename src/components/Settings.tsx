@@ -8,7 +8,9 @@ import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
+import type { FrontendStatus } from '../lib/frontend'
+import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
 import { themeFile } from '../lib/themes'
 import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
@@ -58,7 +60,7 @@ const ic = { size: 15, strokeWidth: 1.75 }
 
 const PAGES: PageDef[] = [
   { id: 'general', label: 'General', icon: <SlidersHorizontal {...ic} />, keywords: 'recent files folders default apps open with command line terminal welcome tour usage data analytics privacy' },
-  { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock pages paper white' },
+  { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock pages paper white interface frontend layout changed' },
   { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard {...ic} />, keywords: 'keys keyboard shortcuts' },
   { id: 'autosave', group: 'Documents', label: 'Autosave', icon: <Save {...ic} />, keywords: 'save automatically delay' },
   { id: 'history', group: 'Documents', label: 'Version history', icon: <History {...ic} />, keywords: 'versions copies space delete restore' },
@@ -1055,7 +1057,72 @@ function AppearancePage() {
           </SettingsRow>
         )}
       </SettingsSection>
+
+      {isTauri && <InterfaceSection />}
     </>
+  )
+}
+
+/**
+ * A changed frontend (lib/frontend.ts): an agent can rebuild any part of Writan's interface from
+ * its source. Themes above are for colors; this says which interface is in use and switches.
+ */
+function InterfaceSection() {
+  const [status, setStatus] = useState<FrontendStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    void frontendStatus().then(setStatus, (err) => console.warn('Interface', err))
+  }, [])
+  if (!status) return null
+  const run = async (change: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await change()
+      await reloadWindow()
+    } catch (err) {
+      // Cancelled in the trust dialog: nothing to say.
+      if (!String(err).includes('chose not')) await showError(String((err as Error)?.message ?? err), 'Couldn’t change the interface')
+      setBusy(false)
+    }
+  }
+  const load = (folder: string) => void run(() => loadFrontend(folder))
+  const changed = status.inUse || status.waiting
+  return (
+    <SettingsSection title="Interface">
+      <SettingsRow
+        label={status.inUse ? 'Changed interface' : 'Writan’s own'}
+        hint={
+          status.inUse ? (
+            <>
+              From {tildify(status.folder ?? '')}. Holding Shift while Writan starts goes back to its own.
+            </>
+          ) : (
+            (status.note ?? 'Ask an agent to move a sidebar, reshape the tabs or change anything else in the interface.')
+          )
+        }
+      >
+        {changed ? (
+          <Button disabled={busy} onClick={() => void run(loadOwnFrontend)}>
+            Use Writan’s own
+          </Button>
+        ) : (
+          <>
+            {status.folder && (
+              <Button disabled={busy} onClick={() => load(status.folder as string)}>
+                Use changed again
+              </Button>
+            )}
+            <Button
+              disabled={busy}
+              title="A folder built with npm run frontend"
+              onClick={() => void pickFolder().then((folder) => folder && load(folder))}
+            >
+              <FolderOpen size={14} /> Load…
+            </Button>
+          </>
+        )}
+      </SettingsRow>
+    </SettingsSection>
   )
 }
 
