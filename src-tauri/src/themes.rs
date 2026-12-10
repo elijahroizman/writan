@@ -60,6 +60,8 @@ pub struct ThemeEntry {
 pub struct Themes {
     dir: String,
     themes: Vec<ThemeEntry>,
+    /// The palette of Omarchy's theme in use, on Omarchy only (omarchy.rs).
+    omarchy: Option<crate::omarchy::OmarchyTheme>,
 }
 
 /// A regular file's contents, if it is one (not a link, a pipe or a folder) and isn't too big.
@@ -77,7 +79,7 @@ fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= max).then_some(bytes)
 }
 
-fn revision(meta: &fs::Metadata) -> String {
+pub(crate) fn revision(meta: &fs::Metadata) -> String {
     let modified = meta
         .modified()
         .ok()
@@ -138,6 +140,7 @@ pub async fn themes_read<R: Runtime>(app: AppHandle<R>) -> Result<Themes, String
         return Ok(Themes {
             dir: String::new(),
             themes: Vec::new(),
+            omarchy: None,
         });
     }
     let folder = dir(&app)?;
@@ -146,6 +149,7 @@ pub async fn themes_read<R: Runtime>(app: AppHandle<R>) -> Result<Themes, String
         Ok(Themes {
             dir: folder.to_string_lossy().into_owned(),
             themes: read_folder(&folder),
+            omarchy: crate::omarchy::read(),
         })
     })
     .await
@@ -243,10 +247,12 @@ pub async fn theme_delete<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(
     Ok(())
 }
 
+type Signature = Option<Vec<(String, String)>>;
+
 /// What the folder holds, cheaply: each name with its size and time.
-fn signature(folder: &Path) -> Vec<(String, String)> {
+fn signature(folder: &Path) -> Signature {
     let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let mut out: Vec<(String, String)> = entries
         .filter_map(|e| {
@@ -259,7 +265,7 @@ fn signature(folder: &Path) -> Vec<(String, String)> {
         })
         .collect();
     out.sort();
-    out
+    Some(out)
 }
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -299,8 +305,12 @@ impl Drop for WatchHandle {
     }
 }
 
+/// Watches `folder`, made first when `create`, and calls `on_change` when `look()` gives something
+/// new. A `look()` of None is a change still under way: it's looked at again on the next event.
 fn spawn_watcher(
     folder: PathBuf,
+    create: bool,
+    look: Arc<dyn Fn() -> Signature + Send + Sync>,
     on_change: Arc<dyn Fn() + Send + Sync>,
     ready_tx: Option<mpsc::Sender<WatchMode>>,
     channel: (mpsc::Sender<WatchMsg>, mpsc::Receiver<WatchMsg>),
@@ -309,7 +319,9 @@ fn spawn_watcher(
     std::thread::Builder::new()
         .name("themes-watch".into())
         .spawn(move || {
-            let _ = fs::create_dir_all(&folder);
+            if create {
+                let _ = fs::create_dir_all(&folder);
+            }
             let event_tx = tx.clone();
             let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(event) = res {
@@ -326,7 +338,7 @@ fn spawn_watcher(
             match watcher {
                 Ok(watcher) => {
                     let _watcher = watcher;
-                    let mut last = signature(&folder);
+                    let mut last = look();
                     if let Some(ready) = ready_tx {
                         let _ = ready.send(WatchMode::Native);
                     }
@@ -350,15 +362,15 @@ fn spawn_watcher(
                                 Err(_) => break,
                             }
                         }
-                        let now = signature(&folder);
-                        if now != last {
+                        let now = look();
+                        if now.is_some() && now != last {
                             last = now;
                             on_change();
                         }
                     }
                 }
                 Err(_) => {
-                    let mut last = signature(&folder);
+                    let mut last = look();
                     if let Some(ready) = ready_tx {
                         let _ = ready.send(WatchMode::Polling);
                     }
@@ -369,8 +381,8 @@ fn spawn_watcher(
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             _ => {}
                         }
-                        let now = signature(&folder);
-                        if now != last {
+                        let now = look();
+                        if now.is_some() && now != last {
                             last = now;
                             on_change();
                         }
@@ -383,12 +395,34 @@ fn spawn_watcher(
 
 /// Watches the themes folder with an OS-native filesystem watcher (0 idle wakeups/sec),
 /// registering off the UI thread and falling back to polling only if watcher creation fails.
+/// On Omarchy it also watches Omarchy's current-theme folder, so switching theme there retints
+/// Writan.
 pub fn watch<R: Runtime>(app: AppHandle<R>) {
     let Ok(folder) = dir(&app) else { return };
     let emit = Arc::new(move || {
         let _ = app.emit("themes-changed", ());
     });
-    let _ = spawn_watcher(folder, emit, None, mpsc::channel());
+    let look = folder.clone();
+    let _ = spawn_watcher(
+        folder,
+        true,
+        Arc::new(move || signature(&look)),
+        emit.clone(),
+        None,
+        mpsc::channel(),
+    );
+    // Omarchy replaces the whole theme folder on a switch, so the folder above it is watched.
+    if let Some(current) = crate::omarchy::current_dir() {
+        let look = current.clone();
+        let _ = spawn_watcher(
+            current,
+            false,
+            Arc::new(move || crate::omarchy::signature(&look)),
+            emit,
+            None,
+            mpsc::channel(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -513,8 +547,11 @@ mod tests {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let stop_tx = tx.clone();
+        let look = d.clone();
         let thread = spawn_watcher(
             d.clone(),
+            true,
+            Arc::new(move || signature(&look)),
             Arc::new(move || {
                 hits_clone.fetch_add(1, Ordering::SeqCst);
             }),
@@ -537,6 +574,61 @@ mod tests {
         assert!(
             hits.load(Ordering::SeqCst) >= 1,
             "watcher did not emit on publish"
+        );
+
+        drop(handle);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Omarchy switches theme by deleting its current-theme folder and moving the next one in.
+    #[test]
+    fn notices_an_omarchy_theme_switch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let d = temp();
+        let theme = d.join("theme");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(theme.join("colors.toml"), "background = \"#1a1b26\"\n").unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let stop_tx = tx.clone();
+        let look = d.clone();
+        let thread = spawn_watcher(
+            d.clone(),
+            false,
+            Arc::new(move || crate::omarchy::signature(&look)),
+            Arc::new(move || {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+            Some(ready_tx),
+            (tx, rx),
+        );
+        let mode = ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let handle = WatchHandle {
+            mode,
+            stop_tx,
+            thread,
+        };
+
+        // A background change in the same folder isn't a theme switch.
+        fs::write(d.join("background"), "x").unwrap();
+        std::thread::sleep(WATCH_DEBOUNCE * 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        let next = d.join("next-theme");
+        fs::create_dir_all(&next).unwrap();
+        fs::write(next.join("colors.toml"), "background = \"#282828\"\n").unwrap();
+        fs::remove_dir_all(&theme).unwrap();
+        fs::rename(&next, &theme).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            hits.load(Ordering::SeqCst) >= 1,
+            "the switch wasn't noticed"
         );
 
         drop(handle);

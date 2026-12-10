@@ -756,6 +756,43 @@ property(
   },
 )
 
+// The fixtures in omarchy/ are the colors.toml of each theme Omarchy ships.
+const { omarchyTheme } = await load('lib/omarchy.ts')
+/** Top-level `key = "value"` lines, as src-tauri/src/omarchy.rs reads them. */
+const tomlColors = (text) => Object.fromEntries([...text.split(/^\[/m)[0].matchAll(/^\s*([\w-]+)\s*=\s*["']([^"']*)["']/gm)].map((m) => [m[1], m[2].trim()]))
+const omarchyFixtures = listDir(new URL('omarchy/', import.meta.url))
+  .filter((f) => f.endsWith('.toml'))
+  .map((f) => ({ name: f, colors: tomlColors(readText(new URL(`omarchy/${f}`, import.meta.url), 'utf8')) }))
+
+test('every Omarchy theme comes in readable, with its own background and text', () => {
+  assert.ok(omarchyFixtures.length >= 20)
+  for (const { name, colors } of omarchyFixtures) {
+    const theme = omarchyTheme({ colors, light_mode_file: false, radius: 0 })
+    assert.ok(theme, name)
+    const mode = colors.mode
+    assert.equal(theme.variants[mode].panel, colors.background.toLowerCase(), name)
+    for (const m of ['dark', 'light']) assertReadable({ ...APP_VARS[m], ...themeVars(theme, m) }, `Omarchy ${name} ${m}`)
+    // The background stays, or moves a shade where it's pure black or white, so the title bar
+    // can sit under the panel; the text and the accent stay as they are.
+    const vars = themeVars(theme, mode)
+    const panel = ratio(cssColor(vars['--panel'], {}), cssColor(colors.background, {}))
+    assert.ok(panel < 1.15, `${name}: the panel ${vars['--panel']} is ${panel.toFixed(2)}:1 from ${colors.background}`)
+    if (!['everforest', 'rose-pine'].some((n) => name.startsWith(n))) assert.equal(vars['--fg'], colors.foreground.toLowerCase(), name)
+    assert.equal(vars['--accent'], colors.accent.toLowerCase(), name)
+  }
+})
+
+test('an Omarchy palette in older names, or without a mode, still reads', () => {
+  const legacy = omarchyTheme({ colors: { color0: '#1a1b26', color7: '#a9b1d6', color4: '#7aa2f7' }, light_mode_file: false, radius: null })
+  assert.equal(legacy.accent, '#7aa2f7')
+  assert.equal(legacy.dark, '#1a1b26')
+  assert.equal(omarchyTheme({ colors: { bg: '#fafafa', fg: '#202020' }, light_mode_file: false, radius: null }).light, '#fafafa')
+  assert.ok(omarchyTheme({ colors: { bg: '#303030', fg: '#202020' }, light_mode_file: true, radius: null }).variants.light)
+  assert.equal(omarchyTheme({ colors: { accent: '#ff0000' }, light_mode_file: false, radius: 0 }), null)
+  assert.match(omarchyTheme({ colors: { bg: '#000000', fg: '#ffffff' }, light_mode_file: false, radius: 0 }).css, /border-radius: 0 !important/)
+  assert.doesNotMatch(omarchyTheme({ colors: { bg: '#000000', fg: '#ffffff' }, light_mode_file: false, radius: 8 }).css, /!important/)
+})
+
 test('Writan’s own theme sets nothing over app.css', () => {
   for (const mode of ['dark', 'light']) assert.deepEqual(themeVars(PRESETS.find((t) => t.id === DEFAULT_THEME), mode), {})
 })
