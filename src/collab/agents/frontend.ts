@@ -3,7 +3,7 @@
 // build once the person allows it here (src-tauri/src/frontend.rs). view_app shows the window, so the
 // agent can see what it did. Themes (theme.ts) are for colors and a little CSS; this is for the rest.
 
-import { addEnginesToSource, frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow, type FrontendStatus } from '../../lib/frontend'
+import { addEnginesToSource, checkFrontend, frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow, type FrontendStatus } from '../../lib/frontend'
 import { confirmDialog, isTauri } from '../../lib/platform'
 import { type Answer, type Args, bool, canvasPicture, str, type Tool, ToolError } from './common'
 
@@ -138,11 +138,15 @@ async function setFrontend(args: Args, requester: string, status: FrontendStatus
     reloadSoon()
     return 'Writan is going back to its own interface and reloading. Call view_app in a few seconds to check.'
   }
-  const allowed = await confirmDialog('It can open and change your files. Allow it only if you asked for this.', {
+  await checkFrontend(folder as string).catch(rethrow)
+  // An agent's theme CSS could restyle the question, so it's off while the question is open.
+  const { pauseThemeCss } = await import('../../lib/themeCss')
+  pauseThemeCss(true)
+  const allowed = await confirmDialog('Allow only if you asked. It can change your files.', {
     title: `Let ${requester || 'an agent'} change Writan’s interface?`,
     okLabel: 'Allow',
     danger: true,
-  })
+  }).finally(() => pauseThemeCss(false))
   if (!allowed) throw new ToolError('Your person chose not to use it.')
   await loadFrontend(folder as string).catch(rethrow)
   reloadSoon()

@@ -595,11 +595,9 @@ pub fn frontend_status<R: Runtime>(app: AppHandle<R>) -> Status {
     }
 }
 
-/// Uses a built folder. The page asks the person first when an agent asked for it
-/// (`collab/agents/frontend.ts`). The page reloads after.
-#[tauri::command]
-pub async fn frontend_use<R: Runtime>(app: AppHandle<R>, folder: String) -> Result<(), String> {
-    let path = PathBuf::from(&folder);
+/// The full path of a build Writan can use, or why it can't.
+async fn usable(folder: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(folder);
     if !path.is_absolute() {
         return Err("Give the folder's full path.".into());
     }
@@ -608,6 +606,20 @@ pub async fn frontend_use<R: Runtime>(app: AppHandle<R>, folder: String) -> Resu
     tauri::async_runtime::spawn_blocking(move || check_folder(&check))
         .await
         .map_err(|e| e.to_string())??;
+    Ok(path)
+}
+
+/// Checks a build before the page asks the person about it.
+#[tauri::command]
+pub async fn frontend_check(folder: String) -> Result<(), String> {
+    usable(&folder).await.map(|_| ())
+}
+
+/// Uses a built folder. The page asks the person first when an agent asked for it
+/// (`collab/agents/frontend.ts`). The page reloads after.
+#[tauri::command]
+pub async fn frontend_use<R: Runtime>(app: AppHandle<R>, folder: String) -> Result<(), String> {
+    let path = usable(&folder).await?;
     let mut s = state();
     s.folder = Some(path.clone());
     s.retry = false;
