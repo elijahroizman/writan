@@ -49,10 +49,11 @@ async function draw(tabId: string, w: Watched) {
   const editor = getEditor(tabId)
   if (!path || tab.dirty || !editor?.preview || !recents.some((r) => r.path === path)) return
 
-  // Editing, reloading or saving replaces the tab record. A different editor can also take its place.
-  const current = () => watched.get(tabId) === w && useWorkspace.getState().tabs.includes(tab) && getEditor(tabId) === editor
-  const disk = await diskDigest(tabId)
   const key = editor.previewKey?.()
+  // Editing, reloading or saving replaces the tab record. A different editor can also take its
+  // place, or show something else (a new compile).
+  const current = () => watched.get(tabId) === w && useWorkspace.getState().tabs.includes(tab) && getEditor(tabId) === editor && editor.previewKey?.() === key
+  const disk = await diskDigest(tabId)
   const stamp = disk && key ? `${disk} ${key}` : disk
   if (!stamp || (await previewStamp(path)) === stamp || !current()) return
 
