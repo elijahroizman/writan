@@ -370,6 +370,8 @@ test('a selection in a line of two directions covers only its glyphs, and a matc
 test('Arabic-Indic digits keep their order in right-to-left text', () => {
   const drawn = [...'١٢٣ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
   assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'عدد ١٢٣')
+  const number = [...'١٢٬٣٤٥٫٦٧ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(number, true).map((g) => g.code)), 'عدد ١٢٬٣٤٥٫٦٧')
 })
 
 test('a right-to-left page reads its right column first', () => {
