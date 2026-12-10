@@ -4,9 +4,11 @@
   min-height: 0;
 }
 
+/* The gutter at the sides keeps a page wider than the window (turned, or zoomed in) clear of the
+   sidebars, instead of cut off flush against them. SIDE in viewer/layout.ts makes up the rest. */
 .pdf-container {
   position: absolute;
-  inset: 0;
+  inset: 0 8px;
   overflow: auto;
   outline: none;
 }

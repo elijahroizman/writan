@@ -66,7 +66,8 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const [range, setRange] = useState<[number, number]>([0, -1])
   const [current, setCurrent] = useState(0)
   const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
-  const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport) : zoomState.zoom
+  const widest = useMemo(() => pages.reduce((w, p) => Math.max(w, p.width), 0), [pages])
+  const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport, widest) : zoomState.zoom
   const layout = useMemo(() => computeLayout(pages, zoom, viewport.width), [pages, zoom, viewport.width])
   const layoutRef = useRef(layout)
   layoutRef.current = layout
@@ -154,18 +155,17 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         setZoomState({ zoom: clampZoom(back.zoom), mode: null, fitIndex: i })
       }
     }
-    if (a && layout.tops.length) {
-      const i = Math.min(a.index, layout.tops.length - 1)
-      el.scrollLeft = pageLeft(layout, i) + a.u * layout.widths[i] - a.px
-      el.scrollTop = layout.tops[i] + a.v * layout.heights[i] - a.py
-    }
+    if (a) scrollToAnchor(el, layout, a)
     update()
   }, [layout, update])
 
-  // A zoom that left the layout as it was (already at 800%, the same fit) has nothing to restore.
-  // Runs after the effect above, so a real change has used its anchor by now.
+  // A zoom that left the layout as it was (already at 800%, the same fit) stays where it is, but
+  // Fit page still brings the page's top into view. Runs after the effect above, so a real change
+  // has used its anchor by now.
   useLayoutEffect(() => {
+    const a = pendingAnchor.current
     pendingAnchor.current = null
+    if (a && scrollRef.current) scrollToAnchor(scrollRef.current, layoutRef.current, a)
   }, [zoomState])
 
   // When pages change shape (rotate, delete…), keep the page at the top of the window steady.
@@ -375,6 +375,13 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     </div>
   )
 })
+
+function scrollToAnchor(el: HTMLElement, l: Layout, a: Anchor) {
+  if (!l.tops.length) return
+  const i = Math.min(a.index, l.tops.length - 1)
+  el.scrollLeft = pageLeft(l, i) + a.u * l.widths[i] - a.px
+  el.scrollTop = l.tops[i] + a.v * l.heights[i] - a.py
+}
 
 function pagePriority(i: number, current: number, l: Layout, el: HTMLElement | null) {
   if (!el) return Priority.visible + Math.abs(i - current)
