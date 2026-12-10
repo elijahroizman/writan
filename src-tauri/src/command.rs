@@ -1,0 +1,445 @@
+//! The `writan` command, the same on macOS, Windows and Linux:
+//!
+//! ```text
+//! writan [paths]    open files in tabs and a folder in the sidebar
+//! writan mcp        run the MCP server for agents in the foreground (the login item runs this)
+//! writan status     say whether the app and the server are running, and where
+//! ```
+//!
+//! `main.rs` calls `run` before anything else. A subcommand runs here and the process exits with
+//! its code. Opening files checks the paths first. Then on Windows and Linux the app starts with
+//! them (a second copy hands them to the running one), and on a Mac `open -a` hands them to the
+//! app bundle this executable is in.
+//!
+//! How the command gets on the PATH is in `cli.rs`. On a Mac it's a script that runs this
+//! executable with `WRITAN_CLI=1`, which tells a terminal's `writan` from Launch Services starting
+//! the app.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::collab::{background, tailnet};
+
+/// Set by the Mac script, so the executable knows a terminal ran it.
+pub const CLI_ENV: &str = "WRITAN_CLI";
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn usage() -> String {
+    format!(
+        "Writan {VERSION}
+
+Usage:
+  writan [file or folder]...   open files in tabs and a folder in the sidebar
+  writan mcp                   run the MCP server for AI agents in the foreground
+  writan status [--json]       show whether Writan and its MCP server are running, and where
+
+  writan .             open this folder
+  writan notes.md      open a file, or create an empty Markdown, text or LaTeX file
+  writan a.pdf b.docx  open several files
+  writan ./mcp         open a file or folder named like a command
+
+Options:
+  -h, --help            show this help
+  -v, --version         show the version
+  --default-frontend    start with Writan's own interface instead of a changed one
+"
+    )
+}
+
+/// Runs a subcommand, or checks the paths to open. `Some(code)`: exit with it. `None`: start the
+/// app with these arguments.
+pub fn run() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("mcp") => {
+            attach_console();
+            Some(serve_mcp())
+        }
+        // Login items written before `writan mcp` existed. Remove in the release after 1.2.
+        Some(background::LEGACY_FLAG) => {
+            Some(background::serve(|_| background::renew_login_item()))
+        }
+        Some("status") => {
+            attach_console();
+            Some(status(args.iter().skip(2).any(|a| a == "--json")))
+        }
+        Some("-h" | "--help") => {
+            attach_console();
+            print!("{}", usage());
+            Some(0)
+        }
+        Some("-v" | "--version") => {
+            attach_console();
+            println!("Writan {VERSION}");
+            Some(0)
+        }
+        _ => open(&args),
+    }
+}
+
+/// A Windows executable built for the GUI has no console. A subcommand run from a terminal
+/// writes to the terminal's.
+fn attach_console() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+/// What a terminal gets for an error.
+fn fail(message: &str) {
+    attach_console();
+    let _ = writeln!(std::io::stderr(), "writan: {message}");
+}
+
+/// `writan [paths]`. Creates the text files that don't exist yet and reports the paths that
+/// don't, like the shell script before it did.
+fn open(args: &[String]) -> Option<i32> {
+    let mut status = 0;
+    let mut paths: Vec<String> = Vec::new();
+    let mut default_frontend = false;
+    let mut options = true;
+    for arg in args.iter().skip(1) {
+        if options && arg.starts_with('-') {
+            match arg.as_str() {
+                "--" => options = false,
+                crate::frontend::FLAG => default_frontend = true,
+                // Old macOS adds a process serial number when Launch Services starts an app.
+                a if a.starts_with("-psn_") => {}
+                _ => {
+                    fail(&format!("unknown option {arg} (see writan --help)"));
+                    return Some(2);
+                }
+            }
+            continue;
+        }
+        let path = Path::new(arg);
+        if !path.exists() {
+            if creatable(path) {
+                // Never truncates a file that appeared meanwhile.
+                let created = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path);
+                if let Err(e) = created.map(drop).or_else(|e| match e.kind() {
+                    // Not a link to a file that's missing, which the app couldn't open.
+                    std::io::ErrorKind::AlreadyExists if path.exists() => Ok(()),
+                    _ => Err(e),
+                }) {
+                    fail(&format!("{arg}: {e}"));
+                    status = 1;
+                    continue;
+                }
+            } else {
+                fail(&format!("{arg}: no such file or folder"));
+                status = 1;
+                continue;
+            }
+        }
+        paths.push(arg.clone());
+    }
+    if paths.is_empty() && status != 0 {
+        return Some(status);
+    }
+    if cfg!(target_os = "macos") && std::env::var_os(CLI_ENV).is_some() {
+        return Some(match open_on_mac(&paths, default_frontend) {
+            Ok(()) => status,
+            Err(e) => {
+                fail(&e);
+                1
+            }
+        });
+    }
+    // Windows and Linux: this process is the app. It reads the paths that exist from its
+    // arguments (`cli::paths_from_args`), or hands them to the copy already running.
+    None
+}
+
+/// A file Writan can start empty.
+fn creatable(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("md" | "markdown" | "txt" | "tex"))
+}
+
+/// Hands paths to the app bundle this executable is in, through Launch Services, so they reach
+/// the running app or start it.
+fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| e.to_string())?;
+    let bundle = crate::launch_services::bundle_app_dir(&exe)
+        .ok_or("this copy of Writan isn't in an app bundle")?;
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    cmd.arg("-a").arg(bundle);
+    for path in paths {
+        // A leading dash would read as an option to open.
+        if path.starts_with('-') {
+            cmd.arg(format!("./{path}"));
+        } else {
+            cmd.arg(path);
+        }
+    }
+    if default_frontend {
+        cmd.args(["--args", crate::frontend::FLAG]);
+    }
+    cmd.env_remove(CLI_ENV);
+    match cmd.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(_) => Err("couldn't open Writan".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// `writan mcp`: the server in the foreground, saying where it is.
+fn serve_mcp() -> i32 {
+    let Some(config) = background::Config::load().filter(|c| c.enabled) else {
+        fail(
+            "agents aren't let in. Turn on Settings › AI agents › Let agents into your documents.",
+        );
+        return 1;
+    };
+    if background::running(&config).is_some() {
+        fail(&format!(
+            "the MCP server is already running at {}",
+            config.url()
+        ));
+        return 1;
+    }
+    let code = background::serve(|config| {
+        println!("Writan's MCP server is at {}", config.url());
+        let _ = std::io::stdout().flush();
+    });
+    if code != 0 {
+        fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
+    }
+    code
+}
+
+// ── writan status
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    version: &'static str,
+    app: AppStatus,
+    mcp: McpStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppStatus {
+    running: bool,
+    pid: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpStatus {
+    /// Settings › AI agents lets agents in.
+    enabled: bool,
+    running: bool,
+    /// The version of Writan the running server is.
+    version: Option<String>,
+    /// The address agents on this computer use.
+    url: Option<String>,
+    /// The address agents on the person's tailnet use, when it's shared there.
+    tailnet_url: Option<String>,
+    /// A tool call while Writan is closed opens it.
+    opens_writan: bool,
+}
+
+fn status(json: bool) -> i32 {
+    let pid = app_pid();
+    let config = background::Config::load();
+    let health = config.as_ref().and_then(background::running);
+    let tailnet_url = match (&config, &health) {
+        (Some(c), Some(_)) => tailnet::status(c.port)
+            .url
+            .map(|u| format!("{u}/mcp/{}", c.token)),
+        _ => None,
+    };
+    let s = Status {
+        version: VERSION,
+        app: AppStatus {
+            running: pid.is_some(),
+            pid,
+        },
+        mcp: McpStatus {
+            enabled: config.as_ref().is_some_and(|c| c.enabled),
+            running: health.is_some(),
+            version: health.map(|h| h.version),
+            url: config.as_ref().filter(|c| c.enabled).map(|c| c.url()),
+            tailnet_url,
+            opens_writan: config.as_ref().is_some_and(|c| c.enabled && c.launch),
+        },
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
+    } else {
+        print!("{}", describe(&s));
+    }
+    0
+}
+
+fn describe(s: &Status) -> String {
+    let mut out = format!("Writan {}\n", s.version);
+    out += &match s.app.pid {
+        Some(pid) => format!("App:         running (process {pid})\n"),
+        None => "App:         not running\n".into(),
+    };
+    let m = &s.mcp;
+    out += &match (m.enabled, m.running) {
+        (false, _) => "MCP server:  off (turn it on in Settings › AI agents)\n".into(),
+        (true, false) => "MCP server:  not running (start it with `writan mcp`)\n".into(),
+        (true, true) => match m.version.as_deref() {
+            Some(v) if v != s.version => format!("MCP server:  running, Writan {v}\n"),
+            _ => "MCP server:  running\n".into(),
+        },
+    };
+    if let Some(url) = &m.url {
+        out += &format!("  Address:   {url}\n");
+    }
+    if let Some(url) = &m.tailnet_url {
+        out += &format!("  Tailscale: {url}\n");
+    }
+    if m.enabled {
+        let opens = if m.opens_writan { "yes" } else { "no" };
+        out += &format!("  Opens Writan for agents: {opens}\n");
+    }
+    out
+}
+
+// ── Whether the app is running
+
+/// The file the app keeps its process id in while it runs.
+fn pid_file() -> Option<PathBuf> {
+    Some(background::data_dir()?.join("app.pid"))
+}
+
+/// Called when the app starts.
+pub fn app_started() {
+    if let Some(file) = pid_file() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, std::process::id().to_string());
+    }
+}
+
+/// Called when the app quits.
+pub fn app_quit() {
+    if let Some(file) = pid_file() {
+        if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() == std::process::id().to_string())
+        {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// The running app's process id. A file left by an app that crashed names a process that's gone
+/// or isn't Writan.
+fn app_pid() -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(pid_file()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    is_writan(pid).then_some(pid)
+}
+
+fn is_writan(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| {
+            exe.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("writan"))
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/bin/ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .is_ok_and(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("writan")
+            })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .to_ascii_lowercase()
+                    .contains("\"writan.exe\"")
+            })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_text_files_are_created() {
+        assert!(creatable(Path::new("notes.md")));
+        assert!(creatable(Path::new("a/b/Report.TEX")));
+        assert!(creatable(Path::new("x.txt")));
+        assert!(!creatable(Path::new("deck.pptx")));
+        assert!(!creatable(Path::new("folder")));
+    }
+
+    #[test]
+    fn status_reads_plainly() {
+        let s = Status {
+            version: "1.2.0",
+            app: AppStatus {
+                running: true,
+                pid: Some(42),
+            },
+            mcp: McpStatus {
+                enabled: true,
+                running: true,
+                version: Some("1.2.0".into()),
+                url: Some("http://127.0.0.1:47815/mcp/abc".into()),
+                tailnet_url: None,
+                opens_writan: false,
+            },
+        };
+        let text = describe(&s);
+        assert!(text.contains("App:         running (process 42)"), "{text}");
+        assert!(text.contains("MCP server:  running\n"), "{text}");
+        assert!(
+            text.contains("Address:   http://127.0.0.1:47815/mcp/abc"),
+            "{text}"
+        );
+        assert!(text.contains("Opens Writan for agents: no"), "{text}");
+        let off = Status {
+            mcp: McpStatus {
+                enabled: false,
+                running: false,
+                version: None,
+                url: None,
+                tailnet_url: None,
+                opens_writan: false,
+            },
+            ..s
+        };
+        assert!(describe(&off).contains("MCP server:  off"));
+    }
+}

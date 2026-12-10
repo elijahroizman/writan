@@ -89,6 +89,53 @@
   Pop $0
 !macroend
 
+;; The `writan` command (src-tauri/src/command.rs): bin\writan.cmd runs the
+; executable. The folder holds only the script, so `writan` in a terminal finds
+; it and not the executable, which a terminal wouldn't wait for. The script
+; waits for subcommands, which print to the terminal, and doesn't wait for the
+; app it opens.
+!macro WriteWritanCommand
+  CreateDirectory "$INSTDIR\bin"
+  FileOpen $0 "$INSTDIR\bin\writan.cmd" w
+  FileWrite $0 "@echo off$\r$\n"
+  FileWrite $0 "rem Installed by Writan. Runs Writan's writan command.$\r$\n"
+  FileWrite $0 "set $\"WRITAN_EXE=%~dp0..\${MAINBINARYNAME}.exe$\"$\r$\n"
+  FileWrite $0 "for %%c in (mcp status -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
+  FileWrite $0 "start $\"$\" $\"%WRITAN_EXE%$\" %*$\r$\n"
+  FileWrite $0 "exit /b$\r$\n"
+  FileWrite $0 ":wait$\r$\n"
+  FileWrite $0 "$\"%WRITAN_EXE%$\" %*$\r$\n"
+  FileWrite $0 "exit /b %errorlevel%$\r$\n"
+  FileClose $0
+  ; Add the folder to the user's PATH once. The registry value keeps its
+  ; unexpanded entries, like %USERPROFILE%.
+  System::Call 'kernel32::SetEnvironmentVariable(t "WRITAN_BIN_DIR", t "$INSTDIR\bin")'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(\"Environment\"); $$p = [string]$$k.GetValue(\"Path\", \"\", \"DoNotExpandEnvironmentNames\"); $$kind = if ($$p) { $$k.GetValueKind(\"Path\") } else { \"ExpandString\" }; $$parts = $$p -split \";\"; if ($$parts -notcontains $$env:WRITAN_BIN_DIR) { $$k.SetValue(\"Path\", ($$p.TrimEnd(\";\") + \";\" + $$env:WRITAN_BIN_DIR).TrimStart(\";\"), $$kind); exit 3 }"'
+  Pop $1
+  ; 3: the folder wasn't on the PATH, and now is.
+  ${If} $1 == 3
+    WriteRegStr HKCU "Software\Writan" "AddedToPath" "$INSTDIR\bin"
+  ${EndIf}
+  System::Call 'kernel32::SetEnvironmentVariable(t "WRITAN_BIN_DIR", p0)'
+  ; New terminals pick up the PATH.
+  SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
+!macroend
+
+!macro RemoveWritanCommand
+  ; Only an entry the installer added, so a PATH entry the person made stays.
+  ReadRegStr $2 HKCU "Software\Writan" "AddedToPath"
+  ${If} $2 == "$INSTDIR\bin"
+  System::Call 'kernel32::SetEnvironmentVariable(t "WRITAN_BIN_DIR", t "$INSTDIR\bin")'
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(\"Environment\"); $$p = [string]$$k.GetValue(\"Path\", \"\", \"DoNotExpandEnvironmentNames\"); $$kind = if ($$p) { $$k.GetValueKind(\"Path\") } else { \"ExpandString\" }; $$parts = $$p -split \";\"; if ($$parts -contains $$env:WRITAN_BIN_DIR) { $$k.SetValue(\"Path\", (@($$parts | Where-Object { $$_ -ne $$env:WRITAN_BIN_DIR })) -join \";\", $$kind) }"'
+  Pop $1
+  System::Call 'kernel32::SetEnvironmentVariable(t "WRITAN_BIN_DIR", p0)'
+  DeleteRegValue HKCU "Software\Writan" "AddedToPath"
+  SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
+  ${EndIf}
+  Delete "$INSTDIR\bin\writan.cmd"
+  RMDir "$INSTDIR\bin"
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; 0.9.x used a product-name registry key. Keep that install's directory,
   ; including custom locations. Reset the output path too: Tauri set it before
@@ -166,9 +213,10 @@
   WriteRegStr HKCU "Software\RegisteredApplications" "Writan" "Software\Writan\Capabilities"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Workspace"
   DeleteRegKey HKCU "Software\Workspace\Capabilities"
+  !insertmacro WriteWritanCommand
   ; Closing Writan for the install ended its MCP server for agents too. Start it again, so agents
   ; reach it before Writan opens. It quits at once when agents aren't let in.
-  Exec '"$INSTDIR\${MAINBINARYNAME}.exe" --mcp-server'
+  Exec '"$INSTDIR\${MAINBINARYNAME}.exe" mcp'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -176,6 +224,7 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro RemoveWritanCommand
   DeleteRegValue HKCU "Software\RegisteredApplications" "Writan"
   DeleteRegKey HKCU "Software\Writan\Capabilities"
 !macroend
