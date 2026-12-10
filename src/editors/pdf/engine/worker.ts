@@ -678,17 +678,21 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
     const bounds = scratch(16)
     try {
       for (const { objs, text } of extra) {
-        // The span's text goes once, over the objects it covers on the line of its first one.
+        // The span's text goes once, over the objects it covers on the line of its first one, as
+        // the page shows them.
         const xs: number[] = []
         const ys: number[] = []
         let line: [number, number] | null = null
         for (const one of objs) {
           if (!mod.FPDFPageObj_GetBounds(one, bounds, bounds + 4, bounds + 8, bounds + 12)) continue
           const [l, b, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
-          if (line && (b >= line[1] || t <= line[0])) continue
-          line ??= [b, t]
-          xs.push(l * ax + t * bx, r * ax + t * bx, l * ax + b * bx, r * ax + b * bx)
-          ys.push(l * ay + t * by, r * ay + t * by, l * ay + b * by, r * ay + b * by)
+          const cx = [l * ax + t * bx, r * ax + t * bx, l * ax + b * bx, r * ax + b * bx]
+          const cy = [l * ay + t * by, r * ay + t * by, l * ay + b * by, r * ay + b * by]
+          const [top, bottom] = [Math.min(...cy), Math.max(...cy)]
+          if (line && (top >= line[1] || bottom <= line[0])) continue
+          line ??= [top, bottom]
+          xs.push(...cx)
+          ys.push(...cy)
         }
         if (!xs.length) continue
         const place = Math.min(...objs.map((o) => index.get(o) ?? Infinity))

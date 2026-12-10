@@ -372,6 +372,14 @@ test('Arabic-Indic digits keep their order in right-to-left text', () => {
   assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'عدد ١٢٣')
   const number = [...'١٢٬٣٤٥٫٦٧ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
   assert.equal(String.fromCodePoint(...pdfText.logical(number, true).map((g) => g.code)), 'عدد ١٢٬٣٤٥٫٦٧')
+  const arabicComma = [...'١٢،٣٤٥ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(arabicComma, true).map((g) => g.code)), 'عدد ١٢،٣٤٥')
+})
+
+test('a separator between digits of two kinds keeps them apart', () => {
+  // "שלום 12:٣٤" in a Hebrew line is drawn "٣٤:12 םולש".
+  const drawn = [...'٣٤:12 ', ...[...'שלום'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'שלום 12:٣٤')
 })
 
 test('a right-to-left page reads its right column first', () => {
