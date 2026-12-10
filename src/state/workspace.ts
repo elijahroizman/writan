@@ -127,6 +127,11 @@ export interface EditorHandle {
   busy?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
   preview?(): Promise<HTMLCanvasElement | null>
+  /**
+   * What the preview shows besides the saved file (a compiled PDF, which a file it inputs can
+   * change), so a new one is drawn again. Null until there's something to show.
+   */
+  previewKey?(): string | null
   /** Editor shortcuts by id (see state/shortcuts.ts). One that can't run right now answers false, and the key goes on to the document. */
   actions?: Record<string, () => boolean | void>
   /**

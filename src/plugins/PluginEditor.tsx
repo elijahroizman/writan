@@ -101,13 +101,14 @@ function lazyPdfView(element: HTMLElement): HostPdfView {
  * Home's preview of a LaTeX file: page 1 of the PDF the plugin shows, once that PDF was compiled
  * from the saved source. Writan sees each compile (context.tex) and each PDF shown
  * (context.createPdfView), so it needs no compile of its own. A file never compiled has none.
+ * The PDF's digest is part of the preview's stamp: a recompile of the same source can change it.
  */
 function compiledPreview(tabId: string, tex: TexService) {
   /** The source each compiled PDF came from. */
   const sources = new WeakMap<Uint8Array, string>()
   let view: HostPdfView | null = null
-  /** The source of the PDF on show; null while one is loading, or when it isn't a compile's. */
-  let shown: string | null = null
+  /** The source of the PDF on show and its digest; null while one is loading, or when it isn't a compile's. */
+  let shown: { source: string; key: string } | null = null
   let shows = 0
   return {
     tex: {
@@ -127,21 +128,25 @@ function compiledPreview(tabId: string, tex: TexService) {
           const n = ++shows
           shown = null
           await v.show(bytes)
-          if (n !== shows || view !== v) return
-          shown = sources.get(bytes) ?? null
-          if (shown !== null) previewHooks.redraw(tabId)
+          const source = sources.get(bytes)
+          if (n !== shows || view !== v || source === undefined) return
+          const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
+          if (n !== shows) return
+          shown = { source, key: Array.from(hash.subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('') }
+          previewHooks.redraw(tabId)
         },
       }
     },
     async preview(saved: () => Promise<Uint8Array>): Promise<HTMLCanvasElement | null> {
       const n = shows
-      const source = shown
-      if (source === null || !view) return null
+      const now = shown
+      if (now === null || !view) return null
       // Not compiled since the last save yet: the next compile asks again.
-      if (new TextDecoder().decode(await saved()) !== source) return null
+      if (new TextDecoder().decode(await saved()) !== now.source) return null
       const canvas = await view.firstPage()
       return n === shows ? canvas : null
     },
+    key: () => shown?.key ?? null,
   }
 }
 
@@ -283,6 +288,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
       actions: it.recognizeText ? { 'ocr-document': () => it.recognizeText!() } : undefined,
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
       preview: preview.current ? () => preview.current!.preview(() => it.getBytes()) : undefined,
+      previewKey: preview.current ? () => preview.current!.key() : undefined,
     })
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
     return unregister
