@@ -17,6 +17,7 @@ mod icon;
 mod launch_services;
 mod menu;
 pub mod ocr;
+mod omarchy;
 mod open_dialog;
 mod plugins;
 #[cfg(test)]

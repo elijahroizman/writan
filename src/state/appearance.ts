@@ -8,7 +8,8 @@
 import { create } from 'zustand'
 import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
-import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import type { OmarchyPalette } from '../lib/omarchy'
 import { setPageColors } from '../engine/pageColors'
 import { useWorkspace } from './workspace'
 
@@ -27,6 +28,8 @@ interface AppearanceState {
   published: ThemeDef[]
   /** Where the themes folder is, once known. */
   themesDir: string | null
+  /** Omarchy's theme in use, on Omarchy only (lib/omarchy.ts). */
+  omarchy: ThemeDef | null
   /** The theme editor's draft, shown in place of the theme in use while it's open. */
   preview: { theme: ThemeDef; mode: Appearance } | null
   /** One appearance, or both when `mode` is omitted. */
@@ -57,6 +60,15 @@ function cleanVariants(value: unknown): ThemeDef['variants'] {
   return Object.keys(out).length ? out : undefined
 }
 
+/** Whether a theme was ever picked here. Until one is, Writan on Omarchy uses Omarchy's. */
+function picked() {
+  try {
+    return localStorage.getItem(KEY) !== null
+  } catch {
+    return true
+  }
+}
+
 function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
   const none = { light: DEFAULT_THEME_ID, dark: DEFAULT_THEME_ID, custom: [] }
   try {
@@ -76,7 +88,7 @@ function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
     // before version 2, a retired built-in's id moves to Writan's own (after that, it can name a
     // theme in the themes folder).
     const retired = (id: unknown) => p.v !== VERSION && RETIRED_THEME_IDS.includes(id as string)
-    const known = (id: unknown) => typeof id === 'string' && !retired(id) && (PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
+    const known = (id: unknown) => typeof id === 'string' && !retired(id) && (id === OMARCHY_THEME_ID || PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
     return { light: known(p.light) ? (p.light as string) : DEFAULT_THEME_ID, dark: known(p.dark) ? (p.dark as string) : DEFAULT_THEME_ID, custom }
   } catch {
     return none
@@ -104,6 +116,7 @@ export const useAppearance = create<AppearanceState>((set, get) => {
     ...load(),
     published: [],
     themesDir: null,
+    omarchy: null,
     preview: null,
     realPages: loadRealPages(),
     setRealPages: (realPages) => {
@@ -133,13 +146,13 @@ export const useAppearance = create<AppearanceState>((set, get) => {
   }
 })
 
-/** Built-in, then published, then the user's own. A custom theme with a published one's id wins. */
-export function allThemes(custom = useAppearance.getState().custom, published = useAppearance.getState().published): ThemeDef[] {
+/** Built-in, then Omarchy's on Omarchy, then published, then the user's own. A custom theme with a published one's id wins. */
+export function allThemes(custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy): ThemeDef[] {
   const mine = new Set(custom.map((t) => t.id))
-  return [...PRESET_THEMES, ...published.filter((t) => !mine.has(t.id)), ...custom]
+  return [...PRESET_THEMES, ...(omarchy ? [omarchy] : []), ...published.filter((t) => !mine.has(t.id)), ...custom]
 }
-export const themeById = (id: string, custom = useAppearance.getState().custom, published = useAppearance.getState().published) =>
-  allThemes(custom, published).find((t) => t.id === id) ?? PRESET_THEMES[0]
+export const themeById = (id: string, custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy) =>
+  allThemes(custom, published, omarchy).find((t) => t.id === id) ?? PRESET_THEMES[0]
 
 // ── The themes folder
 
@@ -168,10 +181,13 @@ export function refreshPublished(): Promise<void> {
 async function readFolder() {
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[] } | null>('themes_read')
+    const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[]; omarchy?: OmarchyPalette | null } | null>('themes_read')
     // Nothing to read (a test build's stand-in for the app answers nothing).
     if (!read || !Array.isArray(read.themes)) return
     const { dir, themes } = read
+    // Omarchy's reader loads only on Omarchy. Mid-switch its palette can be missing for a moment;
+    // the last one stays until the new one is read.
+    const omarchy = read.omarchy ? (await import('../lib/omarchy')).omarchyTheme(read.omarchy) : null
     const published: ThemeDef[] = []
     // The reader for theme files loads only when there's a file to read.
     if (themes.length) {
@@ -185,7 +201,8 @@ async function readFolder() {
         }
       }
     }
-    useAppearance.setState({ themesDir: dir, published })
+    useAppearance.setState(omarchy ? { themesDir: dir, published, omarchy } : { themesDir: dir, published })
+    if (omarchy && !picked()) useAppearance.getState().use(omarchy.id)
   } catch (err) {
     console.warn('Themes folder', err)
   }
@@ -348,7 +365,7 @@ export function startAppearance() {
   useWorkspace.subscribe((s, prev) => (s.theme !== prev.theme || s.themeMode !== prev.themeMode) && apply())
   useAppearance.subscribe((s, prev) => {
     if (s.realPages !== prev.realPages) applyPageColors()
-    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published) return
+    if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy) return
     apply()
   })
   void refreshPublished()

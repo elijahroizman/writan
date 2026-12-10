@@ -980,10 +980,11 @@ function AppearancePage() {
   const custom = useAppearance((s) => s.custom)
   const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
+  const omarchy = useAppearance((s) => s.omarchy)
   const themesDir = useAppearance((s) => s.themesDir)
   const realPages = useAppearance((s) => s.realPages)
   const [adding, setAdding] = useState(false)
-  const themes = allThemes(custom, published)
+  const themes = allThemes(custom, published, omarchy)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
 
   return (
@@ -1141,7 +1142,7 @@ function InterfaceSection() {
 }
 
 const newThemeId = () => `custom-${Math.random().toString(36).slice(2, 8)}`
-const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, background: undefined })
+const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, omarchy: undefined, background: undefined })
 
 async function deleteTheme(theme: ThemeDef, remove: (id: string) => void) {
   const detail = theme.published

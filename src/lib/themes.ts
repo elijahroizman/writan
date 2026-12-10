@@ -8,19 +8,13 @@
 // the themes folder, where people and their agents publish them (state/appearance.ts).
 
 import type { Appearance, Role, RoleColors, ThemeDef } from './themeRuntime'
-import { DEFAULT_THEME_ID, hsl, isColor, PRESET_THEMES, rgb, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, toHex6, toHsl } from './themeRuntime'
+import { DEFAULT_THEME_ID, isColor, otherTone, PRESET_THEMES, rgb, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, toHex6, toHsl } from './themeRuntime'
 
 // What the app needs at startup lives in lib/themeRuntime.ts; it's re-exported for everything else.
 export type { Appearance, Role, RoleColors, RoleDef, ThemeDef } from './themeRuntime'
-export { DEFAULT_THEME_ID, isColor, isHex, isThemeId, orbBackground, PRESET_THEMES, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, themeVars, toHex6 } from './themeRuntime'
+export { DEFAULT_THEME_ID, isColor, isHex, isThemeId, orbBackground, otherTone, PRESET_THEMES, ROLE_KEYS, ROLES, THEME_CSS_MAX_LENGTH, themeVars, toHex6 } from './themeRuntime'
 
 const isRole = (key: string): key is Role => (ROLE_KEYS as readonly string[]).includes(key)
-
-/** A tone for the other appearance, in the same hue, for a theme that gives only one. */
-export function otherTone(tone: string, mode: Appearance): string {
-  const [h, s] = toHsl(tone)
-  return mode === 'dark' ? hsl(h, Math.min(0.75, s + 0.15), 0.88) : hsl(h, Math.min(0.5, s * 0.6), 0.13)
-}
 
 // ── Theme files: what's exported, imported, and published in the themes folder
 
