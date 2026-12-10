@@ -629,6 +629,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-math"
+version = "0.1.0"
+dependencies = [
+ "office-core",
+ "ttf-parser",
+]
+
+[[package]]
+name = "office-math-wasm"
+version = "0.1.0"
+dependencies = [
+ "office-math",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "office-pdf"
 version = "0.1.0"
 dependencies = [
@@ -703,6 +720,7 @@ dependencies = [
  "getrandom",
  "office-core",
  "office-engine",
+ "office-math",
  "proptest",
  "serde",
  "serde_json",
@@ -715,6 +733,7 @@ dependencies = [
  "js-sys",
  "office-core",
  "office-engine",
+ "office-math",
  "office-ppt-wasm",
  "office-slides",
  "office-wasm",
@@ -741,6 +760,7 @@ version = "0.1.0"
 dependencies = [
  "office-core",
  "office-engine",
+ "office-math",
  "office-slides",
  "proptest",
  "serde",
@@ -754,6 +774,7 @@ dependencies = [
  "js-sys",
  "office-core",
  "office-engine",
+ "office-math",
  "office-wasm",
  "office-word",
  "serde",

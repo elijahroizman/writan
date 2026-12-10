@@ -4,8 +4,8 @@ import { createPortal } from 'react-dom'
 import { shortcut } from '../lib/platform'
 import type { LatexMathSpec } from './latexTag'
 import { normalizeHexColor } from './latexTag'
-import { LATEX_SNIPPETS, renderLatexToSvg } from './latexMath'
-import { latexToOmml } from './omml'
+import { LATEX_SNIPPETS, latexToOmml, renderLatexToSvg } from './latexMath'
+import { loadMath, mathModule } from './mathEngine'
 
 const COLOR_SWATCHES = ['#000000', '#FFFFFF', '#1E40AF', '#DC2626', '#15803D', '#7C3AED']
 
@@ -34,7 +34,21 @@ export function LatexMathModal({ open, mode, targetLabel, initialSpec, onClose, 
   const [color, setColor] = useState(normalizeHexColor(initialSpec.color))
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  // The math module draws the preview; it loads the first time the editor opens.
+  const [mathReady, setMathReady] = useState(() => mathModule() !== null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!open || mathReady) return
+    let alive = true
+    loadMath().then(
+      () => alive && setMathReady(true),
+      (err: unknown) => alive && setSubmitError(err instanceof Error ? err.message : String(err)),
+    )
+    return () => {
+      alive = false
+    }
+  }, [open, mathReady])
 
   useEffect(() => {
     if (!open) return
@@ -77,8 +91,9 @@ export function LatexMathModal({ open, mode, targetLabel, initialSpec, onClose, 
   const preview = useMemo(() => {
     if (!open) return null
     if (!spec.latex.trim()) return { svg: '', width: 0, height: 0 }
+    if (!mathReady) return null
     return renderLatexToSvg(spec)
-  }, [open, spec])
+  }, [open, spec, mathReady])
 
   if (!open) return null
 

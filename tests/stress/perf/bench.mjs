@@ -554,6 +554,19 @@ try {
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .md-body h1', { timeout: 30000 })
     const firstPaintMs = performance.now() - tOpen
+    // A note with equations: until every one is drawn. Main's build left them as their source, so
+    // this isn't compared yet (scripts/perf-compare.mjs); it's in this build's JSON.
+    const hasMath = await page.locator('.view[data-active="true"] .md-body [data-tex]').count()
+    const mathPaintMs = hasMath
+      ? await page
+          .waitForFunction(
+            () => [...document.querySelectorAll('.view[data-active="true"] .md-body [data-tex]')].every((e) => e.querySelector('svg')),
+            null,
+            { timeout: 15000 },
+          )
+          .then(() => performance.now() - tOpen)
+          .catch(() => null)
+      : null
     const openMT = await finishProbe(page)
 
     // Switch to split view to measure live typing + preview update and dual-pane scrolling.
@@ -616,6 +629,7 @@ try {
           file,
           appMs,
           firstPaintMs,
+          ...(mathPaintMs === null ? {} : { mathPaintMs }),
           medianKeyMs: keyRuns[Math.floor(keyRuns.length / 2)],
           p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
           p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],

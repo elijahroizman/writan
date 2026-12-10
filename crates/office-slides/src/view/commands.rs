@@ -1716,7 +1716,7 @@ impl SlidesView {
     // ---- inline LaTeX math (real PowerPoint Office Math / a14:m OMML) ----
 
     /// Inserts a native PowerPoint Office Math (`a14:m` / `m:oMathPara`) text-box frame on the
-    /// active slide, tagged with `tag` in `p:cNvPr/@descr` so Writan renders it with MathJax and
+    /// active slide, tagged with `tag` in `p:cNvPr/@descr` so Writan draws it from its LaTeX and
     /// re-edits the LaTeX source while PowerPoint opens it as a native editable equation.
     pub fn insert_math(&mut self, tag: &str, omml_xml: &str, fallback_text: &str, width: f64, height: f64) -> u32 {
         let Some(body) = build_slide_math_body(omml_xml, fallback_text) else {
@@ -3071,6 +3071,38 @@ fn build_slide_math_body(omml_xml: &str, fallback_text: &str) -> Option<TextBody
     para.props.align = Some(Align::Center);
     para.content.push(Inline::Raw { xml: alt });
     Some(TextBody { paragraphs: vec![para], ..Default::default() })
+}
+
+/// A LaTeX equation frame's drawing: the equation scaled to fit the `w` by `h` frame and centred
+/// in it, as the math font's outlines. Nothing until the app has sent the math font.
+pub(crate) fn paint_math(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
+    let Some(raw) = tag.strip_prefix(LATEX_MATH_PREFIX) else { return Vec::new() };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) else { return Vec::new() };
+    let Some(latex) = val.get("latex").and_then(|v| v.as_str()) else { return Vec::new() };
+    let display = val.get("display").and_then(|v| v.as_bool()).unwrap_or(false);
+    let color = val.get("color").and_then(|v| v.as_str()).unwrap_or("#000000").to_string();
+    let key = office_math::hash_element(&Element::new(ns::M, "oMath").with_text(raw), 0x736c_6964);
+    let Some(l) = office_math::cached(key, || office_math::tex::parse(latex, display).ok().and_then(|m| office_math::layout(&m, 100.0)))
+    else {
+        return Vec::new();
+    };
+    let (lw, lh) = (l.width.max(1e-6), (l.ascent + l.descent).max(1e-6));
+    // The frame was sized to the equation with a margin; fit inside that margin.
+    let k = (w / lw).min(h / lh) * 0.9;
+    let (x, y) = ((w - lw * k) / 2.0, (h - lh * k) / 2.0 + l.ascent * k);
+    office_math::render::paths_scaled(&l, k)
+        .into_iter()
+        .map(|(c, d)| display::Item::Path {
+            x: display::r(x),
+            y: display::r(y),
+            d,
+            fill: Some(c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.clone())),
+            stroke: None,
+            sw: 0.0,
+            dash: "",
+            ink: true,
+        })
+        .collect()
 }
 
 /// Returns the `writan:latex:...` tag on `f` only when its OMML text fingerprint (if recorded)

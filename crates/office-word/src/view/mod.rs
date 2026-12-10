@@ -1425,12 +1425,12 @@ impl WordView {
         let _ = host;
         for line in &pb.layout.lines {
             for f in &line.frags {
-                if let office_engine::para::FragKind::Object { inline, height } = f.kind {
+                if let office_engine::para::FragKind::Object { inline, height, depth } = f.kind {
                     if inline as usize == i {
                         let x = dx + f.x;
                         let y = dy + pb.y + line.top + line.baseline - height;
                         let (page, px, py) = self.to_page(si, x, y);
-                        return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height)));
+                        return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height + depth)));
                     }
                 }
             }
@@ -1769,9 +1769,9 @@ impl Objects for PageObjects<'_> {
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
-            if let Some((tag, _, _)) = resolve::inline_latex_math(xml) {
+            if let Some(l) = math::layout(xml) {
                 let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-                out.push(Item::Image { x, y, w, h, media: tag.to_string(), crop: None, id: Some(id) });
+                out.push(math::paint(&l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
             self.diagram(ctx, xml, (x, y, w, h), out);
@@ -1787,9 +1787,8 @@ impl Objects for PageObjects<'_> {
     }
 
     fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
-        if let Some((tag, _, _)) = resolve::inline_latex_math(xml) {
-            let (x, y, w, h) = rect;
-            out.push(Item::Image { x, y, w, h, media: tag.to_string(), crop: None, id: None });
+        if let Some(l) = math::layout(xml) {
+            out.push(math::paint(&l, &math::color(xml), rect, None));
             return;
         }
         self.diagram(ctx, xml, rect, out);
@@ -1829,9 +1828,9 @@ impl Objects for NoteObjects<'_> {
         out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: None });
     }
 
-    fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-        if let Some((tag, _, _)) = resolve::inline_latex_math(xml) {
-            out.push(Item::Image { x, y, w, h, media: tag.to_string(), crop: None, id: None });
+    fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
+        if let Some(l) = math::layout(xml) {
+            out.push(math::paint(&l, &math::color(xml), rect, None));
         }
     }
 }
@@ -1844,8 +1843,8 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
             out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: Some(id) });
         }
         Some(Inline::Raw { xml }) => {
-            if let Some((tag, _, _)) = resolve::inline_latex_math(xml) {
-                out.push(Item::Image { x, y, w, h, media: tag.to_string(), crop: None, id: Some(id) });
+            if let Some(l) = math::layout(xml) {
+                out.push(math::paint(&l, &math::color(xml), (x, y, w, h), Some(id)));
             }
         }
         _ => {}

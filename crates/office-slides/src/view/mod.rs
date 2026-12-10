@@ -279,6 +279,17 @@ impl SlidesView {
         slides_of(&self.doc)
     }
 
+    /// Whether a slide has a LaTeX equation, so the app can send the math font before drawing.
+    pub fn has_math(&self) -> bool {
+        fn any(frames: &[Frame]) -> bool {
+            frames.iter().any(|f| match &f.content {
+                FrameContent::Group { frames } => any(frames),
+                _ => commands::frame_math_tag(f).is_some(),
+            })
+        }
+        self.slides().iter().any(|s| any(&s.frames))
+    }
+
     pub(crate) fn slides_mut(&mut self) -> &mut Vec<Slide> {
         match &mut self.doc.body {
             Body::Slides { slides, .. } => slides,

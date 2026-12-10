@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = join(import.meta.dirname, '..')
-const engines = ['src/engine/wasm/office_word_wasm.js', 'src/lib/pdf/wasm/office_pdf_wasm.js', 'src/engine/ppt/wasm/office_ppt_wasm.js']
+const engines = ['src/engine/wasm/office_word_wasm.js', 'src/lib/pdf/wasm/office_pdf_wasm.js', 'src/engine/ppt/wasm/office_ppt_wasm.js', 'src/math/wasm/office_math_wasm.js']
 const missing = engines.filter((file) => !existsSync(join(root, file)))
 if (missing.length) {
   console.error(`The Office engines are missing (${missing.join(', ')}). Have your agent call get_frontend_source with this folder, or build them with npm run engine.`)

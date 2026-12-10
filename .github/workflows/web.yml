@@ -63,6 +63,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Restore the collaboration client
         id: collab
@@ -77,7 +78,7 @@ jobs:
           ENGINE: ${{ steps.engine.outputs.cache-hit }}
           COLLAB: ${{ steps.collab.outputs.cache-hit }}
         run: |
-          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
+          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
       - name: Add wasm32 target
         if: ${{ !inputs.prebuilt && (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}

@@ -7,6 +7,7 @@ import anchor from 'markdown-it-anchor'
 // @ts-expect-error: no bundled types
 import taskLists from 'markdown-it-task-lists'
 import { parse as parseYaml } from 'yaml'
+import { mathPlugin } from './math'
 
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 
@@ -85,6 +86,7 @@ const md = new MarkdownIt({
 })
   .use(anchor, { slugify })
   .use(taskLists, { enabled: false, label: true })
+  .use(mathPlugin)
 
 const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/
 

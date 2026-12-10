@@ -3,7 +3,7 @@ name: Release cache
 # Keeps the release builds' caches warm. The Release and Nightly workflows both build with
 # build.yml. A tag run can only read caches saved on main, so without this every release compiled
 # the document engine and the app's Rust dependencies from scratch on every platform. This builds
-# the same way as build.yml on main and saves: the document engines (src/engine/wasm, src/lib/pdf/wasm, src/engine/ppt/wasm), the Rust
+# the same way as build.yml on main and saves: the document engines (src/engine/wasm, src/lib/pdf/wasm, src/engine/ppt/wasm, src/math/wasm), the Rust
 # dependencies (rust-cache, shared key "release") and the npm cache. Keep the matrix, toolchain
 # and cache steps in step with build.yml, or the keys stop matching and releases go back to cold
 # builds. A nightly runs on main and can read them too.
@@ -91,11 +91,12 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the cached document engine
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*
       - id: rust
         uses: swatinem/rust-cache@v2
         with:
