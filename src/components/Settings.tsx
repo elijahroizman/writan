@@ -980,10 +980,11 @@ function AppearancePage() {
   const custom = useAppearance((s) => s.custom)
   const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
+  const omarchy = useAppearance((s) => s.omarchy)
   const themesDir = useAppearance((s) => s.themesDir)
   const realPages = useAppearance((s) => s.realPages)
   const [adding, setAdding] = useState(false)
-  const themes = allThemes(custom, published)
+  const themes = allThemes(custom, published, omarchy)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
 
   return (

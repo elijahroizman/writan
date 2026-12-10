@@ -169,6 +169,10 @@ In dark mode, Word, PowerPoint, Excel and PDF documents show dark pages with lig
 
 The file never changes. Saving, printing, exporting, sharing and what others see in light mode all use the real colors. To check how a page prints, click the half-filled circle in the bar under the document to see the real white page, and click it again to go back. The choice is kept. **Dark pages in dark mode** in **Settings › Appearance**, and the command of that name in the command palette, switch it too, so pages can stay white in dark mode. A theme sets the dark page's color with `page` in its dark colors, like `"variants": { "dark": { "page": "#202124" } }`.
 
+### Omarchy
+
+On [Omarchy](https://omarchy.org), Settings lists an **Omarchy** theme after the built-in ones. It takes the colors of the Omarchy theme in use from its `colors.toml`, Omarchy's monospace font, and Hyprland's corner radius. If you haven't picked a theme in Writan, Writan uses it. Switching theme in Omarchy changes Writan's colors at once. A change to the corners shows on the next theme switch or the next time Writan opens. On other systems the Omarchy theme isn't listed.
+
 ### Your own themes
 
 **Create theme** opens the theme editor beside the app, starting from the theme you're using, and the whole window shows your changes as you make them. A theme is an accent and two tones, one for light and one for dark, that tint every panel, border and piece of text. Turn on **Every color** to set any single color for one appearance, like the sidebars or the selection. The pointer button picks a color from the app: click anything in Writan and the editor jumps to the color that paints it. **Custom CSS** changes what colors can't, after Writan's own styles. It can't load files: `@import`, `image-set()` and `url()` other than `data:` are left out, so a theme someone sends you can't send what's on your screen anywhere.
