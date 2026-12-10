@@ -42,7 +42,7 @@ function imageOcrService(title: () => string): ImageOcrService {
         markdown: ocrResultsToMarkdown(pages),
         width,
         height,
-        find: (query) => searchPageText(words, query),
+        find: (query) => searchPageText(words, query).map((m) => m.boxes),
         saveDocx: async () => {
           const name = title()
           return saveOcrCopy(`${name} (OCR).docx`, await ocrResultsToDocx(pages, name))

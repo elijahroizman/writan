@@ -42,7 +42,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __updates: { useUpdate, setUpdateChannel },
     __loadFrontendAgentTestApi: () => import('./collab/agents/frontend'),
     __loadPdfOcrTestApi: async () => {
-      const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, convertClient, pdfToDocx, pdfEngine] =
+      const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, convertClient, pdfToDocx, pdfEngine, pdfText] =
         await Promise.all([
           import('./lib/ocr/pdfOcr'),
           import('./lib/ocr/packs'),
@@ -56,6 +56,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
           import('./lib/convertClient'),
           import('./lib/pdfToDocx'),
           import('./editors/pdf/engine/client'),
+          import('./editors/pdf/text/model'),
         ])
       return {
         pdfOcr,
@@ -70,6 +71,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
         convertClient,
         pdfToDocx,
         PdfEngine: pdfEngine.PdfEngine,
+        pdfText,
       }
     },
   })

@@ -38,21 +38,33 @@ function pdf() {
 
 const file = join(TMP, 'text-select.pdf')
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1100 } })
+await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
 try {
   writeFileSync(file, pdf())
   await start(page)
   await open(page, file)
-  await page.waitForFunction((n) => document.querySelectorAll('.text-layer span[data-run]').length === n, LINES.length)
-  // Each line's box on screen.
-  const box = await page.evaluate(() =>
-    [...document.querySelectorAll('.text-layer span[data-run]')].map((s) => {
-      const r = s.getBoundingClientRect()
-      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, mid: (r.top + r.bottom) / 2 }
-    }),
-  )
-  const selected = () => page.evaluate(() => window.getSelection().toString())
+  await page.waitForSelector('.text-layer[data-ready]')
+  const selected = async () => {
+    await page.evaluate(() => navigator.clipboard.writeText(''))
+    await page.keyboard.press('ControlOrMeta+c')
+    return page.evaluate(() => navigator.clipboard.readText())
+  }
+  /** Each line's box on screen: what a triple-click on it selects. */
+  const lineBoxes = async (which = LINES.map((_, i) => i)) => {
+    const out = []
+    for (const i of which) {
+      const [y] = LINES[i]
+      const page1 = await page.locator('.page').first().boundingBox()
+      const u = page1.width / 612
+      await page.mouse.click(page1.x + 76 * u, page1.y + (792 - y - 4) * u, { clickCount: 3 })
+      const r = await page.locator('.text-selected').first().boundingBox()
+      out[i] = { left: r.x, right: r.x + r.width, top: r.y, bottom: r.y + r.height, mid: r.y + r.height / 2 }
+    }
+    await page.keyboard.press('Escape')
+    return out
+  }
+  const box = await lineBoxes()
   const drag = async (from, to) => {
-    await page.evaluate(() => window.getSelection().removeAllRanges())
     await page.mouse.move(from.x, from.y)
     await page.mouse.down()
     await page.mouse.move(to.x, to.y, { steps: 12 })
@@ -81,17 +93,17 @@ try {
   got = await drag({ x: box[5].right + 120, y: box[5].mid }, { x: box[5].left - 5, y: box[5].mid })
   assert.equal(got, LINES[5][1], 'a drag from beside a lone short line')
 
-  // A double-click still picks a word.
+  // A double-click picks a word.
   await page.mouse.dblclick(across(0, 0.15), box[0].mid)
   assert.equal((await selected()).trim(), 'bravo', 'double-click selects a word')
 
   // The Highlight tool highlights just the line dragged over and drops the selection. (Picking it
   // with text selected would highlight that text.)
-  await page.evaluate(() => window.getSelection().removeAllRanges())
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Highlight', exact: true }).click()
   await drag({ x: box[1].left - 20, y: box[1].mid }, { x: box[1].right + 20, y: box[1].mid + 3 })
   await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
-  assert.equal(await selected(), '', 'the selection is dropped after highlighting')
+  assert.equal(await page.locator('.text-selected').count(), 0, 'the selection is dropped after highlighting')
   const saved = join(TMP, 'text-select-saved.pdf')
   await page.evaluate(async (to) => {
     if (!(await window.__workspace.useWorkspace.getState().save(undefined, { to, quiet: true }))) throw new Error('not saved')
@@ -109,17 +121,19 @@ try {
   await page.getByRole('button', { name: 'Select', exact: true }).click()
   await page.mouse.click(across(1, 0.5), box[1].mid)
   await page.locator('.annot-selection').waitFor()
+  // A double-click on highlighted text still selects a word.
+  await page.mouse.click(across(1, 0.15), box[1].mid, { clickCount: 2 })
+  assert.equal((await selected()).trim(), 'juliet', 'double-click on a highlight selects a word')
 
   // Zoomed far out, where a period is under a pixel wide, a drag past a line's end still takes all of it.
   const zoomOut = page.getByRole('button', { name: /zoom out/i }).first()
   for (let i = 0; i < 25; i++) await zoomOut.click()
   await page.waitForTimeout(300)
   // "Hi" is narrower than it is tall there, and still a line of text, not a column of letters.
+  // (Line 2 has the highlight now, which a click picks.)
+  const small = await lineBoxes([2, 5])
   for (const i of [2, 5]) {
-    const tiny = await page.evaluate((i) => {
-      const r = document.querySelectorAll('.text-layer span[data-run]')[i].getBoundingClientRect()
-      return { left: r.left, right: r.right, mid: (r.top + r.bottom) / 2 }
-    }, i)
+    const tiny = small[i]
     got = await drag({ x: tiny.left - 5, y: tiny.mid }, { x: tiny.right + 5, y: tiny.mid })
     assert.equal(got, LINES[i][1], 'a whole line at the smallest zoom')
   }

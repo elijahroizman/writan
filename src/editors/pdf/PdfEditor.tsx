@@ -39,7 +39,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
-import type { Annot, Box, DocMeta, OutlineItem, PageInfo } from './engine/protocol'
+import { matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
 import type { OcrProgress } from './ocr'
@@ -48,7 +48,10 @@ import { Outline, Thumbnails } from './Sidebar'
 import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
 import type { AnnotationActions, Stroke } from './viewer/layers'
-import { AnnotationLayer, clearTextSelection, DrawLayer, InkPreview, SearchLayer, selectedCharacters, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
+import { AnnotationLayer, DrawLayer, InkPreview, SearchLayer, TextDraft, TextLayer, TextToolLayer } from './viewer/layers'
+import { idRange, rangeBoxes, type PageText } from './text/model'
+import type { TextSelection } from './text/selection'
+import { useTextSelection } from './text/useTextSelection'
 import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
 import './pdf.css'
@@ -78,15 +81,15 @@ const MARK_SIZE = 14
 /** A search in progress: what it has found on the pages it has been through. */
 interface FindRun {
   query: string
-  hits: Map<number, Box[][]>
+  hits: Map<number, Match[]>
   searched: Set<number>
   done: boolean
 }
 
 interface FindState {
   query: string
-  /** Matches per page key; each match is one or more boxes. */
-  hits: Map<number, Box[][]>
+  /** Matches per page key. */
+  hits: Map<number, Match[]>
   done: boolean
 }
 
@@ -97,8 +100,9 @@ interface PdfPageOverlayProps {
   index: number
   page: PageInfo
   unit: number
-  hits: Box[][] | undefined
+  hits: Match[] | undefined
   currentHit: number
+  selection: TextSelection | null
   pendingInk: Stroke[]
   tool: ToolId
   selectedId: string | null
@@ -120,6 +124,7 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   unit,
   hits,
   currentHit,
+  selection,
   pendingInk,
   tool,
   selectedId,
@@ -135,8 +140,8 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
 }: PdfPageOverlayProps) {
   return (
     <>
-      {hits && <SearchLayer boxes={hits} current={currentHit} />}
-      <TextLayer store={store} index={index} page={p} />
+      {hits && <SearchLayer store={store} index={index} page={p} matches={hits} current={currentHit} />}
+      {selection && <TextLayer store={store} index={index} page={p} selection={selection} />}
       <AnnotationLayer
         store={store}
         index={index}
@@ -187,6 +192,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const viewer = useRef<ViewerHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
   const [store, setStore] = useState<DocStore | null>(null)
+  const selection = useTextSelection(store, viewer)
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
   const [hasForm, setHasForm] = useState(false)
@@ -542,7 +550,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const signIntoRef = useRef<(key: number, annot: Annot) => Promise<void>>(async () => {})
   const actions = useMemo<AnnotationActions>(
     () => ({
-      select: (sel) => setSelected(sel),
+      select: (sel) => {
+        if (sel) selectionRef.current?.clear()
+        setSelected(sel)
+      },
       update: (index, before, after) => {
         const key = keyAt(index)
         const apply = (a: PdfAnnotationObject) => async () => {
@@ -587,17 +598,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     [perform, run, refreshDirty],
   )
 
+  // Highlights cover exactly the selected glyphs: one quad per line, saved as standard Highlight
+  // annotations that other readers show too.
   const highlightSelection = useCallback(async () => {
     const s = storeRef.current
-    if (!s) return
-    const ranges = await selectedCharacters(s)
-    if (!ranges.length) return
-    window.getSelection()?.removeAllRanges()
+    const sel = selectionRef.current
+    if (!s || !sel || sel.empty) return
+    const ranges = await sel.pages()
+    sel.clear()
     for (const r of ranges) {
-      const own = r.start >= 0 ? await s.engine.call('textBoxes', [r.key, r.start, r.end - r.start + 1]) : []
-      const boxes = [...own, ...r.boxes]
-      if (!boxes.length) continue
-      void createAnnot(r.key, {
+      const boxes = rangeBoxes(r.text, r.start, r.end)
+      const key = s.pages[r.index]?.key
+      if (!boxes.length || key === undefined) continue
+      void createAnnot(key, {
         type: PdfAnnotationSubtype.HIGHLIGHT,
         id: '',
         pageIndex: r.index,
@@ -614,11 +627,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // Highlight tool: selecting text highlights it.
   useEffect(() => {
-    if (tool !== 'highlight' || !active) return
-    const onUp = () => window.setTimeout(() => void highlightSelection(), 0)
-    document.addEventListener('pointerup', onUp)
-    return () => document.removeEventListener('pointerup', onUp)
-  }, [tool, active, highlightSelection])
+    if (!selection || tool !== 'highlight' || !active) return
+    selection.onSelected = () => void highlightSelection()
+    return () => {
+      selection.onSelected = null
+    }
+  }, [selection, tool, active, highlightSelection])
 
   // Drawing: strokes collect into one annotation until a pause, another page, or another tool.
   const inkTimer = useRef(0)
@@ -923,7 +937,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     setSelected(null)
     // Picking Highlight with text already selected highlights it right away.
     if (id === 'highlight') void highlightSelection()
-    else clearTextSelection()
+    else selectionRef.current?.clear()
     if (id === 'image') {
       setTool('image')
       void placeImage()
@@ -952,7 +966,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       }
       const job = new AbortController()
       findJob.current = job
-      const hits = new Map<number, Box[][]>()
+      const hits = new Map<number, Match[]>()
       const run: FindRun = { query, hits, searched: new Set(), done: false }
       findRun.current = run
       setFind({ query, hits, done: false })
@@ -979,11 +993,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             }
           })
           if (!batchKeys.length) break
-          const ownByKey = new Map<number, Box[][]>()
+          const ownByKey = new Map<number, Match[]>()
           let searched = batchKeys.length
           try {
             const res = await s.engine.call('searchBatch', [batchKeys, query, false], { priority: Priority.search, signal: job.signal })
-            for (const item of res.hits) ownByKey.set(item.key, item.boxes)
+            for (const item of res.hits) ownByKey.set(item.key, item.matches)
             searched = Math.max(1, Math.min(batchKeys.length, res.searched))
           } catch {
             // A page batch that couldn't be searched still has any text recognized on it.
@@ -1052,7 +1066,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const revealMatch = (n: number) => {
     const m = matchList[n]
     if (!m || !find) return
-    const boxes = find.hits.get(pages[m[0]].key)?.[m[1]]
+    const boxes = find.hits.get(pages[m[0]].key)?.[m[1]]?.boxes
     if (boxes?.length) viewer.current?.reveal(m[0], union(boxes))
   }
   const stepMatch = (dir: 1 | -1) => {
@@ -1272,6 +1286,26 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [])
 
   const currentMatch = matchList[findIndex]
+  // The current match is selected, so it can be copied or highlighted.
+  const matchPage = currentMatch?.[0]
+  const matchNumber = currentMatch?.[1]
+  const matchJob = useRef(0)
+  useEffect(() => {
+    const s = storeRef.current
+    const m = matchPage === undefined || matchNumber === undefined ? undefined : find?.hits.get(pages[matchPage]?.key)?.[matchNumber]
+    if (!s || !selection || !m || matchPage === undefined) return
+    // A later match takes over; closing the search doesn't.
+    const job = ++matchJob.current
+    const select = (text: PageText) => {
+      const r = job === matchJob.current && idRange(text, matchIds(m))
+      if (r) selection.set({ page: matchPage, pos: r[0] }, { page: matchPage, pos: r[1], end: true })
+    }
+    const now = s.textOf(matchPage)
+    if (now) select(now)
+    else s.getText(matchPage).then(select, () => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection, matchPage, matchNumber, find?.query])
+
   const renderPage = useCallback(
     ({ index, page: p, unit }: PageSlot) => {
       const s = storeRef.current!
@@ -1284,6 +1318,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           unit={unit}
           hits={hits}
           currentHit={hits && currentMatch && currentMatch[0] === index ? currentMatch[1] : -1}
+          selection={selection}
           pendingInk={ink?.key === p.key ? ink.strokes : EMPTY_STROKES}
           tool={tool}
           selectedId={selected?.key === p.key ? selected.id : null}
@@ -1299,7 +1334,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         />
       )
     },
-    [find, currentMatch, ink, tool, selected, inkColor, inkThickness, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
+    [find, currentMatch, selection, ink, tool, selected, inkColor, inkThickness, fontSize, draft, actions, onAddStroke, onPlaceOnPage, onStartDraft, onFinishDraft],
   )
 
   const numPages = pages.length

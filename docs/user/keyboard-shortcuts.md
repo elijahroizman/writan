@@ -37,6 +37,9 @@ On Windows and Linux, use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. There, Ct
 | PowerPoint: bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |
 | PowerPoint: group / ungroup | ⌘G / ⇧⌘G |
 | PowerPoint: play from this slide / from the start | ⌘↩ / ⇧⌘↩ |
+| PDF: select a word / line / paragraph | Double-click / triple-click / click four times |
+| PDF: extend the selection, onto the next page too | ⇧-click, or ⇧ with an arrow key, Home or End (⌥ moves a word, ⌘ to the line's end) |
+| PDF: select every page's text | ⌘A |
 
 In a question Writan asks (Save changes?, Reload?), Enter picks the highlighted button and Esc cancels. When the other choice throws something away (Reload, Delete), Cancel is the highlighted one.
 

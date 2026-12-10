@@ -1,12 +1,13 @@
 // Text recognition for scanned pages. When a PDF has pages that are only a picture, they are
-// recognized in the background, nearest the page being read first. The words go into the page's
-// text layer, so they can be selected, copied, highlighted and found with ⌘F. The file is not
-// changed.
+// recognized in the background, nearest the page being read first. The words join the page's
+// text (text/model.ts), so they can be selected, copied, highlighted and found with ⌘F. The file
+// is not changed.
 
 import type { OcrPageResult } from '../../lib/ocr/types'
 import { isCancelled, Priority } from './engine/client'
-import type { Box, PageInfo, PageTextStats, TextRun } from './engine/protocol'
+import type { Box, Match, PageInfo, PageTextStats } from './engine/protocol'
 import type { DocStore } from './engine/store'
+import { buildPageText, OCR_BASE, type RecognizedWord } from './text/model'
 
 /**
  * A page that is mostly a picture, with little or no text of its own. Scans often carry a line or
@@ -19,8 +20,8 @@ export function isScannedPage(stats: PageTextStats): boolean {
 
 /** What was recognized on one page, in display points. */
 export interface PageOcrText {
-  /** One per word, in reading order. */
-  runs: TextRun[]
+  /** One per word, in reading order. Their glyphs' ids are OCR_BASE plus their place in `text`. */
+  words: RecognizedWord[]
   /** The words, joined by single spaces, as searched. */
   text: string
   /** Case-folded copy of `text` for instant search across all pages. */
@@ -38,8 +39,7 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
   const sx = result.widthPx > 0 ? page.width / result.widthPx : 1
   const sy = result.heightPx > 0 ? page.height / result.heightPx : 1
   const sideways = result.detectedRotation === 90 || result.detectedRotation === 270
-  const runs: TextRun[] = []
-  const lines: number[] = []
+  const words: RecognizedWord[] = []
   let lineNo = 0
   for (const block of result.blocks) {
     for (const para of block.paragraphs) {
@@ -52,8 +52,7 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
           const cx = box.x + box.w / 2
           const cy = box.y + box.h / 2
           if (own.some((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h)) continue
-          runs.push({ text, map: [], box, ocr: true, vertical: (sideways && box.h > box.w) || undefined })
-          lines.push(lineNo)
+          words.push({ text, box, line: lineNo, vertical: (sideways && box.h > box.w) || undefined, at: 0 })
         }
         lineNo++
       }
@@ -62,45 +61,29 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
   let text = ''
   const word: number[] = []
   const offset: number[] = []
-  runs.forEach((run, i) => {
+  words.forEach((w, i) => {
     if (i) {
       text += ' '
       word.push(-1)
       offset.push(0)
     }
-    text += run.text
-    for (let j = 0; j < run.text.length; j++) {
+    w.at = text.length
+    text += w.text
+    for (let j = 0; j < w.text.length; j++) {
       word.push(i)
       offset.push(j)
     }
   })
-  return { runs, text, foldedText: fold(text), word: Int32Array.from(word), offset: Int32Array.from(offset), line: Int32Array.from(lines) }
-}
-
-/**
- * The page's own text and its recognized words in one reading order: each run of its own goes
- * before the first word to its right on its line, or else below it, so a selection dragged into a
- * footer doesn't take the whole page and a label stays before what follows it.
- */
-export function withRecognized(own: TextRun[], words: TextRun[]): TextRun[] {
-  const out = words.slice()
-  for (const run of own) {
-    const { x, y, h } = run.box
-    const middle = y + h / 2
-    const sameLine = (w: TextRun) => w.box.y < middle && w.box.y + w.box.h > middle
-    const at = out.findIndex((w) => w.ocr && (sameLine(w) ? w.box.x > x : w.box.y > middle))
-    out.splice(at === -1 ? out.length : at, 0, run)
-  }
-  return out
+  return { words, text, foldedText: fold(text), word: Int32Array.from(word), offset: Int32Array.from(offset), line: Int32Array.from(words.map((w) => w.line)) }
 }
 
 /** The part of a recognized word covering its characters [from, to), estimated by even spacing. */
-export function wordPart(run: TextRun, from: number, to: number): Box {
-  const n = run.text.length || 1
-  const { x, y, w, h } = run.box
-  if (run.vertical) return { x, y: y + (h * from) / n, w, h: (h * (to - from)) / n }
+export function wordPart(word: RecognizedWord, from: number, to: number): Box {
+  const n = word.text.length || 1
+  const { x, y, w, h } = word.box
+  if (word.vertical) return { x, y: y + (h * from) / n, w, h: (h * (to - from)) / n }
   // Hebrew and Arabic words start at the right.
-  const rtl = /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(run.text)
+  const rtl = /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(word.text)
   const start = rtl ? n - to : from
   return { x: x + (w * start) / n, y, w: (w * (to - from)) / n, h }
 }
@@ -118,12 +101,12 @@ export function fold(text: string): string {
   return out
 }
 
-/** Matches of `query` in the recognized text: for each, one box per line it spans. */
-export function searchPageText(page: PageOcrText, query: string): Box[][] {
+/** Matches of `query` in the recognized text, with one box per line each spans. */
+export function searchPageText(page: PageOcrText, query: string): Match[] {
   const needle = fold(query.trim().replace(/\s+/g, ' '))
   if (!needle) return []
   const haystack = page.foldedText
-  const hits: Box[][] = []
+  const hits: Match[] = []
   for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
     const boxes: Box[] = []
     let lineNo = -1
@@ -139,13 +122,13 @@ export function searchPageText(page: PageOcrText, query: string): Box[][] {
         to++
         i++
       }
-      const part = wordPart(page.runs[w], from, to)
+      const part = wordPart(page.words[w], from, to)
       const last = boxes[boxes.length - 1]
       if (last && page.line[w] === lineNo) boxes[boxes.length - 1] = union(last, part)
       else boxes.push(part)
       lineNo = page.line[w]
     }
-    if (boxes.length) hits.push(boxes)
+    if (boxes.length) hits.push({ start: OCR_BASE + at, count: needle.length, boxes })
   }
   return hits
 }
@@ -197,10 +180,11 @@ export async function recognizePages(opts: {
         const gray = await store.engine.call('renderGrayscale', [page.key, recognitionScale(page), null], { priority: Priority.ocr, signal })
         const [result, own] = await Promise.all([
           client.recognize({ data: new Uint8Array(gray.data), width: gray.width, height: gray.height, channels: 1, transfer: true }, { langs, signal }),
-          store.engine.call('text', [page.key], { priority: Priority.ocr, signal }),
+          store.engine.call('glyphs', [page.key], { priority: Priority.ocr, signal }),
         ])
         signal.throwIfAborted()
-        store.setOcr(page, pageText(result, page, own.map((run) => run.box)))
+        const lines = buildPageText(own, [], page.width, page.height).lines
+        store.setOcr(page, pageText(result, page, lines.map((line) => line.box)))
         onPage(page)
         remaining.shift()
       } catch (err) {

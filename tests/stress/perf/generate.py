@@ -890,4 +890,60 @@ def build_convert_pdf():
 with open(os.path.join(out, "convert-sample.pdf"), "wb") as f:
     f.write(build_convert_pdf())
 
+
+# ---------------------------------------------------------------------------
+# 9. A normal-sized paper: 12 pages of two columns, Times 10pt with bold
+#    headings, the right column written first, for selecting text
+# ---------------------------------------------------------------------------
+def build_normal_paper():
+    num_pages = 12
+    words = ("residual networks learn identity mappings with shortcut connections that "
+             "make deeper models easier to optimize and gain accuracy from depth while "
+             "the training error of plain networks grows as layers are added").split()
+    objs = [None, None, None, None]
+    objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"
+    objs[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>"
+    page_nums = []
+    for p in range(1, num_pages + 1):
+        pnum = len(objs) + 1
+        cnum = pnum + 1
+        page_nums.append(pnum)
+        columns = []
+        for col, x in ((0, 54), (1, 318)):
+            cmds = []
+            y = 738
+            for line in range(60):
+                if line % 15 == 0:
+                    cmds.append(f"BT /F2 11 Tf {x} {y} Td ({p}.{col * 4 + line // 15 + 1} Section heading on page {p}) Tj ET")
+                else:
+                    start = (p * 31 + col * 17 + line * 7) % len(words)
+                    text = " ".join(words[(start + k) % len(words)] for k in range(8))
+                    cmds.append(f"BT /F1 10 Tf {x} {y} Td ({text}) Tj ET")
+                y -= 11.5
+            columns.append(cmds)
+        cmds = columns[1] + columns[0] + [f"BT /F1 9 Tf 300 30 Td ({p}) Tj ET"]
+        stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
+        objs.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
+        )
+        objs.append(f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii") + stream_bytes + b"\nendstream")
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{n} 0 R" for n in page_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
+    f.write(build_normal_paper())
+
 print(out)
