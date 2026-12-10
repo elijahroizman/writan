@@ -11,6 +11,7 @@ import { DocStore } from '../editors/pdf/engine/store'
 import type { PageSlot, ViewerHandle } from '../editors/pdf/viewer/Viewer'
 import { Viewer } from '../editors/pdf/viewer/Viewer'
 import { TextLayer } from '../editors/pdf/viewer/layers'
+import { useTextSelection } from '../editors/pdf/text/useTextSelection'
 import '../editors/pdf/pdf.css'
 import type { PdfView } from './api'
 
@@ -67,8 +68,12 @@ const Preview = forwardRef<PreviewHandle>(function Preview(_, ref) {
   }))
 
   const noop = useCallback(() => {}, [])
+  const selection = useTextSelection(store, viewer)
   // Keyed by the page's revision: a new PDF can reuse a page's key, and its text must be read again.
-  const renderPage = useCallback(({ index, page }: PageSlot) => storeRef.current && <TextLayer key={storeRef.current.rev(page.key)} store={storeRef.current} index={index} page={page} />, [])
+  const renderPage = useCallback(
+    ({ index, page }: PageSlot) => storeRef.current && selection && <TextLayer key={storeRef.current.rev(page.key)} store={storeRef.current} index={index} page={page} selection={selection} />,
+    [selection],
+  )
 
   return (
     <div className="pdf-stage tool-select pdf-preview">

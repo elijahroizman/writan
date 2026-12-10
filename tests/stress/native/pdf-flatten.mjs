@@ -140,17 +140,14 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
   await page.getByRole('button', { name: 'Highlight', exact: true }).first().click()
   for (const index of highlight) {
     await page.evaluate((i) => document.querySelectorAll('.text-layer')[i]?.scrollIntoView(), index)
-    await page.waitForFunction((i) => document.querySelectorAll('.text-layer')[i]?.querySelector('span[data-run]'), index)
+    await page.waitForFunction((i) => document.querySelectorAll('.text-layer')[i]?.hasAttribute('data-ready'), index)
     const before = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
-    await page.evaluate((i) => {
-      const range = document.createRange()
-      range.selectNodeContents(document.querySelectorAll('.text-layer')[i].querySelector('span[data-run]'))
-      getSelection().removeAllRanges()
-      getSelection().addRange(range)
-      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
-    }, index)
+    // A triple-click selects the page's line of 24pt text at 72, 700; the Highlight tool highlights it.
+    const box = await page.locator('.text-layer').nth(index).boundingBox()
+    const u = box.width / 612
+    await page.mouse.click(box.x + 100 * u, box.y + (792 - 708) * u, { clickCount: 3 })
     if (!before) await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
-    await page.waitForFunction(() => !getSelection().toString())
+    await page.waitForFunction(() => !document.querySelector('.text-selected'))
   }
   if (undoRedo) {
     await page.keyboard.press('ControlOrMeta+z')

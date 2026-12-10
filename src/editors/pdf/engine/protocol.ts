@@ -3,6 +3,7 @@
 
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import type { DarkPage } from '../../../engine/pageColorMap'
+import type { PageGlyphs } from '../text/model'
 
 /** Lower runs first. */
 export const Priority = {
@@ -72,18 +73,6 @@ export interface Bitmap {
   bands: Band[]
 }
 
-/** A line-ish run of text for the selectable text layer. */
-export interface TextRun {
-  text: string
-  /** PDFium character index for each UTF-16 unit of `text` (spaces between words may be synthetic). */
-  map: number[]
-  box: Box
-  /** Text runs downwards (vertical writing or a rotated line). */
-  vertical?: boolean
-  /** One word recognized from the page's picture; `map` is empty because PDFium has no such characters. */
-  ocr?: boolean
-}
-
 export interface OutlineItem {
   title: string
   page?: number
@@ -117,10 +106,17 @@ export interface Annot {
   raw: PdfAnnotationObject
 }
 
-export interface SearchHit {
-  page: number
+/** A search match on a page: the glyph ids it covers (text/model.ts), and boxes over it. */
+export interface Match {
+  /** Ids [start, start + count), or `ids` when they aren't in a row. */
+  start: number
+  count: number
+  ids?: number[]
   boxes: Box[]
 }
+
+/** The glyph ids a match covers. */
+export const matchIds = (m: Match): number[] => m.ids ?? Array.from({ length: m.count }, (_, i) => m.start + i)
 
 export interface PageTextStats {
   index: number
@@ -191,13 +187,12 @@ export interface Api {
   render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
-  text(key: number): TextRun[]
+  /** Every character's code, box and direction, for the selection (text/model.ts). */
+  glyphs(key: number): PageGlyphs
   pageTextStats(key: number): PageTextStats
   /** Statistics for the first of `keys` and as many after it as fit in a short time, in order: ask again for the rest. */
   pageTextStatsBatch(keys: number[]): PageTextStats[]
   documentTextStats(): PageTextStats[]
-  /** Tight boxes around characters [start, start + count). */
-  textBoxes(key: number, start: number, count: number): Box[]
   /**
    * The page's text with its formatting, pictures and lines, for converting it to Word. With
    * `pictures`, it draws each picture, which changes what the page shows until it's opened
@@ -211,12 +206,12 @@ export interface Api {
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
   setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): void
-  search(key: number, query: string, matchCase: boolean): Box[][]
+  search(key: number, query: string, matchCase: boolean): Match[]
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
    * how many of `keys` were searched, in order: ask again for the rest.
    */
-  searchBatch(keys: number[], query: string, matchCase: boolean): { hits: { key: number; boxes: Box[][] }[]; searched: number }
+  searchBatch(keys: number[], query: string, matchCase: boolean): { hits: { key: number; matches: Match[] }[]; searched: number }
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]

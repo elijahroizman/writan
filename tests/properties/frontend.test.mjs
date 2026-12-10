@@ -258,17 +258,17 @@ property('OCR search hits are inside the words they cover', tuple(array(array(wo
   assert.equal(page.word.length, page.text.length)
   assert.equal(page.offset.length, page.text.length)
   assert.equal(page.foldedText.length, page.text.length)
-  const boxes = page.runs.map((r) => r.box)
+  const boxes = page.words.map((w) => w.box)
   const bounds = {
     x: Math.min(...boxes.map((r) => r.x)),
     y: Math.min(...boxes.map((r) => r.y)),
     right: Math.max(...boxes.map((r) => r.x + r.w)),
     bottom: Math.max(...boxes.map((r) => r.y + r.h)),
   }
-  for (const q of [query, page.runs[0]?.text ?? '']) {
+  for (const q of [query, page.words[0]?.text ?? '']) {
     for (const hit of searchPageText(page, q)) {
-      assert.ok(hit.length >= 1)
-      for (const b of hit) {
+      assert.ok(hit.boxes.length >= 1)
+      for (const b of hit.boxes) {
         assert.ok([b.x, b.y, b.w, b.h].every(Number.isFinite), JSON.stringify(b))
         // A hit across words on a line is their union, so it's inside the words' bounds.
         const e = 1e-6
@@ -276,7 +276,132 @@ property('OCR search hits are inside the words they cover', tuple(array(array(wo
       }
     }
   }
-  if (page.runs.length && page.runs[0].text.trim()) assert.ok(searchPageText(page, page.runs[0].text).length >= 1)
+  if (page.words.length && page.words[0].text.trim()) assert.ok(searchPageText(page, page.words[0].text).length >= 1)
+})
+
+// ── editors/pdf/text/model.ts
+
+const pdfText = await load('editors/pdf/text/model.ts')
+
+/** Glyphs as the worker sends them: lines of words at the given places, each glyph half as wide as it's big. */
+function glyphsOf(lines) {
+  const codes = []
+  const boxes = []
+  const flags = []
+  for (const { x, y, text, size = 10 } of lines) {
+    let at = x
+    for (const ch of text) {
+      codes.push(ch.codePointAt(0))
+      if (ch === ' ') boxes.push(NaN, NaN, NaN, NaN)
+      else boxes.push(at, y, size * 0.5, size * 1.2)
+      flags.push(ch === ' ' ? pdfText.GLYPH_ADDED : 0)
+      at += size * 0.5
+    }
+    codes.push(13, 10)
+    boxes.push(NaN, NaN, NaN, NaN, NaN, NaN, NaN, NaN)
+    flags.push(pdfText.GLYPH_ADDED, pdfText.GLYPH_ADDED)
+  }
+  return { codes: Uint32Array.from(codes), boxes: Float32Array.from(boxes), flags: Uint8Array.from(flags) }
+}
+
+const words = string('abcdefgh', 8, 1)
+const sentence = map(array(words, 6, 1), (ws) => ws.join(' '))
+
+property('every glyph of a page is in its text once, and every place on the page hits a caret', tuple(array(sentence, 12, 1), array(tuple(float(-50, 650, false), float(-50, 850, false)), 8)), ([texts, points]) => {
+  const lines = texts.map((text, i) => ({ x: 30 + (i % 2) * 300, y: 72 + Math.floor(i / 2) * 14, text }))
+  const g = glyphsOf(lines)
+  const page = pdfText.buildPageText(g, [], 612, 792)
+  const ids = [...page.ids].filter((id) => id >= 0 && page.codes[page.ownPos[id]] !== 32)
+  const letters = [...g.codes].filter((c, i) => !Number.isNaN(g.boxes[i * 4]))
+  assert.equal(ids.length, letters.length, 'each glyph once')
+  assert.equal(new Set(ids).size, ids.length)
+  for (const [x, y] of points) {
+    const h = pdfText.hit(page, x, y)
+    assert.ok(h && h.pos >= 0 && h.pos <= page.size)
+  }
+  // The whole page's text has every word.
+  const all = pdfText.textOf(page)
+  for (const t of texts) for (const w of t.split(' ')) assert.ok(all.includes(w), w)
+})
+
+property("a selection's boxes are inside the page and cover what it copies", tuple(array(sentence, 8, 1), int(0, 400), int(0, 400)), ([texts, a, b]) => {
+  const page = pdfText.buildPageText(glyphsOf(texts.map((text, i) => ({ x: 72, y: 72 + i * 14, text }))), [], 612, 792)
+  const [s, e] = [Math.min(a, b) % (page.size + 1), Math.max(a, b) % (page.size + 1)].sort((x, y) => x - y)
+  const boxes = pdfText.rangeBoxes(page, s, e)
+  const copied = pdfText.textOf(page, s, e)
+  if (copied.trim()) assert.ok(boxes.length >= 1)
+  for (const box of boxes) assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= 612 && box.y + box.h <= 792, JSON.stringify(box))
+})
+
+test('two columns read one after the other, and a word broken over two lines copies whole', () => {
+  const left = ['The first column has some words in it and', 'runs on to the next line where a word is bro-', 'ken in two and then it ends.']
+  const right = ['The second column starts here and goes on', 'down the page to its own last line.']
+  // The right column comes first in the file.
+  const lines = [...right.map((text, i) => ({ x: 300, y: 100 + i * 14, text })), ...left.map((text, i) => ({ x: 50, y: 100 + i * 14, text })), { x: 200, y: 60, text: 'A Title Over Both', size: 16 }]
+  const page = pdfText.buildPageText(glyphsOf(lines), [], 612, 792)
+  assert.equal(pdfText.textOf(page), `A Title Over Both\n${left.join(' ').replace('bro- ken', 'broken')}\n${right.join(' ')}`)
+})
+
+test('a line in two directions reads as written', () => {
+  // As drawn: "Hello 2026 םולש" (a left-to-right paragraph of "Hello שלום 2026"), one object.
+  const visual = [...'Hello 2026 ', ...'שלום'].map((c) => ({ code: c.codePointAt(0) }))
+  const hebrew = visual.slice(11).reverse()
+  const drawn = [...visual.slice(0, 11), ...hebrew]
+  assert.equal(String.fromCodePoint(...pdfText.logical(drawn, false).map((g) => g.code)), 'Hello שלום 2026')
+  // A right-to-left line, drawn as "2026 םולש Hello".
+  const rtlDrawn = [...'2026 '].concat([...'שלום'].reverse(), [...' Hello']).map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(rtlDrawn, true).map((g) => g.code)), 'Hello שלום 2026')
+})
+
+test('a selection in a line of two directions covers only its glyphs, and a match across columns read out of order selects nothing', () => {
+  // As drawn: "abc םולש xyz": "abc שלום xyz" in a left-to-right line.
+  const line = [...'abc ', ...[...'שלום'].reverse(), ...' xyz']
+  const page = pdfText.buildPageText(glyphsOf([{ x: 72, y: 100, text: line.join('') }]), [], 612, 792)
+  assert.equal(pdfText.textOf(page), 'abc שלום xyz')
+  // "abc ש": the first Hebrew letter in reading order stands rightmost of the Hebrew.
+  const boxes = pdfText.rangeBoxes(page, 0, 5)
+  assert.equal(boxes.length, 2)
+  const hebrew = boxes.find((b) => b.x > 80)
+  assert.ok(hebrew.w < 6, `only ש: ${JSON.stringify(boxes)}`)
+  // Glyphs that aren't one stretch of the reading order.
+  assert.equal(pdfText.idRange(page, [page.ids[0], page.ids[10]]), null)
+})
+
+test('Arabic-Indic digits keep their order in right-to-left text', () => {
+  const drawn = [...'١٢٣ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'عدد ١٢٣')
+  const number = [...'١٢٬٣٤٥٫٦٧ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(number, true).map((g) => g.code)), 'عدد ١٢٬٣٤٥٫٦٧')
+  const arabicComma = [...'١٢،٣٤٥ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(arabicComma, true).map((g) => g.code)), 'عدد ١٢،٣٤٥')
+})
+
+test('a separator between digits of two kinds keeps them apart', () => {
+  // "שלום 12:٣٤" in a Hebrew line is drawn "٣٤:12 םולש".
+  const drawn = [...'٣٤:12 ', ...[...'שלום'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
+  assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'שלום 12:٣٤')
+})
+
+test('a right-to-left page reads its right column first', () => {
+  const right = ['שורה ראשונה בטור הימני של העמוד', 'שורה שנייה בטור הימני של העמוד']
+  const left = ['שורה ראשונה בטור השמאלי של העמוד', 'שורה שנייה בטור השמאלי של העמוד']
+  // Each line as drawn, letters left to right.
+  const drawn = (t) => [...t].reverse().join('')
+  const lines = [...left.map((t, i) => ({ x: 40, y: 100 + i * 14, text: drawn(t) })), ...right.map((t, i) => ({ x: 330, y: 100 + i * 14, text: drawn(t) }))]
+  const page = pdfText.buildPageText(glyphsOf(lines), [], 612, 792)
+  assert.equal(pdfText.textOf(page).split('\n')[0].split(' ').slice(0, 4).join(' '), 'שורה ראשונה בטור הימני')
+})
+
+test("words recognized on a scan join the page's text in reading order", () => {
+  const words = [
+    { text: 'Scanned', box: { x: 72, y: 100, w: 50, h: 12 }, line: 0, at: 0 },
+    { text: 'words', box: { x: 128, y: 100, w: 36, h: 12 }, line: 0, at: 8 },
+    { text: 'here.', box: { x: 72, y: 116, w: 30, h: 12 }, line: 1, at: 14 },
+  ]
+  const page = pdfText.buildPageText(null, words, 612, 792)
+  assert.equal(pdfText.textOf(page), 'Scanned words here.')
+  const [s, e] = pdfText.idRange(page, [8, 9, 10, 11, 12].map((i) => pdfText.OCR_BASE + i))
+  assert.equal(pdfText.textOf(page, s, e), 'words')
 })
 
 // ── lib/textdecode.ts and lib/textcodec.ts

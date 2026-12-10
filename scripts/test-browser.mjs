@@ -35,6 +35,7 @@ const all = [
   'tests/stress/ui/onboarding.mjs',
   'tests/stress/native/pdf-flatten.mjs',
   'tests/stress/ui/render-report.mjs',
+  'tests/stress/ui/pdf-selection.mjs',
   'tests/stress/ui/pdf-text-select.mjs',
   'tests/stress/ui/track-changes-recording.mjs',
   'tests/stress/ui/image-formats.mjs',

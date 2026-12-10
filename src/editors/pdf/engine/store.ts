@@ -5,8 +5,9 @@
 import type { PdfEngine } from './client'
 import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
-import { fold, withRecognized } from '../ocr'
-import type { Annot, Bitmap, PageInfo, TextRun } from './protocol'
+import { fold } from '../ocr'
+import type { Annot, Bitmap, PageInfo } from './protocol'
+import { buildPageText, type PageText } from '../text/model'
 import { darkPage } from '../../../engine/pageColors'
 
 export const THUMB_WIDTH = 150
@@ -68,7 +69,7 @@ function estimateOcrBytes(page: PageOcrText): number {
     page.word.byteLength +
     page.offset.byteLength +
     page.line.byteLength
-  for (const r of page.runs) bytes += 96 + r.text.length * 2
+  for (const w of page.words) bytes += 96 + w.text.length * 2
   return bytes
 }
 
@@ -105,7 +106,9 @@ export class DocStore {
   private keyListeners = new Map<number, Set<() => void>>()
   private thumbListeners = new Map<number, Set<() => void>>()
   private thumbSubCount = 0
-  private text = new Lru<Promise<TextRun[]>>(48)
+  /** Each page's text in reading order (text/model.ts), by `key:rotation`; `textNow` has the ones that came. */
+  private text = new Lru<Promise<PageText>>(48, Infinity, (_, id) => this.textNow.delete(id))
+  private textNow = new Map<string, PageText>()
   private annots = new Lru<Promise<Annot[]>>(48)
   /** Text and annotation requests still running, by cache and id. */
   private jobs = new Map<Lru<Promise<unknown>>, Map<string, SharedJob>>()
@@ -342,14 +345,25 @@ export class DocStore {
     return hit
   }
 
-  /** The page's own text, with any recognized on it (scanned pages have little or none of their own). */
-  getText(index: number, signal?: AbortSignal): Promise<TextRun[]> {
+  /** The page's own text and any recognized on it (scanned pages have little or none of their own), in reading order. */
+  getText(index: number, signal?: AbortSignal): Promise<PageText> {
     const page = this.pages[index]
     const id = `${page.key}:${page.rotation}`
-    return this.shared(this.text, id, signal, (cancel) => {
+    const made = this.shared(this.text, id, signal, (cancel) => {
       const ocr = this.ocr.get(id)
-      return this.engine.call('text', [page.key], { priority: Priority.text, signal: cancel }).then((runs) => (ocr ? withRecognized(runs, ocr.runs) : runs))
+      return this.engine.call('glyphs', [page.key], { priority: Priority.text, signal: cancel }).then((glyphs) => {
+        const text = buildPageText(glyphs, ocr?.words ?? [], page.width, page.height)
+        if (this.text.peek(id) === made) this.textNow.set(id, text)
+        return text
+      })
     })
+    return made
+  }
+
+  /** The page's text if it has come already. */
+  textOf(index: number): PageText | undefined {
+    const page = this.pages[index]
+    return page && this.textNow.get(`${page.key}:${page.rotation}`)
   }
 
   getAnnotations(index: number, signal?: AbortSignal): Promise<Annot[]> {

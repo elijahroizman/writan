@@ -17,7 +17,7 @@ if (args.includes('--desktop')) {
   process.exit(res.status ?? 1)
 }
 
-const CORE_SUITES = ['startup', 'docx', 'xlsx', 'formula-xlsx', 'pptx', 'pdf']
+const CORE_SUITES = ['startup', 'docx', 'xlsx', 'formula-xlsx', 'pptx', 'pdf', 'pdf-select']
 const EXTENDED_SUITES = ['markdown', 'pdf-export', 'convert']
 const ALL_SUITES = [...CORE_SUITES, ...EXTENDED_SUITES]
 
