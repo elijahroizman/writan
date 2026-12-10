@@ -167,10 +167,11 @@ export class TextSelection {
     this.listeners.clear()
   }
 
-  /** Whether copying now copies this selection: the pages have the focus, or nothing else does. */
+  /** Whether copying now copies this selection: the pages have the focus, or nothing else does, and no field does. */
   private owns() {
     const active = document.activeElement
     if (!this.scroller?.isConnected || !this.scroller.offsetParent) return false
+    if (active instanceof HTMLElement && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return false
     return !active || active === document.body || this.scroller.contains(active)
   }
 
@@ -367,16 +368,25 @@ export class TextSelection {
         keepGoal = true
         let li = caretLine(text, pos, end) + (step === 'down' ? 1 : -1)
         if (li < 0 || li >= text.lines.length) {
-          const other = page + (step === 'down' ? 1 : -1)
-          if (!store.pages[other]) {
+          // The next page with text on it, past any blank or picture-only ones.
+          const way = step === 'down' ? 1 : -1
+          let other = page + way
+          let found: PageText | null = null
+          for (; store.pages[other]; other += way) {
+            const t = await textAt(other)
+            if (this.changes !== changes) return
+            if (t?.lines.length) {
+              found = t
+              break
+            }
+          }
+          if (!found) {
             pos = step === 'down' ? text.size : 0
             break
           }
-          const t = await textAt(other)
-          if (!t || !t.lines.length) return
           page = other
-          text = t
-          li = step === 'down' ? 0 : t.lines.length - 1
+          text = found
+          li = step === 'down' ? 0 : found.lines.length - 1
         }
         const line = text.lines[li]
         pos = caretInLine(text, li, x, line.box.y + line.box.h / 2).pos

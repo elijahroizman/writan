@@ -111,6 +111,11 @@
   outline: 1.5px solid var(--accent);
 }
 
+/* A picked highlight lets clicks through to its text, so a double-click still selects a word. */
+.annot-selection:not(.movable) {
+  pointer-events: none !important;
+}
+
 .annot-selection.movable {
   cursor: move;
 }

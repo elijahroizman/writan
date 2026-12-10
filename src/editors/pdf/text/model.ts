@@ -404,7 +404,7 @@ function draft(seg: Segment, mainDir: number, index: number): Draft {
       const id = drawn ? drawn.id : shared
       // Chinese and Japanese don't put spaces between words: only one the PDF has counts there.
       const guessed = !(isCjk(a.code) && isCjk(g.code)) && gap > (core.v1 - core.v0) * GAP_SPACE
-      if (drawn || (id !== -1 && gap > (core.v1 - core.v0) * 0.05) || guessed) visual.push({ ...a, id, code: SPACE, w: NaN })
+      if (drawn || id !== -1 || guessed) visual.push({ ...a, id, code: SPACE, w: NaN })
     }
     visual.push(g)
     prev = k
@@ -489,7 +489,7 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
   const L = 0
   const EN = 2
   const N = -1
-  const kind = visual.map((g) => (isRtlCode(g.code) ? R : g.code >= 0x30 && g.code <= 0x39 ? EN : isStrongLtr(g.code) ? L : N))
+  const kind = visual.map((g) => (isDigit(g.code) ? EN : isRtlCode(g.code) ? R : isStrongLtr(g.code) ? L : N))
   const base = rtl ? R : L
   // A number goes with right-to-left letters on either side of it (across spaces and other numbers).
   const strongAround = (i: number, step: number) => {
@@ -536,10 +536,12 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
 }
 
 const isCjk = (c: number) => (c >= 0x3000 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x20000 && c <= 0x3ffff)
-const isRtlCode = (c: number) => (c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff)
+/** Digits, Western and Arabic-Indic: they read left to right inside right-to-left text. */
+const isDigit = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9)
+const isRtlCode = (c: number) => ((c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff)) && !isDigit(c)
 const isLtrCode = (c: number) => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0xc0 && c <= 0x24f) || (c >= 0x370 && c <= 0x4ff)
 /** Letters and digits that read left to right. */
-const isStrongLtr = (c: number) => !isRtlCode(c) && (isLtrCode(c) || (c >= 0x30 && c <= 0x39) || (c > 0x24f && /[\p{L}\p{N}]/u.test(String.fromCodePoint(c))))
+const isStrongLtr = (c: number) => !isRtlCode(c) && (isLtrCode(c) || isDigit(c) || (c > 0x24f && /[\p{L}\p{N}]/u.test(String.fromCodePoint(c))))
 
 /** The line's middle band in the page's main frame (its full extent for a line turned another way). */
 function coreIn(d: Draft, mainDir: number) {
@@ -574,7 +576,10 @@ function cut(lines: Draft[], mainDir: number, unit: number): Node {
     }
     if (best) {
       const at = best.at
-      return { kind: 'columns', children: [cut(lines.filter((l) => l.m.u1 <= at), mainDir, unit), cut(lines.filter((l) => l.m.u1 > at), mainDir, unit)], ...bounds }
+      const sides = [cut(lines.filter((l) => l.m.u1 <= at), mainDir, unit), cut(lines.filter((l) => l.m.u1 > at), mainDir, unit)]
+      // Right-to-left text reads its right column first.
+      if (lines.filter((l) => l.rtl).length * 2 > lines.length) sides.reverse()
+      return { kind: 'columns', children: sides, ...bounds }
     }
     // Bands: gaps across the whole region, at the widest of them (and any nearly as wide), so a
     // title over two columns comes off before the columns are told apart.
@@ -802,9 +807,36 @@ export function rangeBoxes(text: PageText, start: number, end: number): Box[] {
   for (let li = text.lineOf[start]; li < text.lines.length; li++) {
     const line = text.lines[li]
     if (line.start >= end) break
-    const b = unionOf(text, Math.max(start, line.start), Math.min(end, line.end))
-    if (b) out.push(b)
+    const [s, e] = [Math.max(start, line.start), Math.min(end, line.end)]
+    out.push(...lineBoxes(text, li, (p) => p >= s && p < e))
   }
+  return out
+}
+
+/**
+ * Boxes over a line's selected glyphs: one, unless unselected glyphs stand between selected ones
+ * (part of a line in two directions), then one for each stretch of selected glyphs side by side.
+ */
+function lineBoxes(text: PageText, li: number, selected: (p: number) => boolean): Box[] {
+  const line = text.lines[li]
+  const glyphs: { p: number; u: number; box: Box }[] = []
+  for (let p = line.start; p < line.end; p++) {
+    const box = glyphBox(text, p)
+    if (!box) continue
+    const f = frame(line.dir, box.x, box.y, box.w, box.h)
+    glyphs.push({ p, u: f.u0 + f.u1, box })
+  }
+  glyphs.sort((a, b) => a.u - b.u)
+  const out: Box[] = []
+  let box: Box | null = null
+  for (const g of glyphs) {
+    if (selected(g.p)) box = box ? union(box, g.box) : g.box
+    else if (box) {
+      out.push(box)
+      box = null
+    }
+  }
+  if (box) out.push(box)
   return out
 }
 
@@ -815,32 +847,28 @@ export function idBoxes(text: PageText, ids: Iterable<number>): Box[] {
     const p = posOf(text, id)
     if (p !== -1) positions.push(p)
   }
-  positions.sort((a, b) => a - b)
+  const chosen = new Set(positions)
   const out: Box[] = []
-  let i = 0
-  while (i < positions.length) {
-    const li = text.lineOf[positions[i]]
-    let box: Box | null = null
-    for (; i < positions.length && text.lineOf[positions[i]] === li; i++) {
-      const b = glyphBox(text, positions[i])
-      if (b) box = box ? union(box, b) : b
-    }
-    if (box) out.push(box)
-  }
+  for (const li of new Set(positions.map((p) => text.lineOf[p]))) out.push(...lineBoxes(text, li, (p) => chosen.has(p)))
   return out
 }
 
-/** Positions [start, end) of the glyphs with these ids, from the first to the last in reading order. */
+/**
+ * Positions [start, end) of the glyphs with these ids, when they're one stretch of the reading
+ * order (spaces between them aside); null when they aren't, as a match PDFium finds across two
+ * columns it reads in another order can be.
+ */
 export function idRange(text: PageText, ids: Iterable<number>): [number, number] | null {
-  let lo = Infinity
-  let hi = -1
+  const chosen = new Set<number>()
   for (const id of ids) {
     const p = posOf(text, id)
-    if (p === -1) continue
-    lo = Math.min(lo, p)
-    hi = Math.max(hi, p)
+    if (p !== -1) chosen.add(p)
   }
-  return hi === -1 ? null : [lo, hi + 1]
+  if (!chosen.size) return null
+  const lo = Math.min(...chosen)
+  const hi = Math.max(...chosen)
+  for (let p = lo; p <= hi; p++) if (!chosen.has(p) && text.codes[p] !== SPACE) return null
+  return [lo, hi + 1]
 }
 
 export function posOf(text: PageText, id: number): number {
@@ -852,15 +880,6 @@ export function glyphBox(text: PageText, p: number): Box | null {
   const w = text.boxes[p * 4 + 2]
   if (Number.isNaN(w)) return null
   return { x: text.boxes[p * 4], y: text.boxes[p * 4 + 1], w, h: text.boxes[p * 4 + 3] }
-}
-
-function unionOf(text: PageText, start: number, end: number): Box | null {
-  let box: Box | null = null
-  for (let p = start; p < end; p++) {
-    const b = glyphBox(text, p)
-    if (b) box = box ? union(box, b) : b
-  }
-  return box
 }
 
 function union(a: Box, b: Box): Box {

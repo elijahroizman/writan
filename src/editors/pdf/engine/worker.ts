@@ -630,7 +630,8 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
   const rtl = g.codes.some(RTL_CODE)
   const objects = mod.FPDFPage_CountObjects(pagePtr)
   const index = new Map<number, number>()
-  const extra: { obj: number; text: string }[] = []
+  /** Each /ActualText span by its mark, which the text objects inside one span share, and what it covers. */
+  const spans = new Map<number, { objs: number[]; text: string }>()
   const len = scratch(4)
   try {
     for (let i = 0; i < objects; i++) {
@@ -642,17 +643,23 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
         const mark = mod.FPDFPageObj_GetMark(obj, m)
         // The raw bytes: PDFium's string form of them reads UTF-16 as UTF-8 and loses some.
         if (!mark || !mod.FPDFPageObjMark_GetParamBlobValue(mark, 'ActualText', 0, 0, len)) continue
+        const known = spans.get(mark)
+        if (known) {
+          known.objs.push(obj)
+          continue
+        }
         const bytes = mod.pdfium.getValue(len, 'i32')
         if (bytes < 2) continue
         const buf = scratch(bytes)
         mod.FPDFPageObjMark_GetParamBlobValue(mark, 'ActualText', buf, bytes, len)
         const text = pdfString(heap().HEAPU8.slice(buf, buf + bytes))
         free(buf)
-        if (/[\u{10000}-\u{10ffff}]/u.test(text)) extra.push({ obj, text })
+        spans.set(mark, { objs: [obj], text })
       }
     }
+    const extra = [...spans.values()].filter((span) => /[\u{10000}-\u{10ffff}]/u.test(span.text))
     if (!rtl && !extra.length) return g
-    const replaced = new Set(extra.map((e) => e.obj))
+    const replaced = new Set(extra.flatMap((e) => e.objs))
     const order = new Int32Array(count).fill(-1)
     for (let i = 0; i < count; i++) {
       const obj = mod.FPDFText_GetTextObject(tp, i)
@@ -670,11 +677,18 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
     const orders: number[] = []
     const bounds = scratch(16)
     try {
-      for (const { obj, text } of extra) {
-        if (!mod.FPDFPageObj_GetBounds(obj, bounds, bounds + 4, bounds + 8, bounds + 12)) continue
-        const [l, b, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
-        const xs = [l * ax + t * bx, r * ax + t * bx, l * ax + b * bx, r * ax + b * bx]
-        const ys = [l * ay + t * by, r * ay + t * by, l * ay + b * by, r * ay + b * by]
+      for (const { objs, text } of extra) {
+        // The span's text goes once, over all the objects it covers.
+        const xs: number[] = []
+        const ys: number[] = []
+        for (const one of objs) {
+          if (!mod.FPDFPageObj_GetBounds(one, bounds, bounds + 4, bounds + 8, bounds + 12)) continue
+          const [l, b, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
+          xs.push(l * ax + t * bx, r * ax + t * bx, l * ax + b * bx, r * ax + b * bx)
+          ys.push(l * ay + t * by, r * ay + t * by, l * ay + b * by, r * ay + b * by)
+        }
+        if (!xs.length) continue
+        const place = Math.min(...objs.map((o) => index.get(o) ?? Infinity))
         const x0 = ox + Math.min(...xs)
         const y0 = oy + Math.min(...ys)
         const w = Math.max(...xs) - Math.min(...xs)
@@ -685,7 +699,7 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
         for (const c of chars) {
           const code = c.codePointAt(0)!
           codes.push(code)
-          orders.push(index.get(obj) ?? -1)
+          orders.push(Number.isFinite(place) ? place : -1)
           if (!c.trim()) {
             boxes.push(NaN, NaN, NaN, NaN)
             flags.push(GLYPH_ADDED)

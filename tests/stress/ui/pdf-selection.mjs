@@ -54,6 +54,21 @@ function pdf() {
     })
   })
   pages.push({ content: ['0.9 g 36 36 540 720 re f', '0 g', ...words] })
+  // Characters beyond U+FFFF, given as /ActualText, which PDFium's text leaves out: one span over
+  // two text objects, and one whose text holds a space.
+  pages.push({
+    content: [
+      text('F1', 12, 72, 700, 'Hello '),
+      '/Span << /ActualText <FEFFD83DDE00> >> BDC',
+      text('F1', 12, 106, 700, '?'),
+      text('F1', 12, 113, 700, '?'),
+      'EMC',
+      text('F1', 12, 120, 700, ' world'),
+      '/Span << /ActualText <FEFFD83DDE000020006F006B> >> BDC',
+      text('F1', 12, 72, 680, '? ok'),
+      'EMC',
+    ],
+  })
 
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>']
   const kids = []
@@ -199,6 +214,21 @@ try {
   await drag(await at(4, 60, 700 + mid), await at(4, 200, 684 + mid))
   assert.equal(await copy(), SCANNED.flat().join(' '))
 
+  // Recovered characters copy once each, with their spaces, and search finds them.
+  const emoji = await at(5, 80, 703)
+  await page.mouse.click(emoji.x, emoji.y, { clickCount: 3 })
+  assert.equal(await copy(), 'Hello 😀 world')
+  const spaced = await at(5, 80, 683)
+  await page.mouse.click(spaced.x, spaced.y, { clickCount: 3 })
+  assert.equal(await copy(), '😀 ok')
+  await page.keyboard.press('ControlOrMeta+f')
+  await page.locator('.find-bar input').fill('😀')
+  await page.waitForFunction(() => /^\d+ of 2$/.test(document.querySelector('.find-bar .count')?.textContent ?? ''))
+  await page.locator('.find-bar input').fill('Hello 😀 world')
+  await page.waitForFunction(() => /^1 of 1$/.test(document.querySelector('.find-bar .count')?.textContent ?? ''))
+  await page.keyboard.press('Escape')
+  await page.locator('.pdf-container').focus()
+
   // The Highlight tool: a line of the left column, and the turned page's first line. (Picking it
   // with text selected would highlight that text, so Escape drops the selection first.)
   await page.keyboard.press('Escape')
@@ -243,7 +273,7 @@ try {
       engine.destroy()
     }
   }, bytes.toString('base64'))
-  assert.deepEqual(kinds, [[9], [], [9], []], 'one Highlight annotation on pages 1 and 3')
+  assert.deepEqual(kinds, [[9], [], [9], [], []], 'one Highlight annotation on pages 1 and 3')
 
   // The selection stays on its glyphs at another zoom.
   await page.getByRole('button', { name: 'Select', exact: true }).click()
