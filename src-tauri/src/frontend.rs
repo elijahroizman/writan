@@ -7,7 +7,9 @@
 //! person's settings, recovered work and access. That access is everything Writan's interface can
 //! do, so:
 //!
-//! - The person trusts a folder in a native dialog this file shows, never one the page draws.
+//! - An agent's folder loads only after the person allows it in the app's own dialog. That stops an
+//!   agent that only has Writan's MCP tools. An agent with a shell can already do what the person
+//!   can, including writing `STATE_FILE`, so the dialog is a check that the person asked for it.
 //! - A badge this file puts on every page from the folder says the interface is changed.
 //! - The way back doesn't need the changed interface: View › Use Writan's Own Interface (macOS and
 //!   Windows), Shift held while Writan starts, `writan --default-frontend`, and the badge.
@@ -593,14 +595,10 @@ pub fn frontend_status<R: Runtime>(app: AppHandle<R>) -> Status {
     }
 }
 
-/// Uses a built folder once the person trusts it in a native dialog. The page reloads after.
+/// Uses a built folder. The page asks the person first when an agent asked for it
+/// (`collab/agents/frontend.ts`). The page reloads after.
 #[tauri::command]
-pub async fn frontend_use<R: Runtime>(
-    app: AppHandle<R>,
-    window: tauri::WebviewWindow<R>,
-    folder: String,
-    requester: Option<String>,
-) -> Result<(), String> {
+pub async fn frontend_use<R: Runtime>(app: AppHandle<R>, folder: String) -> Result<(), String> {
     let path = PathBuf::from(&folder);
     if !path.is_absolute() {
         return Err("Give the folder's full path.".into());
@@ -610,37 +608,6 @@ pub async fn frontend_use<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || check_folder(&check))
         .await
         .map_err(|e| e.to_string())??;
-    let back = if cfg!(target_os = "linux") {
-        format!("To go back, click Changed interface in the corner, hold Shift while Writan starts, or run writan {FLAG}.")
-    } else {
-        format!("To go back, choose View › Use Writan's Own Interface, hold Shift while Writan starts, or run writan {FLAG}.")
-    };
-    let who = requester.unwrap_or_else(|| "You".into());
-    let text = format!(
-        "{who} asked Writan to load its interface from:\n{}\n\nA changed interface can do anything Writan's own can: open, change and delete your files, share documents and talk to agents. Use it only if you or your agent made it.\n\n{back}",
-        path.display()
-    );
-    let trusted = tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-        app.dialog()
-            .message(text)
-            .title("Use a changed interface?")
-            .kind(MessageDialogKind::Warning)
-            .parent(&window)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Trust and Use".into(),
-                "Cancel".into(),
-            ))
-            .blocking_show()
-            .then_some(app)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let Some(app) = trusted else {
-        return Err("Your person chose not to use it.".into());
-    };
-    // The folder can change while the dialog is open.
-    check_folder(&path)?;
     let mut s = state();
     s.folder = Some(path.clone());
     s.retry = false;

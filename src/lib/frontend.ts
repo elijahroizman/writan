@@ -25,8 +25,8 @@ const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await 
 
 export const frontendStatus = () => invoke<FrontendStatus>('frontend_status')
 
-/** Asks the person, in a native dialog, to trust the built folder, then uses it. Reload after. */
-export const loadFrontend = (folder: string, requester?: string) => invoke<void>('frontend_use', { folder, requester })
+/** Uses the built folder. Ask the person first when an agent asked for it. Reload after. */
+export const loadFrontend = (folder: string) => invoke<void>('frontend_use', { folder })
 
 /** Writan's own interface from now on. Reload after. */
 export const loadOwnFrontend = () => invoke<void>('frontend_default')
