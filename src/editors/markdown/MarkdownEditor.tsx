@@ -21,6 +21,7 @@ import * as platform from '../../lib/platform'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
+import { drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
 import type { Heading, MarkdownRenderPayload, MountedBlock } from './render'
 import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync, retainMarkdownRenderer, SYNC_RENDER_LIMIT } from './render'
@@ -339,7 +340,16 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         mountedBlocksRef.current = result.mounted
         renderedRevRef.current = rev
         offsetsDirtyRef.current = true
-        if (result.contentChanged) syncLocalImages(false)
+        if (result.contentChanged) {
+          syncLocalImages(false)
+          // Equations are drawn once the math module is here; their height moves what follows.
+          void drawMath(result.addedElements).then(
+            (drew) => {
+              if (drew) offsetsDirtyRef.current = true
+            },
+            () => {},
+          )
+        }
       }
       const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
       setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
@@ -727,6 +737,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
             schedulePrintCleanup(() => {
               for (const url of tempUrls) URL.revokeObjectURL(url)
             })
+            await drawMath([article]).catch(() => false)
             await waitForImages(root)
             window.print()
           }

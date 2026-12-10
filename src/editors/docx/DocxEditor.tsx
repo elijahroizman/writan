@@ -58,7 +58,6 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 import { MathInspectorSection } from '../../math/MathInspectorSection'
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, normalizeHexColor, parseLatexTag } from '../../math/latexTag'
-import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import { itemsHtml } from '../../engine/paint'
 import {
   DocxEditor,
@@ -1277,9 +1276,7 @@ async function printPages(editor: WordEngine | null) {
   root.appendChild(style)
   for (let i = 0; i < sizes.length; i++) {
     const p = editor.paintStandalone(i)
-    // Printing cannot redraw after MathJax arrives: wait before the equation's object URL is made.
-    if (itemsContainLatex(p.items)) await loadLatexMath()
-    // Nor after a metafile or TIFF is converted.
+    // Printing cannot redraw after a metafile or TIFF is converted: wait for them.
     await editor.media.loadAll(p.items)
     // The tab closed meanwhile: its document is gone.
     if (editor.media.disposed) return

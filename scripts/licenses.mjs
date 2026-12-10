@@ -26,6 +26,8 @@ const BUNDLED_FONT_LICENSES = [
   ['Caladea', 'OFL-Caladea.txt', 'https://github.com/huertatipografica/Caladea'],
   ['Liberation Sans, Serif and Mono', 'LICENSE-Liberation.txt', 'https://github.com/liberationfonts/liberation-fonts'],
   ['Noto Sans, Noto Sans Arabic and Noto Sans Math', 'pdf/OFL-Noto.txt', 'https://github.com/notofonts/notofonts.github.io'],
+  // Equations (crates/office-math). The GUST Font License is the LaTeX Project Public License.
+  ['Latin Modern Math', 'math/GUST-FONT-LICENSE.txt', 'https://www.gust.org.pl/projects/e-foundry/lm-math', 'LPPL-1.3c'],
 ]
 
 const ADAPTED_CODE_LICENSES = [
@@ -285,11 +287,11 @@ async function cratePackages(manifestRel, group, extraArgs = []) {
 /** Fonts shipped directly with the Rust engine's renderer. */
 function bundledFonts() {
   const fonts = join(root, 'src', 'engine', 'fonts')
-  return BUNDLED_FONT_LICENSES.map(([name, file, homepage]) => ({
+  return BUNDLED_FONT_LICENSES.map(([name, file, homepage, license = 'OFL-1.1']) => ({
     group: 'App',
     name,
     version: 'bundled',
-    license: 'OFL-1.1',
+    license,
     homepage,
     files: [{ file, text: textId(readTrackedText(join(fonts, file)).trim()) }],
   }))

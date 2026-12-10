@@ -75,6 +75,10 @@ pub enum Item {
         sw: f64,
         #[serde(skip_serializing_if = "is_solid")]
         dash: &'static str,
+        /// Drawn as text (an equation's glyphs): on a dark page its fill turns light as text does,
+        /// rather than dark as a shape's fill does.
+        #[serde(skip_serializing_if = "is_false")]
+        ink: bool,
     },
     /// Items placed, rotated and flipped together: a shape and its text, a group.
     Group {
@@ -261,8 +265,8 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     rtl: f.rtl && !text.is_ascii(),
                 });
             }
-            FragKind::Object { inline, height } => {
-                objects.object(ctx, &p.path, *inline, (r(x + f.x), r(baseline - height), r(f.width), r(*height)), out)
+            FragKind::Object { inline, height, depth } => {
+                objects.object(ctx, &p.path, *inline, (r(x + f.x), r(baseline - height), r(f.width), r(height + depth)), out)
             }
             FragKind::Tab(s) => {
                 // Underlined or highlighted tabs show their line or color.

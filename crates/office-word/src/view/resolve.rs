@@ -267,15 +267,20 @@ fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
     out
 }
 
-/// A `w:sdt` content control holding a Writan LaTeX Office Math equation (`m:oMath` / `m:oMathPara`).
-/// Returns `(tag, width_px, height_px)` when the tag encodes valid dimensions.
-pub(crate) fn inline_latex_math(el: &Element) -> Option<(&str, f64, f64)> {
-    let tag = inline_latex_math_tag(el)?;
+/// A Writan LaTeX tag's source, whether it's a display equation, and its colour (`#RRGGBB`).
+pub(crate) fn latex_spec(tag: &str) -> Option<(String, bool, String)> {
     let raw = tag.strip_prefix(super::LATEX_MATH_PREFIX)?.trim();
     let val: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let w = val.get("w")?.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
-    let h = val.get("h")?.as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
-    Some((tag, w, h))
+    let latex = val.get("latex")?.as_str()?.to_string();
+    let display = val.get("display").and_then(|v| v.as_bool()).unwrap_or(false);
+    let color = val
+        .get("color")
+        .and_then(|v| v.as_str())
+        .map(|c| c.trim_start_matches('#'))
+        .filter(|c| c.len() == 6 && c.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|c| format!("#{}", c.to_ascii_uppercase()))
+        .unwrap_or_else(|| "#000000".into());
+    Some((latex, display, color))
 }
 
 /// Extracts the `writan:latex:...` tag from a `<w:sdt><w:sdtPr><w:tag w:val="..."/>` wrapper.
@@ -590,8 +595,35 @@ impl WordResolver<'_> {
         let flat = text::flat(p);
         let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 4);
         let mut field: Option<(String, bool, bool)> = None; // (instruction, in result, result shown)
+
+        // A display equation (`m:oMathPara`) on a line of its own is aligned as its `m:jc` says:
+        // centred unless it's left or right, as in Word.
+        let mut display_math: Option<para::Align> = None;
         for (i, inline) in p.content.iter().enumerate() {
             let (start, end) = flat.spans[i];
+            // An equation laid out as built-up math, once the math font is here.
+            let equation = match inline {
+                Inline::Raw { xml } if !matches!(&field, Some((_, false, _))) => super::math::layout(xml).map(|l| (xml, l)),
+                _ => None,
+            };
+            if let Some((xml, l)) = equation {
+                let rpr = super::math::equation(xml)
+                    .and_then(|e| e.descendant(ns::W, "rPr"))
+                    .map(office_core::formats::docx::read_run_props)
+                    .unwrap_or_default();
+                let props = self.run_props(p, &rpr, path);
+                let px = props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(DEFAULT_PX);
+                let (width, height, depth) = super::math::size(&l, px);
+                if let Some(e) = super::math::equation(xml).filter(|e| e.is(ns::M, "oMathPara")) {
+                    display_math = Some(match e.path(ns::M, &["oMathParaPr", "jc"]).and_then(|j| j.attr_ns(ns::M, "val")) {
+                        Some("left") => para::Align::Left,
+                        Some("right") => para::Align::Right,
+                        _ => para::Align::Center,
+                    });
+                }
+                items.push(Item { start, end, kind: ItemKind::Object { width, height, depth, inline: i as u32 } });
+                continue;
+            }
             match inline {
                 Inline::Text(r) => {
                     if let Some((instr, in_result, shown)) = &mut field {
@@ -659,15 +691,15 @@ impl WordResolver<'_> {
                 Inline::Image(img) => items.push(Item {
                     start,
                     end,
-                    kind: ItemKind::Object { width: emu_px(img.width), height: emu_px(img.height), inline: i as u32 },
+                    kind: ItemKind::Object { width: emu_px(img.width), height: emu_px(img.height), depth: 0.0, inline: i as u32 },
                 }),
-                Inline::Raw { xml } if inline_latex_math(xml).is_some() => {
-                    let (_, w, h) = inline_latex_math(xml).unwrap();
-                    items.push(Item { start, end, kind: ItemKind::Object { width: w, height: h, inline: i as u32 } });
-                }
                 Inline::Raw { xml } if inline_diagram(xml).is_some() => {
                     let (_, w, h) = inline_diagram(xml).unwrap();
-                    items.push(Item { start, end, kind: ItemKind::Object { width: emu_px(w), height: emu_px(h), inline: i as u32 } });
+                    items.push(Item {
+                        start,
+                        end,
+                        kind: ItemKind::Object { width: emu_px(w), height: emu_px(h), depth: 0.0, inline: i as u32 },
+                    });
                 }
                 Inline::Raw { xml } => {
                     let shown = match raw_show(xml) {
@@ -802,17 +834,18 @@ impl WordResolver<'_> {
             Label { text: text.clone(), style: self.style(ctx, &props, false) }
         });
         let rtl = resolved.rtl == Some(true);
+        let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
         let spec = ParaSpec {
             text: flat.text,
             items,
             // Word's left and right are the start and end: in a right-to-left paragraph,
             // "left" is the right.
-            align: match (resolved.align, rtl) {
+            align: display_math.unwrap_or(match (resolved.align, rtl) {
                 (Some(Align::Center), _) => para::Align::Center,
                 (Some(Align::Justify | Align::Distribute), _) => para::Align::Justify,
                 (Some(Align::Right), false) | (Some(Align::Left) | None, true) => para::Align::Right,
                 _ => para::Align::Left,
-            },
+            }),
             rtl,
             indent_start: px(indent_start),
             indent_end: px(resolved.indent_end),

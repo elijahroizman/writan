@@ -53,8 +53,10 @@ const mem = linux && !webkit
 const SCENARIOS = [
   { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
+  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
   { name: 'long Word document', type: 'docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 50), ms('medianKeyMs', 1), ms('pasteMs', 10), ms('scrollMs', 34, 1.5), ms('saveMs', 15), ...mem] },
   { name: 'short note', type: 'markdown', file: 'normal-notes.md', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 4, 1.5), ...mem] },
+  { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 4, 1.5), ...mem] },
   { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ...mem] },
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },

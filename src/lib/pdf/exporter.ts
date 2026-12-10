@@ -1,5 +1,3 @@
-import { LATEX_MATH_PREFIX } from '../../math/latexTag'
-import { loadLatexMath } from '../../math/lazyLatex'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
@@ -431,7 +429,6 @@ function walkItems(items: PaintItem[], ctx: CollectContext) {
       if (it.text) ctx.texts.push(it.text)
     } else if (it.t === 'image') {
       ctx.mediaKeys.add(it.media)
-      if (it.media.startsWith(LATEX_MATH_PREFIX)) ctx.hasSvg = true
     } else if (it.t === 'group') {
       walkItems(it.items, ctx)
     }
@@ -473,17 +470,12 @@ async function resolveMediaPack(
   signal?: AbortSignal,
 ): Promise<{ pack: Uint8Array; hasSvg: boolean }> {
   const keyList = [...keys]
-  const latex = keyList.some((id) => id.startsWith(LATEX_MATH_PREFIX)) ? await loadLatexMath() : null
   const prepared = await mapWithConcurrency(
     keyList,
     MEDIA_CONCURRENCY,
     async (id): Promise<{ entry: [string, Uint8Array] | null; hasSvg: boolean }> => {
       const extra = extraEntries.get(id)
       if (extra) return { entry: [id, extra], hasSvg: false }
-      if (id.startsWith(LATEX_MATH_PREFIX)) {
-        const rendered = latex?.renderLatexTagToSvgBytes(id)
-        return rendered ? { entry: [id, rendered.bytes], hasSvg: true } : { entry: null, hasSvg: false }
-      }
       const found = lookup(id)
       if (!found?.bytes?.length) return { entry: null, hasSvg: false }
       let raw = { bytes: found.bytes, type: found.type }

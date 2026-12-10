@@ -10,6 +10,7 @@ office-core.workspace = true
 serde.workspace = true
 office-engine.workspace = true
 office-slides.workspace = true
+office-math.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

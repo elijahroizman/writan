@@ -227,7 +227,7 @@ impl WordView {
             st.link_tag = super::commands::table_link_tag(t).filter(|tag| tag.starts_with(super::EXCEL_LINK_PREFIX));
         }
         if let Some((_, _, tag)) = self.selected_math_raw() {
-            st.math_tag = Some(tag.to_string());
+            st.math_tag = Some(tag);
         }
         if let Some((_, _, img)) = self.selected_image() {
             if let Some(tag) = img.description.as_deref().filter(|t| t.starts_with(super::EXCEL_LINK_PREFIX)) {
@@ -356,6 +356,22 @@ impl WordView {
             at = pos::next_para(blocks, &path);
         }
         out
+    }
+
+    /// Whether the document has an equation anywhere (body, headers, footers, notes), so the app
+    /// can send the math font before laying it out.
+    pub fn has_math(&self) -> bool {
+        fn any(blocks: &[office_core::model::Block]) -> bool {
+            blocks.iter().any(|b| match b {
+                office_core::model::Block::Paragraph(p) => {
+                    p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if super::math::equation(xml).is_some()))
+                }
+                office_core::model::Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).any(|c| any(&c.blocks)),
+                office_core::model::Block::Raw { .. } => false,
+            })
+        }
+        any(self.blocks(StoryId::Body))
+            || word(&self.doc).is_some_and(|w| w.headers.iter().any(|s| any(&s.blocks)) || w.notes.iter().any(|n| any(&n.blocks)))
     }
 }
 

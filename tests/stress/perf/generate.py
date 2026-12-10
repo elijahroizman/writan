@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes the deterministic performance corpus (standard library only)."""
 import io
+import json
 import os
 import struct
 import zipfile
@@ -81,6 +82,57 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 # the long one.
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
+
+# A normal-sized document with equations: the same 6 pages, with a display equation after every
+# few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
+# equations (a content control tagged with the LaTeX), so both ways of drawing them are measured.
+M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+
+def mr(t):
+    return f"<m:r><m:t>{t}</m:t></m:r>"
+
+
+OMML_SAMPLES = [
+    f"<m:f><m:num>{mr('a+b')}</m:num><m:den>{mr('c')}</m:den></m:f>",
+    f"<m:nary><m:naryPr><m:chr m:val=\"\u2211\"/></m:naryPr><m:sub>{mr('i=1')}</m:sub><m:sup>{mr('n')}</m:sup><m:e><m:sSup><m:e>{mr('i')}</m:e><m:sup>{mr('2')}</m:sup></m:sSup></m:e></m:nary>",
+    f"{mr('x=')}<m:f><m:num>{mr('-b\u00b1')}<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg/><m:e><m:sSup><m:e>{mr('b')}</m:e><m:sup>{mr('2')}</m:sup></m:sSup>{mr('-4ac')}</m:e></m:rad></m:num><m:den>{mr('2a')}</m:den></m:f>",
+    f"<m:d><m:e><m:m><m:mr><m:e>{mr('a')}</m:e><m:e>{mr('b')}</m:e></m:mr><m:mr><m:e>{mr('c')}</m:e><m:e>{mr('d')}</m:e></m:mr></m:m></m:e></m:d>",
+]
+LATEX_SAMPLES = [
+    (r"\frac{a+b}{c}", "a+bc"),
+    (r"\sum_{i=1}^{n} i^2", "i=1ni2"),
+    (r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}", "x=-b\u00b1b2-4ac2a"),
+    (r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}", "abcd"),
+]
+
+
+def equation(n, display):
+    k = (n // 2) % 4
+    math = f'<m:oMath xmlns:m="{M}">{OMML_SAMPLES[k]}</m:oMath>'
+    if display:
+        math = f'<m:oMathPara xmlns:m="{M}">{math}</m:oMathPara>'
+    if n % 2 == 0:
+        return math
+    latex, fp = LATEX_SAMPLES[k]
+    spec = {"v": 1, "latex": latex, "display": display, "fontSizePt": 11, "color": "#000000", "w": 90, "h": 40, "f": fp}
+    tag = "writan:latex:" + json.dumps(spec, separators=(",", ":"))
+    tag = tag.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+    return f'<w:sdt><w:sdtPr><w:tag w:val="{tag}"/></w:sdtPr><w:sdtContent>{math}</w:sdtContent></w:sdt>'
+
+
+eq_paras = []
+n = 0
+for i, p in enumerate(pages[: 6 * 8]):
+    eq_paras.append(p)
+    if i % 3 == 1:
+        eq_paras.append(f"<w:p>{equation(n, True)}</w:p>")
+        n += 1
+    elif i % 3 == 2:
+        eq_paras.append(f'<w:p><w:r><w:t xml:space="preserve">So the term </w:t></w:r>{equation(n, False)}<w:r><w:t xml:space="preserve"> follows from the line above.</w:t></w:r></w:p>')
+        n += 1
+with open(os.path.join(out, "equations-document.docx"), "wb") as f:
+    f.write(docx("".join(eq_paras)))
 
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
@@ -759,6 +811,30 @@ with open(os.path.join(out, "large-notes.md"), "wb") as f:
 # A short note: the first 4 sections of the handbook.
 with open(os.path.join(out, "normal-notes.md"), "wb") as f:
     f.write(build_large_markdown().split(b"## Section 005", 1)[0])
+
+
+def build_math_notes():
+    formulas = [
+        r"\frac{a+b}{c}",
+        r"\sum_{i=1}^{n} i^2 = \frac{n(n+1)(2n+1)}{6}",
+        r"x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}",
+        r"\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}",
+        r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+        r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
+    ]
+    lines = ["# Notes with equations", ""]
+    for k in range(15):
+        f = formulas[k % len(formulas)]
+        lines.append(f"Paragraph {k}: the inline term ${f}$ appears in running text, with marker `mathtoken{k:02d}`.")
+        lines.append("")
+        lines.append(f"$$ {formulas[(k + 2) % len(formulas)]} $$")
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+# A note with 30 equations, inline and on their own lines.
+with open(os.path.join(out, "equations-notes.md"), "wb") as f:
+    f.write(build_math_notes())
 
 
 # ---------------------------------------------------------------------------

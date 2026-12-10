@@ -226,10 +226,12 @@ async function build(staleJobs, workspaceJobs = staleJobs) {
 }
 
 // What each Office module is made of: the shared crates, and its format's. office-word draws
-// SmartArt diagrams with office-slides' code, so the Word module is built from it too.
+// SmartArt diagrams with office-slides' code, so the Word module is built from it too. Word and
+// slides draw equations with office-math, which the math module (Markdown's equations and the
+// equation editor) is built from on its own.
 const sharedCrates = ['office-core', 'office-engine', 'office-wasm']
-const word = ['office-slides', 'office-word', 'office-word-wasm']
-const slides = ['office-slides', 'office-slides-wasm']
+const word = ['office-math', 'office-slides', 'office-word', 'office-word-wasm']
+const slides = ['office-math', 'office-slides', 'office-slides-wasm']
 const sheets = ['office-sheets', 'office-sheets-wasm']
 const convert = ['office-sheets', 'office-slides', 'office-word', 'office-convert-wasm']
 // The reset function lets src/engine/load.ts drop an editor's module's memory once no document of
@@ -243,6 +245,7 @@ const officeJobs = [
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
   makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []),
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
+  makeJob('office-math-wasm', 'src/math/wasm', ['office-core', 'office-math', 'office-math-wasm'], []),
 ]
 const staleEngines = officeJobs.filter(job => !isFresh(job))
 

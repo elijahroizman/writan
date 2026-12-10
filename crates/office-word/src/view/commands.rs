@@ -185,9 +185,9 @@ impl WordView {
         let fy = y - py0 - pb.y;
         for line in &pb.layout.lines {
             for f in &line.frags {
-                if let para::FragKind::Object { inline, height } = f.kind {
+                if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
-                    if fx >= f.x && fx <= f.x + f.width && fy >= top && fy <= top + height {
+                    if fx >= f.x && fx <= f.x + f.width && fy >= top && fy <= top + height + depth {
                         let (_, start) = text::inline_at(p, f.start)?;
                         let _ = inline;
                         return Some(Selection { anchor: Pos::new(at.path.clone(), start), focus: Pos::new(at.path.clone(), f.end) });
@@ -2152,8 +2152,10 @@ impl WordView {
 
     // ---- inline LaTeX math (real Office Math / OMML) ----
 
-    /// The selected inline LaTeX Office Math equation (`<w:sdt>` wrapping `<m:oMath>` / `<m:oMathPara>`).
-    pub fn selected_math_raw(&self) -> Option<(Path, usize, &str)> {
+    /// The selected equation and its LaTeX tag: Writan's own when it still matches the equation,
+    /// otherwise one made from the equation's Office Math, so the LaTeX editor opens any equation
+    /// (Word's included) and saving it replaces the equation with the edited one.
+    pub fn selected_math_raw(&self) -> Option<(Path, usize, String)> {
         let (from, to) = self.sel.ordered();
         if from.path != to.path {
             return None;
@@ -2162,8 +2164,25 @@ impl WordView {
         let (i, at) = text::inline_at(p, from.offset)?;
         match p.content.get(i)? {
             Inline::Raw { xml } if at == from.offset && to.offset == from.offset + text::inline_len(&p.content[i]) => {
-                let tag = super::resolve::inline_latex_math_tag(xml)?;
-                Some((from.path, i, tag))
+                if let Some(tag) = super::resolve::inline_latex_math_tag(xml) {
+                    return Some((from.path, i, tag.to_string()));
+                }
+                let eq = super::math::equation(xml)?;
+                let math = office_math::omml::read(eq)?;
+                let size = eq
+                    .descendant(ns::W, "sz")
+                    .and_then(|s| s.attr_ns(ns::W, "val"))
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|hp| hp / 2.0)
+                    .unwrap_or(11.0);
+                let spec = serde_json::json!({
+                    "v": 1,
+                    "latex": office_math::omml::to_tex(&math),
+                    "display": math.display,
+                    "fontSizePt": size,
+                    "color": super::math::color(xml),
+                });
+                Some((from.path, i, format!("{LATEX_MATH_PREFIX}{spec}")))
             }
             _ => None,
         }

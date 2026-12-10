@@ -116,12 +116,13 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the restored document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine.outputs.cache-hit == 'true'
         shell: bash
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*
       - uses: swatinem/rust-cache@v2
         with:
           # The two Mac jobs share a runner type, so each needs its own key.
