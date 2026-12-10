@@ -59,17 +59,19 @@ pub fn run() -> Option<i32> {
             Some(serve_mcp())
         }
         // Login items written before `writan mcp` existed. Remove in the release after 1.2.
-        Some(background::LEGACY_FLAG) => Some(background::serve()),
+        Some(background::LEGACY_FLAG) => {
+            Some(background::serve(|_| background::renew_login_item()))
+        }
         Some("status") => {
             attach_console();
             Some(status(args.iter().skip(2).any(|a| a == "--json")))
         }
-        Some("help" | "-h" | "--help") => {
+        Some("-h" | "--help") => {
             attach_console();
             print!("{}", usage());
             Some(0)
         }
-        Some("-v" | "--version" | "version") => {
+        Some("-v" | "--version") => {
             attach_console();
             println!("Writan {VERSION}");
             Some(0)
@@ -118,7 +120,15 @@ fn open(args: &[String]) -> Option<i32> {
         let path = Path::new(arg);
         if !path.exists() {
             if creatable(path) {
-                if let Err(e) = std::fs::write(path, b"") {
+                // Never truncates a file that appeared meanwhile.
+                let created = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path);
+                if let Err(e) = created.map(drop).or_else(|e| match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => Ok(()),
+                    _ => Err(e),
+                }) {
                     fail(&format!("{arg}: {e}"));
                     status = 1;
                     continue;
@@ -200,15 +210,14 @@ fn serve_mcp() -> i32 {
         ));
         return 1;
     }
-    println!("Writan's MCP server is at {}", config.url());
-    let _ = std::io::stdout().flush();
-    match background::serve() {
-        0 => 0,
-        code => {
-            fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
-            code
-        }
+    let code = background::serve(|config| {
+        println!("Writan's MCP server is at {}", config.url());
+        let _ = std::io::stdout().flush();
+    });
+    if code != 0 {
+        fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
     }
+    code
 }
 
 // ── writan status

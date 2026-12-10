@@ -240,9 +240,17 @@ fn shell_single_quoted(s: &str) -> String {
 /// Linux), made absolute against the directory it was started in. (A Mac hands paths to the
 /// running app itself.)
 pub fn paths_from_args(args: &[String], cwd: &str) -> Vec<String> {
+    // Options come before `--`; after it, a name starting with a dash is a path.
+    let mut options = true;
     args.iter()
         .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
+        .filter(|arg| {
+            if options && arg.as_str() == "--" {
+                options = false;
+                return false;
+            }
+            !(options && arg.starts_with('-'))
+        })
         .filter_map(|arg| std::fs::canonicalize(std::path::Path::new(cwd).join(arg)).ok())
         .map(|p| plain_path(&p.to_string_lossy()))
         .collect()
@@ -314,16 +322,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("writan-cli-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.md"), "").unwrap();
+        std::fs::write(dir.join("-b.md"), "").unwrap();
         let args = vec![
             "writan".to_string(),
             "a.md".into(),
             "--flag".into(),
             "missing.md".into(),
             ".".into(),
+            "--".into(),
+            "-b.md".into(),
         ];
         let paths = paths_from_args(&args, &dir.to_string_lossy());
-        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.len(), 3, "{paths:?}");
         assert!(paths[0].ends_with("a.md"));
+        assert!(paths[2].ends_with("-b.md"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
