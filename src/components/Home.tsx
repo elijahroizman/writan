@@ -251,7 +251,7 @@ export const Home = memo(function Home() {
 type Recent = RecentFile | { path: string; openedAt: number; kind: 'folder' }
 
 /** File types whose editors draw a preview of what they show (lib/previews/draw.ts). */
-const PREVIEW_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt'])
+const PREVIEW_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'latex'])
 
 type Shot = { url: string; width: number; height: number; at: number }
 

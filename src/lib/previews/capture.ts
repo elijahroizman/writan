@@ -1,6 +1,7 @@
 // Keeps Home's previews current while documents are open. A tab's editor offers a `preview()`
 // (state/workspace.ts `EditorHandle`) drawn from what it already shows. Capture on idle after
-// opening or saving, and only when the preview differs from the saved file.
+// opening or saving (or when the editor says its picture changed, as a LaTeX compile does), and
+// only when the preview differs from the saved file.
 // Loaded lazily, the first time an editor that can draw a preview registers.
 
 import { diskDigest, getEditor, previewHooks, useWorkspace } from '../../state/workspace'
@@ -48,9 +49,12 @@ async function draw(tabId: string, w: Watched) {
   const editor = getEditor(tabId)
   if (!path || tab.dirty || !editor?.preview || !recents.some((r) => r.path === path)) return
 
-  // Editing, reloading or saving replaces the tab record. A different editor can also take its place.
-  const current = () => watched.get(tabId) === w && useWorkspace.getState().tabs.includes(tab) && getEditor(tabId) === editor
-  const stamp = await diskDigest(tabId)
+  const key = editor.previewKey?.()
+  // Editing, reloading or saving replaces the tab record. A different editor can also take its
+  // place, or show something else (a new compile).
+  const current = () => watched.get(tabId) === w && useWorkspace.getState().tabs.includes(tab) && getEditor(tabId) === editor && editor.previewKey?.() === key
+  const disk = await diskDigest(tabId)
+  const stamp = disk && key ? `${disk} ${key}` : disk
   if (!stamp || (await previewStamp(path)) === stamp || !current()) return
 
   const started = performance.now()
@@ -86,7 +90,7 @@ function stop(tabId: string) {
   watched.delete(tabId)
 }
 
-previewHooks.saved = (tabId) => {
+previewHooks.saved = previewHooks.redraw = (tabId) => {
   const w = watched.get(tabId)
   if (!w) return
   w.tries = 0

@@ -1,6 +1,7 @@
 // A read-only PDF view a plugin can put in its own element (context.createPdfView), drawn by
 // the same PDFium engine and viewer as PDF tabs. Showing a new PDF keeps the place and zoom, so
-// a live preview (LaTeX) doesn't jump while you type.
+// a live preview (LaTeX) doesn't jump while you type. Home's preview of the file is drawn from
+// the PDF on show, so it costs no second engine.
 
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -16,7 +17,13 @@ import type { PdfView } from './api'
 interface PreviewHandle {
   show(bytes: Uint8Array): Promise<void>
   zoom(direction: 'in' | 'out' | 'reset'): void
+  firstPage(): Promise<HTMLCanvasElement | null>
   destroy(): void
+}
+
+/** The host's view: what plugins get, and Home's preview of the PDF on show, which they don't. */
+export interface HostPdfView extends PdfView {
+  firstPage(): Promise<HTMLCanvasElement | null>
 }
 
 const Preview = forwardRef<PreviewHandle>(function Preview(_, ref) {
@@ -47,6 +54,11 @@ const Preview = forwardRef<PreviewHandle>(function Preview(_, ref) {
       if (direction === 'reset') viewer.current?.setZoom('auto')
       else viewer.current?.step(direction === 'in' ? 1 : -1)
     },
+    async firstPage() {
+      const s = storeRef.current
+      if (!s || destroyed.current) return null
+      return (await import('../lib/previews/draw')).pdfPreview(s)
+    },
     destroy() {
       destroyed.current = true
       // The store may still be starting; destroy it once it exists.
@@ -65,7 +77,7 @@ const Preview = forwardRef<PreviewHandle>(function Preview(_, ref) {
   )
 })
 
-export function createPdfView(element: HTMLElement): PdfView {
+export function createPdfView(element: HTMLElement): HostPdfView {
   const root = createRoot(element)
   let handle: PreviewHandle | null = null
   const ready = new Promise<PreviewHandle>((resolve) => {
@@ -84,6 +96,7 @@ export function createPdfView(element: HTMLElement): PdfView {
       if (!closed) await (await ready).show(bytes)
     },
     zoom: (direction) => handle?.zoom(direction),
+    firstPage: async () => (closed ? null : (await ready).firstPage()),
     destroy: () => {
       if (closed) return
       closed = true
