@@ -66,7 +66,15 @@ try {
   check('and offers the build again', (await section.getByRole('button', { name: 'Use changed again' }).count()) === 1)
   await page.keyboard.press('Escape')
 
-  // An agent's request asks the person first, in the app's own dialog. Cancel loads nothing.
+  // An agent's request asks the person first, in the app's own dialog. Cancel loads nothing. A
+  // theme's CSS, which an agent can set, is off while the question is open.
+  const probe = 'outline: 3px solid rgb(1, 2, 3)'
+  const theme = { id: 'probe', name: 'Probe', accent: '#ff00aa', light: '#ddeeff', dark: '#102030', custom: true, css: `.titlebar, .dialog button { ${probe} }` }
+  await page.evaluate((t) => localStorage.setItem('workspace.appearance', JSON.stringify({ v: 2, light: t.id, dark: t.id, custom: [t] })), theme)
+  await page.reload()
+  await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
+  const outlined = (selector) => page.locator(selector).first().evaluate((el) => getComputedStyle(el).outlineColor === 'rgb(1, 2, 3)')
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.titlebar')).outlineColor === 'rgb(1, 2, 3)', null, { timeout: 5000 })
   const agentSet = () =>
     page.evaluate(async (folder) => {
       const { runFrontendTool } = await window.__loadFrontendAgentTestApi()
@@ -81,10 +89,15 @@ try {
   await dialog.waitFor()
   const dialogText = (await dialog.textContent()) ?? ''
   check('an agent’s request asks in the app’s dialog, naming the agent', dialogText.includes('Let Codex change Writan’s interface?'), dialogText)
-  check('in two short lines', dialogText.length < 160, `${dialogText.length} characters`)
+  const lines = await dialog.locator('p').evaluate((p) => Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight)))
+  check('with a one-line message', lines === 1, `${lines} lines`)
+  check('after checking the build', (await state()).calls.slice(calls).includes(`frontend_check ${BUILD}`), JSON.stringify((await state()).calls))
+  check('with the theme’s CSS off', !(await outlined('.dialog button')) && !(await outlined('.titlebar')))
   if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/frontend-agent-ask.png`)
   await page.keyboard.press('Enter')
   check('Enter cancels it', /chose not/.test(await answer), await answer)
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.titlebar')).outlineColor === 'rgb(1, 2, 3)', null, { timeout: 5000 }).catch(() => {})
+  check('which comes back after', await outlined('.titlebar'))
   check('and nothing loads', !(await state()).calls.slice(calls).some((c) => c.startsWith('frontend_use')), JSON.stringify((await state()).calls))
 
   loads = (await state()).loads

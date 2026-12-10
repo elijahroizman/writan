@@ -25,6 +25,9 @@ const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await 
 
 export const frontendStatus = () => invoke<FrontendStatus>('frontend_status')
 
+/** Whether Writan can use the built folder: rejects with why not. */
+export const checkFrontend = (folder: string) => invoke<void>('frontend_check', { folder })
+
 /** Uses the built folder. Ask the person first when an agent asked for it. Reload after. */
 export const loadFrontend = (folder: string) => invoke<void>('frontend_use', { folder })
 
