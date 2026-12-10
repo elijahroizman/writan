@@ -210,16 +210,21 @@ To go back to Writan's own, click the badge, choose **View › Use Writan's Own 
 
 ## Command line
 
-Like `code` for VS Code, `writan` opens things from a terminal:
+Like `code` for VS Code, `writan` opens things from a terminal. The same command runs Writan's MCP server for AI agents and says what's running, on macOS, Windows and Linux:
 
 ```sh
 writan .              # this folder, in the folder sidebar
 writan notes.md       # a file; a new Markdown, text or LaTeX file is created empty
 writan a.pdf b.docx   # several files, each in a tab
+writan mcp            # the MCP server for AI agents, in the foreground
+writan status         # whether Writan and its MCP server are running, and the server's address
+writan status --json  # the same, for scripts and agents
 writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
-On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It finds Writan by its app ID, so moving the app doesn't break it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
+`writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp` or `status`, write `writan ./mcp`.
+
+On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
 
 ## Default apps
 

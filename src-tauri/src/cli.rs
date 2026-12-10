@@ -1,14 +1,14 @@
-//! The `writan` shell command, like VS Code's `code`: `writan .` opens the folder you're
-//! in, `writan notes.md` a file.
+//! Putting the `writan` command (`command.rs`) on the PATH, like VS Code's `code`.
 //!
-//! On a Mac it's a small script (cli/writan.sh) installed as /usr/local/bin/writan. It
-//! hands its arguments to `open -b <bundle id>`, so Launch Services finds the app wherever it is
-//! and delivers the paths to the running copy (RunEvent::Opened in lib.rs). Writing to
-//! /usr/local/bin usually needs an administrator, so the copy falls back to asking for one
-//! through `osascript`, as VS Code does.
+//! On a Mac it's a small script (cli/writan.sh) installed as /usr/local/bin/writan. It runs the
+//! executable in the app bundle it was installed from, or finds the app by its ID if it moved.
+//! Writing to /usr/local/bin usually needs an administrator, so the copy falls back to asking for
+//! one through `osascript`, as VS Code does.
 //!
-//! On Linux the .deb already puts `writan` on the PATH, and Windows has no installer step
-//! yet. A second launch there hands its arguments to the running copy (single-instance plugin).
+//! On Linux the .deb and .rpm put the executable itself at /usr/bin/writan. On Windows the
+//! installer writes `bin\writan.cmd` next to the executable and adds that folder to the user's
+//! PATH (windows/hooks.nsh). A second launch there hands its arguments to the running copy
+//! (single-instance plugin).
 
 use serde::Serialize;
 use tauri::{AppHandle, Runtime};
@@ -48,6 +48,8 @@ pub struct CliStatus {
     installed: bool,
     /// Something else called `writan` is already where the command would go.
     taken: bool,
+    /// Installed by an older Writan, which only opened files. Installing it again updates it.
+    outdated: bool,
     path: String,
 }
 
@@ -62,6 +64,10 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
             supported: true,
             installed: ours,
             taken: std::path::Path::new(TARGET).exists() && !ours,
+            outdated: ours
+                && !existing
+                    .as_deref()
+                    .is_some_and(|s| s.contains(crate::command::CLI_ENV)),
             path: TARGET.into(),
         }
     }
@@ -72,15 +78,32 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
             supported: false,
             installed: std::path::Path::new(path).exists(),
             taken: false,
+            outdated: false,
             path: path.into(),
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("bin").join("writan.cmd")));
+        CliStatus {
+            supported: false,
+            installed: path.as_ref().is_some_and(|p| p.is_file()),
+            taken: false,
+            outdated: false,
+            path: path
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         CliStatus {
             supported: false,
             installed: false,
             taken: false,
+            outdated: false,
             path: String::new(),
         }
     }
@@ -95,9 +118,14 @@ pub async fn cli_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         if status.taken {
             return Err(format!("{TARGET} is another program, so Writan left it alone. Remove or rename it, then try again."));
         }
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| e.to_string())?;
+        let bundle = crate::launch_services::bundle_app_dir(&exe)
+            .ok_or("Writan isn't running from an app bundle.")?;
         let script = SCRIPT
             .replace("@BUNDLE_ID@", &app.config().identifier)
-            .replace("@VERSION@", &app.package_info().version.to_string());
+            .replace("@APP@", &shell_single_quoted(&bundle.to_string_lossy()));
         tauri::async_runtime::spawn_blocking(move || install_script(&script))
             .await
             .map_err(|e| e.to_string())?
@@ -199,16 +227,30 @@ fn as_admin(command: &str) -> Result<(), String> {
 
 #[cfg(any(target_os = "macos", test))]
 fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    format!("'{}'", shell_single_quoted(s))
+}
+
+/// `s` for inside single quotes in a shell script.
+#[cfg(any(target_os = "macos", test))]
+fn shell_single_quoted(s: &str) -> String {
+    s.replace('\'', "'\\''")
 }
 
 /// Paths Writan was started with, or a second launch was given (`writan notes.md` on Windows or
 /// Linux), made absolute against the directory it was started in. (A Mac hands paths to the
 /// running app itself.)
 pub fn paths_from_args(args: &[String], cwd: &str) -> Vec<String> {
+    // Options come before `--`; after it, a name starting with a dash is a path.
+    let mut options = true;
     args.iter()
         .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
+        .filter(|arg| {
+            if options && arg.as_str() == "--" {
+                options = false;
+                return false;
+            }
+            !(options && arg.starts_with('-'))
+        })
         .filter_map(|arg| std::fs::canonicalize(std::path::Path::new(cwd).join(arg)).ok())
         .map(|p| plain_path(&p.to_string_lossy()))
         .collect()
@@ -280,16 +322,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("writan-cli-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.md"), "").unwrap();
+        std::fs::write(dir.join("-b.md"), "").unwrap();
         let args = vec![
             "writan".to_string(),
             "a.md".into(),
             "--flag".into(),
             "missing.md".into(),
             ".".into(),
+            "--".into(),
+            "-b.md".into(),
         ];
         let paths = paths_from_args(&args, &dir.to_string_lossy());
-        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.len(), 3, "{paths:?}");
         assert!(paths[0].ends_with("a.md"));
+        assert!(paths[2].ends_with("-b.md"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

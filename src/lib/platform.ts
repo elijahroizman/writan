@@ -460,12 +460,14 @@ export interface CliStatus {
   installed: boolean
   /** Something else called `writan` is in the way. */
   taken: boolean
+  /** An older Writan installed it, and it only opens files. Installing again updates it. */
+  outdated: boolean
   path: string
 }
 
 /** The `writan` shell command (src-tauri/src/cli.rs). */
 export async function cliStatus(): Promise<CliStatus> {
-  if (!isTauri) return { supported: false, installed: false, taken: false, path: '' }
+  if (!isTauri) return { supported: false, installed: false, taken: false, outdated: false, path: '' }
   const { invoke } = await core()
   return invoke<CliStatus>('cli_status')
 }
