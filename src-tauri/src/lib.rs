@@ -426,6 +426,7 @@ pub fn run() {
             themes::theme_publish,
             themes::theme_delete,
             frontend::frontend_status,
+            frontend::frontend_check,
             frontend::frontend_use,
             frontend::frontend_default,
             frontend::frontend_offer_default,
