@@ -126,7 +126,8 @@ fn open(args: &[String]) -> Option<i32> {
                     .create_new(true)
                     .open(path);
                 if let Err(e) = created.map(drop).or_else(|e| match e.kind() {
-                    std::io::ErrorKind::AlreadyExists => Ok(()),
+                    // Not a link to a file that's missing, which the app couldn't open.
+                    std::io::ErrorKind::AlreadyExists if path.exists() => Ok(()),
                     _ => Err(e),
                 }) {
                     fail(&format!("{arg}: {e}"));
