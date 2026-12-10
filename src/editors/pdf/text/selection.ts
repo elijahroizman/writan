@@ -363,10 +363,10 @@ export class TextSelection {
       }
       case 'down':
       case 'up': {
-        if (!text.size) break
-        const x = goal ?? caretX()
+        const x = goal ?? (text.size ? caretX() : 0)
         keepGoal = true
-        let li = caretLine(text, pos, end) + (step === 'down' ? 1 : -1)
+        // On a page with no text, the next line is on the page after (or before) it.
+        let li = !text.lines.length ? (step === 'down' ? 0 : -1) : caretLine(text, pos, end) + (step === 'down' ? 1 : -1)
         if (li < 0 || li >= text.lines.length) {
           // The next page with text on it, past any blank or picture-only ones.
           const way = step === 'down' ? 1 : -1

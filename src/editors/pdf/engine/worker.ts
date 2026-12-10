@@ -678,12 +678,15 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
     const bounds = scratch(16)
     try {
       for (const { objs, text } of extra) {
-        // The span's text goes once, over all the objects it covers.
+        // The span's text goes once, over the objects it covers on the line of its first one.
         const xs: number[] = []
         const ys: number[] = []
+        let line: [number, number] | null = null
         for (const one of objs) {
           if (!mod.FPDFPageObj_GetBounds(one, bounds, bounds + 4, bounds + 8, bounds + 12)) continue
           const [l, b, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
+          if (line && (b >= line[1] || t <= line[0])) continue
+          line ??= [b, t]
           xs.push(l * ax + t * bx, r * ax + t * bx, l * ax + b * bx, r * ax + b * bx)
           ys.push(l * ay + t * by, r * ay + t * by, l * ay + b * by, r * ay + b * by)
         }

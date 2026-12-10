@@ -489,7 +489,9 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
   const L = 0
   const EN = 2
   const N = -1
-  const kind = visual.map((g) => (isDigit(g.code) ? EN : isRtlCode(g.code) ? R : isStrongLtr(g.code) ? L : N))
+  const kind = visual.map((g) => (isDigit(g.code) ? EN : isNumberSeparator(g.code) ? N : isRtlCode(g.code) ? R : isStrongLtr(g.code) ? L : N))
+  // A separator between two digits is part of the number (١٢٬٣٤٥٫٦٧, 1,234.5).
+  for (let i = 1; i + 1 < kind.length; i++) if (kind[i - 1] === EN && kind[i + 1] === EN && isNumberSeparator(visual[i].code)) kind[i] = EN
   const base = rtl ? R : L
   // A number goes with right-to-left letters on either side of it (across spaces and other numbers).
   const strongAround = (i: number, step: number) => {
@@ -538,6 +540,8 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
 const isCjk = (c: number) => (c >= 0x3000 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef) || (c >= 0x20000 && c <= 0x3ffff)
 /** Digits, Western and Arabic-Indic: they read left to right inside right-to-left text. */
 const isDigit = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9)
+/** Commas, points and the like that join the parts of a number, Arabic ones too. */
+const isNumberSeparator = (c: number) => c === 0x2c || c === 0x2e || c === 0x3a || c === 0x2f || c === 0x66b || c === 0x66c
 const isRtlCode = (c: number) => ((c >= 0x590 && c <= 0x8ff) || (c >= 0xfb1d && c <= 0xfdff) || (c >= 0xfe70 && c <= 0xfeff)) && !isDigit(c)
 const isLtrCode = (c: number) => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || (c >= 0xc0 && c <= 0x24f) || (c >= 0x370 && c <= 0x4ff)
 /** Letters and digits that read left to right. */
