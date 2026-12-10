@@ -5,7 +5,7 @@ import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import { confirmDialog, isTauri } from '../lib/platform'
+import { type CliStatus, cliStatus, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { Button, SettingsSection, Spinner, Switch } from './ui'
 
@@ -116,9 +116,50 @@ export function AiPage() {
             </span>
           </div>
           {isTauri && <TailnetRow token={token} />}
+          {isTauri && <CommandRow />}
         </SettingsSection>
       )}
     </>
+  )
+}
+
+/** The `writan` command runs this server (`writan mcp`, which the login item runs too) and
+ * says where it is (`writan status`). On a Mac it's installed from here. */
+function CommandRow() {
+  const [status, setStatus] = useState<CliStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    void cliStatus().then(setStatus, () => {})
+  }, [])
+  if (!status) return null
+  const usable = status.installed && !status.outdated
+  const install = async () => {
+    setBusy(true)
+    try {
+      await setCliInstalled(true)
+    } catch (err) {
+      await showError(String(err), 'Couldn’t install the command')
+    } finally {
+      setStatus(await cliStatus())
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="plugin-row">
+      <span className="plugin-text">
+        <span className="settings-label">Command line</span>
+        <span className="settings-hint">
+          <code>writan status</code> shows this address. <code>writan mcp</code> runs the server, which also starts when you log in.
+        </span>
+      </span>
+      {!usable && status.supported && !status.taken && (
+        <span className="settings-inline">
+          <Button disabled={busy} onClick={() => void install()}>
+            {busy ? <Spinner size={14} /> : null} {status.outdated ? 'Update command' : 'Install command'}
+          </Button>
+        </span>
+      )}
+    </div>
   )
 }
 

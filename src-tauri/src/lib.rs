@@ -4,6 +4,8 @@ mod analytics;
 mod cli;
 /// Public so `examples/collab_relay.rs` can run the relay without the app.
 pub mod collab;
+/// The `writan` command's subcommands, which `main.rs` runs before the app.
+pub mod command;
 mod defaults;
 mod files;
 mod frontend;
@@ -304,6 +306,10 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            // For `writan status`.
+            if !perf_for_setup {
+                command::app_started();
+            }
             // Before the window loads anything: which interface it loads.
             if !perf_for_setup && !tauri::is_dev() {
                 frontend::start(app.handle(), default_frontend);
@@ -467,6 +473,7 @@ pub fn run() {
         }
         // Quitting ends what's shared, as stopping would, and lets the last usage events go.
         RunEvent::Exit => {
+            command::app_quit();
             collab::end_on_exit();
             agent_launch::stop_all();
             analytics::wait_on_exit();

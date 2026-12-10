@@ -1,5 +1,5 @@
-//! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own (`writan --mcp-server`),
-//! so agents reach the same address whether Writan is open or not.
+//! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own (`writan mcp`, see
+//! `command.rs`), so agents reach the same address whether Writan is open or not.
 //!
 //! The app starts it when agents are let in (`enable`), and it keeps running after Writan quits.
 //! It listens on 127.0.0.1 only, on a port that stays the same (`PORT`, or one picked once if
@@ -31,8 +31,11 @@ use super::mcp::{self, Mcp, Opener, SharedMcp};
 use super::server::{bridge, into_blocking_std, peek_path};
 use super::socket::runtime;
 
-/// The argument that runs Writan's executable as the server.
-pub const FLAG: &str = "--mcp-server";
+/// The subcommand that runs Writan's executable as the server: `writan mcp`.
+pub const COMMAND: &str = "mcp";
+
+/// What login items written before `writan mcp` run. Remove in the release after 1.2.
+pub const LEGACY_FLAG: &str = "--mcp-server";
 
 /// The server's port when it's free.
 pub const PORT: u16 = 47815;
@@ -64,7 +67,7 @@ pub struct Config {
 }
 
 /// Writan's data folder, where Tauri keeps the app's own data too.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
         home()?.join("Library/Application Support")
@@ -80,6 +83,11 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// The address agents on this computer use.
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp/{}", self.port, self.token)
+    }
+
     pub fn load() -> Option<Config> {
         let bytes = std::fs::read(data_dir()?.join("mcp.json")).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -149,9 +157,9 @@ fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
 /// What `/health/<nonce>` says: that this is Writan's server, which build runs it, and its proof
 /// that it holds the key.
 #[derive(Serialize, Deserialize, Debug)]
-struct Health {
+pub struct Health {
     app: String,
-    version: String,
+    pub version: String,
     exe: String,
     proof: String,
 }
@@ -193,6 +201,11 @@ fn health(config: &Config) -> Option<Health> {
         .filter(|h| h.app == "writan-mcp" && mcp::same(&h.proof, &proof(&config.key, &nonce)))
 }
 
+/// The server on `config.port`, if it's this config's (`writan status`).
+pub fn running(config: &Config) -> Option<Health> {
+    health(config)
+}
+
 /// Asks the server for `action`, once it has proved it holds the key it's sent.
 fn control(config: &Config, action: &str) -> bool {
     health(config).is_some()
@@ -211,7 +224,7 @@ fn port_free(port: u16) -> bool {
 /// Starts this build's server and waits until it answers.
 fn start(config: &Config, exe: &Path) -> Result<(), String> {
     let mut cmd = Command::new(exe);
-    cmd.arg(FLAG);
+    cmd.arg(COMMAND);
     spawn_detached(cmd).map_err(|e| format!("Couldn't start the MCP server: {e}"))?;
     let by = Instant::now() + Duration::from_secs(10);
     while Instant::now() < by {
@@ -344,7 +357,7 @@ fn login_item(exe: Option<&Path>) {
                 "/t",
                 "REG_SZ",
                 "/d",
-                &format!("\"{}\" {FLAG}", exe.display()),
+                &format!("\"{}\" {COMMAND}", exe.display()),
                 "/f",
             ]),
             None => cmd.args(["delete", RUN, "/v", VALUE, "/f"]),
@@ -392,7 +405,7 @@ fn launch_agent(exe: &Path) -> String {
 	<key>ProgramArguments</key>
 	<array>
 		<string>{}</string>
-		<string>{FLAG}</string>
+		<string>{COMMAND}</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -418,7 +431,7 @@ fn autostart_entry(exe: &Path) -> String {
     }
     let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {FLAG}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {COMMAND}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -597,10 +610,10 @@ mod tests {
         assert!(
             plist.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/writan</string>")
         );
-        assert!(plist.contains("<string>--mcp-server</string>"));
+        assert!(plist.contains("<string>mcp</string>"));
         let entry = autostart_entry(Path::new("/opt/My $Apps/100%/writan"));
         assert!(
-            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" --mcp-server\n"),
+            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" mcp\n"),
             "{entry}"
         );
     }

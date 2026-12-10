@@ -412,8 +412,8 @@ function LatexRow() {
   )
 }
 
-/** The `writan` command: a button on a Mac, a note on Linux, where the package installs it, and
- * nothing on Windows. */
+/** The `writan` command: a button on a Mac, a note on Windows and Linux, where the installer
+ * puts it on the PATH. */
 function CommandRow({ onInstalled }: { onInstalled: () => void }) {
   const [status, setStatus] = useState<CliStatus | null>(null)
   const [busy, setBusy] = useState(false)
@@ -446,9 +446,9 @@ function CommandRow({ onInstalled }: { onInstalled: () => void }) {
         )
       }
     >
-      {status.supported && !status.taken && !status.installed ? (
+      {status.supported && !status.taken && (!status.installed || status.outdated) ? (
         <Button disabled={busy} onClick={() => void install()}>
-          {busy ? <Spinner size={14} /> : null} Install
+          {busy ? <Spinner size={14} /> : null} {status.outdated ? 'Update' : 'Install'}
         </Button>
       ) : status.installed ? (
         <Done>Installed</Done>
