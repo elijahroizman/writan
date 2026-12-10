@@ -1,7 +1,8 @@
 // A changed frontend (src-tauri/src/frontend.rs, src/lib/frontend.ts): Settings › Appearance ›
 // Interface loads a built folder and goes back to Writan's own, reloading the window each time, and
-// the app's frontend-reload event reloads it too. The trust dialog and serving the folder are the
-// app's, so the stand-in for it here only records what the page asked.
+// the app's frontend-reload event reloads it too. An agent's set_app_frontend asks the person in the
+// app's own dialog first. Serving the folder is the app's, so the stand-in for it here only records
+// what the page asked.
 import { launch, start, check, done, shot } from './harness.mjs'
 
 const BUILD = '/home/probe/writan-ui/dist-frontend'
@@ -64,6 +65,34 @@ try {
   section = await openInterface()
   check('and offers the build again', (await section.getByRole('button', { name: 'Use changed again' }).count()) === 1)
   await page.keyboard.press('Escape')
+
+  // An agent's request asks the person first, in the app's own dialog. Cancel loads nothing.
+  const agentSet = () =>
+    page.evaluate(async (folder) => {
+      const { runFrontendTool } = await window.__loadFrontendAgentTestApi()
+      return runFrontendTool('set_app_frontend', { folder }, true, 'Codex').then(
+        (a) => a.text,
+        (e) => `error: ${e.message}`,
+      )
+    }, BUILD)
+  const calls = (await state()).calls.length
+  let answer = agentSet()
+  const dialog = page.getByRole('alertdialog')
+  await dialog.waitFor()
+  const dialogText = (await dialog.textContent()) ?? ''
+  check('an agent’s request asks in the app’s dialog, naming the agent', dialogText.includes('Let Codex change Writan’s interface?'), dialogText)
+  check('in two short lines', dialogText.length < 160, `${dialogText.length} characters`)
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/frontend-agent-ask.png`)
+  await page.keyboard.press('Enter')
+  check('Enter cancels it', /chose not/.test(await answer), await answer)
+  check('and nothing loads', !(await state()).calls.slice(calls).some((c) => c.startsWith('frontend_use')), JSON.stringify((await state()).calls))
+
+  loads = (await state()).loads
+  answer = agentSet()
+  await dialog.getByRole('button', { name: 'Allow' }).click()
+  check('Allow tells the agent', /allowed it/.test(await answer), await answer)
+  await reloaded(loads)
+  check('and loads the build', (await state()).calls.slice(calls).includes(`frontend_use ${BUILD}`), JSON.stringify((await state()).calls))
 
   // The app asks for a reload when the build changes or the menu goes back: the page reloads.
   loads = (await state()).loads

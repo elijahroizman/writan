@@ -1,10 +1,10 @@
 // Changing Writan's frontend: an agent on this computer gets the source that matches the
 // installed app, changes any of its React, TypeScript and CSS, builds it, and has Writan load the
-// build once the person trusts it (src-tauri/src/frontend.rs). view_app shows the window, so the
+// build once the person allows it here (src-tauri/src/frontend.rs). view_app shows the window, so the
 // agent can see what it did. Themes (theme.ts) are for colors and a little CSS; this is for the rest.
 
 import { addEnginesToSource, frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow, type FrontendStatus } from '../../lib/frontend'
-import { isTauri } from '../../lib/platform'
+import { confirmDialog, isTauri } from '../../lib/platform'
 import { type Answer, type Args, bool, canvasPicture, str, type Tool, ToolError } from './common'
 
 const REPO = 'https://github.com/elijahroizman/writan.git'
@@ -35,7 +35,7 @@ export const FRONTEND_TOOLS: Tool[] = [
   {
     name: 'set_app_frontend',
     description:
-      'Loads a built frontend into Writan once your person trusts it, or goes back to Writan’s own interface. Writan reloads the window, and reloads again whenever the folder changes. Only when your person asks. Agents on this computer only.',
+      'Loads a built frontend into Writan once your person allows it, or goes back to Writan’s own interface. Writan reloads the window, and reloads again whenever the folder changes. Only when your person asks. Agents on this computer only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -80,7 +80,7 @@ export function frontendGuide(status: FrontendStatus) {
     '   - src/styles/app.css has the shared styles. Corner radius, sizes and colors are custom properties in its :root.',
     '   - src/engine/pageColors.ts works out how documents read on dark pages in dark mode.',
     '4. Build it: npm run frontend -- --watch. It writes dist-frontend/ and builds again each time you save. Without --watch it builds once.',
-    '5. Call set_app_frontend with folder: "<folder>/dist-frontend". Writan asks your person to trust it, then reloads into it. While it’s in use, Writan reloads whenever the build changes.',
+    '5. Call set_app_frontend with folder: "<folder>/dist-frontend". Writan asks your person to allow it, then reloads into it. While it’s in use, Writan reloads whenever the build changes.',
     '6. Call view_app to see the window. Change, wait for the build, and look again. read_app_frontend lists errors from the page.',
     '',
     'Rules:',
@@ -117,7 +117,7 @@ function readFrontend(status: FrontendStatus, guide: boolean): string {
   const lines = [
     status.inUse ? `Writan ${status.version} is using a changed interface from ${status.folder}.` : `Writan ${status.version} is using its own interface.`,
     ...(status.waiting && status.folder ? [`It goes back to ${status.folder} when that folder changes.`] : []),
-    ...(!status.inUse && !status.waiting && status.folder ? [`The person last trusted ${status.folder}.`] : []),
+    ...(!status.inUse && !status.waiting && status.folder ? [`The person last used ${status.folder}.`] : []),
     ...(status.note ? [status.note] : []),
     ...(status.errors.length ? ['Errors from the page:', ...status.errors.map((e) => `- ${e}`)] : []),
     '',
@@ -138,9 +138,15 @@ async function setFrontend(args: Args, requester: string, status: FrontendStatus
     reloadSoon()
     return 'Writan is going back to its own interface and reloading. Call view_app in a few seconds to check.'
   }
-  await loadFrontend(folder as string, requester).catch(rethrow)
+  const allowed = await confirmDialog('It can open and change your files. Allow it only if you asked for this.', {
+    title: `Let ${requester || 'an agent'} change Writan’s interface?`,
+    okLabel: 'Allow',
+    danger: true,
+  })
+  if (!allowed) throw new ToolError('Your person chose not to use it.')
+  await loadFrontend(folder as string).catch(rethrow)
   reloadSoon()
-  return `Your person trusted it. Writan is reloading into ${folder}, and reloads whenever it changes. Call view_app in a few seconds; if it doesn’t start, read_app_frontend says why.`
+  return `Your person allowed it. Writan is reloading into ${folder}, and reloads whenever it changes. Call view_app in a few seconds; if it doesn’t start, read_app_frontend says why.`
 }
 
 /** After the answer has gone to the agent. */
