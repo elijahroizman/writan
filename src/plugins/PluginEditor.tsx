@@ -13,9 +13,10 @@ import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { forgetTexBuild, texService } from '../lib/tex'
 import { texTestHook } from '../state/tex'
-import { registerEditor, useWorkspace } from '../state/workspace'
+import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
-import type { ImageOcrService, PluginEditor as Instance, PdfView, PluginModule, SearchResult } from './api'
+import type { ImageOcrService, PluginEditor as Instance, PluginModule, SearchResult, TexService } from './api'
+import type { HostPdfView } from './PdfPreview'
 import { PLUGIN_API_VERSION } from './api'
 import { pluginForKind } from './catalog'
 
@@ -86,12 +87,61 @@ function SidebarSlot({ element }: { element: HTMLElement }) {
 }
 
 /** context.createPdfView: the PDF engine and viewer load the first time a plugin asks for one. */
-function lazyPdfView(element: HTMLElement): PdfView {
+function lazyPdfView(element: HTMLElement): HostPdfView {
   const view = import('./PdfPreview').then((m) => m.createPdfView(element))
   return {
     show: async (bytes) => (await view).show(bytes),
     zoom: (direction) => void view.then((v) => v.zoom(direction)),
+    firstPage: async () => (await view).firstPage(),
     destroy: () => void view.then((v) => v.destroy()),
+  }
+}
+
+/**
+ * Home's preview of a LaTeX file: page 1 of the PDF the plugin shows, once that PDF was compiled
+ * from the saved source. Writan sees each compile (context.tex) and each PDF shown
+ * (context.createPdfView), so it needs no compile of its own. A file never compiled has none.
+ */
+function compiledPreview(tabId: string, tex: TexService) {
+  /** The source each compiled PDF came from. */
+  const sources = new WeakMap<Uint8Array, string>()
+  let view: HostPdfView | null = null
+  /** The source of the PDF on show; null while one is loading, or when it isn't a compile's. */
+  let shown: string | null = null
+  let shows = 0
+  return {
+    tex: {
+      ...tex,
+      compile: async (source, options) => {
+        const result = await tex.compile(source, options)
+        if (result.pdf) sources.set(result.pdf, source)
+        return result
+      },
+    } satisfies TexService,
+    createPdfView(element: HTMLElement): HostPdfView {
+      const v = lazyPdfView(element)
+      view = v
+      return {
+        ...v,
+        show: async (bytes) => {
+          const n = ++shows
+          shown = null
+          await v.show(bytes)
+          if (n !== shows || view !== v) return
+          shown = sources.get(bytes) ?? null
+          if (shown !== null) previewHooks.redraw(tabId)
+        },
+      }
+    },
+    async preview(saved: () => Promise<Uint8Array>): Promise<HTMLCanvasElement | null> {
+      const n = shows
+      const source = shown
+      if (source === null || !view) return null
+      // Not compiled since the last save yet: the next compile asks again.
+      if (new TextDecoder().decode(await saved()) !== source) return null
+      const canvas = await view.firstPage()
+      return n === shows ? canvas : null
+    },
   }
 }
 
@@ -121,12 +171,13 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   const plugin = pluginForKind(tab.kind)
   // Kinds with a sidebar get an element in it that outlives the sidebar being hidden.
   const [sidebar] = useState(() => (KINDS[tab.kind].panels.left ? document.createElement('div') : null))
+  const preview = useRef<ReturnType<typeof compiledPreview> | null>(null)
 
   useEffect(() => {
     let cancelled = false
     let mounted: Instance | null = null
     let opened: string | null = null
-    const tex = plugin.services?.includes('tex') && (isTauri || texTestHook())
+    const service = plugin.services?.includes('tex') && (isTauri || texTestHook())
       ? texService(
           tab.id,
           () => {
@@ -136,6 +187,8 @@ export default function PluginEditor({ tab, active }: EditorProps) {
           () => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title,
         )
       : undefined
+    preview.current = service ? compiledPreview(tab.id, service) : null
+    const tex = preview.current?.tex
     void (async () => {
       let stage: 'start' | 'open' = 'start'
       try {
@@ -161,7 +214,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
               await showError(err instanceof Error ? err.message : String(err))
               return false
             }),
-          createPdfView: lazyPdfView,
+          createPdfView: preview.current ? preview.current.createPdfView : lazyPdfView,
           shortcut,
           imageOcr: plugin.id === 'images'
             ? imageOcrService(() => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title)
@@ -229,6 +282,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
       print: it.print && (() => it.print!()),
       actions: it.recognizeText ? { 'ocr-document': () => it.recognizeText!() } : undefined,
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
+      preview: preview.current ? () => preview.current!.preview(() => it.getBytes()) : undefined,
     })
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
     return unregister

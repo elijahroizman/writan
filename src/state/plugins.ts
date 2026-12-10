@@ -48,11 +48,12 @@ export function archiveUrl(plugin: PluginInfo) {
 }
 
 /**
- * Downloaded plugins are served by the app's `wsplugin:` scheme. In a browser or a dev build
- * (`npm run plugins` builds them into public/plugins), they come from the page's own server.
+ * Downloaded plugins are served by the app's `wsplugin:` scheme. In a browser, a dev build or a
+ * test build (`npm run plugins` builds them into plugins/<id>/dist), they come from the page's
+ * own server.
  */
 export function pluginBaseUrl(plugin: PluginInfo) {
-  if (plugin.source.type !== 'download' || !isTauri || import.meta.env.DEV) return `${import.meta.env.BASE_URL}plugins/${plugin.id}/`
+  if (plugin.source.type !== 'download' || !isTauri || import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) return `${import.meta.env.BASE_URL}plugins/${plugin.id}/`
   return isWindows ? `http://wsplugin.localhost/${plugin.id}/` : `wsplugin://localhost/${plugin.id}/`
 }
 

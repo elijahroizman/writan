@@ -305,6 +305,8 @@ export const autosaveHooks = {
 export const previewHooks = {
   /** A tab's document was written to its file. */
   saved: (_tabId: string) => {},
+  /** What a tab's preview shows changed without a save (a LaTeX compile finished). */
+  redraw: (_tabId: string) => {},
   /** A tab is closing. Cancel any preview that still depends on the open editor. */
   closing: (_tabId: string) => {},
 }

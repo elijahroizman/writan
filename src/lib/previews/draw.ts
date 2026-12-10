@@ -1,7 +1,7 @@
 // Draws Home's preview of an open document from what its editor already has: Word's first page
 // and the first slide from the engine's display list (the same items the editor shows, onto a
 // canvas with the fonts already loaded), the top left of the sheet on show, the PDF sidebar's
-// thumbnail of page 1, and the first lines of a note or text file. Nothing here opens or
+// thumbnail of page 1 (a LaTeX file's compiled PDF too), and the first lines of a note or text file. Nothing here opens or
 // lays out a file. Loaded lazily, when a preview is due.
 
 import { draw } from '../../collab/agents/picture'
