@@ -121,6 +121,9 @@ try {
   await page.getByRole('button', { name: 'Select', exact: true }).click()
   await page.mouse.click(across(1, 0.5), box[1].mid)
   await page.locator('.annot-selection').waitFor()
+  // A double-click on highlighted text still selects a word.
+  await page.mouse.click(across(1, 0.15), box[1].mid, { clickCount: 2 })
+  assert.equal((await selected()).trim(), 'juliet', 'double-click on a highlight selects a word')
 
   // Zoomed far out, where a period is under a pixel wide, a drag past a line's end still takes all of it.
   const zoomOut = page.getByRole('button', { name: /zoom out/i }).first()

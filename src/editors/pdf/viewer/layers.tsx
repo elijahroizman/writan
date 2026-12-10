@@ -141,7 +141,8 @@ export const AnnotationLayer = memo(function AnnotationLayer({
       down = { x: e.clientX, y: e.clientY }
     }
     const onClick = (e: MouseEvent) => {
-      if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
+      // A second or third click selects the text under the highlight (a word, a line).
+      if (!down || e.detail > 1 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
       if ((e.target as HTMLElement).closest('.annot-hit, .annot-selection, a, input, select, textarea, button')) return
       // Shift-click extended the text selection.
       if (e.shiftKey) return
