@@ -7,9 +7,7 @@
 // role takes follow Omarchy's T3 Code template, `default/themed/t3code.json.tpl`.
 
 import type { Appearance, RoleColors, ThemeDef } from './themeRuntime'
-import { otherTone, PRESET_THEMES, rgb, toHex6 } from './themeRuntime'
-
-export const OMARCHY_THEME_ID = 'omarchy'
+import { OMARCHY_THEME_ID, otherTone, PRESET_THEMES, rgb, toHex6 } from './themeRuntime'
 
 /** What the app reads (src-tauri/src/omarchy.rs). */
 export interface OmarchyPalette {

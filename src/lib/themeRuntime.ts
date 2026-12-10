@@ -29,6 +29,8 @@ export interface ThemeDef {
 export type Appearance = 'light' | 'dark'
 
 export const DEFAULT_THEME_ID = 'workspace'
+/** The Omarchy theme's (lib/omarchy.ts). Not a published theme's id, so it can't clash with one. */
+export const OMARCHY_THEME_ID = 'omarchy:live'
 
 /**
  * Writan's own, then five of its own in one hue each: the surfaces carry a faint tint of it, layered

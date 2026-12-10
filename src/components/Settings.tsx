@@ -1142,7 +1142,7 @@ function InterfaceSection() {
 }
 
 const newThemeId = () => `custom-${Math.random().toString(36).slice(2, 8)}`
-const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, background: undefined })
+const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, omarchy: undefined, background: undefined })
 
 async function deleteTheme(theme: ThemeDef, remove: (id: string) => void) {
   const detail = theme.published
