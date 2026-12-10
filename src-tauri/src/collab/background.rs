@@ -131,7 +131,10 @@ fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove("WRITAN_PERF_STARTUP_FILE");
+        .env_remove("WRITAN_PERF_STARTUP_FILE")
+        // A server started from the Mac's `writan mcp` mustn't pass the terminal's marker on to
+        // the app it opens, which would take it for the command and quit.
+        .env_remove(crate::command::CLI_ENV);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -298,6 +301,17 @@ pub fn disable() {
     login_item(None);
 }
 
+/// Points the login item at `writan mcp`, for a server a 1.1 login item started with
+/// `--mcp-server` while the app stays closed.
+pub fn renew_login_item() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if Config::load().is_some_and(|c| c.enabled) {
+        if let Ok(exe) = executable() {
+            login_item(Some(&exe));
+        }
+    }
+}
+
 /// Whether a call that comes while Writan is closed may open it.
 pub fn set_launch(on: bool) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -453,8 +467,9 @@ fn opener(launch: bool) -> Option<Opener> {
     launch.then(|| Arc::new(open_app) as Opener)
 }
 
-/// Runs the server until the app stops it. Returns the process's exit code.
-pub fn serve() -> i32 {
+/// Runs the server until the app stops it. Returns the process's exit code: 0 when agents aren't
+/// let in, 1 when something else has the port. `listening` runs once it has the port.
+pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
     let Some(config) = Config::load().filter(|c| c.enabled) else {
         return 0;
     };
@@ -465,6 +480,7 @@ pub fn serve() -> i32 {
         // Another server has the port, likely this one started twice.
         return 1;
     };
+    listening(&config);
     let mut state = Mcp::new(&config.token, &config.key);
     if let Some(dir) = data_dir() {
         state.keep_tools_in(dir.join("mcp-tools.json"));
