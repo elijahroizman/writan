@@ -1,87 +1,20 @@
 #!/bin/sh
-# Installed by Writan (Settings › General › Command line). Reinstall it there after moving the app.
+# Installed by Writan (Settings › General › Command line).
 #
-# writan [file or folder]...
-#   Opens files in tabs and a folder in the sidebar, in the running Writan (or starts it).
-#   A Markdown, text or LaTeX file that doesn't exist yet is created empty first.
+# Runs Writan's own `writan` command (src-tauri/src/command.rs) from the app:
+#   writan [file or folder]...   open files in tabs and a folder in the sidebar
+#   writan mcp                   run the MCP server for AI agents
+#   writan status                show what's running, and where
+# `writan --help` lists the rest.
 
-BUNDLE_ID='@BUNDLE_ID@'
-VERSION='@VERSION@'
-
-usage() {
-  cat <<USAGE
-Usage: writan [options] [file or folder]...
-
-Opens files in Writan tabs and a folder in its sidebar.
-With no arguments, brings Writan to the front.
-
-  writan .             open this folder
-  writan notes.md      open (or create) a file
-  writan a.pdf b.docx  open several files
-
-Options:
-  -h, --help            show this help
-  -v, --version         show the version
-  --default-frontend    start with Writan's own interface instead of a changed one
-                        (if Writan is open, choose View > Use Writan's Own Interface)
-USAGE
-}
-
-status=0
-options=1
-default_frontend=0
-for arg do
-  shift
-  [ $options -eq 1 ] && case "$arg" in
-    -h | --help)
-      usage
-      exit 0
-      ;;
-    -v | --version)
-      echo "Writan $VERSION"
-      exit 0
-      ;;
-    --default-frontend)
-      default_frontend=1
-      continue
-      ;;
-    --)
-      options=0
-      continue
-      ;;
-    -*)
-      echo "writan: unknown option $arg (see writan --help)" >&2
-      exit 2
-      ;;
-  esac
-  if [ ! -e "$arg" ]; then
-    case "$arg" in
-      *.md | *.markdown | *.txt | *.tex)
-        if ! : > "$arg"; then
-          status=1
-          continue
-        fi
-        ;;
-      *)
-        echo "writan: $arg: no such file or folder" >&2
-        status=1
-        continue
-        ;;
-    esac
+app='@APP@'
+if [ ! -x "$app/Contents/MacOS/writan" ]; then
+  # The app moved since this was installed: ask Launch Services where it is now.
+  app=$(/usr/bin/osascript -e 'POSIX path of (path to application id "@BUNDLE_ID@")' 2>/dev/null)
+  app=${app%/}
+  if [ -z "$app" ] || [ ! -x "$app/Contents/MacOS/writan" ]; then
+    echo "writan: can't find Writan. Open it once, then try again." >&2
+    exit 1
   fi
-  # A leading dash would read as an option to open.
-  case "$arg" in
-    -*) arg="./$arg" ;;
-  esac
-  set -- "$@" "$arg"
-done
-
-if [ $# -eq 0 ] && [ $status -ne 0 ]; then
-  exit $status
 fi
-if [ $default_frontend -eq 1 ]; then
-  open -b "$BUNDLE_ID" "$@" --args --default-frontend || exit 1
-  exit $status
-fi
-open -b "$BUNDLE_ID" "$@" || exit 1
-exit $status
+WRITAN_CLI=1 exec "$app/Contents/MacOS/writan" "$@"
