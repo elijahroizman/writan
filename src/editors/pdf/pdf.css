@@ -53,32 +53,27 @@
   inset: auto;
 }
 
-/* Invisible text over the drawing, there to be selected and copied. 10pt matches TEXT_SIZE. */
+/* Takes presses that select text (text/selection.ts) and shows the selection over the glyphs. */
 .text-layer {
-  font-size: calc(var(--u) * 10px);
-  line-height: 1;
-  font-family: sans-serif;
-  white-space: pre;
-  color: transparent;
   cursor: text;
-  user-select: text;
-  -webkit-user-select: text;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.text-layer span {
+.text-selected {
   position: absolute;
-  transform-origin: 0 0;
-}
-
-/* Only the text itself shows as selected, not the gaps WebKit would fill between lines. */
-.text-layer::selection,
-.text-layer br::selection {
-  background: transparent;
-}
-
-.text-layer span::selection {
   background: rgba(79, 140, 255, 0.35);
-  color: transparent;
+  pointer-events: none;
+}
+
+/* The page's text for screen readers. */
+.page-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre-wrap;
 }
 
 .annot-layer {

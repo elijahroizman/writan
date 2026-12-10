@@ -323,14 +323,15 @@ export function scanPdf(scans, { digital = '', blank = 0, footer = '', wrapped =
 
 // This function is sent directly to Playwright by both the regression suite and the benchmark.
 export async function readPdf({ base64, query, render = false }) {
-  const { PdfEngine } = window.ocrApi
+  const { PdfEngine, pdfText } = window.ocrApi
   const engine = await PdfEngine.create()
   try {
     const bytes = Uint8Array.fromBase64(base64)
     const { pages } = await engine.call('open', [bytes.buffer, ''])
     const results = []
-    for (const { key } of pages) {
-      const runs = await engine.call('text', [key])
+    for (const { key, width, height } of pages) {
+      const model = pdfText.buildPageText(await engine.call('glyphs', [key]), [], width, height)
+      const runs = model.lines.map((line) => ({ text: pdfText.textOf(model, line.start, line.end), box: line.box }))
       const stats = await engine.call('pageTextStats', [key])
       const annotations = await engine.call('annotations', [key])
       const hits = query ? await engine.call('search', [key, query, false]) : []
@@ -559,7 +560,7 @@ async function verifySearchablePdf(page, scan) {
   assert(outputBytes.includes(Buffer.from(scan.jpeg)), 'JPEG XObject data must remain byte-identical')
   const [after] = await page.evaluate(readPdf, { base64: output.searchablePdfBytes, query, render: true })
   assert(normalize(after.text).includes(english[0]), after.text)
-  assert(after.hits.length > 0 && after.hits[0].length > 0)
+  assert(after.hits.length > 0 && after.hits[0].boxes.length > 0)
   assert.equal(after.pixelHash, before.pixelHash, 'The searchable text layer must leave rendered pixels identical')
   console.log('PASS  PDFium extracts and searches injected English text with identical source bytes, JPEG stream and rendered pixels')
 
@@ -840,7 +841,7 @@ async function verifyTransformsAndCancellation(page, scan) {
     assert(targetWord, `Expected word "quick" in ${name} OCR result`)
     const injected = await ocrPdf(page, scanPdf([scanInfo]), ['eng'])
     const [pageInfo] = await page.evaluate(readPdf, { base64: injected.searchablePdfBytes, query: 'quick' })
-    const matchBoxes = pageInfo.hits.flat()
+    const matchBoxes = pageInfo.hits.flatMap((m) => m.boxes)
     assert(matchBoxes.length > 0, `PDFium search missed "quick" on ${name} PDF`)
     const hitBox = matchBoxes[0]
     const scaleX = (scanInfo.width * 72 / 96) / result.widthPx

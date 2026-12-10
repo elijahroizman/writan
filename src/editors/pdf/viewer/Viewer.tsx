@@ -6,7 +6,6 @@ import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { Layout, ZoomMode } from './layout'
 import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
-import { clearTextSelection } from './layers'
 import { PageRenderer } from './PageRenderer'
 import { useDarkPage } from '../../../engine/pageColors'
 
@@ -22,6 +21,10 @@ export interface ViewerHandle {
   hitTest(clientX: number, clientY: number): { index: number; x: number; y: number } | null
   /** Hold a page in place, and keep it the current page, across an edit that reshapes it. */
   hold(index: number): void
+  /** The page under a point on screen, or the nearest one, and the spot (points) on it, which may be off the page. */
+  locate(clientX: number, clientY: number): { index: number; x: number; y: number } | null
+  /** The scrolling element that holds the pages. */
+  scroller(): HTMLDivElement | null
 }
 
 export interface PageSlot {
@@ -116,11 +119,6 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     const release = () => {
       held.current = false
     }
-    // WebView2 and Chromium keep the selection when the click lands between pages.
-    const onDown = (e: PointerEvent) => {
-      if (e.button === 0 && !(e.target as Element).closest('.page')) clearTextSelection(el)
-    }
-    el.addEventListener('pointerdown', onDown)
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.addEventListener(type, release, { passive: true })
     const resize = new ResizeObserver(() => {
       if (!el.clientWidth) return // hidden
@@ -131,7 +129,6 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     return () => {
       cancelAnimationFrame(frame)
       el.removeEventListener('scroll', onScroll)
-      el.removeEventListener('pointerdown', onDown)
       for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.removeEventListener(type, release)
       resize.disconnect()
     }
@@ -337,6 +334,19 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         if (x < 0 || py < 0 || x > l.widths[i] || py > l.heights[i]) return null
         return { index: i, x: x / l.unit, y: py / l.unit }
       },
+      locate(clientX, clientY) {
+        const el = scrollRef.current
+        const l = layoutRef.current
+        if (!el || !l.tops.length) return null
+        const r = el.getBoundingClientRect()
+        const y = el.scrollTop + clientY - r.top
+        let i = pageAt(l, y)
+        // In the gap below a page, the nearer of it and the next.
+        if (i + 1 < l.tops.length && y > l.tops[i] + l.heights[i] && l.tops[i + 1] - y < y - (l.tops[i] + l.heights[i])) i++
+        const x = el.scrollLeft + clientX - r.left - pageLeft(l, i)
+        return { index: i, x: x / l.unit, y: (y - l.tops[i]) / l.unit }
+      },
+      scroller: () => scrollRef.current,
     }),
     [zoomTo, viewport, onPageChange],
   )
@@ -405,13 +415,6 @@ const PageView = memo(function PageView({
   const height = layout.heights[index]
   const geometry = useRef({ top, left })
   geometry.current = { top, left }
-
-  // A selection that ends on this page would snap to the page list once the page is gone, and
-  // swallow whatever pages are put back before it.
-  useLayoutEffect(() => {
-    const el = pageRef.current!
-    return () => clearTextSelection(el)
-  }, [])
 
   useEffect(() => {
     const r = new PageRenderer(hostRef.current!, pageRef.current!, store)
