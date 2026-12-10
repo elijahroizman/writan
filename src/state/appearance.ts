@@ -8,7 +8,7 @@
 import { create } from 'zustand'
 import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
-import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
+import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
 import { setPageColors } from '../engine/pageColors'
 import { useWorkspace } from './workspace'
@@ -88,7 +88,7 @@ function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
     // before version 2, a retired built-in's id moves to Writan's own (after that, it can name a
     // theme in the themes folder).
     const retired = (id: unknown) => p.v !== VERSION && RETIRED_THEME_IDS.includes(id as string)
-    const known = (id: unknown) => typeof id === 'string' && !retired(id) && (PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
+    const known = (id: unknown) => typeof id === 'string' && !retired(id) && (id === OMARCHY_THEME_ID || PRESET_THEMES.some((t) => t.id === id) || custom.some((t) => t.id === id) || isThemeId(id))
     return { light: known(p.light) ? (p.light as string) : DEFAULT_THEME_ID, dark: known(p.dark) ? (p.dark as string) : DEFAULT_THEME_ID, custom }
   } catch {
     return none
@@ -146,13 +146,9 @@ export const useAppearance = create<AppearanceState>((set, get) => {
   }
 })
 
-/**
- * Built-in, then Omarchy's on Omarchy, then published, then the user's own. A custom theme with a
- * published one's id wins, and Omarchy's wins over a published one with its id.
- */
+/** Built-in, then Omarchy's on Omarchy, then published, then the user's own. A custom theme with a published one's id wins. */
 export function allThemes(custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy): ThemeDef[] {
   const mine = new Set(custom.map((t) => t.id))
-  if (omarchy) mine.add(omarchy.id)
   return [...PRESET_THEMES, ...(omarchy ? [omarchy] : []), ...published.filter((t) => !mine.has(t.id)), ...custom]
 }
 export const themeById = (id: string, custom = useAppearance.getState().custom, published = useAppearance.getState().published, omarchy = useAppearance.getState().omarchy) =>

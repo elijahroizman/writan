@@ -51,7 +51,7 @@ await run({ colors: tokyo }, async (page) => {
   check('Omarchy’s background is the panel', (await css(page, '--panel')) === '#1a1b26', await css(page, '--panel'))
   check('its text and accent are Writan’s', (await css(page, '--fg')) === '#a9b1d6' && (await css(page, '--accent')) === '#7aa2f7', `${await css(page, '--fg')} ${await css(page, '--accent')}`)
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')))
-  check('it becomes the theme in use for light and dark', stored?.light === 'omarchy' && stored?.dark === 'omarchy', JSON.stringify(stored))
+  check('it becomes the theme in use for light and dark', stored?.light === 'omarchy:live' && stored?.dark === 'omarchy:live', JSON.stringify(stored))
   check('the interface takes Omarchy’s monospace font', /monospace/.test(await page.evaluate(() => getComputedStyle(document.querySelector('.titlebar') ?? document.body).fontFamily)))
   await openAppearance(page)
   check('Settings lists the Omarchy theme', (await omarchyCard(page).count()) === 1)

@@ -139,6 +139,7 @@ fn corner_radius() -> Option<u32> {
 }
 
 /// `{"option": "decoration:rounding", "int": 8, ...}` from `hyprctl -j getoption`.
+#[cfg(any(target_os = "linux", test))]
 fn parse_radius(json: &str) -> Option<u32> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     value
