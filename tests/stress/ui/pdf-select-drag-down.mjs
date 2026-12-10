@@ -43,27 +43,28 @@ const file = '/tmp/writan-stress/select-drag-down.pdf'
 const { browser, page, logs } = await launch({
   viewport: { width: 1400, height: 1100 },
 })
+await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
 try {
   writeFileSync(file, pdf())
   await start(page)
   await open(page, file)
-  await page.waitForFunction(() => document.querySelectorAll('.text-layer span[data-run]').length >= 8)
-  const box = await page.evaluate(() =>
-    [...document.querySelectorAll('.text-layer span[data-run]')].map((s) => {
-      const r = s.getBoundingClientRect()
-      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
-    }),
-  )
+  await page.waitForSelector('.text-layer[data-ready]')
   const layer = await page.locator('.text-layer').first().boundingBox()
-  const length = () => page.evaluate(() => window.getSelection().toString().length)
-  const top = box[0]
-  const bottom = box[box.length - 1]
+  const u = layer.width / 612
+  // The first and last lines' boxes, from their baselines and 12pt type.
+  const lineBox = ([y, x, size, text]) => ({ left: layer.x + x * u, right: layer.x + (x + text.length * size * 0.5) * u, top: layer.y + (792 - y - size * 0.75) * u, bottom: layer.y + (792 - y + size * 0.2) * u })
+  const length = async () => {
+    await page.evaluate(() => navigator.clipboard.writeText(''))
+    await page.keyboard.press('ControlOrMeta+c')
+    return (await page.evaluate(() => navigator.clipboard.readText())).length
+  }
+  const top = lineBox(RUNS[0])
+  const bottom = lineBox(RUNS[RUNS.length - 1])
   for (const [where, x] of [
     ['the left margin', layer.x + 20],
     ['the middle of the page', top.left + (top.right - top.left) / 2],
     ['the right margin', layer.x + layer.width - 30],
   ]) {
-    await page.evaluate(() => window.getSelection().removeAllRanges())
     await page.mouse.move(top.left + 5, (top.top + top.bottom) / 2)
     await page.mouse.down()
     let prev = 0

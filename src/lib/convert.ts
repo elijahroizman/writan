@@ -1,7 +1,6 @@
 // One-click file conversion (Office formats, clean LLM-ready Markdown, PDF) and bundling
 // multiple open tabs into a single PDF.
 
-import type { TextRun } from '../editors/pdf/engine/protocol'
 import { KINDS } from './kinds'
 import * as platform from './platform'
 import type { PdfOcrProgress } from './ocr/pdfOcr'
@@ -321,15 +320,16 @@ export async function bundleTabsToPdf(
 
 /** Extracts clean Markdown text from a PDF using PDFium. */
 async function pdfToMarkdown(bytes: Uint8Array, password = ''): Promise<string> {
-  const { PdfEngine } = await import('../editors/pdf/engine/client')
+  const [{ PdfEngine }, { buildPageText, textOf }] = await Promise.all([import('../editors/pdf/engine/client'), import('../editors/pdf/text/model')])
   const engine = await PdfEngine.create()
   try {
     const opened = await engine.call('open', [bytes.slice().buffer, password])
     const multi = opened.pages.length > 1
     const sections: string[] = []
     for (let i = 0; i < opened.pages.length; i++) {
-      const runs = await engine.call('text', [opened.pages[i].key])
-      const text = formatPdfPageRuns(runs)
+      const page = opened.pages[i]
+      const glyphs = await engine.call('glyphs', [page.key])
+      const text = textOf(buildPageText(glyphs, [], page.width, page.height)).trim()
       if (!text) continue
       sections.push(multi ? `## Page ${i + 1}\n\n${text}` : text)
     }
@@ -339,23 +339,3 @@ async function pdfToMarkdown(bytes: Uint8Array, password = ''): Promise<string> 
   }
 }
 
-function formatPdfPageRuns(runs: TextRun[]): string {
-  const sorted = [...runs]
-    .filter((r) => r.text.trim().length > 0)
-    .sort((a, b) => (Math.abs(a.box.y - b.box.y) > 4 ? a.box.y - b.box.y : a.box.x - b.box.x))
-  const lines: string[] = []
-  let currentY: number | null = null
-  let currentLine = ''
-  for (const r of sorted) {
-    if (currentY !== null && Math.abs(r.box.y - currentY) > 4) {
-      if (currentLine.trim()) lines.push(currentLine.trim())
-      currentLine = r.text
-      currentY = r.box.y
-    } else {
-      currentLine = currentLine ? `${currentLine} ${r.text}` : r.text
-      currentY ??= r.box.y
-    }
-  }
-  if (currentLine.trim()) lines.push(currentLine.trim())
-  return lines.join('\n')
-}

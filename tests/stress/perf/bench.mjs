@@ -430,6 +430,72 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-select') {
+    // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
+    // a column and into the next. Works with any build: the old text layer or the new one.
+    const file = target ?? `${root}generated/normal-paper.pdf`
+    const TEXT = '.text-layer span[data-run], .text-layer[data-ready]'
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForSelector(`.view[data-active="true"] ${TEXT.split(', ').map((s) => `.page[data-page-number="1"] ${s}`).join(', ')}`, { timeout: 30000 })
+    const textMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    // Scroll halfway and time until a page in view can be selected.
+    await resetProbe(page)
+    const scrollMs = await page.evaluate(async (TEXT) => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const t = performance.now()
+      scroller.scrollTop = scroller.scrollHeight * 0.5
+      const view = scroller.getBoundingClientRect()
+      const ready = () =>
+        [...scroller.querySelectorAll('.page')].some((page) => {
+          const r = page.getBoundingClientRect()
+          return r.top < view.bottom && r.bottom > view.top && page.querySelector(TEXT)
+        })
+      while (!ready() && performance.now() - t < 10000) await new Promise((r) => requestAnimationFrame(r))
+      return ready() ? performance.now() - t : null
+    }, TEXT)
+    const scrollMT = await finishProbe(page)
+
+    // A drag from the top of the left column of the page in view, down it and across into the
+    // right column, in 40 moves.
+    const spot = await page.evaluate(() => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const view = scroller.getBoundingClientRect()
+      const page = [...scroller.querySelectorAll('.page')].find((p) => {
+        const r = p.getBoundingClientRect()
+        return r.top >= view.top - 1 && r.top < view.top + view.height / 2
+      }) ?? [...scroller.querySelectorAll('.page')].find((p) => p.getBoundingClientRect().bottom > view.top + 100)
+      page.scrollIntoView({ block: 'start' })
+      const r = page.getBoundingClientRect()
+      return { x: r.x, y: r.y, u: r.width / 612, bottom: Math.min(r.bottom, view.bottom) }
+    })
+    await page.waitForTimeout(300)
+    const at = (x, y) => ({ x: spot.x + x * spot.u, y: Math.min(spot.bottom - 4, spot.y + (792 - y) * spot.u) })
+    const from = at(56, 740)
+    await resetProbe(page)
+    const tSelect = performance.now()
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    for (let i = 1; i <= 40; i++) {
+      // Down the left column for 30 moves, then across into the right one.
+      const p = i <= 30 ? at(200, 740 - (i / 30) * 300) : at(200 + ((i - 30) / 10) * 250, 440)
+      await page.mouse.move(p.x, p.y)
+    }
+    await page.mouse.up()
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const selectMs = performance.now() - tSelect
+    const selectMT = await finishProbe(page)
+    const heapMb = await page.evaluate(() => (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null))
+    const mainThread = summarizeMainThread({ open: openMT, scroll: scrollMT, select: selectMT })
+    if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'xlsx') {
     const file = target ?? `${root}generated/large-sheet.xlsx`
     if (warm) await page.waitForTimeout(3000)

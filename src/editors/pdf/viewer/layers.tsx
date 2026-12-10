@@ -1,4 +1,4 @@
-// Layers drawn over a page: invisible selectable text, links and form fields, the selected
+// Layers drawn over a page: the text selection, links and form fields, the selected
 // annotation's handles, live drawing, the new-text box and search highlights. Positions are in
 // points and scale with the page through the `--u` (CSS pixels per point) variable.
 
@@ -6,9 +6,10 @@ import type { PdfAnnotationObject, PdfInkAnnoObject } from '@embedpdf/models'
 import { PdfAnnotationSubtype } from '@embedpdf/models'
 import type { CSSProperties } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { Annot, Box, PageInfo, TextRun } from '../engine/protocol'
+import { matchIds, type Annot, type Box, type Match, type PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
-import { wordPart } from '../ocr'
+import { idBoxes, rangeBoxes, textOf, type PageText } from '../text/model'
+import type { TextSelection } from '../text/selection'
 import { isWebLink } from '../../../lib/platform'
 import { resizeScale } from './layout'
 
@@ -21,24 +22,12 @@ export const pos = (b: Box): CSSProperties => ({
 
 // ── Text
 
-/** Font size (points) of the invisible text; each line is scaled from it to its real size. */
-const TEXT_SIZE = 10
-
-let measureCtx: CanvasRenderingContext2D | null = null
-function textWidth(text: string) {
-  if (!measureCtx) {
-    measureCtx = document.createElement('canvas').getContext('2d')!
-    measureCtx.font = '100px sans-serif'
-  }
-  return measureCtx.measureText(text).width / 100
-}
-
 /**
- * Invisible text laid over the drawing so it can be selected, copied and highlighted. `recognized`
- * is set once text has been recognized on a scanned page, which adds its words.
+ * The page's text in reading order (text/model.ts), once it has been read. `recognized` changes
+ * when text recognized on a scanned page is added.
  */
-export const TextLayer = memo(function TextLayer({ store, index, page, recognized }: { store: DocStore; index: number; page: PageInfo; recognized?: boolean }) {
-  const [runs, setRuns] = useState<TextRun[] | null>(null)
+export function usePageText(store: DocStore, index: number, page: PageInfo): PageText | null {
+  const [text, setText] = useState<PageText | null>(() => store.textOf(index) ?? null)
   const indexRef = useRef(index)
   indexRef.current = index
   const ocrRev = useSyncExternalStore(
@@ -51,302 +40,38 @@ export const TextLayer = memo(function TextLayer({ store, index, page, recognize
     const job = new AbortController()
     store
       .getText(indexRef.current, job.signal)
-      .then((r) => !job.signal.aborted && setRuns(r))
+      .then((t) => !job.signal.aborted && setText(t))
       .catch(() => {})
     return () => job.abort()
-  }, [store, page.key, page.rotation, recognized, ocrRev])
+  }, [store, page.key, page.rotation, ocrRev])
+  return text
+}
 
-  const children = useMemo(() => {
-    if (!runs) return null
-    const out: React.ReactNode[] = []
-    let prev: TextRun | null = null
-    runs.forEach((run, i) => {
-      if (prev) {
-        const sameLine = !run.vertical && !prev.vertical && Math.abs(run.box.y + run.box.h / 2 - (prev.box.y + prev.box.h / 2)) < prev.box.h / 2
-        out.push(sameLine ? ' ' : <br key={`b${i}`} />)
-      }
-      prev = run
-      const { x, y, w, h } = run.box
-      // Every span uses the layer's one font size and is scaled to fit its box. A font size per
-      // line (OCR text has a slightly different one on each) makes WebKit build a font for each
-      // and crawl while scrolling.
-      const size = (run.vertical ? w : h) / TEXT_SIZE
-      const natural = textWidth(run.text) * TEXT_SIZE
-      const stretch = natural > 0 ? (run.vertical ? h : w) / natural : 1
-      const style: CSSProperties = run.vertical
-        ? { left: `calc(var(--u) * ${x + w}px)`, top: `calc(var(--u) * ${y}px)`, transform: `rotate(90deg) scale(${stretch}, ${size})` }
-        : { left: `calc(var(--u) * ${x}px)`, top: `calc(var(--u) * ${y}px)`, transform: `scale(${stretch}, ${size})` }
-      out.push(
-        <span key={i} data-run={i} data-vertical={run.vertical || undefined} style={style}>
-          {run.text}
-        </span>,
-      )
-    })
-    return out
-  }, [runs])
-
+/**
+ * The page's part of the text selection, drawn over the glyphs it covers, and the page's text for
+ * screen readers. Presses on it start a selection (TextSelection.attach).
+ */
+export const TextLayer = memo(function TextLayer({ store, index, page, selection }: { store: DocStore; index: number; page: PageInfo; selection: TextSelection }) {
+  const text = usePageText(store, index, page)
+  const range = useSyncExternalStore(selection.subscribe, () => {
+    const r = selection.rangeOn(index)
+    return r ? `${r[0]}:${r[1]}` : ''
+  })
+  const boxes = useMemo(() => {
+    if (!text || !range) return []
+    const [start, end] = range.split(':').map(Number)
+    return rangeBoxes(text, start, end)
+  }, [text, range])
+  const spoken = useMemo(() => (text ? textOf(text) : ''), [text])
   return (
-    <div className="text-layer" data-key={page.key} onMouseDown={dragSelect}>
-      {children}
+    <div className="text-layer" data-key={page.key} data-ready={text ? '' : undefined}>
+      {boxes.map((b, i) => (
+        <div key={i} className="text-selected" style={pos(b)} />
+      ))}
+      <div className="page-text">{spoken}</div>
     </div>
   )
 })
-
-// ── Selecting text with the mouse
-
-type Caret = { node: Node; offset: number }
-
-/**
- * Selects text by pressing and dragging. The browser's own selection over this layer jumps
- * whenever the pointer is between lines or beside them: it places the caret by the layer's
- * invisible line breaks, which are stacked at the top of the page, not by where the text is. Here
- * each end goes to the text nearest the pointer instead. Double and triple clicks stay the
- * browser's (a word, a line).
- */
-function dragSelect(e: React.MouseEvent<HTMLElement>) {
-  if (e.button !== 0 || e.detail > 1 || e.metaKey || e.ctrlKey || e.altKey) return
-  const pages = e.currentTarget.closest('.pdf-pages')
-  const sel = window.getSelection()
-  if (!pages || !sel) return
-  const scroller = pages.closest<HTMLElement>('.pdf-container')
-  const at = (x: number, y: number) => {
-    const layer = layerAt(pages, x, y)
-    return layer ? caretIn(layer, x, y) : null
-  }
-  // Shift-click extends the selection already on the pages.
-  const start: Caret | null = e.shiftKey && sel.anchorNode && pages.contains(sel.anchorNode) ? { node: sel.anchorNode, offset: sel.anchorOffset } : at(e.clientX, e.clientY)
-  if (!start) return
-  e.preventDefault()
-  scroller?.focus({ preventScroll: true })
-  let last = { x: e.clientX, y: e.clientY }
-  let end = start
-  const extend = () => {
-    end = at(last.x, last.y) ?? end
-    sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
-  }
-  extend()
-  // Near or past the edge of the view, the pages scroll and the selection follows.
-  let frame = 0
-  let moveFrame = 0
-  const scroll = () => {
-    frame = 0
-    if (!scroller) return
-    const r = scroller.getBoundingClientRect()
-    const edge = 16
-    const speed = (p: number, lo: number, hi: number) => (p < lo + edge ? Math.max(-40, p - lo - edge) : p > hi - edge ? Math.min(40, p - hi + edge) : 0)
-    const dx = speed(last.x, r.left, r.right)
-    const dy = speed(last.y, r.top, r.bottom)
-    if (!dx && !dy) return
-    scroller.scrollBy(dx / 2, dy / 2)
-    extend()
-    frame = requestAnimationFrame(scroll)
-  }
-  const move = (ev: MouseEvent) => {
-    last = { x: ev.clientX, y: ev.clientY }
-    moveFrame ||= requestAnimationFrame(() => {
-      moveFrame = 0
-      extend()
-    })
-    frame ||= requestAnimationFrame(scroll)
-  }
-  const up = () => {
-    cancelAnimationFrame(frame)
-    if (moveFrame) {
-      cancelAnimationFrame(moveFrame)
-      moveFrame = 0
-      extend()
-    }
-    window.removeEventListener('mousemove', move)
-    window.removeEventListener('mouseup', up)
-    window.removeEventListener('blur', up)
-  }
-  window.addEventListener('mousemove', move)
-  window.addEventListener('mouseup', up)
-  window.addEventListener('blur', up)
-}
-
-/** The text layer of the page under (or else nearest) a point, if its text has loaded. */
-function layerAt(pages: Element, x: number, y: number): HTMLElement | null {
-  let best: HTMLElement | null = null
-  let bestDist = Infinity
-  for (const page of pages.querySelectorAll<HTMLElement>('.page')) {
-    const r = page.getBoundingClientRect()
-    const d = Math.max(r.top - y, 0, y - r.bottom) * 4 + Math.max(r.left - x, 0, x - r.right)
-    if (d < bestDist) {
-      bestDist = d
-      best = page
-    }
-  }
-  const layer = best?.querySelector<HTMLElement>('.text-layer')
-  return layer?.querySelector('span[data-run]') ? layer : null
-}
-
-/**
- * The place in `layer`'s text nearest a point: in the run under it; else in the nearest run on
- * the same line, unless the point is over another column's text; else, between lines, in the
- * nearest run on the line nearest it vertically.
- */
-function caretIn(layer: HTMLElement, x: number, y: number): Caret | null {
-  const spans = [...layer.querySelectorAll<HTMLElement>('span[data-run]')]
-  const all = spans.map((span) => span.getBoundingClientRect())
-  const dxOf = (r: DOMRect) => Math.max(r.left - x, 0, x - r.right)
-  const dyOf = (r: DOMRect, y: number) => Math.max(r.top - y, 0, y - r.bottom)
-  // The run nearest the point along the line through `y`. A run there that pokes out of its line
-  // (a superscript, a tall bracket) brings the rest of that line with it.
-  const mid = (r: DOMRect) => (r.top + r.bottom) / 2
-  // A vertical run (a rotated label) spans several lines and brings none of them.
-  const verticalRun = spans.map((span) => span.dataset.vertical !== undefined)
-  const sameLine = (a: number, b: number) =>
-    !verticalRun[a] &&
-    !verticalRun[b] &&
-    ((mid(all[a]) >= all[b].top && mid(all[a]) <= all[b].bottom) ||
-      (mid(all[b]) >= all[a].top && mid(all[b]) <= all[a].bottom))
-  const rowAt = (y: number) => {
-    const hits = all.flatMap((r, i) => (dyOf(r, y) ? [] : [i]))
-    // Only the shortest runs there bring their lines along: a drop cap beside the line would bring
-    // the lines under it too.
-    const least = Math.min(...hits.map((h) => all[h].height))
-    const from = hits.filter((h) => all[h].height <= least * 1.5)
-    let row = -1
-    for (let i = 0; i < all.length; i++) {
-      if ((hits.includes(i) || from.some((h) => sameLine(h, i))) && (row < 0 || dxOf(all[i]) < dxOf(all[row]))) row = i
-    }
-    return row
-  }
-  let inside = -1
-  let near = -1
-  let lineNear = -1
-  for (let i = 0; i < all.length; i++) {
-    const r = all[i]
-    // Overlapping runs (letters drawn twice, a ligature split in two): the smaller one.
-    if (!dxOf(r) && !dyOf(r, y) && (inside < 0 || r.width * r.height < all[inside].width * all[inside].height)) inside = i
-    if (near < 0 || Math.hypot(dxOf(r), dyOf(r, y)) < Math.hypot(dxOf(all[near]), dyOf(all[near], y))) near = i
-    if (lineNear < 0 || dyOf(r, y) < dyOf(all[lineNear], y) || (dyOf(r, y) === dyOf(all[lineNear], y) && dxOf(r) < dxOf(all[lineNear]))) lineNear = i
-  }
-  // Whether two runs are in one column: every run between them in reading order is between them
-  // on the page too. Between a line and one in the next column come the rest of the first column.
-  const sameColumn = (a: number, b: number) => {
-    const [i, j] = a < b ? [a, b] : [b, a]
-    const top = Math.min(all[i].top, all[j].top) - all[i].height
-    const bottom = Math.max(all[i].bottom, all[j].bottom) + all[i].height
-    for (let k = i + 1; k < j; k++) if (all[k].top < top || all[k].bottom > bottom) return false
-    return true
-  }
-  // Between lines, the point belongs to the line just above or below it, not to a longer line
-  // further away whose end is nearer: it moves onto the nearest line first, if that's in the same
-  // column as the nearest run.
-  let row = rowAt(y)
-  if (row < 0 && lineNear >= 0) {
-    const r = all[lineNear]
-    row = rowAt(y < r.top ? r.top + 0.5 : r.bottom - 0.5)
-    if (row >= 0 && near >= 0 && !sameColumn(row, near)) row = near
-  }
-  const index = inside >= 0 ? inside : row >= 0 && (near < 0 || dxOf(all[near]) > 0 || sameColumn(row, near)) ? row : near
-  const span = spans[index] as HTMLElement | undefined
-  const text = span?.firstChild
-  if (!span || !text) return null
-  // Within the run's length, the browser's own hit test (moved onto the run's line) handles
-  // right-to-left and mixed text. It can land in an overlapping run, so it's only taken when it
-  // stays in this one. Before or past the run, the offset is its start or end.
-  const r = span.getBoundingClientRect()
-  const vertical = span.dataset.vertical !== undefined
-  const px = Math.min(Math.max(x, r.left + 0.5), r.right - 0.5)
-  const py = Math.min(Math.max(y, r.top + 0.5), r.bottom - 0.5)
-  const hit = (vertical ? y >= r.top && y <= r.bottom : x >= r.left && x <= r.right) ? caretFromPoint(px, py) : null
-  return { node: text, offset: hit?.node === text ? hit.offset : offsetIn(text, x, y) }
-}
-
-function caretFromPoint(x: number, y: number): Caret | null {
-  const doc = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null }
-  if (doc.caretPositionFromPoint) {
-    const p = doc.caretPositionFromPoint(x, y)
-    return p && { node: p.offsetNode, offset: p.offset }
-  }
-  const range = doc.caretRangeFromPoint?.(x, y)
-  return range ? { node: range.startContainer, offset: range.startOffset } : null
-}
-
-/** How many of a run's characters come before a point, along the direction its text runs. */
-function offsetIn(text: Node, x: number, y: number) {
-  const length = text.textContent?.length ?? 0
-  const range = document.createRange()
-  const centers: number[] = []
-  const units: number[] = []
-  const rects: DOMRect[] = []
-  for (let i = 0; i < length; ) {
-    const code = text.textContent!.charCodeAt(i)
-    const n = code >= 0xd800 && code < 0xdc00 && i + 1 < length ? 2 : 1
-    range.setStart(text, i)
-    range.setEnd(text, i + n)
-    rects.push(range.getBoundingClientRect())
-    units.push(n)
-    i += n
-  }
-  if (!rects.length) return 0
-  const first = rects[0]
-  const lastRect = rects[rects.length - 1]
-  const vertical = rects.length > 1 && Math.abs(lastRect.top - first.top) > Math.abs(lastRect.left - first.left)
-  const sign = (vertical ? lastRect.top - first.top : lastRect.left - first.left) < 0 ? -1 : 1
-  for (const r of rects) centers.push(sign * (vertical ? r.top + r.height / 2 : r.left + r.width / 2))
-  const p = sign * (vertical ? y : x)
-  let offset = 0
-  for (let i = 0; i < centers.length && centers[i] < p; i++) offset += units[i]
-  return offset
-}
-
-/**
- * Drops a text selection that reaches into the pages (or `within`). Clicks that a tool handles
- * itself, and pages leaving the DOM, would otherwise leave it behind or let it grow.
- */
-export function clearTextSelection(within?: Node) {
-  const sel = window.getSelection()
-  if (!sel?.rangeCount) return
-  for (const root of within ? [within] : document.querySelectorAll('.pdf-pages')) {
-    for (let i = 0; i < sel.rangeCount; i++) {
-      if (sel.getRangeAt(i).intersectsNode(root)) return sel.removeAllRanges()
-    }
-  }
-}
-
-/**
- * Text picked by the current selection, per page: [first, last] PDFium character indices (-1 when
- * none), and boxes around picked words that were recognized on a scanned page.
- */
-export async function selectedCharacters(store: DocStore): Promise<{ index: number; key: number; start: number; end: number; boxes: Box[] }[]> {
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return []
-  const range = sel.getRangeAt(0)
-  const byKey = new Map<number, { start: number; end: number; boxes: Box[] }>()
-  for (const layer of document.querySelectorAll<HTMLElement>('.text-layer')) {
-    if (!range.intersectsNode(layer)) continue
-    const key = Number(layer.dataset.key)
-    const index = store.pages.findIndex((p) => p.key === key)
-    if (index === -1) continue
-    const runs = await store.getText(index)
-    for (const span of layer.querySelectorAll<HTMLElement>('span[data-run]')) {
-      if (!range.intersectsNode(span)) continue
-      const run = runs[Number(span.dataset.run)]
-      if (!run) continue
-      const textNode = span.firstChild
-      let from = 0
-      let to = run.text.length
-      if (textNode && range.startContainer === textNode) from = range.startOffset
-      if (textNode && range.endContainer === textNode) to = range.endOffset
-      if (to <= from) continue
-      const have = byKey.get(key) ?? { start: -1, end: -1, boxes: [] }
-      byKey.set(key, have)
-      if (run.ocr) {
-        have.boxes.push(wordPart(run, from, Math.min(to, run.text.length)))
-        continue
-      }
-      const start = run.map[from]
-      const end = run.map[Math.min(to, run.map.length) - 1]
-      have.start = have.start === -1 ? start : Math.min(have.start, start)
-      have.end = Math.max(have.end, end)
-    }
-  }
-  return [...byKey].map(([key, r]) => ({ key, index: store.pages.findIndex((p) => p.key === key), ...r }))
-}
 
 // ── Annotations, links and form fields
 
@@ -419,13 +144,12 @@ export const AnnotationLayer = memo(function AnnotationLayer({
       if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
       if ((e.target as HTMLElement).closest('.annot-hit, .annot-selection, a, input, select, textarea, button')) return
       // Shift-click extended the text selection.
-      if (e.shiftKey && !window.getSelection()?.isCollapsed) return
+      if (e.shiftKey) return
       const r = pageEl.getBoundingClientRect()
       const x = (e.clientX - r.left) / unit
       const y = (e.clientY - r.top) / unit
       const hit = annots.find((a) => MARKUP.has(a.type) && markupBoxes(a).some((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h))
       if (hit) {
-        window.getSelection()?.removeAllRanges()
         actions.select({ key: page.key, id: hit.id })
       } else if (selectedId) actions.select(null)
     }
@@ -472,7 +196,6 @@ export const AnnotationLayer = memo(function AnnotationLayer({
               onPointerDown={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
-                window.getSelection()?.removeAllRanges()
                 actions.select({ key: page.key, id: a.id })
               }}
             />
@@ -674,7 +397,6 @@ export function DrawLayer({ unit, color, width, strokes, onStroke }: { unit: num
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()
-        clearTextSelection()
         const el = e.currentTarget
         el.setPointerCapture(e.pointerId)
         const r = el.getBoundingClientRect()
@@ -726,7 +448,6 @@ export function TextToolLayer({ unit, onPlace }: { unit: number; onPlace(x: numb
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()
-        clearTextSelection()
         const r = e.currentTarget.getBoundingClientRect()
         onPlace((e.clientX - r.left) / unit, (e.clientY - r.top) / unit)
       }}
@@ -778,7 +499,18 @@ export function TextDraft({ x, y, unit, fontSize, color, onDone }: { x: number; 
 
 // ── Search
 
-export function SearchLayer({ boxes, current }: { boxes: Box[][]; current: number }) {
+/** Search matches on a page, over the glyphs they cover once the page's text has come. */
+export function SearchLayer({ store, index, page, matches, current }: { store: DocStore; index: number; page: PageInfo; matches: Match[]; current: number }) {
+  const text = usePageText(store, index, page)
+  const boxes = useMemo(
+    () =>
+      matches.map((m) => {
+        if (!text) return m.boxes
+        const own = idBoxes(text, matchIds(m))
+        return own.length ? own : m.boxes
+      }),
+    [text, matches],
+  )
   return (
     <div className="search-layer">
       {boxes.map((match, i) =>

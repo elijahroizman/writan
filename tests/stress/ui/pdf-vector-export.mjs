@@ -538,18 +538,23 @@ async function inspectExport(page, { sizes, expected, contiguous = [], imageCoun
     const engine = await viewerEngine.constructor.create()
     const signal = AbortSignal.timeout(15000)
     const call = (method, ...args) => engine.call(method, args, { signal })
+    const { buildPageText, textOf } = (await window.__loadPdfOcrTestApi()).pdfText
     try {
       const { pages } = await call('open', tab.bytes.slice().buffer, '')
       const details = []
       for (const [index, info] of pages.entries()) {
-        const runs = await call('text', info.key)
+        // The page's lines in reading order, as selecting and copying reads them.
+        const model = buildPageText(await call('glyphs', info.key), [], info.width, info.height)
+        const runs = model.lines.map((l) => ({ text: textOf(model, l.start, l.end), ids: Array.from(model.ids.slice(l.start, l.end)), codes: Array.from(model.codes.slice(l.start, l.end)), box: l.box }))
         const hits = {}
+        const counts = {}
         for (const phrase of [...(expected[index] ?? []), ...searchEverywhere, ...absent]) {
           const matches = await call('search', info.key, phrase, true)
-          hits[phrase] = matches.some((boxes) => boxes.some(({ w, h }) => w > 0 && h > 0))
+          hits[phrase] = matches.some(({ boxes }) => boxes.some(({ w, h }) => w > 0 && h > 0))
+          counts[phrase] = matches.length
         }
         const links = annotations ? (await call('annotations', info.key)).filter((annot) => annot.link) : []
-        details.push({ info, runs, hits, links })
+        details.push({ info, runs, hits, counts, links })
       }
       let tile
       if (zoom) {
@@ -624,8 +629,8 @@ try {
         assert.match(bytes.toString('latin1', 0, 10), /^%PDF-1\.7\r?\n/)
         assert.ok(!entries.some(({ dict }) => dict.includes('/DCTDecode')), 'Unexpected JPEG fallback')
         assert.deepEqual(details[0].runs.map(({ text }) => text), [basicLabel])
-        for (const { text, map, box } of details[0].runs) {
-          assert.equal(map.length, text.length, 'Missing selectable character indices')
+        for (const { ids, codes, box } of details[0].runs) {
+          assert.ok(ids.every((id, i) => id >= 0 || codes[i] === 32), 'Missing selectable character indices')
           assert.ok(box.w > 0 && box.h > 0, 'Missing selectable text rectangle')
         }
       },
@@ -682,8 +687,10 @@ try {
       contiguous: [rtlPhrases],
       check({ entries, details }) {
         const texts = details[0].runs.map(({ text }) => text)
-        // PDFium may reorder LTR words within the RTL paragraph. Verify each LTR token survives.
-        for (const token of ['Hello', '2026']) assert.equal(texts.filter((text) => text.includes(token)).length, 2)
+        // PDFium's text turns the English words round in the right-to-left paragraph; the
+        // selection's reading order and search have them as written in both paragraphs.
+        assert.deepEqual(texts, [...rtlPhrases, 'Hello שלום 2026', 'Hello שלום 2026'])
+        assert.equal(details[0].counts['Hello שלום 2026'], 2, 'Both paragraphs found')
         assert.ok(entries.some(({ dict }) => /\/ToUnicode\b/.test(dict)), 'Missing Unicode mapping')
       },
     },
@@ -722,7 +729,8 @@ try {
     {
       name: 'Word CJK hybrid text renders crisp glyphs cleanly', file: 'cjk.docx',
       source: word(`<w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>東京 売上 𠮷</w:t></w:r></w:p>` + paragraph('안녕하세요')),
-      sizes: [letter], expected: [['東京 売上', '안녕하세요']], contiguous: [['東京 売上', '안녕하세요']],
+      // PDFium leaves 𠮷 (beyond U+FFFF) out of its text; it comes back from /ActualText.
+      sizes: [letter], expected: [['東京 売上', '안녕하세요', '𠮷']], contiguous: [['東京 売上', '안녕하세요', '𠮷']],
       imageCount: 2, smaskCount: 2, zoom: true,
       check({ content, images, tile }) {
         assert.equal(images.length, 4, 'Expected two CJK fallback PNG overlays with two alpha SMasks')
