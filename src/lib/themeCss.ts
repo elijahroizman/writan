@@ -53,6 +53,14 @@ export function cssLoadsFiles(css: string): boolean {
 
 let sheet: CSSStyleSheet | null = null
 let applied = ''
+/** Questions open that agents' CSS mustn't restyle. The theme's CSS is off while any is. */
+let paused = 0
+
+/** Turns the theme's CSS off for one more question, or back on when the last is answered. */
+export function pauseThemeCss(on: boolean) {
+  paused = Math.max(0, paused + (on ? 1 : -1))
+  if (sheet) sheet.disabled = paused > 0
+}
 
 type RuleParent = Pick<CSSStyleSheet, 'cssRules' | 'deleteRule'>
 
@@ -100,6 +108,7 @@ export function applyThemeCss(css: string | undefined) {
     const fresh = new CSSStyleSheet()
     fresh.replaceSync(next)
     stripFetches(fresh)
+    fresh.disabled = paused > 0
     // Adopted sheets come after the document's own, and can't hold @import.
     document.adoptedStyleSheets = [...document.adoptedStyleSheets.filter((s) => s !== sheet), fresh]
     sheet = fresh

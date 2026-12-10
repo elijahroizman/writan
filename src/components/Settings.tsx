@@ -1080,8 +1080,7 @@ function InterfaceSection() {
       await change()
       await reloadWindow()
     } catch (err) {
-      // Cancelled in the trust dialog: nothing to say.
-      if (!String(err).includes('chose not')) await showError(String((err as Error)?.message ?? err), 'Couldn’t change the interface')
+      await showError(String((err as Error)?.message ?? err), 'Couldn’t change the interface')
       setBusy(false)
     }
   }
