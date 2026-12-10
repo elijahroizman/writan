@@ -304,6 +304,10 @@ pub fn disable() {
 /// Points the login item at `writan mcp`, for a server a 1.1 login item started with
 /// `--mcp-server` while the app stays closed.
 pub fn renew_login_item() {
+    // A development build would take the installed app's login item out (`login_item`).
+    if cfg!(debug_assertions) {
+        return;
+    }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if Config::load().is_some_and(|c| c.enabled) {
         if let Ok(exe) = executable() {
