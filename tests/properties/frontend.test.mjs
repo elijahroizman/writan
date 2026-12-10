@@ -158,11 +158,20 @@ property('clampZoom is always a finite zoom', anyNumber, (z) => {
   assert.ok(inZoomRange(layout.stepZoom(z, 1)) && inZoomRange(layout.stepZoom(z, -1)))
 })
 
-property('fitZoom is always a finite zoom', tuple(elements(['auto', 'page-width', 'page-fit']), oneOf(constant(undefined), record({ width: anyNumber, height: anyNumber })), record({ width: anyNumber, height: anyNumber })), ([mode, page, viewport]) => {
+property('fitZoom is always a finite zoom', tuple(elements(['auto', 'page-width', 'page-fit']), oneOf(constant(undefined), record({ width: anyNumber, height: anyNumber })), record({ width: anyNumber, height: anyNumber }), anyNumber), ([mode, page, viewport, widest]) => {
   assert.ok(inZoomRange(layout.fitZoom(mode, page, viewport)))
+  assert.ok(inZoomRange(layout.fitZoom(mode, page, viewport, widest)))
 })
 
 const pages = array(record({ width: float(1, 3000, false), height: float(1, 3000, false) }), 40, 1)
+
+// A turned page in a document of upright ones used to run off both sides at the fit zoom.
+property('at a fit zoom every page fits the width', tuple(elements(['auto', 'page-width', 'page-fit']), pages, int(0, 39), float(200, 3000, false), float(200, 3000, false)), ([mode, ps, at, vw, vh]) => {
+  const widest = Math.max(...ps.map((p) => p.width))
+  const zoom = layout.fitZoom(mode, ps[at % ps.length], { width: vw, height: vh }, widest)
+  const l = layout.computeLayout(ps, zoom, vw)
+  if (zoom > layout.MIN_ZOOM) assert.ok(l.width <= vw + 1e-6, 'a page is wider than the window')
+})
 
 property('pages are laid out top to bottom, and found again by position', tuple(pages, anyNumber, float(0, 4000, false), float(-500, 100000, false), float(0, 3000, false)), ([ps, z, vw, top, span]) => {
   const zoom = layout.clampZoom(z)
