@@ -9,7 +9,8 @@ const MAX_AUTO_ZOOM = 1.25
 
 const PAD_TOP = 24
 const GAP = 16
-const SIDE = 24
+/** With the 8px gutter around `.pdf-container`, pages sit 24px in from the sidebars. */
+const SIDE = 16
 /** Room for the floating zoom bar under the last page. */
 const PAD_BOTTOM = 112
 
@@ -81,13 +82,18 @@ export function mostVisible(layout: Layout, top: number, bottom: number) {
   return best
 }
 
-export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }) {
+/**
+ * The zoom for a fit mode, measured against `page`. `widest` is the widest page's width in points:
+ * the width fits it too, so a turned or wider page doesn't run off the sides at a fit zoom.
+ */
+export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }, widest = 0) {
   if (!page) return 1
   if (!Number.isFinite(page.width) || !Number.isFinite(page.height) || page.width <= 0 || page.height <= 0) return 1
   const availW = viewport.width - SIDE * 2
   const availH = viewport.height - PAD_TOP - GAP
   if (!Number.isFinite(availW) || !Number.isFinite(availH)) return 1
-  const widthZoom = availW > 0 ? availW / (page.width * CSS_UNITS) : MIN_ZOOM
+  const fitWidth = Number.isFinite(widest) && widest > page.width ? widest : page.width
+  const widthZoom = availW > 0 ? availW / (fitWidth * CSS_UNITS) : MIN_ZOOM
   const heightZoom = availH > 0 ? availH / (page.height * CSS_UNITS) : MIN_ZOOM
   let zoom: number
   if (mode === 'page-width') zoom = widthZoom
