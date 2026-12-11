@@ -45,6 +45,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 static NEXT_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Bridge ids, unique across restarts of the server's `Mcp`, so a bridge that closes late never
+/// removes a newer one with its id.
+static NEXT_BRIDGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A request body has this long to arrive after its head.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -134,7 +137,6 @@ pub struct Mcp {
     remote: Vec<(u64, UnboundedSender<Cmd>)>,
     /// What an agent is told when no page is open and Writan can't be opened.
     closed: &'static str,
-    next_bridge: u64,
     sessions: HashMap<String, Session>,
     /// Tool calls waiting for the page, by id, with the bridge each went to.
     calls: HashMap<u64, (u64, Sender<Value>)>,
@@ -159,7 +161,6 @@ impl Mcp {
             bridge: None,
             remote: Vec::new(),
             closed: CLOSED,
-            next_bridge: 1,
             sessions: HashMap::new(),
             calls: HashMap::new(),
             tools: None,
@@ -277,8 +278,7 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
         let _ = tx.send(Cmd::Close);
         return 0;
     };
-    let id = m.next_bridge;
-    m.next_bridge += 1;
+    let id = NEXT_BRIDGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     m.opened = None;
     // A page that loaded again replaces the old connection.
     if let Some((_, old)) = m.bridge.replace((id, tx)) {
@@ -295,7 +295,10 @@ pub fn bridge_text(mcp: &SharedMcp, bridge: u64, text: &str) {
     if msg["t"] == "tools" {
         // Another computer's page lists tools only while this computer's own page isn't open.
         if let Some(m) = mcp.lock().unwrap().as_mut() {
-            if m.bridge.as_ref().is_none_or(|(b, _)| *b == bridge) {
+            let local = m.bridge.as_ref().map(|(b, _)| *b);
+            if local == Some(bridge)
+                || (local.is_none() && m.remote.iter().any(|(b, _)| *b == bridge))
+            {
                 m.set_tools(msg["tools"].take());
             }
         }
@@ -319,8 +322,7 @@ pub fn bridge_text(mcp: &SharedMcp, bridge: u64, text: &str) {
 pub fn remote_bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> Option<u64> {
     let mut guard = mcp.lock().unwrap();
     let m = guard.as_mut()?;
-    let id = m.next_bridge;
-    m.next_bridge += 1;
+    let id = NEXT_BRIDGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     m.remote.push((id, tx));
     Some(id)
 }

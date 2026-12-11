@@ -22,6 +22,14 @@ use crate::collab::socket::Cmd;
 /// Requests one computer may have going at once.
 const PER_CONNECTION: usize = 16;
 
+/// Woken when `remote.json` may have changed, so bridges of computers forgotten since close.
+static RECHECK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Closes the bridges of computers that are no longer paired. The server calls it on each reload.
+pub fn recheck() {
+    RECHECK.notify_waiters();
+}
+
 /// Saves other computers ask for, one at a time.
 static WRITES: Mutex<()> = Mutex::new(());
 
@@ -287,9 +295,18 @@ async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp, who:
                 }
             }
         };
+        let revoked = async {
+            loop {
+                RECHECK.notified().await;
+                if !Config::load().allows(&who) {
+                    break;
+                }
+            }
+        };
         tokio::select! {
             () = writer => {}
             () = reader => {}
+            () = revoked => {}
         }
     }
     mcp::remote_bridge_closed(&mcp, id);

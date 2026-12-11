@@ -273,6 +273,12 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         client: hello.client,
         addr: hello.addr,
     };
+    // Pairing again replaces the record, and a pairing that fails puts the old one back.
+    let previous = config
+        .machines
+        .iter()
+        .find(|m| m.host == machine.host)
+        .cloned();
     config.remember(machine.clone());
     if let Err(e) = config.save() {
         let _ = events.send(json!({ "type": "error", "message": e }));
@@ -300,6 +306,7 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         // It didn't keep this one, so this one doesn't keep it either.
         let mut config = Config::load();
         config.machines.retain(|m| m.host != machine.host);
+        config.machines.extend(previous);
         let _ = config.save();
         let _ = events.send(
             json!({ "type": "error", "message": "The other computer couldn't save the pairing." }),
