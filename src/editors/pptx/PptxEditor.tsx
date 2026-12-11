@@ -46,7 +46,6 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
-import { itemsContainLatex, loadLatexMath } from '../../math/lazyLatex'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
@@ -1024,19 +1023,14 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
   endTextEditing(engine)
-  // Snapshot every visible slide once, preload LaTeX and media for that exact snapshot, and
-  // render the preloaded snapshot directly (caching back into `engine` only for unchanged slides).
+  // Snapshot every visible slide once, preload media for that exact snapshot, and render the
+  // preloaded snapshot directly (caching back into `engine` only for unchanged slides).
   const painted: { id: string; revision: number; items: PaintItem[] }[] = []
-  let hasLatex = false
   for (const [i, s] of engine.slides.entries()) {
     if (s.hidden) continue
     const items = engine.paintItems(i)
     painted.push({ id: s.id, revision: s.revision, items })
-    if (!hasLatex && itemsContainLatex(items)) hasLatex = true
   }
-  // Print renders straight to HTML, so MathJax must already be loaded before that first
-  // render; unlike the editor, this print root does not subscribe and redraw when it arrives.
-  if (hasLatex) await loadLatexMath()
   // Keep all printed slides' media URLs pinned across the whole print batch so earlier slides aren't evicted before print mounts them.
   const pages = await engine.media.withPinnedAsync(async () => {
     for (const { items } of painted) {

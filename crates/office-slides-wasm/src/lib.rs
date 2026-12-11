@@ -106,6 +106,12 @@ impl SlidesDoc {
         json(&self.view.slide_infos())
     }
 
+    /// Whether a slide has an equation: the app sends the math font before drawing.
+    #[wasm_bindgen(js_name = hasMath)]
+    pub fn has_math(&self) -> bool {
+        self.view.has_math()
+    }
+
     pub fn theme(&self) -> String {
         let theme = self.view.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office);
         let colors: std::collections::BTreeMap<_, _> = office_core::drawing::theme::SLOTS
@@ -544,4 +550,30 @@ mod tests {
         assert!(saved.starts_with(b"PK"));
         assert_eq!(SlidesView::open(&saved).unwrap().slide_infos().len(), 1);
     }
+}
+
+/// A closed document's equations leave the layout cache (an open one lays its out again).
+impl Drop for SlidesDoc {
+    fn drop(&mut self) {
+        office_math::clear_cache();
+    }
+}
+
+/// Takes the math font's bytes (`office_math`), for drawing LaTeX equations.
+#[wasm_bindgen(js_name = setMathFont)]
+pub fn set_math_font(bytes: Vec<u8>) -> bool {
+    office_math::set_font(bytes)
+}
+
+/// Whether the module has the math font.
+#[wasm_bindgen(js_name = hasMathFont)]
+pub fn has_math_font() -> bool {
+    office_math::has_font()
+}
+
+/// Whether an equation was laid out before the math font arrived: the app then sends it and
+/// lays the document out again.
+#[wasm_bindgen(js_name = mathFontWanted)]
+pub fn math_font_wanted() -> bool {
+    office_math::font_wanted()
 }

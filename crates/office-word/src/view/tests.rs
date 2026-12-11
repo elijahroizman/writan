@@ -805,16 +805,34 @@ fn painted_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(String, u32)
     out
 }
 
+/// Each equation drawn on the pages: its box (x, y, width, height) and how many paths it has.
+fn painted_equations(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<([f64; 4], usize)> {
+    let mut out = Vec::new();
+    for page in 0..v.page_count() {
+        for i in v.paint(host, page).items {
+            if let Item::Group { x, y, w, h, items, .. } = i {
+                let paths = items.iter().filter(|p| matches!(p, Item::Path { ink: true, .. })).count();
+                if paths > 0 {
+                    out.push(([x, y, w, h], paths));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn office_math_equations_are_drawn_and_survive_saving() {
+    math_font();
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&markup_bytes(MATH_ACCENTS)).unwrap();
     for _ in 0..2 {
         v.layout(&mut host);
-        let painted = painted_text(&mut v, &mut host);
-        assert_eq!(painted.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["a\u{301}a\u{307}a\u{332}"]);
-        let style = v.styles.get(office_engine::para::StyleId(painted[0].1));
-        assert!(style.font.family.starts_with("\"Cambria Math\""), "{}", style.font.family);
+        // Built-up math, drawn as the math font's outlines rather than as text.
+        assert!(painted_text(&mut v, &mut host).is_empty());
+        let eqs = painted_equations(&mut v, &mut host);
+        assert_eq!(eqs.len(), 1, "{eqs:?}");
+        assert!(eqs[0].0[2] > 10.0 && eqs[0].0[3] > 10.0, "{eqs:?}");
         let body = saved_body(&mut v);
         assert_eq!(body.matches("<m:acc>").count(), 2, "{body}");
         assert!(body.contains("<m:bar>"), "{body}");
@@ -823,7 +841,19 @@ fn office_math_equations_are_drawn_and_survive_saving() {
 }
 
 #[test]
+fn equations_show_as_text_until_the_math_font_arrives() {
+    let eq = office_core::xml::parse_element(&format!(
+        r#"<m:oMath xmlns:m="{}"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>"#,
+        office_core::xml::ns::M
+    ))
+    .unwrap();
+    // The linear form shown meanwhile.
+    assert_eq!(super::math::linear(&eq), "x²");
+}
+
+#[test]
 fn display_equations_and_equations_in_content_controls_are_drawn() {
+    math_font();
     let mut host = FixedMeasurer::default();
     let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
     let body = format!(
@@ -831,20 +861,56 @@ fn display_equations_and_equations_in_content_controls_are_drawn() {
     );
     let mut v = WordView::open(&markup_bytes(&body)).unwrap();
     v.layout(&mut host);
-    let painted: Vec<String> = painted_text(&mut v, &mut host).into_iter().map(|(t, _)| t).collect();
-    assert_eq!(painted, ["E=mc²", "1/x"]);
+    assert!(painted_text(&mut v, &mut host).is_empty());
+    let eqs = painted_equations(&mut v, &mut host);
+    assert_eq!(eqs.len(), 2, "{eqs:?}");
+    // The display equation is centred on its line; the inline fraction starts the next.
+    let page = v.pages[0].clone();
+    let [x, _, w, _] = eqs[0].0;
+    // The test document's margins are even, so the body's middle is the page's.
+    assert!((x + w / 2.0 - page.width / 2.0).abs() < 1.0, "{eqs:?} {page:?}");
+    assert!((eqs[1].0[0] - page.body_x).abs() < 0.5, "{eqs:?}");
+    // A fraction stacks: its box is taller than a line of 16 px text.
+    assert!(eqs[1].0[3] > 16.0, "{eqs:?}");
+}
+
+#[test]
+fn a_display_equation_keeps_its_own_justification() {
+    math_font();
+    let mut host = FixedMeasurer::default();
+    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let body = format!(
+        r#"<w:p><m:oMathPara xmlns:m="{m}"><m:oMathParaPr><m:jc m:val="left"/></m:oMathParaPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p>"#
+    );
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    assert!(v.has_math());
+    v.layout(&mut host);
+    let eqs = painted_equations(&mut v, &mut host);
+    assert!((eqs[0].0[0] - v.pages[0].body_x).abs() < 0.5, "{eqs:?}");
 }
 
 #[test]
 fn original_corpus_math_accents_are_drawn() {
     let Some(dir) = std::env::var_os("CORPUS_FILES") else { return };
     let bytes = std::fs::read(std::path::Path::new(&dir).join("lo-math-accents.docx")).unwrap();
+    math_font();
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&bytes).unwrap();
     v.layout(&mut host);
-    let text: String = painted_text(&mut v, &mut host).into_iter().map(|(t, _)| t).collect();
-    assert_eq!(text.chars().filter(|c| *c == 'a').count(), 13, "{text:?}");
-    assert!(text.contains("a\u{301}") && text.contains("a\u{20D7}") && text.contains("a\u{332}"), "{text:?}");
+    assert!(!painted_equations(&mut v, &mut host).is_empty());
+}
+
+#[test]
+fn any_selected_equation_opens_in_the_latex_editor() {
+    math_font();
+    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let body = format!(
+        r#"<w:p><m:oMath xmlns:m="{m}"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:p>"#
+    );
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    let tag = v.state().math_tag.expect("a Word equation gets a LaTeX tag");
+    assert!(tag.contains(r#""latex":"\\frac{1}{x}""#), "{tag}");
 }
 
 #[test]
@@ -1548,8 +1614,14 @@ fn inline_latex_math_insert_update_undo_and_round_trip() {
     assert_eq!(reopened.state().math_tag.as_deref(), Some(tag2.as_str()));
 }
 
+/// The math font the app sends, so equations lay out as built-up math.
+fn math_font() {
+    office_math::set_font(include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec());
+}
+
 #[test]
 fn double_click_math_image_beside_punctuation_keeps_math_tag() {
+    math_font();
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&doc_bytes(&["()"])).unwrap();
     // Insert equation between "(" and ")".

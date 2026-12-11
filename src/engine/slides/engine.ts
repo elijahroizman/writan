@@ -9,8 +9,7 @@ import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
 import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
-import { LATEX_MATH_PREFIX } from '../../math/latexTag'
-import { renderLazyLatexTag } from '../../math/lazyLatex'
+import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
 
 export interface Transition {
@@ -195,7 +194,6 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private themeJson = ''
   private lastVersions = [-1, -1, -1, -1, -1]
   private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
-  private lateMediaIds = new Set<string>()
   private mediaListeners = new Set<() => void>()
   private themeChoice = 0
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
@@ -206,22 +204,12 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private constructor(
     doc: SlidesDoc,
     release: () => void,
+    private readonly module: typeof import('../wasm/office_slides_wasm'),
     meta: { size: { width: number; height: number }; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
   ) {
     super(doc, release, 'p', {
-      resolveMedia: (id, late) =>
-        id.startsWith(LATEX_MATH_PREFIX)
-          ? renderLazyLatexTag(id, () => {
-              this.lateMediaIds.add(id)
-              late()
-            })
-          : undefined,
       onLateMedia: () => {
         const arrived = this.media.takeLateIds()
-        if (this.lateMediaIds.size > 0) {
-          for (const id of this.lateMediaIds) arrived.push(id)
-          this.lateMediaIds.clear()
-        }
         if (arrived.length > 0) {
           for (const [slideId, entry] of this.drawn) {
             for (const id of arrived) {
@@ -263,7 +251,6 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   protected override beforeDispose() {
     this.mediaListeners.clear()
-    this.lateMediaIds.clear()
   }
 
   /** Opens a PowerPoint file, or a new deck for `null`. */
@@ -281,7 +268,9 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const themeJson = doc.theme()
       const theme = JSON.parse(themeJson) as SlidesEngine['theme']
       const themes = JSON.parse(doc.themes()) as string[]
-      const e = track(new SlidesEngine(doc, release, { size, themeJson, theme, themes }))
+      // Equations are drawn with the math font, so a deck with any gets it before its first paint.
+      if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
+      const e = track(new SlidesEngine(doc, release, engine, { size, themeJson, theme, themes }))
       e.refresh()
       return e
     })
@@ -404,6 +393,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     )
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
+    this.mathFontIfWanted()
     if (this.drawn.size >= MAX_DRAWN_SLIDES) {
       const oldest = this.drawn.keys().next().value
       if (oldest !== undefined) this.drawn.delete(oldest)
@@ -453,7 +443,23 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   paintItems(index: number): PaintItem[] {
     const p = JSON.parse(this.doc.paint(index)) as { items: PaintItem[]; styles: import('../paint').PaintStyle[] }
     this.styles.add(p.styles)
+    this.mathFontIfWanted()
     return p.items
+  }
+
+  /** An equation was drawn without the math font (pasted, from a collaborator): send it and redraw. */
+  private mathFontIfWanted() {
+    sendMathFontIfWanted(this.module, this.mathFontArrived)
+  }
+
+  /** Draws the slides again once the math font arrives. */
+  private readonly mathFontArrived = () => {
+    if (this.disposed) return
+    this.drawn.clear()
+    this.paintVersion++
+    this.mediaVersion++
+    for (const f of this.mediaListeners) f()
+    this.notify()
   }
 
   insertLinkedTable(tag: string, rows: import('../sheets/engine').RangeCellSnapshot[][], name: string): string {

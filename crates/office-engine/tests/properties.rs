@@ -332,7 +332,7 @@ fn spec_of(segs: &[Seg], s: StyleId) -> ParaSpec {
             }
             Seg::Picture(w, h) => {
                 text.push(text::OBJECT);
-                ItemKind::Object { width: *w, height: *h, inline: k as u32 }
+                ItemKind::Object { width: *w, height: *h, depth: 0.0, inline: k as u32 }
             }
         };
         items.push(Item { start, end: text.len() as u32, kind });

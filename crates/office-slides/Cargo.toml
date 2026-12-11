@@ -10,6 +10,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 office-core.workspace = true
 serde.workspace = true
 office-engine.workspace = true
+office-math.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

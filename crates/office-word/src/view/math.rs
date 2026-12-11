@@ -1,8 +1,91 @@
-//! Office Math (`m:oMath`) as text the view can draw: a linear form close to the one Word shows
-//! when an equation is switched to linear, with accents as combining marks, scripts as Unicode
-//! superscripts and subscripts where they exist, and fractions and roots written out.
+//! Office Math (`m:oMath`) in Word text. Equations are laid out as built-up math by
+//! `office_math` and drawn as the math font's outlines. Until the app has sent that font they
+//! show as text: a linear form close to the one Word shows when an equation is switched to
+//! linear, with accents as combining marks, scripts as Unicode superscripts and subscripts where
+//! they exist, and fractions and roots written out.
+
+use std::rc::Rc;
 
 use office_core::xml::{ns, Element};
+use office_engine::display::{self, Item};
+use office_math::Layout;
+
+/// Equations are laid out at this size and scaled: layout is linear in size, so one cached
+/// layout serves every size an equation shows at.
+const LAYOUT_PX: f64 = 100.0;
+
+/// The equation in a raw inline: Office Math itself, or the math inside Writan's LaTeX content
+/// control (`w:sdt`).
+pub fn equation(el: &Element) -> Option<&Element> {
+    if is_math(el) {
+        return Some(el);
+    }
+    if el.is(ns::W, "sdt") {
+        return el.child(ns::W, "sdtContent")?.elements().find(|c| is_math(c));
+    }
+    None
+}
+
+/// An equation laid out at `LAYOUT_PX`, from its LaTeX when Writan's tag still matches it (the
+/// source the editor shows), else from its Office Math. `None` until the math font arrives.
+pub fn layout(raw: &Element) -> Option<Rc<Layout>> {
+    let eq = equation(raw)?;
+    let tag = super::resolve::inline_latex_math_tag(raw);
+    let key = office_math::hash_element(raw, 0x6d61_7468);
+    office_math::cached(key, || {
+        let math = tag
+            .and_then(super::resolve::latex_spec)
+            .and_then(|(latex, display, _)| office_math::tex::parse(&latex, display).ok())
+            .or_else(|| office_math::omml::read(eq))?;
+        office_math::layout(&math, LAYOUT_PX)
+    })
+}
+
+/// The colour an equation is drawn in: its LaTeX tag's, or its first run's, or black.
+pub fn color(raw: &Element) -> String {
+    if let Some((_, _, color)) = super::resolve::inline_latex_math_tag(raw).and_then(super::resolve::latex_spec) {
+        return color;
+    }
+    equation(raw)
+        .and_then(|e| e.descendant(ns::W, "color"))
+        .and_then(|c| c.attr_ns(ns::W, "val"))
+        .filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|v| format!("#{}", v.to_ascii_uppercase()))
+        .unwrap_or_else(|| "#000000".into())
+}
+
+/// The width, ascent and descent of an equation drawn with an em of `px` pixels.
+pub fn size(l: &Layout, px: f64) -> (f64, f64, f64) {
+    let k = px / LAYOUT_PX;
+    (l.width * k, l.ascent * k, l.descent * k)
+}
+
+/// Draws an equation into the box `(x, y, w, h)` it was given (its top left, width, and ascent
+/// plus descent), as a group of paths `id` names for selecting.
+pub fn paint(l: &Layout, color: &str, (x, y, w, h): display::Rect, id: Option<String>) -> Item {
+    let total = l.ascent + l.descent;
+    let k = if total > 0.0 {
+        h / total
+    } else if l.width > 0.0 {
+        w / l.width
+    } else {
+        1.0
+    };
+    let items = office_math::render::paths_scaled(l, k)
+        .into_iter()
+        .map(|(c, d)| Item::Path {
+            x: 0.0,
+            y: display::r(l.ascent * k),
+            d,
+            fill: Some(c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.to_string())),
+            stroke: None,
+            sw: 0.0,
+            dash: "",
+            ink: true,
+        })
+        .collect();
+    Item::Group { x, y, w: display::r(w), h: display::r(h), rot: 0.0, fh: false, fv: false, clip: false, id, items }
+}
 
 /// Whether `el` is an equation, inline (`m:oMath`) or a display block (`m:oMathPara`).
 pub fn is_math(el: &Element) -> bool {

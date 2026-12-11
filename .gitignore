@@ -10,6 +10,7 @@ crates/target
 crates/collab-wasm/target
 src/engine/wasm
 src/lib/pdf/wasm
+src/math/wasm
 src/engine/ppt/wasm
 .cache
 src/collab/wasm

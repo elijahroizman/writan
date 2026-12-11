@@ -15,7 +15,6 @@ const commit = (() => {
     return ''
   }
 })()
-const { version: mathjaxVersion } = JSON.parse(readFileSync(new URL('./node_modules/mathjax-full/package.json', import.meta.url), 'utf8')) as { version: string }
 
 const host = process.env.TAURI_DEV_HOST
 /** The web build for guests of a shared document (`npm run build:web`, docs/internals/web.md). */
@@ -188,7 +187,7 @@ function bundledPlugins(): Plugin {
 }
 
 /** The Office engines' WebAssembly, built from crates/ by scripts/engine.mjs. */
-const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm']
+const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/math/wasm']
 
 /** A changed frontend's build (`npm run frontend`, scripts/frontend.mjs), loaded into the installed app. */
 const changedFrontend = process.env.WRITAN_FRONTEND === '1'
@@ -247,7 +246,7 @@ function frontendManifest(): Plugin {
 
 export default defineConfig({
   plugins: [react(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
-  define: { __APP_VERSION__: JSON.stringify(version), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
+  define: { __APP_VERSION__: JSON.stringify(version) },
   clearScreen: false,
   resolve: {
     alias: {

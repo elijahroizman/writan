@@ -962,3 +962,25 @@ test('a PDF page’s pixels turn over: paper to the page, black to the ink', () 
   // Pure blue would be too dark to read: lighter, still blue, alpha kept.
   assert.ok(ratio([...px.slice(8, 11)], DARK.page) >= 4.5 - 0.05 && px[10] > px[8] && px[11] === 128)
 })
+
+test('an equation’s paths are text on a dark page, a shape’s are a fill', () => {
+  const html = '<svg class="pa" style="left:0px;top:0px"><path class="ik" fill="#000000" d="M0 0" stroke="none"/></svg><svg class="pa" style="left:0px;top:0px"><path d="M0 0" fill="#000000" stroke="none"/></svg>'
+  const out = darkHtml(html, DARK)
+  assert.ok(out.includes(`<path class="ik" fill="${mapCss('#000000', 'ink', DARK)}"`), out)
+  assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
+})
+
+const { renderMarkdownCore } = await load('editors/markdown/renderCore.ts')
+const mdHtml = (src) => renderMarkdownCore(src).blocks.map((b) => b.rawHtml).join('')
+const texOf = (html) => [...html.matchAll(/data-tex="([^"]*)"/g)].map((m) => m[1])
+
+test('Markdown reads TeX between dollars and leaves prices alone', () => {
+  assert.deepEqual(texOf(mdHtml('Inline $x^2$ and \\(y\\).')), ['x^2', 'y'])
+  assert.deepEqual(texOf(mdHtml('It costs $5 and $10.')), [])
+  assert.deepEqual(texOf(mdHtml('The cost is $5.00, but $x$ is unknown.')), ['x'])
+  assert.deepEqual(texOf(mdHtml('[a $3 link](https://a.test/$4) then $z$')), ['z'])
+  assert.deepEqual(texOf(mdHtml('Escaped \\$x$ is text.')), [])
+  const block = mdHtml('$$\n\\frac{a}{b}\n$$\n\nafter')
+  assert.ok(block.includes('<div class="math-display" data-tex="\\frac{a}{b}">'), block)
+  assert.deepEqual(texOf(mdHtml('\\[ a < b \\]')), ['a &lt; b'])
+})

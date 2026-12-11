@@ -462,6 +462,12 @@ impl WordDoc {
         json(&self.view.page_setup_state())
     }
 
+    /// Whether the document has an equation: the app sends the math font before laying it out.
+    #[wasm_bindgen(js_name = hasMath)]
+    pub fn has_math(&self) -> bool {
+        self.view.has_math()
+    }
+
     #[wasm_bindgen(js_name = documentFonts)]
     pub fn document_fonts(&self) -> String {
         json(&self.view.document_fonts())
@@ -886,3 +892,29 @@ impl WordDoc {
 }
 
 office_wasm::impl_wasm_doc_common!(WordDoc, presence);
+
+/// A closed document's equations leave the layout cache (an open one lays its out again).
+impl Drop for WordDoc {
+    fn drop(&mut self) {
+        office_math::clear_cache();
+    }
+}
+
+/// Takes the math font's bytes (`office_math`), for drawing equations as built-up math.
+#[wasm_bindgen(js_name = setMathFont)]
+pub fn set_math_font(bytes: Vec<u8>) -> bool {
+    office_math::set_font(bytes)
+}
+
+/// Whether the module has the math font.
+#[wasm_bindgen(js_name = hasMathFont)]
+pub fn has_math_font() -> bool {
+    office_math::has_font()
+}
+
+/// Whether an equation was laid out before the math font arrived: the app then sends it and
+/// lays the document out again.
+#[wasm_bindgen(js_name = mathFontWanted)]
+pub fn math_font_wanted() -> bool {
+    office_math::font_wanted()
+}

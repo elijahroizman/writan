@@ -267,7 +267,7 @@ impl Drawer<'_, '_, '_> {
                 let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
                 let look = self.look_with(&sctx.paint, f, &c);
                 if let Some(tag) = super::commands::frame_math_tag(f) {
-                    items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: tag.to_string(), crop: None, id: None });
+                    items.extend(super::commands::paint_math(tag, b.w, b.h));
                     if let Some((color, w, dash)) = look.line.filter(|_| f.shape.line.is_some()) {
                         items.push(Item::Path {
                             x: 0.0,
@@ -277,6 +277,7 @@ impl Drawer<'_, '_, '_> {
                             stroke: Some(color),
                             sw: r(w),
                             dash,
+                            ink: false,
                         });
                     }
                 } else {
@@ -301,6 +302,7 @@ impl Drawer<'_, '_, '_> {
                             stroke: Some(color),
                             sw: r(w),
                             dash,
+                            ink: false,
                         });
                     }
                 }
@@ -370,6 +372,7 @@ impl Drawer<'_, '_, '_> {
                 stroke: stroke.map(|s| s.0.clone()),
                 sw: stroke.map(|s| r(s.1)).unwrap_or(0.0),
                 dash: stroke.map(|s| s.2).unwrap_or("solid"),
+                ink: false,
             });
         }
         (!connector && !has_adjust).then_some(g.text_rect)
@@ -547,6 +550,7 @@ impl Drawer<'_, '_, '_> {
                 stroke: Some("rgba(127,127,127,0.35)".into()),
                 sw: 1.0,
                 dash: "dash",
+                ink: false,
             });
         }
     }
