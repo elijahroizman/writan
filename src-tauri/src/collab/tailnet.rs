@@ -167,6 +167,38 @@ fn device_name(cli: &PathBuf) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// This device's tailnet addresses and the addresses of the other devices online on the tailnet,
+/// for finding Writans to pair with (`remote/pair.rs`). `None` without Tailscale connected.
+pub fn devices() -> Option<(Vec<std::net::IpAddr>, Vec<std::net::IpAddr>)> {
+    let cli = cli()?;
+    let out = run(&cli, &["status", "--json"], ASK_TIMEOUT, |_| {}).ok()?;
+    let status: Value = serde_json::from_str(&out.stdout).ok()?;
+    if status["BackendState"] != "Running" {
+        return None;
+    }
+    Some(device_addresses(&status))
+}
+
+fn device_addresses(status: &Value) -> (Vec<std::net::IpAddr>, Vec<std::net::IpAddr>) {
+    let ips = |node: &Value| -> Vec<std::net::IpAddr> {
+        node["TailscaleIPs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|ip| ip.as_str()?.parse().ok())
+            .collect()
+    };
+    let mine = ips(&status["Self"]);
+    let peers = status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|p| p["Online"] == true)
+        .flat_map(ips)
+        .collect();
+    (mine, peers)
+}
+
 /// Whether Tailscale's Serve settings (`tailscale serve status --json`) pass the MCP address on.
 fn serves(config: &Value, device: &str, port: u16) -> bool {
     config["Web"][format!("{device}:{port}")]["Handlers"]["/mcp"]["Proxy"]
@@ -317,6 +349,20 @@ mod tests {
         );
         assert!(other.is_err(), "Tailscale passed on more than /mcp");
         assert!(!off.on && off.url.is_none(), "{off:?}");
+    }
+
+    #[test]
+    fn devices_online_are_listed() {
+        let status: Value = serde_json::from_str(
+            r#"{"Self":{"TailscaleIPs":["100.1.1.1","fd7a::1"]},"Peer":{"a":{"Online":true,"TailscaleIPs":["100.2.2.2"]},"b":{"Online":false,"TailscaleIPs":["100.3.3.3"]}}}"#,
+        )
+        .unwrap();
+        let (mine, peers) = device_addresses(&status);
+        assert_eq!(mine.len(), 2);
+        assert_eq!(
+            peers,
+            vec!["100.2.2.2".parse::<std::net::IpAddr>().unwrap()]
+        );
     }
 
     #[test]

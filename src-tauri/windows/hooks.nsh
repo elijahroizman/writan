@@ -100,7 +100,7 @@
   FileWrite $0 "@echo off$\r$\n"
   FileWrite $0 "rem Installed by Writan. Runs Writan's writan command.$\r$\n"
   FileWrite $0 "set $\"WRITAN_EXE=%~dp0..\${MAINBINARYNAME}.exe$\"$\r$\n"
-  FileWrite $0 "for %%c in (mcp status -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
+  FileWrite $0 "for %%c in (mcp status serve pair -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
   FileWrite $0 "start $\"$\" $\"%WRITAN_EXE%$\" %*$\r$\n"
   FileWrite $0 "exit /b$\r$\n"
   FileWrite $0 ":wait$\r$\n"
