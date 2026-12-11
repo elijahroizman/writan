@@ -6,6 +6,8 @@
 //! writan status     say whether the app and the server are running, and where
 //! writan serve      share folders with paired computers, on a computer without the app
 //! writan pair       pair with a computer showing a code
+//! writan check      list a document's layout problems, without opening a window (headless.rs)
+//! writan render     write each page or slide of a document as a picture, the same way
 //! ```
 //!
 //! `main.rs` calls `run` before anything else. A subcommand runs here and the process exits with
@@ -41,6 +43,12 @@ Usage:
                                on a computer without the app (a server, say)
   writan pair <code>           pair with the computer showing this code in
                                Settings › Other computers › Add a computer
+  writan check <file> [--json] list a PowerPoint, Word or Excel file's layout problems
+  writan render <file> [--out <folder>] [--width <pixels>]
+                               write each slide, page or sheet as a PNG picture
+
+  check and render measure text with this computer's fonts and Writan's layout engine,
+  without opening a window. check exits with 1 when it finds problems.
 
   writan .             open this folder
   writan notes.md      open a file, or create an empty Markdown, text or LaTeX file
@@ -67,6 +75,10 @@ pub fn run() -> Option<i32> {
         // Login items written before `writan mcp` existed. Remove in the release after 1.2.
         Some(background::LEGACY_FLAG) => {
             Some(background::serve(|_| background::renew_login_item()))
+        }
+        Some(command @ ("check" | "render")) => {
+            attach_console();
+            crate::headless::start(command, &args[2..])
         }
         Some("status") => {
             attach_console();

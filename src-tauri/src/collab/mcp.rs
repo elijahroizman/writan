@@ -94,8 +94,14 @@ const INSTRUCTIONS: &str = "Writan is a word processor, presentation and spreads
 These tools edit the documents open in it while people edit them too. People see your name, \
 caret and changes as you make them.
 
-- Start with list_documents, then read_document, which joins the document. view_document shows \
-how it looks. Call leave_document when you're done.
+- Start with list_documents, then read_document, which joins the document. Call leave_document \
+when you're done.
+- Look after you change a document: view_document shows the page, slide or cells you changed as \
+people see them, a screenshot when it's on screen. Text can run out of its box without any \
+error.
+- Before you finish, run check_document. It measures the layout with the real fonts and lists \
+problems like overflowing text, shapes nearly lined up and hard-to-read colors. fix_problem fixes \
+them.
 - Make small changes. Stay out of where others are working unless asked, and read a part again \
 before editing it if time has passed.
 - In Word, name paragraphs by id, like #k3f9x2. Their numbers change.

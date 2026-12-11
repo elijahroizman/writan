@@ -13,6 +13,8 @@ import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Opened, type Peer } from '../session'
 import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
+import { CHECK_TOOLS, runCheckTool } from './check'
+import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
 import { FRONTEND_TOOL_NAMES, FRONTEND_TOOLS, runFrontendTool } from './frontend'
 import { AGENTS, type Agent, type OtherAgent } from './identity'
@@ -296,7 +298,7 @@ const SHARED_TOOLS: Tool[] = [
   {
     name: 'view_document',
     description:
-      'Returns an image of a Word page, PowerPoint slide or Excel sheet as people see it, with shape ids and chart numbers labeled. Use it to check layout, like #### in a column that’s too narrow.',
+      'Shows a Word page, PowerPoint slide or Excel cells as people see them: a screenshot of Writan’s window when that part is on screen, or else drawn by Writan’s layout engine with the real fonts. Shape ids are labeled. Look after each change: text can run out of its box, and a column too narrow shows ####.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -305,7 +307,7 @@ const SHARED_TOOLS: Tool[] = [
         slide: { type: 'integer', description: 'PowerPoint. Required.' },
         shape: { type: 'string', description: 'PowerPoint: only this shape, closer up.' },
         sheet: { type: 'string', description: 'Excel. Default: the first sheet.' },
-        range: { type: 'string', description: 'Excel: these cells, like A1:F40.' },
+        range: { type: 'string', description: 'Excel: these cells, like A1:F40. Default: the cells on screen, or the start of the sheet.' },
         chart: { type: 'integer', description: 'Excel: only this chart, closer up.' },
         labels: { type: 'boolean', description: 'Default true.' },
         width: { type: 'integer', description: 'In pixels, 200 to 2000.' },
@@ -405,7 +407,7 @@ const AFTER_TOOLS: Tool[] = [
   },
 ]
 
-export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...AFTER_TOOLS, ...MESSAGE_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS, ...FRONTEND_TOOLS]
+export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...CHECK_TOOLS, ...AFTER_TOOLS, ...MESSAGE_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS, ...FRONTEND_TOOLS]
 
 /** Tools Writan had before, and what does their work now, for an agent that still calls them. */
 export const RENAMED: Record<string, string> = {
@@ -512,8 +514,20 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
               : readSheets(engine as SheetsEngine, args),
       }
     }
-    case 'view_document':
-      return copy.kind === 'pptx' ? viewSlide(engine as SlidesEngine, args) : copy.kind === 'xlsx' ? await viewSheet(engine as SheetsEngine, args) : viewPage(engine as WordEngine, args)
+    case 'view_document': {
+      // A screenshot when it's on screen, once the tab has the agent's last change; a drawing otherwise.
+      if (await caughtUp(copy.tab, appliedSeq(copy.id))) {
+        const shot = await viewOnScreen(copy.tab, copy.kind, engine, args)
+        if (shot) return shot
+      }
+      const drawn = await (copy.kind === 'pptx' ? viewSlide(engine as SlidesEngine, args) : copy.kind === 'xlsx' ? viewSheet(engine as SheetsEngine, args) : viewPage(engine as WordEngine, args))
+      return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When it’s on screen in the desktop app, this is a screenshot.` }
+    }
+    case 'check_document':
+      return runCheckTool(name, copy.kind, engine, args)
+    case 'fix_problem':
+      answer = runCheckTool(name, copy.kind, engine, args)
+      break
     case 'wait_for_changes': {
       const seconds = Math.max(0, Math.round(waitFor(30)))
       if (bool(args, 'messages_only') === true) {

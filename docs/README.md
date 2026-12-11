@@ -21,4 +21,5 @@
 - [The web build: editing a shared document in a browser](internals/web.md)
 - [Files on other computers: pairing and serving](internals/remote-files.md)
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
+- [The layout check, screenshots, and `writan check` and `writan render`](internals/layout-check.md)
 - [Writing a plugin](../plugins/README.md)

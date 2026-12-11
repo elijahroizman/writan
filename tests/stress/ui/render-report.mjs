@@ -115,14 +115,17 @@ try {
   assert.ok(Buffer.from(await zip.file('document.md').async('uint8array')).equals(original), 'zip carries the exact document bytes')
   const png = await zip.file('screenshot.png').async('uint8array')
   assert.deepEqual([...png.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10])
+  // The webview's own screenshot, cropped to the document at the screen's scale.
+  assert.ok((await page.evaluate(() => window.__fake.snapshots)) >= 1, 'the report uses the webview’s screenshot')
+  const viewWidth = await page.evaluate(() => document.querySelector('.views [data-report-tab]').getBoundingClientRect().width)
+  assert.ok(Math.abs(metadata.screenshot.width - viewWidth * 2) <= 2, `the screenshot is the document view at 2x: ${metadata.screenshot.width} for ${viewWidth}`)
   const sentText = await page.locator('.render-report-sent').textContent()
   assert.ok(!sentText.includes('—') && !sentText.includes('00000000'), 'sent message has no em dash or report code')
   assert.ok(sentText.includes('privately') && sentText.includes('deleted after 30 days'), 'sent state says where the report went')
   assert.ok(!/\bpublic\b|GitHub|issue/i.test(sentText), 'sent state has no public issue or link')
   check('send once uploads exact document, screenshot and minimal metadata', true)
 
-  // Workbook selections use color-mix(); Chromium computes that as color(srgb …), which
-  // html2canvas doesn't understand unless the clone is normalized.
+  // A workbook's selection uses color-mix(), which a screenshot shows like any other color.
   await page.getByRole('button', { name: 'Done' }).click()
   await page.getByRole('tab', { name: 'Home' }).click()
   await page.getByRole('button', { name: /New workbook/ }).first().click()
@@ -131,14 +134,8 @@ try {
   await openDialog(page)
   assert.equal(await sent(page), 1, 'preparing a workbook report sends nothing')
   check('a workbook with a selected cell prepares its report preview', true)
-  const leftoverMarks = await page.evaluate(() => {
-    let count = 0
-    for (const el of document.querySelectorAll('*')) {
-      for (const attr of el.attributes) if (attr.name.startsWith('data-render-report-color-fix-')) count++
-    }
-    return count
-  })
-  assert.equal(leftoverMarks, 0, 'temporary clone color marks leave the document DOM')
+  // The dialog is hidden only while the screenshot is taken.
+  assert.equal(await page.locator('.render-report-dialog').evaluate((el) => getComputedStyle(el).visibility), 'visible', 'the dialog shows again after the screenshot')
   await page.getByRole('button', { name: 'Cancel' }).click()
   assert.equal(await sent(page), 1, 'cancelling the workbook report sends nothing')
 } finally {

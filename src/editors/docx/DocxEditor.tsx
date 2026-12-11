@@ -45,6 +45,7 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
 import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import type { WordEngine } from '../../engine/word/engine'
@@ -877,6 +878,7 @@ function Inspector({
           </Section>
         ),
         page: <PageSection />,
+        check: editor && <CheckSection doc={{ kind: 'docx', engine: editor }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
             <p className="ed-empty">{tab.path ? tab.path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>

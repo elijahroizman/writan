@@ -9,6 +9,7 @@ pub mod command;
 mod defaults;
 mod files;
 mod frontend;
+mod headless;
 mod history;
 mod icon;
 // Helpers below are called from the macOS launch path. Other targets still
@@ -26,6 +27,7 @@ mod quit;
 /// Opening files on the person's other computers (`writan serve`, pairing).
 pub mod remote;
 mod render_report;
+mod snapshot;
 mod spelling;
 mod tex;
 mod themes;
@@ -217,11 +219,14 @@ pub fn run() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    // `writan check` or `writan render`: a hidden window and none of the app around it.
+    let headless = headless::job().is_some();
     #[cfg(target_os = "macos")]
-    enable_spell_checking();
-    // Captured before an update moves this bundle aside. See `relaunch_in_place`.
-    #[cfg(target_os = "macos")]
-    update::remember_bundle();
+    if !headless {
+        enable_spell_checking();
+        // Captured before an update moves this bundle aside. See `relaunch_in_place`.
+        update::remember_bundle();
+    }
 
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
@@ -235,7 +240,7 @@ pub fn run() {
     // its paths to this one and quits. (A Mac sends them to the running app itself.)
     // Skip during opt-in startup benchmarks so measuring cold start doesn't collide with an open app.
     #[cfg(not(target_os = "macos"))]
-    let builder = if perf_startup_file.is_none() {
+    let builder = if perf_startup_file.is_none() && !headless {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if args.iter().any(|a| a == frontend::FLAG) {
                 frontend::back_to_own(app);
@@ -248,11 +253,15 @@ pub fn run() {
     // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
     // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
     #[cfg(not(target_os = "linux"))]
-    let builder = builder.menu(menu::build);
+    let builder = if headless {
+        builder
+    } else {
+        builder.menu(menu::build)
+    };
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
-    let builder = if perf_startup_file.is_none() {
+    let builder = if perf_startup_file.is_none() && !headless {
         builder.plugin(tauri_plugin_window_state::Builder::default().build())
     } else {
         builder
@@ -309,6 +318,10 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            if headless {
+                headless::open(app.handle())?;
+                return Ok(());
+            }
             // For `writan status`.
             if !perf_for_setup {
                 command::app_started();
@@ -372,6 +385,10 @@ pub fn run() {
             perf_report_startup,
             analytics::analytics_send,
             render_report::render_report_send,
+            snapshot::window_snapshot,
+            headless::headless_job,
+            headless::headless_print,
+            headless::headless_done,
             cli::cli_status,
             cli::cli_install,
             cli::cli_uninstall,
@@ -458,6 +475,10 @@ pub fn run() {
         ])
         .build({
             let mut context = tauri::generate_context!();
+            if headless {
+                // headless::open makes its own hidden window.
+                context.config_mut().app.windows.clear();
+            }
             frontend::wrap_assets(&mut context);
             context
         })

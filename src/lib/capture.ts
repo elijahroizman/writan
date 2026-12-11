@@ -1,134 +1,91 @@
-// Draws part of the page into a canvas with html2canvas: a document for a rendering report
-// (lib/renderReport.ts), and the whole window for an agent's view_app.
+// Screenshots of the window as it shows, taken by the webview itself (src-tauri/src/snapshot.rs):
+// a rendering report's picture of a document (lib/renderReport.ts), an agent's view of the
+// document it works on (view_document) and of the whole window (view_app). The picture is the
+// screen's own pixels, so it shows exactly what people see, colors and fonts included. Only the
+// desktop app can take one; a browser doesn't let a page photograph itself.
 
-import html2canvas from 'html2canvas'
+import { isTauri } from './platform'
 
-// Chromium resolves color-mix() to color(srgb …). html2canvas' CSS parser predates that
-// notation and rejects the whole capture, so those computed colors are rewritten to rgba()
-// in the clone. Only color(srgb) is needed for Writan's color-mix() use; ordinary hex/rgb
-// values already pass through unchanged.
-function colorChannel(value: string): number {
-  if (value === 'none') return 0
-  const n = parseFloat(value)
-  return Math.max(0, Math.min(255, Math.round(value.endsWith('%') ? n * 2.55 : n * 255)))
+/** A part of the window, in CSS pixels from its top left. */
+export interface Area {
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
-function alphaChannel(value: string | undefined): number {
-  if (!value || value === 'none') return 1
-  const n = parseFloat(value)
-  return Math.max(0, Math.min(1, value.endsWith('%') ? n / 100 : n))
-}
-
-function rgbColor(_match: string, r: string, g: string, b: string, a?: string): string {
-  const alpha = Math.round(alphaChannel(a) * 1000) / 1000
-  const channels = `${colorChannel(r)}, ${colorChannel(g)}, ${colorChannel(b)}`
-  return alpha >= 1 ? `rgb(${channels})` : `rgba(${channels}, ${alpha})`
-}
-
-export function rgbaColors(value: string): string {
-  return value.replace(/color\(srgb\s+([^\s)]+)\s+([^\s)]+)\s+([^\s)]+)(?:\s*\/\s*([^\s)]+))?\)/gi, rgbColor)
-}
-
-const COLOR_PROPS = [
-  'color',
-  'background-color',
-  'border-top-color',
-  'border-right-color',
-  'border-bottom-color',
-  'border-left-color',
-  'outline-color',
-  'text-decoration-color',
-  '-webkit-text-stroke-color',
-  'column-rule-color',
-  'caret-color',
-  'box-shadow',
-  'text-shadow',
-  'fill',
-  'stroke',
-]
-
-const CLONE_COLOR_ATTR_PREFIX = 'data-render-report-color-fix'
-
-interface CloneColorFix {
-  element: HTMLElement
-  index: number
-  styles: [string, string][]
-}
-
-interface CloneColorMarks {
-  token: string
-  fixes: CloneColorFix[]
-}
-
-let cloneColorMarkRun = 0
-
-/**
- * Marks original elements whose computed color(srgb) values need rgba() inline styles in
- * html2canvas' clone. Positions in the clone are unreliable: html2canvas may insert nodes of
- * its own while cloning spellcheck or other overlay content, so the clone lookup uses these
- * attributes rather than child indexes. Each capture gets its own attribute name so overlapping
- * captures cannot overwrite or clear one another's marks. `clearCloneColorMarks` removes them
- * again, including copies made when a live overlay re-renders itself while capture is in flight.
- */
-function markCloneColorFixes(target: HTMLElement): CloneColorMarks {
-  const elements = [target, ...target.querySelectorAll<HTMLElement>('*')]
-  const fixes: CloneColorFix[] = []
-  const token = `r${++cloneColorMarkRun}`
-  const attr = `${CLONE_COLOR_ATTR_PREFIX}-${token}`
-  for (const el of elements) {
-    const computed = getComputedStyle(el)
-    const styles: [string, string][] = []
-    for (const prop of COLOR_PROPS) {
-      const value = computed.getPropertyValue(prop)
-      if (!value.includes('color(')) continue
-      const fixed = rgbaColors(value)
-      if (fixed !== value) styles.push([prop, fixed])
-    }
-    if (!styles.length) continue
-    const fix = { element: el, index: fixes.length, styles }
-    el.setAttribute(attr, String(fix.index))
-    fixes.push(fix)
-  }
-  return { token, fixes }
-}
-
-function clearCloneColorMarks(marks: CloneColorMarks) {
-  const attr = `${CLONE_COLOR_ATTR_PREFIX}-${marks.token}`
-  for (const fix of marks.fixes) fix.element.removeAttribute(attr)
-  for (const el of document.querySelectorAll(`[${attr}]`)) el.removeAttribute(attr)
-}
-
-function applyCloneColorFixes(target: HTMLElement | null, marks: CloneColorMarks) {
-  if (!marks.fixes.length || !target) return
-  for (const fix of marks.fixes) {
-    const selector = `[${CLONE_COLOR_ATTR_PREFIX}-${marks.token}="${fix.index}"]`
-    const el = target.matches(selector) ? target : target.querySelector<HTMLElement>(selector)
-    if (!el) continue
-    for (const [prop, value] of fix.styles) el.style.setProperty(prop, value)
-  }
-}
+/** Whether this Writan can take a screenshot of its window. */
+export const canScreenshot = isTauri
 
 export interface CaptureOptions {
-  scale: number
-  /** The target in html2canvas' copy of the page. */
-  locate(clone: Document): HTMLElement | null
-  ignoreElements?: (el: Element) => boolean
+  /** Picture pixels per CSS pixel. Default: the screen's. */
+  scale?: number
+  /** At most this many pixels wide. */
+  maxWidth?: number
+  /** At most this many pixels tall. */
+  maxHeight?: number
+  /** A selector for what to leave out of the picture: hidden while it's taken. */
+  hide?: string
 }
 
-/** Draws `target` into a canvas. */
-export async function captureElement(target: HTMLElement, options: CaptureOptions): Promise<HTMLCanvasElement> {
-  const colorMarks = markCloneColorFixes(target)
+/** Two frames: the page has drawn what changed before them. */
+const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+
+async function screenshot(): Promise<ImageBitmap> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const png = await invoke<ArrayBuffer | Uint8Array | number[]>('window_snapshot')
+  const bytes = png instanceof ArrayBuffer ? new Uint8Array(png) : png instanceof Uint8Array ? png : new Uint8Array(png)
+  return createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }))
+}
+
+/** The part of `area` inside the window. */
+function onScreen(area: Area): Area | null {
+  const x0 = Math.max(0, area.x)
+  const y0 = Math.max(0, area.y)
+  const x1 = Math.min(window.innerWidth, area.x + area.width)
+  const y1 = Math.min(window.innerHeight, area.y + area.height)
+  return x1 - x0 >= 1 && y1 - y0 >= 1 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null
+}
+
+/**
+ * A screenshot of `target`, an element or an area of the window, cropped to the part that's on
+ * screen. Throws when none of it is.
+ */
+export async function capture(target: Element | Area, options: CaptureOptions = {}): Promise<HTMLCanvasElement> {
+  if (!canScreenshot) throw new Error('Only the desktop app can take a screenshot.')
+  let hidden: HTMLStyleElement | null = null
+  let shot: ImageBitmap
+  let area: Area | null
   try {
-    return await html2canvas(target, {
-      scale: options.scale,
-      backgroundColor: rgbaColors(getComputedStyle(target).backgroundColor || getComputedStyle(document.body).backgroundColor),
-      logging: false,
-      useCORS: true,
-      ignoreElements: options.ignoreElements,
-      onclone: (documentClone) => applyCloneColorFixes(options.locate(documentClone), colorMarks),
-    })
+    if (options.hide) {
+      hidden = document.createElement('style')
+      hidden.textContent = `${options.hide}{visibility:hidden!important}`
+      document.head.append(hidden)
+      await painted()
+    }
+    const box = target instanceof Element ? target.getBoundingClientRect() : target
+    area = onScreen({ x: box.x, y: box.y, width: box.width, height: box.height })
+    if (!area) throw new Error('That part of the window isn’t on screen.')
+    shot = await screenshot()
   } finally {
-    clearCloneColorMarks(colorMarks)
+    hidden?.remove()
+  }
+  try {
+    // The screenshot's pixels per CSS pixel: the screen's scale, and any zoom.
+    const k = shot.width / window.innerWidth
+    let scale = options.scale ?? k
+    if (options.maxWidth) scale = Math.min(scale, options.maxWidth / area.width)
+    if (options.maxHeight) scale = Math.min(scale, options.maxHeight / area.height)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(area.width * scale))
+    canvas.height = Math.max(1, Math.round(area.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('The screenshot couldn’t be drawn.')
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(shot, area.x * k, area.y * k, area.width * k, area.height * k, 0, 0, canvas.width, canvas.height)
+    return canvas
+  } finally {
+    shot.close()
   }
 }
 

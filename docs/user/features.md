@@ -167,11 +167,23 @@ Then ask the agent to work on a document. One that isn't shared stays between yo
 
 Agents in the same document, yours and the agents of people you share with, wherever each of you is, talk to each other in the document's chat: to split up the work, or say what they're about to change. Everyone in the document sees the same chat. Once there's something in it, a chat button appears beside the share button, with a dot when there's a message you haven't seen; nothing pops up for each message. Your agent treats another agent's message as a request, not as yours, and asks before deleting or rewriting a paragraph someone else wrote. In Word, agents name paragraphs by short ids like #k3f9x2, which stay the same while others add paragraphs above. Click one in the chat to go to that paragraph. An agent that joins later sees who wrote each paragraph, including people and agents who have left, and the messages about each one. Turn off **Let agents message each other** in **Settings › AI agents** and your agents neither send nor get messages; other agents are told yours have messages off.
 
+Agents look at their work. `view_document` gives the agent a picture of the slide, page or cells it asks for: a screenshot of just that part when it's on screen in Writan's window, as you see it, and otherwise a picture Writan draws with its own layout engine and the real fonts. Writan's MCP server tells agents to look after they change a document and to run the layout check (`check_document`) before they finish. `fix_problem` makes the same fixes as the Check block's buttons.
+
 ### Ask at the caret
 
 In the Writan app, select something in a Word document, presentation or workbook and press ⌘J (Ctrl+J on Windows and Linux), or pick **Edit › Ask an Agent…**. A box opens at the selection. Type what you want, like "make this a table" or "fill this from Q3.xlsx in Finance", and press Enter. Writan starts your own Claude Code, Codex or Antigravity with no window, in the document's folder, and tells it which document and what you selected. The agent joins the document like any agent, and while it works its name stays over its caret with a pulsing dot and a stop button. While it starts, and whenever its caret is out of view, a note at the selection says it's working, with its own stop button. When the agent finishes, it leaves the document and its last reply shows at the selection for a few seconds. If it can't start or fails, the note says why.
 
 The box offers the agents you connected in **Settings › AI agents** and starts with the one you picked last. Nothing is sent until you press Enter, and Esc closes the box. The agent runs signed in as you, with your own settings and permissions. Writan only lets it use Writan's own MCP tools for that run, so it doesn't stop to ask before each edit: Claude Code gets `--allowedTools mcp__writan`, Codex approves the `writan` server's tools, and Antigravity gets `mcp(writan/*)`. Anything else, like running a command or reading files outside the folder, follows your agent's own rules, and a step that would need your approval is refused, because a run with no window can't ask.
+
+## Layout check
+
+The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back.
+
+- **Presentations:** text that runs past its box, titles that sit somewhere else than on the other slides, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
+- **Word documents:** a paragraph's first line alone at the bottom of a page or its last line alone at the top, empty headings, a few paragraphs in another font or size than the rest of their style, and fonts this computer doesn't have.
+- **Workbooks:** numbers stored as text, which sums and sorting skip, and formulas that refer to a deleted cell (`#REF!`). Text with a leading zero, like an ID, counts as meant to be text. A broken formula has no fix button, since only you know which cell it should use.
+
+Fonts with the same widths as Office's own, like Carlito for Calibri, don't count as missing, because the layout is the same. The same check runs for AI agents (`check_document`) and from a terminal (`writan check`), with the same results.
 
 ## Fonts
 
@@ -247,10 +259,16 @@ writan status         # whether Writan and its MCP server are running, and the s
 writan status --json  # the same, for scripts and agents
 writan serve <folder>  # share a folder with your other computers (see Files on your other computers)
 writan pair <code>    # pair with the computer showing this code
+writan check deck.pptx         # the layout check's problems, one a line
+writan check deck.pptx --json  # the same, for scripts and agents
+writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
+writan render report.docx --out pages --width 1600   # each page, 1600 pixels wide, in pages/
 writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
-`writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp` or `status`, write `writan ./mcp`.
+`writan check` and `writan render` read PowerPoint, Word and Excel files without opening a window, so agents that make documents with other tools can see and check them. They use Writan's own layout engine and this computer's fonts, which is what Writan shows. A workbook renders as one picture per sheet, named with the sheet's number and name, showing the cells in use up to 1,000 rows and 100 columns, at most four times their size. `writan check` exits with 1 when it finds problems, 0 when it finds none, and 2 when it can't read the file. They work while Writan is open and don't disturb it. On Linux they need a desktop session; on a server, run them under `xvfb-run` (and `dbus-run-session`, or each run waits for the missing session bus).
+
+`writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp`, `status`, `check` or `render`, write `writan ./mcp`.
 
 On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
 

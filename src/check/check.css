@@ -1,0 +1,60 @@
+/* The sidebar's Check block: one row per layout problem, its place above what's wrong, and
+   its fix under them. */
+
+.check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.check-item:hover {
+  background: var(--hover);
+}
+
+.check-item.on {
+  background: var(--selected);
+}
+
+.check-text {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.check-item:hover .check-text,
+.check-item.on .check-text {
+  color: var(--fg);
+}
+
+.check-where {
+  display: block;
+  margin-bottom: 1px;
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.check-fix.btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+}
