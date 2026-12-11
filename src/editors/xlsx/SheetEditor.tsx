@@ -33,6 +33,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, ColorButton, InspectorBlocks, Tools } from '../blocks'
+import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
@@ -1020,6 +1021,7 @@ const SheetInspector = memo(function SheetInspector({
         ),
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
+        check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
             <p className="ed-empty">{path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>

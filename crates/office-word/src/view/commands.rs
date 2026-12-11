@@ -1144,21 +1144,23 @@ impl WordView {
         }
     }
 
+    /// `""` takes the font set on the text away, so it has its style's.
     pub fn set_font(&mut self, family: &str) {
-        let f = family.to_string();
+        let f = (!family.is_empty()).then(|| family.to_string());
         // The font for complex-script text too (Hebrew, Arabic…), which Word keeps apart.
         self.format(&move |r| {
-            r.font = Some(f.clone());
-            r.font_complex = Some(f.clone());
+            r.font = f.clone();
+            r.font_complex = f.clone();
         });
     }
 
-    /// Size in half-points (Word's unit: 22 is 11 pt).
+    /// Size in half-points (Word's unit: 22 is 11 pt). 0 takes the size set on the text away,
+    /// so it has its style's.
     pub fn set_size(&mut self, half_points: u32) {
-        let hp = half_points.clamp(2, 3276);
+        let size = (half_points != 0).then(|| FontSize::from_half_points(half_points.clamp(2, 3276)));
         self.format(&move |r| {
-            r.size = Some(FontSize::from_half_points(hp));
-            r.size_complex = Some(FontSize::from_half_points(hp));
+            r.size = size;
+            r.size_complex = size;
         });
     }
 

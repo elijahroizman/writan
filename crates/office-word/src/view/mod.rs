@@ -89,6 +89,16 @@ pub(crate) struct SectionFlow {
     pub flow: FlowLayout,
 }
 
+/// A body paragraph that breaks across pages ([`WordView::split_paragraphs`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitParagraph {
+    pub path: Path,
+    /// `(page, lines)`: how many of its lines are on each page it's on, pages from 0.
+    pub pages: Vec<(usize, usize)>,
+    /// All of it fits in the body of the page its second part is on.
+    pub fits: bool,
+}
+
 /// A page: which section it's in and which stretch of the section's flow it shows.
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -968,6 +978,54 @@ impl WordView {
             found = true;
         }
         found.then_some((min_block, max_block.min(self.body_block_count() as u32)))
+    }
+
+    /// Body paragraphs that break across pages, for the layout check: each one's path, how many
+    /// of its lines are on each page it's on, `(page, lines)` in page order, and whether all of
+    /// it fits in the body of the page its second part is on. A part of one line is a widow (at
+    /// the top of a page) or an orphan (at the bottom).
+    pub fn split_paragraphs(&self) -> Vec<SplitParagraph> {
+        // Each paragraph met, with its height.
+        let mut met: Vec<(SplitParagraph, f64)> = Vec::new();
+        for (index, p) in self.pages.iter().enumerate() {
+            if p.bottom <= p.top + 0.01 {
+                continue;
+            }
+            let Some(sf) = self.sections.get(p.section) else { continue };
+            let boxes = &sf.flow.blocks;
+            let start = boxes.partition_point(|b| b.bottom_y() <= p.top + 0.01);
+            let end = boxes.partition_point(|b| b.top_y() < p.bottom - 0.01).max(start);
+            for b in &boxes[start..end] {
+                let BlockBox::Para(para) = b else { continue };
+                let lines = para
+                    .layout
+                    .lines
+                    .iter()
+                    .filter(|l| {
+                        let middle = para.y + l.top + l.height / 2.0;
+                        middle >= p.top && middle < p.bottom
+                    })
+                    .count();
+                if lines == 0 {
+                    continue;
+                }
+                match met.last_mut() {
+                    Some((split, _)) if split.path == para.path => split.pages.push((index, lines)),
+                    _ => {
+                        let height = para.layout.lines.last().map_or(0.0, |l| l.top + l.height);
+                        met.push((SplitParagraph { path: para.path.clone(), pages: vec![(index, lines)], fits: false }, height));
+                    }
+                }
+            }
+        }
+        met.into_iter()
+            .filter(|(split, _)| split.pages.len() > 1)
+            .map(|(mut split, height)| {
+                let page = &self.pages[split.pages[1].0];
+                split.fits = height <= page.notes_bottom - page.body_y - 0.5;
+                split
+            })
+            .collect()
     }
 
     /// A font finished loading: measure everything again.

@@ -467,6 +467,27 @@ impl WordDoc {
         json(&self.view.document_fonts())
     }
 
+    /// For the layout check: body paragraphs that break across pages, as
+    /// `[{ path, pages: [[page, lines], …] }]`, pages from 0. Lays out the whole document first.
+    #[wasm_bindgen(js_name = splitParagraphs)]
+    pub fn split_paragraphs(&mut self) -> String {
+        self.complete_layout();
+        let out: Vec<_> = self
+            .view
+            .split_paragraphs()
+            .into_iter()
+            .map(|s| serde_json::json!({ "path": s.path.0, "pages": s.pages, "fits": s.fits }))
+            .collect();
+        json(&out)
+    }
+
+    /// For the layout check: each body paragraph's fonts and sizes set on its text, as
+    /// `[{ path, chars, fonts: [[font | null, chars], …], sizes: [[hundredths of a point | null, chars], …] }]`.
+    #[wasm_bindgen(js_name = directLooks)]
+    pub fn direct_looks(&self) -> String {
+        json(&self.view.direct_looks())
+    }
+
     pub fn outline(&self) -> String {
         let items: Vec<_> = self
             .view

@@ -333,6 +333,37 @@ impl WordView {
         }
     }
 
+    /// Each body paragraph's font and size set on its text rather than by its style, with how
+    /// many characters have each (`None`: what the style gives), for the layout check's mixed
+    /// fonts and sizes. Sizes are in hundredths of a point. Paragraphs without text are left out.
+    pub fn direct_looks(&self) -> Vec<DirectLook> {
+        let mut out = Vec::new();
+        let blocks = self.blocks(StoryId::Body);
+        let mut at = pos::story_start(blocks).map(|p| p.path);
+        while let Some(path) = at {
+            if let Some(p) = pos::para(blocks, &path) {
+                let mut look = DirectLook { path: path.0.clone(), chars: 0, fonts: Vec::new(), sizes: Vec::new() };
+                for r in p.runs() {
+                    let n = r.text.chars().filter(|c| !c.is_whitespace()).count();
+                    if n == 0 {
+                        continue;
+                    }
+                    look.chars += n;
+                    add_count(&mut look.fonts, r.props.font.clone(), n);
+                    add_count(&mut look.sizes, r.props.size.map(|s| s.0), n);
+                }
+                if look.chars > 0 {
+                    out.push(look);
+                }
+            }
+            if out.len() > 5000 {
+                break;
+            }
+            at = pos::next_para(blocks, &path);
+        }
+        out
+    }
+
     /// The fonts the document's text uses, for the font menu.
     pub fn document_fonts(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -365,5 +396,22 @@ fn display_name(name: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
+    }
+}
+
+/// A paragraph's directly set fonts and sizes ([`WordView::direct_looks`]).
+#[derive(Clone, Debug, Serialize)]
+pub struct DirectLook {
+    pub path: Vec<u32>,
+    /// Characters other than spaces.
+    pub chars: usize,
+    pub fonts: Vec<(Option<String>, usize)>,
+    pub sizes: Vec<(Option<u32>, usize)>,
+}
+
+fn add_count<T: PartialEq>(counts: &mut Vec<(T, usize)>, value: T, n: usize) {
+    match counts.iter_mut().find(|(v, _)| *v == value) {
+        Some((_, c)) => *c += n,
+        None => counts.push((value, n)),
     }
 }

@@ -54,11 +54,14 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 notify = "8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError"] }
 # ⌘O's panel, which picks files or a folder.
 objc2 = "0.6"
 # NSSpellChecker: spelling in Word documents and presentations (spelling.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSSpellChecker", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent"] }
+# The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+block2 = "0.6"
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -77,6 +80,7 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_SystemServices",
     "Win32_UI_Controls",
@@ -91,6 +95,11 @@ windows = { version = "0.62", features = [
 gtk = "0.18"
 # Spelling in Word documents and presentations with the system's Hunspell dictionaries (spelling.rs).
 spellbook = "0.4"
+# The window's picture (snapshot.rs): WebKitGTK's snapshot is a Cairo surface, written out as a
+# PNG. The same versions wry uses.
+webkit2gtk = "2.0"
+cairo-rs = "0.18"
+png = "0.17"
 
 [dev-dependencies]
 proptest = "1"

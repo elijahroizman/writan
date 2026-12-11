@@ -43,6 +43,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'comments', label: 'Comments' },
     { id: 'linked-excel', label: 'Linked Excel' },
     { id: 'page', label: 'Page' },
+    { id: 'check', label: 'Check' },
     { id: 'file', label: 'File' },
   ],
   pptx: [
@@ -58,6 +59,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'design', label: 'Design' },
     { id: 'linked-excel', label: 'Linked Excel' },
     { id: 'present', label: 'Present' },
+    { id: 'check', label: 'Check' },
   ],
   xlsx: [
     { id: 'cells', label: 'Cells' },
@@ -67,6 +69,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
     { id: 'rows-columns', label: 'Rows and columns' },
     { id: 'sheet', label: 'Sheet' },
+    { id: 'check', label: 'Check' },
     { id: 'file', label: 'File' },
   ],
   pdf: [
