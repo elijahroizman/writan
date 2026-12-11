@@ -86,6 +86,8 @@ import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
+import { useCollab } from '../../collab/state'
+import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { TrackedChanges, trackAuthor } from './TrackedChanges'
 import './docx.css'
@@ -143,6 +145,29 @@ export default function DocxTab({ tab, active }: EditorProps) {
 function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps & { comments: CommentStore; commentsChanged: React.MutableRefObject<boolean> }) {
   const editor = useDocxEditor()
   useShared(tab.id, editor)
+  // While shared, each change someone else makes is noted as theirs, for who changed a paragraph.
+  const shared = useCollab((s) => !!s[tab.id])
+  useEffect(() => {
+    if (!shared || !editor) return
+    let stop: (() => void) | null = null
+    let live = true
+    void import('../../collab/session').then((session) => {
+      if (!live) return
+      stop = followSharedEdits(tab.id, editor.doc, {
+        onOthersChange: session.onOthersChange,
+        onApplied: session.onApplied,
+        peer: (id, client) => {
+          const p = useCollab.getState()[id]?.peers.find((x) => x.client === client)
+          const name = p?.name ?? session.nameOf(id, client)
+          return name ? { name, ...(p?.agent ? { agent: p.agent } : {}) } : null
+        },
+      })
+    })
+    return () => {
+      live = false
+      stop?.()
+    }
+  }, [shared, editor, tab.id])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
   const zoom = useZoom()
   const search = useDocumentSearch()

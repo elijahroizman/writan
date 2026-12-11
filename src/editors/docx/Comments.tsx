@@ -15,7 +15,9 @@ export const authorName = () => localStorage.getItem(NAME_KEY) ?? ''
 
 /** Find an anchor's text again after edits: where it was, or nearby when the paragraph changed. */
 function locate(a: Anchor, paragraphs: Paragraphs, indexOf: Map<string | undefined, number>): (Anchor & { found: boolean }) | null {
-  const i = indexOf.get(a.paraId)
+  // A paragraph that had no Word id when the comment was made has one once the document is saved
+  // (or its history looked at): it's still where it was.
+  const i = indexOf.get(a.paraId) ?? (a.paraId.startsWith('#') && a.index < paragraphs.length ? a.index : undefined)
   if (i !== undefined) {
     const at = match(paragraphs[i].text, a)
     if (at) return { ...a, ...at, index: i, found: true }

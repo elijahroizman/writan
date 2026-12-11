@@ -289,3 +289,53 @@ impl SheetsDoc {
 }
 
 office_wasm::impl_wasm_doc_common!(SheetsDoc);
+
+// ---- one range's history (office_sheets::view::history) ----
+
+fn cells(r0: u32, c0: u32, r1: u32, c1: u32) -> Range {
+    R { r0, c0, r1, c1 }.range()
+}
+
+/// A hash of what's typed in a range of sheet `sheet` in a saved version's bytes (hex), equal
+/// for ranges that say the same, or undefined if that version has no such sheet. `name` is the
+/// file's name, which says whether it's CSV.
+#[wasm_bindgen(js_name = rangeState)]
+#[allow(clippy::too_many_arguments)]
+pub fn range_state(bytes: &[u8], name: &str, sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> Result<Option<String>, JsError> {
+    let state = office_sheets::view::history::range_state(bytes, name, sheet, cells(r0, c0, r1, c1)).map_err(err)?;
+    Ok(state.map(|h| format!("{h:016x}")))
+}
+
+/// What a range of sheet `sheet` in a saved version's bytes shows, as rows of text (JSON), or
+/// undefined if that version has no such sheet.
+#[wasm_bindgen(js_name = rangeText)]
+#[allow(clippy::too_many_arguments)]
+pub fn range_text(bytes: &[u8], name: &str, sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> Result<Option<String>, JsError> {
+    let rows = office_sheets::view::history::range_text(bytes, name, sheet, cells(r0, c0, r1, c1)).map_err(err)?;
+    Ok(rows.map(|r| json(&r)))
+}
+
+#[wasm_bindgen]
+impl SheetsDoc {
+    /// `rangeState` for the workbook as it is now.
+    #[wasm_bindgen(js_name = rangeHash)]
+    pub fn range_hash(&self, sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> Option<String> {
+        self.view.range_hash(sheet, cells(r0, c0, r1, c1)).map(|h| format!("{h:016x}"))
+    }
+
+    /// Puts a range of sheet `sheet` back as it is in a saved version's bytes (a file named
+    /// `name`), as one change: `"done"`, `"same"`, or why it can't (`"notInVersion"`,
+    /// `"notInDocument"`).
+    #[wasm_bindgen(js_name = restoreRange)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_range(&mut self, bytes: &[u8], name: &str, sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+        use office_sheets::view::history::RestoreError;
+        match self.view.restore_range(bytes, name, sheet, cells(r0, c0, r1, c1)) {
+            Ok(true) => "done",
+            Ok(false) => "same",
+            Err(RestoreError::NotInVersion) => "notInVersion",
+            Err(RestoreError::NotInDocument) => "notInDocument",
+        }
+        .into()
+    }
+}

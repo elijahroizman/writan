@@ -124,7 +124,7 @@ impl SheetsView {
     }
 
     /// Changes cells through `f`, recording each cell's before and after.
-    fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) {
+    pub(super) fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) {
         let before = self.sel;
         if let Some(step) = self.cell_changes(sheet, cells, &mut f) {
             self.cells_changed(sheet, cells);
@@ -1162,7 +1162,7 @@ fn clipboard_bounds(mut range: Range) -> Range {
 }
 
 /// Keep shared followers independent if their group is split or any member is rewritten.
-fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&MovedRange>) -> HashMap<CellRef, String> {
+pub(super) fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&MovedRange>) -> HashMap<CellRef, String> {
     let mut group_edits = HashSet::new();
     let mut formulas = crate::SheetFormulas::new(sheet);
     let mut edits = HashMap::new();
@@ -1195,7 +1195,7 @@ fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&Mov
     edits
 }
 
-fn existing_cells(s: Option<&Sheet>, range: Range) -> Vec<CellRef> {
+pub(super) fn existing_cells(s: Option<&Sheet>, range: Range) -> Vec<CellRef> {
     let Some(s) = s else { return Vec::new() };
     s.rows
         .iter()
@@ -1789,7 +1789,7 @@ fn set_formula_markup(origin: &mut Origin, text: &str) {
 }
 
 /// Drops the stored `<f>` so a materialized formula is written as an ordinary formula.
-fn drop_formula_markup(origin: &mut Origin) {
+pub(super) fn drop_formula_markup(origin: &mut Origin) {
     let Some(el) = origin.get() else { return };
     if el.child(ns::X, "f").is_none() {
         return;

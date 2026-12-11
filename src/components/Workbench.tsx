@@ -1,6 +1,6 @@
 import { Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { createContext, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
@@ -10,7 +10,11 @@ import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
 import { shortcut } from '../lib/platform'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
+import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
+
+// A part's history loads the first time one opens.
+const PartHistory = lazy(() => import('./PartHistory'))
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
 const savedWidths = (() => {
@@ -120,8 +124,10 @@ export function Workbench({
   const rightShown = useWorkspace((s) => s.rightOpen[tab.kind])
   // The agents in a shared document and their chat take the inspector's place while they're shown.
   const agents = useAgentsShown(tab.id)
+  // So does the history of a paragraph, slide or range the person asked for.
+  const history = usePartHistoryShown(tab.id)
   const leftOpen = left != null && (split ? split.left : leftShown)
-  const rightOpen = agents || (right != null && (split ? split.right : rightShown))
+  const rightOpen = history || agents || (right != null && (split ? split.right : rightShown))
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -155,9 +161,13 @@ export function Workbench({
         </footer>
       </main>
       {rightOpen && (
-        <aside className="pane right" aria-label={agents ? 'Agents' : 'Inspector'}>
+        <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
           <div className="sidebar-scroll">
-            {agents ? (
+            {history ? (
+              <Suspense fallback={null}>
+                <PartHistory tab={tab} />
+              </Suspense>
+            ) : agents ? (
               <Suspense fallback={null}>
                 <AgentsPanel tabId={tab.id} />
               </Suspense>
