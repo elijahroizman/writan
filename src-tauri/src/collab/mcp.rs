@@ -287,14 +287,17 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
     id
 }
 
-/// A message from the page: the answer to a call, or its list of tools.
-pub fn bridge_text(mcp: &SharedMcp, text: &str) {
+/// A message from bridge `bridge`'s page: the answer to a call sent on it, or its list of tools.
+pub fn bridge_text(mcp: &SharedMcp, bridge: u64, text: &str) {
     let Ok(mut msg) = serde_json::from_str::<Value>(text) else {
         return;
     };
     if msg["t"] == "tools" {
+        // Another computer's page lists tools only while this computer's own page isn't open.
         if let Some(m) = mcp.lock().unwrap().as_mut() {
-            m.set_tools(msg["tools"].take());
+            if m.bridge.as_ref().is_none_or(|(b, _)| *b == bridge) {
+                m.set_tools(msg["tools"].take());
+            }
         }
         return;
     }
@@ -303,8 +306,12 @@ pub fn bridge_text(mcp: &SharedMcp, text: &str) {
     }
     let Some(id) = msg["id"].as_u64() else { return };
     let mut guard = mcp.lock().unwrap();
-    if let Some((_, tx)) = guard.as_mut().and_then(|m| m.calls.remove(&id)) {
-        let _ = tx.send(msg);
+    let Some(m) = guard.as_mut() else { return };
+    // Only the bridge a call went to answers it.
+    if m.calls.get(&id).is_some_and(|(b, _)| *b == bridge) {
+        if let Some((_, tx)) = m.calls.remove(&id) {
+            let _ = tx.send(msg);
+        }
     }
 }
 
@@ -837,5 +844,27 @@ mod tests {
         assert_eq!(query_value("a=%zz", "a").as_deref(), Some("%zz"));
         assert_eq!(query_value("a=%4", "a").as_deref(), Some("%4"));
         assert_eq!(query_value("", "agent"), None);
+    }
+
+    #[test]
+    fn only_the_bridge_a_call_went_to_answers_it() {
+        let mcp: SharedMcp = Arc::new(Mutex::new(Some(Mcp::new("t", "k"))));
+        let (page, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let local = bridge_opened(&mcp, page);
+        let (other, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let remote = remote_bridge_opened(&mcp, other).unwrap();
+        let (tx, rx) = channel();
+        mcp.lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .calls
+            .insert(7, (local, tx));
+        bridge_text(&mcp, remote, r#"{"t":"result","id":7,"result":"forged"}"#);
+        bridge_text(&mcp, remote, r#"{"t":"tools","tools":["forged"]}"#);
+        assert!(rx.try_recv().is_err());
+        assert!(mcp.lock().unwrap().as_ref().unwrap().tools.is_none());
+        bridge_text(&mcp, local, r#"{"t":"result","id":7,"result":"real"}"#);
+        assert_eq!(rx.try_recv().unwrap()["result"], "real");
     }
 }

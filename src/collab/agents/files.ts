@@ -1,6 +1,7 @@
 // Opening, making and saving documents for an agent. Only an agent on this computer may name a
 // path: one elsewhere on the network could otherwise read or write the person's files. An agent
-// on a computer this one opens files from (lib/remote.ts) names paths on that computer.
+// on a computer this one opens files from (lib/remote.ts) names paths on that computer, and only
+// when that computer says the agent is on it.
 
 import { KINDS, kindFromPath } from '../../lib/kinds'
 import { pathExists } from '../../lib/platform'
@@ -65,7 +66,7 @@ export async function openDocument(
     return `Opened a new ${KIND_NAMES[kind as Kind]}, “${tab.title}”, as document: "${tab.id}". It has no file yet; save_document with a path saves it.`
   }
   if (!asked) throw new ToolError('Give a `path` to open, or `new` for an empty document.')
-  if (!local && !agent.machine) throw new ToolError('Only an agent on this computer can open files. Ask the person to open it.')
+  if (!local) throw new ToolError('Only an agent on this computer can open files. Ask the person to open it.')
   if (!isAbsolute(asked)) throw new ToolError('Give the file’s full path.')
   const path = agent.machine ? remotePath(agent.machine, asked) : asked
   const k = kindFromPath(path)
@@ -82,7 +83,7 @@ export async function openDocument(
 /** save_document, once the agent's changes have reached the tab. `machine` is the other computer
  * the agent is on, if it isn't this one: it saves only to files on that computer. */
 export async function saveDocument(tabId: string, role: 'sharing' | 'joined' | 'open', args: Args, local: boolean, machine: string | null = null): Promise<string> {
-  if (!local && !machine) throw new ToolError('Only an agent on this computer can save. Ask the person to save it.')
+  if (!local) throw new ToolError('Only an agent on this computer can save. Ask the person to save it.')
   if (role === 'joined') throw new ToolError('Someone else shared this document: it’s their file, and they save it. Your changes are already with them.')
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab) throw new ToolError('The document isn’t open any more.')

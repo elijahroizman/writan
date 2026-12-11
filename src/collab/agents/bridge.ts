@@ -60,8 +60,8 @@ async function answer(call: Call): Promise<unknown> {
   const name = call.params?.name ?? ''
   if (!TOOLS.some((t) => t.name === name)) return { content: [{ type: 'text', text: `Writan has no tool ${name}.${RENAMED[name] ? ` Use ${RENAMED[name]}.` : ''}` }], isError: true }
   try {
-    // An agent on another computer is never local here: what it names is on its own computer.
-    const { text, pictures = [] } = await runTool(session, name, call.params?.arguments ?? {}, call.local === true && !call.machine)
+    // For an agent on another computer, `local` is that computer's check: whether it's on it.
+    const { text, pictures = [] } = await runTool(session, name, call.params?.arguments ?? {}, call.local === true)
     return { content: [{ type: 'text', text }, ...pictures.map((p) => ({ type: 'image', data: p.data, mimeType: p.mimeType }))] }
   } catch (err) {
     // A mistake the agent can fix comes back as the tool's answer, so it can try again.

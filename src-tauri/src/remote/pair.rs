@@ -129,7 +129,6 @@ struct Showing {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Computers waiting for the person, by request id.
     waiting: HashMap<String, oneshot::Sender<bool>>,
-    next: u64,
 }
 
 static SHOWING: LazyLock<Mutex<Option<Showing>>> = LazyLock::new(Default::default);
@@ -223,7 +222,6 @@ async fn show(events: Channel<Value>) -> Result<Shown, String> {
         room: Some((url, code.clone(), room.host_secret)),
         tasks,
         waiting: HashMap::new(),
-        next: 1,
     });
     Ok(Shown { code })
 }
@@ -248,8 +246,10 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         let Some(s) = guard.as_mut() else {
             return;
         };
-        let id = format!("pair-{}", s.next);
-        s.next += 1;
+        // Unguessable, so an answer meant for one request never reaches another.
+        let Ok(id) = crate::collab::random_text(12) else {
+            return;
+        };
         s.waiting.insert(id.clone(), tx);
         id
     };
@@ -292,7 +292,20 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
     let _ = send.finish();
     // The other computer says when it has kept this one, so its server knows this one before
     // anyone here opens its files.
-    let _ = tokio::time::timeout(HANDSHAKE, read_json::<Value>(&mut recv, 1024)).await;
+    let saved = matches!(
+        tokio::time::timeout(HANDSHAKE, read_json::<Value>(&mut recv, 1024)).await,
+        Ok(Ok(v)) if v["saved"] == true
+    );
+    if !saved {
+        // It didn't keep this one, so this one doesn't keep it either.
+        let mut config = Config::load();
+        config.machines.retain(|m| m.host != machine.host);
+        let _ = config.save();
+        let _ = events.send(
+            json!({ "type": "error", "message": "The other computer couldn't save the pairing." }),
+        );
+        return;
+    }
     let sharing = config.sharing();
     let _ =
         tokio::task::spawn_blocking(move || crate::collab::background::set_sharing(sharing)).await;
@@ -496,6 +509,8 @@ async fn exchange(
         client,
         addr: answer.addr,
     };
+    // Read again: the folders or computers may have changed while the other computer decided.
+    *config = Config::load();
     config.remember(machine.clone());
     let saved = config.save();
     let _ = write_json(&mut send, &json!({ "saved": saved.is_ok() })).await;
