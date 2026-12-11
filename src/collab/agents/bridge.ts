@@ -33,8 +33,10 @@ interface Call {
   /** The ask Writan started the agent for (`?ask=` in its address; agents/ask.ts). */
   ask?: string | null
   client: string
-  /** Whether the agent connected from this computer. */
+  /** Whether the agent connected from this computer, or from `machine` when it's set. */
   local?: boolean
+  /** Set for an agent on another computer this one opens files from (lib/remote.ts). */
+  machine?: string
   method: string
   params: { name?: string; arguments?: Record<string, unknown> } | null
 }
@@ -42,11 +44,15 @@ interface Call {
 async function answer(call: Call): Promise<unknown> {
   const [{ AgentSession, listTools, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
   if (call.method === 'tools/list') return { tools: listTools() }
-  let session = sessions.get(call.session)
+  // Another computer's agents start their own sessions, which can't share an id with this one's.
+  const key = call.machine ? `${call.machine}/${call.session}` : call.session
+  let session = sessions.get(key)
   if (!session) {
     const agent = agentFrom(call.agent, call.client)
     session = new AgentSession(agent)
-    sessions.set(call.session, session)
+    // An agent on another computer sees only the documents opened from it, and its own.
+    if (call.machine) session.machine = call.machine
+    sessions.set(key, session)
     // Sessions come rarely, so ask.ts loads only once an agent connects.
     if (call.ask) session.ask = (await import('./ask')).claimAsk(call.ask, agent.id, session)
     track('agent_connected', { agent: agentOf(agent.id), local: call.local === true })
@@ -54,7 +60,8 @@ async function answer(call: Call): Promise<unknown> {
   const name = call.params?.name ?? ''
   if (!TOOLS.some((t) => t.name === name)) return { content: [{ type: 'text', text: `Writan has no tool ${name}.${RENAMED[name] ? ` Use ${RENAMED[name]}.` : ''}` }], isError: true }
   try {
-    const { text, pictures = [] } = await runTool(session, name, call.params?.arguments ?? {}, call.local === true)
+    // An agent on another computer is never local here: what it names is on its own computer.
+    const { text, pictures = [] } = await runTool(session, name, call.params?.arguments ?? {}, call.local === true && !call.machine)
     return { content: [{ type: 'text', text }, ...pictures.map((p) => ({ type: 'image', data: p.data, mimeType: p.mimeType }))] }
   } catch (err) {
     // A mistake the agent can fix comes back as the tool's answer, so it can try again.
@@ -64,7 +71,7 @@ async function answer(call: Call): Promise<unknown> {
 }
 
 /** A message from the relay's server, answered on the connection it came on. */
-function onMessage(data: string, from: () => Transport | null) {
+function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, machine?: string) {
   let msg: Call | { t: 'end'; session: string }
   try {
     msg = JSON.parse(data)
@@ -72,12 +79,14 @@ function onMessage(data: string, from: () => Transport | null) {
     return
   }
   if (msg.t === 'end') {
-    sessions.get(msg.session)?.end()
-    sessions.delete(msg.session)
+    const key = machine ? `${machine}/${msg.session}` : msg.session
+    sessions.get(key)?.end()
+    sessions.delete(key)
     return
   }
   if (msg.t !== 'call') return
-  const call = msg
+  // Only the channel says which computer a call came from.
+  const call: Call = machine ? { ...msg, machine } : { ...msg, machine: undefined }
   void answer(call).then((result) => from()?.send(JSON.stringify({ t: 'result', id: call.id, result })))
 }
 
@@ -189,4 +198,55 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
     // Messages off takes their tools out of the list.
     if (s.messages !== prev.messages) void sendTools(bridge)
   })
+}
+
+// ── Agents on the person's other computers
+
+/**
+ * Lets agents on paired computers (lib/remote.ts) into the documents opened from those computers.
+ * Their calls reach this page through the app (`remote_bridge`), each with the machine it came
+ * from, and the answers go back with `remote_bridge_send`. `refresh` asks the app to reach the
+ * paired computers again, after a new one is paired.
+ */
+export function startRemoteBridge(): { refresh(): void; stop(): void } {
+  let stopped = false
+  const heard = new Set<string>()
+  let register: Promise<(() => void) | null> = (async () => {
+    const { Channel, invoke } = await import('@tauri-apps/api/core')
+    const reply = (machine: string) => ({
+      send: (data: string | Uint8Array) => {
+        if (stopped || typeof data !== 'string') return
+        void invoke('remote_bridge_send', { machine, data }).catch(() => {})
+      },
+    })
+    const events = new Channel<{ machine: string; data: string }>((m) => {
+      if (stopped || !m?.machine) return
+      if (!heard.has(m.machine)) {
+        heard.add(m.machine)
+        // That computer's server lists these tools to its agents.
+        void loadTools().then(({ listTools }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: listTools() })))
+      }
+      onMessage(m.data, () => reply(m.machine), m.machine)
+    })
+    const again = () => void invoke('remote_bridge', { events }).catch(() => {})
+    if (stopped) return null
+    again()
+    return again
+  })()
+  return {
+    refresh: () => {
+      register = register.then((again) => {
+        if (!stopped) again?.()
+        return again
+      })
+    },
+    stop: () => {
+      stopped = true
+      for (const [key, s] of sessions) {
+        if (!s.machine) continue
+        s.end()
+        sessions.delete(key)
+      }
+    },
+  }
 }

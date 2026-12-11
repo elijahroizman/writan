@@ -128,10 +128,16 @@ pub struct Mcp {
     bridge_key: String,
     /// The page's connection, while it's open.
     bridge: Option<(u64, UnboundedSender<Cmd>)>,
+    /// Pages of Writan on paired computers that have this computer's files open
+    /// (`remote/host.rs`). Calls go to the newest while this computer's own page isn't open,
+    /// since an older one may belong to a computer that went away without closing.
+    remote: Vec<(u64, UnboundedSender<Cmd>)>,
+    /// What an agent is told when no page is open and Writan can't be opened.
+    closed: &'static str,
     next_bridge: u64,
     sessions: HashMap<String, Session>,
-    /// Tool calls waiting for the page, by id.
-    calls: HashMap<u64, Sender<Value>>,
+    /// Tool calls waiting for the page, by id, with the bridge each went to.
+    calls: HashMap<u64, (u64, Sender<Value>)>,
     /// The tools the page last listed, for `tools/list` while Writan is closed.
     tools: Option<Value>,
     /// Where `tools` is kept between runs, if anywhere.
@@ -151,6 +157,8 @@ impl Mcp {
             token: token.to_owned(),
             bridge_key: bridge_key.to_owned(),
             bridge: None,
+            remote: Vec::new(),
+            closed: CLOSED,
             next_bridge: 1,
             sessions: HashMap::new(),
             calls: HashMap::new(),
@@ -173,6 +181,31 @@ impl Mcp {
         }
         self.token = token.to_owned();
         self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What agents are told while no page is open, on a computer without the app (`writan serve`).
+    pub fn set_closed_message(&mut self, message: &'static str) {
+        self.closed = message;
+    }
+
+    /// Where calls go: this computer's page, or else a paired computer's. With the bridge's id.
+    fn page(&self) -> Option<(u64, &UnboundedSender<Cmd>)> {
+        self.bridge
+            .as_ref()
+            .or(self.remote.last())
+            .map(|(id, tx)| (*id, tx))
+    }
+
+    /// The calls a bridge that closed still owed get an error at once, not after `CALL_TIMEOUT`.
+    fn fail_calls(&mut self, bridge: u64) {
+        self.calls.retain(|_, (b, tx)| {
+            if *b == bridge {
+                let _ = tx.send(json!({ "error": { "code": -32603, "message": "Writan closed before it answered. Try again." } }));
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Lets a call that comes while Writan is closed open it (`Some`), or not.
@@ -203,10 +236,9 @@ impl Mcp {
     /// Tells the page an agent's session is over, so it leaves its documents.
     fn end(&mut self, session: &str) {
         if self.sessions.remove(session).is_some() {
-            if let Some((_, tx)) = &self.bridge {
-                let _ = tx.send(Cmd::Text(Utf8Bytes::from(
-                    json!({ "t": "end", "session": session }).to_string(),
-                )));
+            let end = json!({ "t": "end", "session": session }).to_string();
+            for (_, tx) in self.bridge.iter().chain(&self.remote) {
+                let _ = tx.send(Cmd::Text(Utf8Bytes::from(end.clone())));
             }
         }
     }
@@ -271,8 +303,25 @@ pub fn bridge_text(mcp: &SharedMcp, text: &str) {
     }
     let Some(id) = msg["id"].as_u64() else { return };
     let mut guard = mcp.lock().unwrap();
-    if let Some(tx) = guard.as_mut().and_then(|m| m.calls.remove(&id)) {
+    if let Some((_, tx)) = guard.as_mut().and_then(|m| m.calls.remove(&id)) {
         let _ = tx.send(msg);
+    }
+}
+
+/// A paired computer's page connected (`remote/host.rs`). `None` while agents aren't let in.
+pub fn remote_bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> Option<u64> {
+    let mut guard = mcp.lock().unwrap();
+    let m = guard.as_mut()?;
+    let id = m.next_bridge;
+    m.next_bridge += 1;
+    m.remote.push((id, tx));
+    Some(id)
+}
+
+pub fn remote_bridge_closed(mcp: &SharedMcp, id: u64) {
+    if let Some(m) = mcp.lock().unwrap().as_mut() {
+        m.remote.retain(|(b, _)| *b != id);
+        m.fail_calls(id);
     }
 }
 
@@ -281,6 +330,7 @@ pub fn bridge_closed(mcp: &SharedMcp, id: u64) {
     if let Some(m) = guard.as_mut() {
         if m.bridge.as_ref().is_some_and(|(b, _)| *b == id) {
             m.bridge = None;
+            m.fail_calls(id);
         }
     }
 }
@@ -670,8 +720,9 @@ fn call_page(
         if !m.sessions.contains_key(session) {
             return json_rpc_error(id, -32603, "This MCP session ended. Start a new one.");
         }
-        let Some((_, bridge)) = &m.bridge else {
-            return json_rpc_error(id, -32603, CLOSED);
+        let closed = m.closed;
+        let Some((bridge_id, bridge)) = m.page() else {
+            return json_rpc_error(id, -32603, closed);
         };
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let text = json!({
@@ -680,9 +731,9 @@ fn call_page(
         })
         .to_string();
         if bridge.send(Cmd::Text(Utf8Bytes::from(text))).is_err() {
-            return json_rpc_error(id, -32603, CLOSED);
+            return json_rpc_error(id, -32603, closed);
         }
-        m.calls.insert(call, tx);
+        m.calls.insert(call, (bridge_id, tx));
         call
     };
     let answer = rx.recv_timeout(CALL_TIMEOUT);
@@ -713,7 +764,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
                 "Writan stopped letting agents in.",
             ));
         };
-        if m.bridge.is_some() {
+        if m.page().is_some() {
             return Ok(());
         }
         if method == "tools/list" {
@@ -722,7 +773,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
             }
         }
         let Some(opener) = m.opener.clone() else {
-            return Err(json_rpc_error(id, -32603, CLOSED));
+            return Err(json_rpc_error(id, -32603, m.closed));
         };
         // Calls that come together open Writan once.
         let opening = m.opened.is_some_and(|at| at.elapsed() < OPEN_TIMEOUT);
@@ -748,7 +799,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
         std::thread::sleep(Duration::from_millis(100));
         let mut guard = mcp.lock().unwrap();
         match current(&mut guard, generation) {
-            Some(m) if m.bridge.is_some() => return Ok(()),
+            Some(m) if m.page().is_some() => return Ok(()),
             Some(_) => {}
             None => {
                 return Err(json_rpc_error(

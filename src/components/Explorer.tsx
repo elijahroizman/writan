@@ -1,10 +1,11 @@
 import './explorer.css'
-import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
+import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { folderFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
+import { copyablePath, displayPath, isRemotePath, type Machine, machineFolders, machineName, parseRemotePath, type RemoteFolder, useRemote } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
 import { useWorkspace } from '../state/workspace'
@@ -46,8 +47,11 @@ function useEntries(path: string) {
 
 type Menu = { x: number; y: number; entry: DirEntry }
 
+const NO_MACHINES: Machine[] = []
+
 export function Explorer() {
   const root = useFolder((s) => s.root)
+  const machines = useRemote((s) => s.status?.machines ?? NO_MACHINES)
   const showAll = useFolder((s) => s.showAll)
   const rev = useFolder((s) => s.rev)
   const [filter, setFilter] = useState('')
@@ -74,61 +78,65 @@ export function Explorer() {
   const openPaths = useMemo(() => new Set(tabPathKey ? tabPathKey.split('\n').filter(Boolean) : []), [tabPathKey])
   const handleMenu = useCallback((m: Menu) => setMenu(m), [])
 
-  if (!root) return null
+  if (!root && !machines.length) return null
   const menuItems = (entry: DirEntry): MenuEntry[] => [
     ...(!entry.isDir && kindFromPath(entry.name) ? [{ label: 'Open', onSelect: () => void useWorkspace.getState().openPaths([entry.path]) }] : []),
-    ...(isTauri ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
-    { label: 'Copy path', icon: <Copy size={14} />, onSelect: () => void navigator.clipboard?.writeText(entry.path) },
+    ...(isTauri && !isRemotePath(entry.path) ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
+    { label: 'Copy path', icon: <Copy size={14} />, onSelect: () => void navigator.clipboard?.writeText(copyablePath(entry.path)) },
   ]
+  const remoteRoot = root ? parseRemotePath(root) : null
 
   return (
     <aside className="pane explorer" aria-label="Folder">
-      <div className="explorer-block">
-        <div className="explorer-head">
-          <Folder size={13} />
-          <span className="title" title={root}>
-            {folderName(root)}
-          </span>
-          <IconButton
-            label="Folder options"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
-            }}
-          >
-            <MoreHorizontal size={15} />
-          </IconButton>
-        </div>
-        <div className="explorer-filter">
-          <label className="field">
-            <Search size={13} />
-            <input
-              value={filter}
-              placeholder="Find a file"
-              spellCheck={false}
-              onChange={(e) => setFilter(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setFilter('')
+      {root && (
+        <div className="explorer-block">
+          <div className="explorer-head">
+            {remoteRoot ? <Monitor size={13} /> : <Folder size={13} />}
+            <span className="title" title={displayPath(root)}>
+              {remoteRoot ? `${folderName(remoteRoot.path)} on ${machineName(remoteRoot.id)}` : folderName(root)}
+            </span>
+            <IconButton
+              label="Folder options"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
               }}
-            />
-            {filter && (
-              <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
-                <X size={12} />
-              </button>
+            >
+              <MoreHorizontal size={15} />
+            </IconButton>
+          </div>
+          <div className="explorer-filter">
+            <label className="field">
+              <Search size={13} />
+              <input
+                value={filter}
+                placeholder="Find a file"
+                spellCheck={false}
+                onChange={(e) => setFilter(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setFilter('')
+                }}
+              />
+              {filter && (
+                <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
+                  <X size={12} />
+                </button>
+              )}
+            </label>
+          </div>
+          <div className="explorer-tree" role="tree">
+            {filter.trim() ? (
+              <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
+            ) : (
+              <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
             )}
-          </label>
+          </div>
         </div>
-        <div className="explorer-tree" role="tree">
-          {filter.trim() ? (
-            <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-          ) : (
-            <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-          )}
-        </div>
-      </div>
+      )}
+      {machines.length > 0 && <Computers machines={machines} root={root} />}
       <Resizer side="explorer" />
       {menu && <PopoverMenu anchor={menu} onClose={() => setMenu(null)} items={menuItems(menu.entry)} />}
-      {more && (
+      {more && root && (
         <PopoverMenu
           anchor={more}
           onClose={() => setMore(null)}
@@ -136,7 +144,7 @@ export function Explorer() {
             { label: 'Refresh', icon: <RotateCw size={14} />, onSelect: refresh },
             { label: 'Collapse all folders', icon: <ChevronsDownUp size={14} />, onSelect: collapseAll },
             { label: showAll ? 'Show only documents' : 'Show all files', separatorBefore: true, onSelect: () => setShowAll(!showAll) },
-            ...(isTauri ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(root) }] : []),
+            ...(isTauri && !remoteRoot ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(root) }] : []),
             { label: 'Hide folder sidebar', shortcut: keysFor('toggle-explorer'), separatorBefore: true, onSelect: toggleVisible },
             { label: 'Close folder', onSelect: close },
           ]}
@@ -243,9 +251,9 @@ const FileRow = memo(function FileRow({
       role="treeitem"
       className={`explorer-row file ${active ? 'active' : ''} ${open ? 'open' : ''} ${kind ? '' : 'other'}`}
       style={{ paddingLeft: 8 + depth * 16 + 18 }}
-      title={entry.path}
+      title={displayPath(entry.path)}
       onClick={() => kind && void useWorkspace.getState().openPaths([entry.path])}
-      onDoubleClick={() => !kind && void revealInFinder(entry.path)}
+      onDoubleClick={() => !kind && !isRemotePath(entry.path) && void revealInFinder(entry.path)}
       onContextMenu={(e) => {
         e.preventDefault()
         onMenu({ x: e.clientX, y: e.clientY, entry })
@@ -317,6 +325,76 @@ const Matches = memo(function Matches({
     </>
   )
 })
+
+/** The person's other computers, each with the folders it lets this one open. */
+function Computers({ machines, root }: { machines: Machine[]; root: string | null }) {
+  const [open, setOpen] = useState<Set<string>>(() => new Set(root && parseRemotePath(root) ? [parseRemotePath(root)!.id] : []))
+  const toggle = (id: string) =>
+    setOpen((was) => {
+      const next = new Set(was)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  return (
+    <div className="explorer-block explorer-computers">
+      <div className="explorer-head">
+        <Monitor size={13} />
+        <span className="title">Computers</span>
+      </div>
+      <div className="explorer-tree" role="tree" aria-label="Computers">
+        {machines.map((m) => (
+          <div key={m.id}>
+            <button type="button" role="treeitem" aria-expanded={open.has(m.id)} className="explorer-row dir" style={{ paddingLeft: 8 }} onClick={() => toggle(m.id)}>
+              <ChevronRight size={13} className={`explorer-chevron ${open.has(m.id) ? 'open' : ''}`} />
+              <Monitor size={14} />
+              <span className="explorer-name">{m.name}</span>
+            </button>
+            {open.has(m.id) && <MachineFolders machine={m} root={root} />}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** A computer's shared folders; clicking one opens it in the folder sidebar. */
+function MachineFolders({ machine, root }: { machine: Machine; root: string | null }) {
+  const rev = useFolder((s) => s.rev)
+  const [folders, setFolders] = useState<RemoteFolder[] | null>(null)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    let live = true
+    setError(false)
+    machineFolders(machine.id).then(
+      (f) => live && setFolders(f),
+      () => live && setError(true),
+    )
+    return () => {
+      live = false
+    }
+  }, [machine.id, rev])
+  if (error) return <p className="explorer-empty faint">Can’t reach {machine.name}.</p>
+  if (!folders) return <p className="explorer-empty faint">Looking…</p>
+  if (!folders.length) return <p className="explorer-empty faint">{machine.name} shares no folders.</p>
+  return (
+    <div role="group">
+      {folders.map((f) => (
+        <button
+          key={f.path}
+          type="button"
+          role="treeitem"
+          className={`explorer-row dir ${root === f.path ? 'active' : ''}`}
+          style={{ paddingLeft: 8 + 16 + 18 }}
+          title={displayPath(f.path)}
+          onClick={() => useFolder.getState().open(f.path)}
+        >
+          <Folder size={14} />
+          <span className="explorer-name">{f.name}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
 
 function subsequence(q: string, text: string) {
   let i = 0

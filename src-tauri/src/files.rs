@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request, Response};
 
 /// Returns the file's bytes as a raw IPC response (no JSON/base64 round trip),
@@ -12,8 +12,14 @@ use tauri::ipc::{InvokeBody, Request, Response};
 ///
 /// Commands that touch the disk are `async`: Tauri runs plain commands on the main thread, so
 /// reading a big file there would freeze the window, and several reads would queue behind each other.
+///
+/// A path on another computer (`remote:<id>:<path>`) is read there (`remote/`).
 #[tauri::command(async)]
 pub fn read_file(path: String) -> Result<Response, String> {
+    if let Some((id, there)) = crate::remote::split(&path) {
+        return crate::remote::client::block(crate::remote::client::read(id.into(), there.into()))
+            .map(Response::new);
+    }
     fs::read(&path)
         .map(Response::new)
         .map_err(|e| format!("Couldn't open “{}”: {e}", display_name(&path)))
@@ -76,50 +82,28 @@ pub fn write_file<R: tauri::Runtime>(
         return Err("Expected raw file bytes".into());
     };
     let no_clobber = header("x-no-clobber").is_some();
+    let expected = header("x-expected-sha256");
+    // Another computer's file is saved there, without this computer's version history.
+    if let Some((id, there)) = crate::remote::split(&path.to_string_lossy()) {
+        return crate::remote::client::block(crate::remote::client::write(
+            id.into(),
+            there.into(),
+            bytes.clone(),
+            expected.map(str::to_owned),
+            no_clobber,
+        ));
+    }
     if no_clobber {
-        atomic_write_noclobber(&path, bytes).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "Choose a new file name for the OCR copy.".into()
-            } else {
-                format!(
-                    "Couldn't save “{}”: {}.",
-                    display_name(&path.to_string_lossy()),
-                    save_error(&e)
-                )
-            }
-        })?;
-        return Ok(crate::history::sha256_hex(bytes));
+        return save_local(&path, bytes, true);
     }
-    if let Some(expected) = header("x-expected-sha256") {
-        // A file that changed or went away is a conflict the app asks about. One that can't be
-        // read stops the save: Writan can't tell what it would replace.
-        match crate::history::sha256_file(&path) {
-            Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
-            Ok(_) => return Err("__WRITAN_CONFLICT__".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err("__WRITAN_CONFLICT__".into())
-            }
-            Err(e) => {
-                return Err(format!(
-                    "Couldn't check “{}” before saving: {e}",
-                    display_name(&path.to_string_lossy())
-                ))
-            }
-        }
-    }
+    check_unchanged(&path, expected)?;
     let digest = crate::history::sha256_hex(bytes);
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
     let label = header("x-history-label").map(percent_decode).transpose()?;
     if let Some(root) = &history {
         crate::history::remember_original(root, &path);
     }
-    atomic_write(&path, bytes).map_err(|e| {
-        format!(
-            "Couldn't save “{}”: {}.",
-            display_name(&path.to_string_lossy()),
-            save_error(&e)
-        )
-    })?;
+    save_local(&path, bytes, false)?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
         // Pin an already-stored object under history's lock so GC cannot delete it while queued,
@@ -139,6 +123,58 @@ pub fn write_file<R: tauri::Runtime>(
         });
     }
     Ok(digest)
+}
+
+/// With `expected`, fails with `__WRITAN_CONFLICT__` unless the file on disk still has that digest.
+fn check_unchanged(path: &Path, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    // A file that changed or went away is a conflict the app asks about. One that can't be
+    // read stops the save: Writan can't tell what it would replace.
+    match crate::history::sha256_file(path) {
+        Ok(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
+        Ok(_) => Err("__WRITAN_CONFLICT__".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("__WRITAN_CONFLICT__".into()),
+        Err(e) => Err(format!(
+            "Couldn't check “{}” before saving: {e}",
+            display_name(&path.to_string_lossy())
+        )),
+    }
+}
+
+/// Writes `bytes` to `path` atomically; with `no_clobber`, only as a new file. Returns the digest.
+fn save_local(path: &Path, bytes: &[u8], no_clobber: bool) -> Result<String, String> {
+    let written = if no_clobber {
+        atomic_write_noclobber(path, bytes)
+    } else {
+        atomic_write(path, bytes)
+    };
+    written.map_err(|e| {
+        if no_clobber && e.kind() == std::io::ErrorKind::AlreadyExists {
+            "Choose a new file name for the OCR copy.".into()
+        } else {
+            format!(
+                "Couldn't save “{}”: {}.",
+                display_name(&path.to_string_lossy()),
+                save_error(&e)
+            )
+        }
+    })?;
+    Ok(crate::history::sha256_hex(bytes))
+}
+
+/// A save that another computer asked for (`remote/host.rs`), checked like this app's own.
+pub(crate) fn write_local(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&str>,
+    no_clobber: bool,
+) -> Result<String, String> {
+    if !no_clobber {
+        check_unchanged(path, expected)?;
+    }
+    save_local(path, bytes, no_clobber)
 }
 
 /// Lets the frontend verify at runtime that `write_file` enforces `x-expected-sha256`
@@ -206,7 +242,7 @@ fn agent(global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
         .new_agent()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PathInfo {
     exists: bool,
@@ -217,6 +253,11 @@ pub struct PathInfo {
 
 #[tauri::command(async)]
 pub fn path_info(path: String) -> PathInfo {
+    if let Some((id, there)) = crate::remote::split(&path) {
+        // One that can't be reached reads as missing, like a file on a drive that's gone.
+        return crate::remote::client::block(crate::remote::client::info(id.into(), there.into()))
+            .unwrap_or_default();
+    }
     match fs::metadata(&path) {
         Ok(meta) => PathInfo {
             exists: true,
@@ -238,11 +279,11 @@ pub fn path_info(path: String) -> PathInfo {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     name: String,
-    path: String,
+    pub(crate) path: String,
     is_dir: bool,
 }
 
@@ -263,6 +304,10 @@ fn skipped(name: &str) -> bool {
 /// (natural order, ignoring case). Hidden files are left out.
 #[tauri::command]
 pub async fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
+    if let Some((id, there)) = crate::remote::split(&path) {
+        return crate::remote::client::run(crate::remote::client::list(id.into(), there.into()))
+            .await;
+    }
     tauri::async_runtime::spawn_blocking(move || list_dir_sync(&path))
         .await
         .map_err(|e| e.to_string())?
@@ -321,6 +366,15 @@ pub async fn walk_dir(
     extensions: Vec<String>,
     limit: usize,
 ) -> Result<Vec<String>, String> {
+    if let Some((id, there)) = crate::remote::split(&root) {
+        return crate::remote::client::run(crate::remote::client::walk(
+            id.into(),
+            there.into(),
+            extensions,
+            limit,
+        ))
+        .await;
+    }
     tauri::async_runtime::spawn_blocking(move || walk_dir_sync(&root, &extensions, limit))
         .await
         .map_err(|e| e.to_string())

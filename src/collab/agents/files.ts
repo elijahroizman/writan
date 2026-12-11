@@ -1,8 +1,10 @@
 // Opening, making and saving documents for an agent. Only an agent on this computer may name a
-// path: one elsewhere on the network could otherwise read or write the person's files.
+// path: one elsewhere on the network could otherwise read or write the person's files. An agent
+// on a computer this one opens files from (lib/remote.ts) names paths on that computer.
 
 import { KINDS, kindFromPath } from '../../lib/kinds'
 import { pathExists } from '../../lib/platform'
+import { machineName, onMachine, parseRemotePath, remotePath } from '../../lib/remote'
 import { getEditor, useWorkspace, wakeTab } from '../../state/workspace'
 import { type Args, doc, str, type Tool, ToolError } from './common'
 
@@ -39,9 +41,18 @@ export const FILE_TOOLS: Tool[] = [
 
 const isAbsolute = (p: string) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
 
-/** open_document. `documents` lists what agents can work on, to say whether the new tab is one. */
-export async function openDocument(args: Args, local: boolean, documents: () => { document: string; title: string }[]): Promise<string> {
-  const path = str(args, 'path')?.trim()
+/**
+ * open_document. `documents` lists what agents can work on, to say whether the new tab is one.
+ * `agent.machine` is the other computer the agent is on, if it isn't this one; the tabs it opens
+ * go in `agent.opened`.
+ */
+export async function openDocument(
+  args: Args,
+  local: boolean,
+  documents: () => { document: string; title: string }[],
+  agent: { machine: string | null; opened: Set<string> } = { machine: null, opened: new Set() },
+): Promise<string> {
+  const asked = str(args, 'path')?.trim()
   const kind = str(args, 'new')
   const workspace = useWorkspace.getState()
   if (kind !== undefined) {
@@ -50,32 +61,38 @@ export async function openDocument(args: Args, local: boolean, documents: () => 
     workspace.newDocument(kind)
     const tab = useWorkspace.getState().tabs.find((t) => !before.has(t.id))
     if (!tab) throw new ToolError('Writan couldn’t make the document.')
+    agent.opened.add(tab.id)
     return `Opened a new ${KIND_NAMES[kind as Kind]}, “${tab.title}”, as document: "${tab.id}". It has no file yet; save_document with a path saves it.`
   }
-  if (!path) throw new ToolError('Give a `path` to open, or `new` for an empty document.')
-  if (!local) throw new ToolError('Only an agent on this computer can open files. Ask the person to open it.')
-  if (!isAbsolute(path)) throw new ToolError('Give the file’s full path.')
+  if (!asked) throw new ToolError('Give a `path` to open, or `new` for an empty document.')
+  if (!local && !agent.machine) throw new ToolError('Only an agent on this computer can open files. Ask the person to open it.')
+  if (!isAbsolute(asked)) throw new ToolError('Give the file’s full path.')
+  const path = agent.machine ? remotePath(agent.machine, asked) : asked
   const k = kindFromPath(path)
   if (k !== 'docx' && k !== 'pptx' && k !== 'xlsx') throw new ToolError('Agents work on Word documents, presentations and workbooks (.docx, .pptx, .xlsx).')
-  if (!(await pathExists(path))) throw new ToolError(`There’s no file at ${path}.`)
+  if (!(await pathExists(path))) throw new ToolError(`There’s no file at ${asked}.`)
   await workspace.openPaths([path])
   const tab = useWorkspace.getState().tabs.find((t) => t.path === path)
-  if (!tab) throw new ToolError(`Writan couldn’t open ${path}.`)
+  if (!tab) throw new ToolError(`Writan couldn’t open ${asked}.`)
+  agent.opened.add(tab.id)
   const listed = documents().some((d) => d.document === tab.id)
   return listed ? `Opened “${tab.title}” as document: "${tab.id}".` : `Opened “${tab.title}”, but you can’t work on it while it follows someone else’s shared document.`
 }
 
-/** save_document, once the agent's changes have reached the tab. */
-export async function saveDocument(tabId: string, role: 'sharing' | 'joined' | 'open', args: Args, local: boolean): Promise<string> {
-  if (!local) throw new ToolError('Only an agent on this computer can save. Ask the person to save it.')
+/** save_document, once the agent's changes have reached the tab. `machine` is the other computer
+ * the agent is on, if it isn't this one: it saves only to files on that computer. */
+export async function saveDocument(tabId: string, role: 'sharing' | 'joined' | 'open', args: Args, local: boolean, machine: string | null = null): Promise<string> {
+  if (!local && !machine) throw new ToolError('Only an agent on this computer can save. Ask the person to save it.')
   if (role === 'joined') throw new ToolError('Someone else shared this document: it’s their file, and they save it. Your changes are already with them.')
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab) throw new ToolError('The document isn’t open any more.')
-  const path = str(args, 'path')?.trim()
+  const asked = str(args, 'path')?.trim()
+  if (asked && !isAbsolute(asked)) throw new ToolError('Give the full path to save to.')
+  const path = asked && machine ? remotePath(machine, asked) : asked
+  if (machine && !path && !onMachine(tab.path, machine)) throw new ToolError(`Give a \`path\` on ${machineName(machine)} to save it to.`)
   if (path) {
-    if (!isAbsolute(path)) throw new ToolError('Give the full path to save to.')
     if (kindFromPath(path) !== tab.kind || path.toLowerCase().endsWith('.ppt')) throw new ToolError(`Save a ${KIND_NAMES[tab.kind as Kind] ?? 'document'} as .${KINDS[tab.kind].extensions[0]}.`)
-    if (path !== tab.path && (await pathExists(path))) throw new ToolError(`${path} already exists. Pick a new name; Writan doesn’t let agents write over files.`)
+    if (path !== tab.path && (await pathExists(path))) throw new ToolError(`${asked} already exists. Pick a new name; Writan doesn’t let agents write over files.`)
   } else if (!tab.path) {
     throw new ToolError('It has no file yet. Give a `path` to save it to.')
   } else if (tab.path.toLowerCase().endsWith('.ppt')) {
@@ -93,5 +110,7 @@ export async function saveDocument(tabId: string, role: 'sharing' | 'joined' | '
   }
   if (!ok) throw new ToolError('It wasn’t saved.')
   const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  return `Saved to ${now?.path ?? path ?? tab.path}.`
+  const saved = now?.path ?? path ?? tab.path ?? ''
+  // An agent on another computer reads its own path back.
+  return `Saved to ${machine ? (parseRemotePath(saved)?.path ?? saved) : saved}.`
 }

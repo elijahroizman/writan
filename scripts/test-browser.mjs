@@ -59,6 +59,7 @@ const all = [
   'tests/stress/ui/formula-help-focus.mjs',
   'tests/stress/ui/themes-folder.mjs',
   'tests/stress/ui/omarchy-theme.mjs',
+  'tests/stress/ui/remote-files.mjs',
   'tests/stress/ui/frontend.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/slides-keyboard.mjs',

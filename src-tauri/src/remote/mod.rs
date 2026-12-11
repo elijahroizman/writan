@@ -1,0 +1,419 @@
+//! Opening files on the person's other computers, as if they were on this one.
+//!
+//! A computer shares folders it chooses with the computers it has paired with. The server process
+//! (`writan mcp`, or `writan serve` on a computer without the app; `collab/background.rs`) answers
+//! them over `iroh` (`host.rs`): QUIC, direct when it can be and through n0's relays when it can't,
+//! encrypted either way. iroh checks that each side holds the key its id names, so a computer lets
+//! in only the ids it paired with, and only to paths inside the folders it shares.
+//!
+//! The app reaches another computer's files through the same commands it reads and writes this
+//! computer's with (`files.rs`): a path `remote:<id>:<path there>` goes to the computer whose id
+//! starts with `<id>` (`client.rs`). So a tab, the folder sidebar and autosave work on those files
+//! unchanged, and the other computer writes each save to its own disk.
+//!
+//! Pairing (`pair.rs`) happens once per computer: one shows a code, the other enters it (or runs
+//! `writan pair <code>`, or picks it from the computers on the tailnet), and the first one's person
+//! allows it. Each side keeps the other's ids in `remote.json`, in Writan's data folder.
+//!
+//! Agents on a computer that serves files use its MCP server as usual. While its own Writan isn't
+//! open, the server passes their calls to a Writan that has its files open (`client.rs` opens that
+//! bridge), which runs them on the open documents from that computer only.
+
+pub mod client;
+pub mod host;
+pub mod pair;
+pub mod proto;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use iroh::{EndpointAddr, EndpointId, SecretKey};
+use serde::{Deserialize, Serialize};
+
+use crate::collab::background::data_dir;
+
+/// What a path on another computer starts with: `remote:<id>:<path>`.
+pub const PREFIX: &str = "remote:";
+
+/// How many characters of a computer's id its paths carry.
+const SHORT: usize = 10;
+
+/// A computer this one has paired with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Machine {
+    pub name: String,
+    /// The id its server answers on, which this computer dials.
+    pub host: EndpointId,
+    /// The id it dials other computers with, which this computer's server lets in.
+    pub client: EndpointId,
+    /// Where it was when it paired. iroh finds it by its id when this is out of date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addr: Option<EndpointAddr>,
+}
+
+impl Machine {
+    /// The id in its paths.
+    pub fn id(&self) -> String {
+        short(&self.host)
+    }
+}
+
+pub fn short(id: &EndpointId) -> String {
+    id.to_string().chars().take(SHORT).collect()
+}
+
+/// `remote.json`: this computer's ids, the folders it shares and the computers it paired with.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    /// This computer's name, as other computers list it.
+    #[serde(default)]
+    pub name: String,
+    /// The secret behind the id its server answers on.
+    #[serde(default)]
+    host_key: String,
+    /// The secret behind the id the app dials with. A second key, since iroh can't have the server
+    /// and the app online with one id at once.
+    #[serde(default)]
+    client_key: String,
+    #[serde(default)]
+    pub folders: Vec<String>,
+    #[serde(default)]
+    pub machines: Vec<Machine>,
+}
+
+fn new_key() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("random bytes");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn key_from(hex: &str) -> Option<SecretKey> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(SecretKey::from_bytes(&bytes))
+}
+
+/// This computer's name for others: what the system calls it.
+fn computer_name() -> String {
+    #[cfg(windows)]
+    if let Some(name) = std::env::var_os("COMPUTERNAME") {
+        return name.to_string_lossy().into_owned();
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+    {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if out.status.success() && !name.is_empty() {
+            return name;
+        }
+    }
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
+        let name = name.trim();
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+    }
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Writan".into())
+}
+
+impl Config {
+    fn file() -> Option<PathBuf> {
+        Some(data_dir()?.join("remote.json"))
+    }
+
+    /// The config, with a name and keys made the first time.
+    pub fn load() -> Config {
+        let mut config: Config = Config::file()
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let mut changed = false;
+        if config.name.trim().is_empty() {
+            config.name = computer_name();
+            changed = true;
+        }
+        if key_from(&config.host_key).is_none() {
+            config.host_key = new_key();
+            changed = true;
+        }
+        if key_from(&config.client_key).is_none() {
+            config.client_key = new_key();
+            changed = true;
+        }
+        if changed {
+            let _ = config.save();
+        }
+        config
+    }
+
+    /// Writes it whole. A new temporary file is readable only by its owner, and so is the config,
+    /// which holds this computer's keys.
+    pub fn save(&self) -> Result<(), String> {
+        let dir = data_dir().ok_or("Couldn't find Writan's data folder.")?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)
+            .map_err(|e| format!("Couldn't write in {}: {e}", dir.display()))?;
+        tmp.write_all(text.as_bytes())
+            .map_err(|e| format!("Couldn't save the computers' settings: {e}"))?;
+        tmp.persist(dir.join("remote.json"))
+            .map_err(|e| format!("Couldn't save the computers' settings: {e}"))?;
+        Ok(())
+    }
+
+    pub fn host_key(&self) -> SecretKey {
+        key_from(&self.host_key).expect("loaded with a key")
+    }
+
+    pub fn client_key(&self) -> SecretKey {
+        key_from(&self.client_key).expect("loaded with a key")
+    }
+
+    /// Whether this computer's server has anything to serve.
+    pub fn sharing(&self) -> bool {
+        !self.folders.is_empty() && !self.machines.is_empty()
+    }
+
+    /// Whether `id` may reach this computer's server.
+    pub fn allows(&self, id: &EndpointId) -> bool {
+        self.machines
+            .iter()
+            .any(|m| &m.client == id || &m.host == id)
+    }
+
+    /// The paired computer whose paths start with `short`.
+    pub fn machine(&self, short: &str) -> Option<&Machine> {
+        self.machines.iter().find(|m| m.id() == short)
+    }
+
+    /// Adds `machine`, or replaces the one with the same server id.
+    pub fn remember(&mut self, machine: Machine) {
+        self.machines.retain(|m| m.host != machine.host);
+        self.machines.push(machine);
+    }
+
+    /// Adds folders to share, each once, by its full path.
+    pub fn share(&mut self, folders: &[PathBuf]) -> Result<(), String> {
+        for folder in folders {
+            let full =
+                std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            if !full.is_dir() {
+                return Err(format!("{} isn't a folder.", folder.display()));
+            }
+            let full = crate::cli::plain_path(&full.to_string_lossy());
+            if !self.folders.contains(&full) {
+                self.folders.push(full);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `remote:<id>:<path>` split into the computer's id and the path there.
+pub fn split(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix(PREFIX)?;
+    let (id, path) = rest.split_once(':')?;
+    (!id.is_empty() && !path.is_empty()).then_some((id, path))
+}
+
+pub fn join(id: &str, path: &str) -> String {
+    format!("{PREFIX}{id}:{path}")
+}
+
+/// `path` with its symlinks resolved, if it's inside one of `folders`. A file that doesn't exist yet
+/// counts by the folder it would go in. `..` can't climb out, and neither can a link.
+pub fn inside(folders: &[String], path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let full = match std::fs::canonicalize(path) {
+        Ok(full) => full,
+        Err(_) => {
+            let name = path.file_name()?;
+            if name == ".." {
+                return None;
+            }
+            std::fs::canonicalize(path.parent()?).ok()?.join(name)
+        }
+    };
+    folders
+        .iter()
+        .filter_map(|f| std::fs::canonicalize(f).ok())
+        .any(|root| full.starts_with(&root))
+        .then_some(full)
+}
+
+// ── The app's commands
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    name: String,
+    folders: Vec<String>,
+    machines: Vec<MachineInfo>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineInfo {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&Machine> for MachineInfo {
+    fn from(m: &Machine) -> Self {
+        MachineInfo {
+            id: m.id(),
+            name: m.name.clone(),
+        }
+    }
+}
+
+fn status_of(config: &Config) -> Status {
+    Status {
+        name: config.name.clone(),
+        folders: config.folders.clone(),
+        machines: config.machines.iter().map(MachineInfo::from).collect(),
+    }
+}
+
+/// Starts or stops this computer's server to match what it shares.
+async fn apply(config: &Config) -> Result<(), String> {
+    let sharing = config.sharing();
+    tauri::async_runtime::spawn_blocking(move || crate::collab::background::set_sharing(sharing))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn remote_status() -> Status {
+    status_of(&Config::load())
+}
+
+#[tauri::command]
+pub async fn remote_set_folders(folders: Vec<String>) -> Result<Status, String> {
+    let mut config = Config::load();
+    config.folders.clear();
+    let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+    config.share(&paths)?;
+    config.save()?;
+    apply(&config).await?;
+    Ok(status_of(&config))
+}
+
+#[tauri::command]
+pub async fn remote_set_name(name: String) -> Result<Status, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give this computer a name.".into());
+    }
+    let mut config = Config::load();
+    config.name = name.chars().take(64).collect();
+    config.save()?;
+    Ok(status_of(&config))
+}
+
+#[tauri::command]
+pub async fn remote_forget(id: String) -> Result<Status, String> {
+    let mut config = Config::load();
+    config.machines.retain(|m| m.id() != id);
+    config.save()?;
+    client::forget(&id);
+    apply(&config).await?;
+    Ok(status_of(&config))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedFolder {
+    name: String,
+    path: String,
+}
+
+/// The folders a paired computer shares, as paths this app opens.
+#[tauri::command]
+pub async fn remote_folders(id: String) -> Result<Vec<SharedFolder>, String> {
+    let hello = client::run(client::hello(id.clone())).await?;
+    Ok(hello
+        .folders
+        .into_iter()
+        .map(|path| SharedFolder {
+            name: Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone()),
+            path: join(&id, &path),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_split_at_the_id() {
+        assert_eq!(
+            split("remote:ab12cd34ef:/home/e/a.md"),
+            Some(("ab12cd34ef", "/home/e/a.md"))
+        );
+        assert_eq!(
+            split(r"remote:ab12cd34ef:C:\Users\e\a.docx"),
+            Some(("ab12cd34ef", r"C:\Users\e\a.docx"))
+        );
+        assert_eq!(split("/home/e/remote:x:y"), None);
+        assert_eq!(split("remote::/a"), None);
+        assert_eq!(join("ab", "/x"), "remote:ab:/x");
+    }
+
+    #[test]
+    fn only_paths_inside_a_shared_folder_are_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(shared.join("sub")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(shared.join("sub/a.md"), "a").unwrap();
+        std::fs::write(other.join("secret.md"), "s").unwrap();
+        let folders = vec![shared.to_string_lossy().into_owned()];
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        assert!(inside(&folders, &s(shared.join("sub/a.md"))).is_some());
+        assert!(inside(&folders, &s(shared.join("new.md"))).is_some());
+        assert!(inside(&folders, &s(shared.clone())).is_some());
+        assert!(inside(&folders, &s(other.join("secret.md"))).is_none());
+        assert!(inside(&folders, &s(shared.join("../other/secret.md"))).is_none());
+        assert!(inside(&folders, &s(shared.join("sub/../../other/x.md"))).is_none());
+        assert!(inside(&folders, &s(shared.join(".."))).is_none());
+        assert!(inside(&folders, "relative/a.md").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, shared.join("link")).unwrap();
+            assert!(inside(&folders, &s(shared.join("link/secret.md"))).is_none());
+            assert!(inside(&folders, &s(shared.join("link/new.md"))).is_none());
+        }
+    }
+
+    #[test]
+    fn keys_round_trip() {
+        let hex = new_key();
+        let key = key_from(&hex).unwrap();
+        assert_eq!(key_from(&hex).unwrap().public(), key.public());
+        assert!(key_from("zz").is_none());
+    }
+}

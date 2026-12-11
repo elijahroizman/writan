@@ -9,6 +9,7 @@ import type { SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import { stripExtension } from '../../lib/kinds'
+import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Opened, type Peer } from '../session'
 import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
@@ -57,8 +58,22 @@ export class AgentSession {
   private ended = false
   /** The ask Writan started this agent for (agents/ask.ts), if it did. */
   ask: string | null = null
+  /** The other computer this agent is on (lib/remote.ts), if it isn't on this one. */
+  machine: string | null = null
+  /** Tabs this agent opened or made, which it may work on wherever it is. */
+  readonly opened = new Set<string>()
   constructor(readonly who: Agent | OtherAgent) {
     sessions.add(this)
+  }
+
+  /** The documents this agent may work on. One on another computer sees only those opened from
+   * that computer, and its own. */
+  documents(): ReturnType<typeof documents> {
+    const all = documents()
+    const machine = this.machine
+    if (!machine) return all
+    const tabs = useWorkspace.getState().tabs
+    return all.filter((d) => this.opened.has(d.document) || onMachine(tabs.find((t) => t.id === d.document)?.path, machine))
   }
 
   /** Leaves every document. */
@@ -81,7 +96,7 @@ export class AgentSession {
   /** The agent's copy of a tab's document, joining it first if need be. */
   async copy(tab: string): Promise<{ copy: Copy; engine: Engine }> {
     // Only while it's open here: closing the tab takes the agent out too.
-    if (!documents().some((d) => d.document === tab)) {
+    if (!this.documents().some((d) => d.document === tab)) {
       this.leave(tab)
       throw new ToolError(`No document “${tab}”. list_documents shows the ones you can work on.`)
     }
@@ -125,7 +140,7 @@ export class AgentSession {
   }
 
   private async join(tab: string): Promise<Copy> {
-    const doc = documents().find((d) => d.document === tab)
+    const doc = this.documents().find((d) => d.document === tab)
     if (!doc) throw new ToolError(`No document “${tab}”. list_documents shows the ones you can work on.`)
     if (doc.role === 'open') await openToAgents(tab).catch((err) => Promise.reject(new ToolError(`Couldn’t open “${doc.title}” to you: ${String((err as Error)?.message ?? err)}`)))
     const who = this.who
@@ -433,7 +448,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   if (name === 'list_documents' && !str(args, 'document')) return { text: listDocuments(session) }
   if (THEME_TOOLS.some((t) => t.name === name)) return runThemeTool(name, args, local)
   if (FRONTEND_TOOL_NAMES.has(name)) return runFrontendTool(name, args, local, session.who.name)
-  if (name === 'open_document') return { text: await openDocument(args, local, documents) }
+  if (name === 'open_document') return { text: await openDocument(args, local, () => session.documents(), session) }
   if (MESSAGE_TOOL_NAMES.has(name) && !messagesOn()) throw new ToolError(OFF)
   const tab = need(str(args, 'document'), 'the document')
   // Messages it hasn't seen come with these too: on leaving, before they go with its copy.
@@ -443,7 +458,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
     return { text: `${session.leave(tab) ? 'Left.' : 'You weren’t in it.'}${unseen}` }
   }
   if (name === 'save_document') {
-    const d = documents().find((x) => x.document === tab)
+    const d = session.documents().find((x) => x.document === tab)
     if (!d) throw new ToolError(`No document “${tab}”. list_documents shows the ones you can work on.`)
     // What this agent changed reaches the tab first: the relay has it, and the tab applied it.
     const c = joined
@@ -453,7 +468,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
         if (note) throw new ToolError(`Not saved: your last change hasn’t reached the document yet.${note}`)
         if (!(await caughtUp(tab, appliedSeq(c.id)))) throw new ToolError('Not saved: the document hasn’t caught up with your last change yet. Try again in a moment.')
       }
-      return { text: `${await saveDocument(tab, d.role, args, local)}${c ? `${newComings(c.id)}${newMessages(c.id)}` : ''}` }
+      return { text: `${await saveDocument(tab, d.role, args, local, session.machine)}${c ? `${newComings(c.id)}${newMessages(c.id)}` : ''}` }
     } catch (err) {
       if (c && err instanceof ToolError) throw new ToolError(`${err.message}${newComings(c.id)}${newMessages(c.id)}`)
       throw err
@@ -571,9 +586,11 @@ function peopleIn(id: string): Peer[] {
 
 /** list_documents: every document, or just `only`. */
 function listDocuments(session: AgentSession, only?: string): string {
-  const docs = documents().filter((d) => !only || d.document === only)
+  const docs = session.documents().filter((d) => !only || d.document === only)
   if (!docs.length) return 'No Word document, presentation or workbook is open in Writan. Open one with open_document, or ask the person to.'
-  const roles = { sharing: 'shared from here', joined: 'joined from here', open: 'not shared: only the person here and agents on this computer' }
+  // An agent on another computer isn't where the person is, but the file is on its computer.
+  const open = session.machine ? 'not shared: only the person in Writan and agents on this computer' : 'not shared: only the person here and agents on this computer'
+  const roles = { sharing: 'shared from here', joined: 'joined from here', open }
   return docs
     .map((d) => {
       const people = peopleIn(d.document).map((p) => (p.agent ? `${p.name} (AI${messagesOn() && !p.listens ? ', no messages' : ''})` : p.name))

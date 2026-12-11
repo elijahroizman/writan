@@ -1,7 +1,8 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
+import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut } from '../lib/platform'
+import { displayPath, isRemotePath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -47,7 +48,7 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
       role="tab"
       aria-selected={active}
       className={`tab ${active ? 'active' : ''} ${beside ? 'beside' : ''} ${isDirty ? 'dirty' : ''} ${dragging ? 'dragging' : ''}`}
-      title={path ?? title}
+      title={path ? (isRemotePath(path) ? displayPath(path) : path) : title}
       style={dragging ? { transform: `translateX(${dragDx}px)` } : undefined}
       onPointerDown={(e) => onStartDrag(e, id)}
       // Prevent mousedown from blurring the newly activated tab's editor back to document.body
@@ -445,7 +446,8 @@ export function TitleBar() {
               }
               return out
             })(),
-            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path
+            // A file on another computer has no folder here to show, and no versions here.
+            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
               ? [
                   { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
                   { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },
@@ -553,7 +555,7 @@ function AutosaveChip() {
   let icon = <Save size={14} />
   let text = ''
   let tone = ''
-  let title = tab.path ? `Autosaves to ${tildify(tab.path)}` : 'This file has not been saved yet.'
+  let title = tab.path ? `Autosaves to ${displayPath(tab.path)}` : 'This file has not been saved yet.'
   if (block) {
     if (block.canSaveToEnable) {
       icon = <Save size={14} />

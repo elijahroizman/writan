@@ -207,7 +207,7 @@ function load(): Settings {
   }
 }
 
-export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'plugins' | 'updates' | 'about' | 'licenses'
+export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'computers' | 'plugins' | 'updates' | 'about' | 'licenses'
 
 interface SettingsState extends Settings {
   /** Whether the Settings window is showing. */
