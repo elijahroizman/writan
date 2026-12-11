@@ -6,6 +6,7 @@
 mod charts;
 mod collab;
 mod commands;
+pub mod history;
 
 use std::collections::HashMap;
 

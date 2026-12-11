@@ -27,6 +27,7 @@ const all = [
   'tests/stress/ui/analytics.mjs',
   'tests/stress/ui/slides-animations.mjs',
   'tests/stress/ui/version-history.mjs',
+  'tests/stress/ui/part-history.mjs',
   'tests/stress/native/save-conflict.mjs',
   'tests/stress/ui/bundle-loading.mjs',
   'tests/stress/ui/session.mjs',

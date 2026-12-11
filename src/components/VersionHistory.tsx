@@ -1,34 +1,18 @@
 import './version-history.css'
-import { ChevronLeft, ChevronRight, MoreHorizontal, Pencil, X } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { MoreHorizontal, Pencil, X } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { KINDS } from '../lib/kinds'
 import type { FileVersion } from '../lib/platform'
 import * as platform from '../lib/platform'
 import { formatVersionSize as formatSize, showVersionHistory, useVersionHistory } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { Button, EmptyState, IconButton, Modal, PopoverMenu, Spinner, TextField } from './ui'
+import { dayName, timeOf, Timeline, whenOf } from './VersionTimeline'
 
 export { formatSize, showVersionHistory, useVersionHistory }
 
 // The engines that draw a version load the first time history opens.
 const VersionPreview = lazy(() => import('./VersionPreview'))
-
-const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString()
-
-/** "Today", "Yesterday", or the date, long ("Wednesday 18 November") or short ("18 Nov"). */
-function dayName(time: number, short = false) {
-  const d = new Date(time)
-  const today = new Date()
-  if (sameDay(d, today)) return 'Today'
-  if (sameDay(d, new Date(Date.now() - 86_400_000))) return 'Yesterday'
-  const year = d.getFullYear() === today.getFullYear() ? undefined : 'numeric'
-  return short ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year }) : d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year })
-}
-
-const timeOf = (time: number) => new Date(time).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-
-/** "Today at 10:27", "Wednesday 18 November at 10:39". */
-const whenOf = (time: number) => `${dayName(time)} at ${timeOf(time)}`
 
 const sourceNote = (v: FileVersion) => (v.source === 'original' ? 'Before Writan first saved it' : v.source === 'outside' ? 'Changed in another app' : null)
 
@@ -320,131 +304,5 @@ export function VersionHistory() {
         />
       )}
     </Modal>
-  )
-}
-
-/**
- * Every version on one line, oldest on the left, grouped by day. Click or drag along it to scrub
- * through them; the arrow keys step one at a time.
- */
-function Timeline({ versions, index, onPick }: { versions: FileVersion[]; index: number; onPick: (index: number) => void }) {
-  const track = useRef<HTMLDivElement>(null)
-  const [hover, setHover] = useState<number | null>(null)
-  const n = versions.length
-  const days = useMemo(() => {
-    const oldestFirst = [...versions].reverse()
-    const out: { label: string; from: number; items: FileVersion[] }[] = []
-    oldestFirst.forEach((v, i) => {
-      const label = dayName(v.time, true)
-      if (out[out.length - 1]?.label === label) out[out.length - 1].items.push(v)
-      else out.push({ label, from: i, items: [v] })
-    })
-    return out
-  }, [versions])
-  const pos = n - 1 - index
-  const tickCenters = useRef<number[] | null>(null)
-  useEffect(() => {
-    tickCenters.current = null
-  }, [versions])
-
-  const readCenters = () => {
-    const ticks = [...(track.current?.querySelectorAll<HTMLElement>('.vh-tick') ?? [])]
-    return ticks.map((t) => {
-      const r = t.getBoundingClientRect()
-      return r.left + r.width / 2
-    })
-  }
-
-  /** The version (newest-first index) nearest a point on the track. */
-  const at = (x: number) => {
-    const centers = tickCenters.current ?? readCenters()
-    let best = 0
-    let dist = Infinity
-    for (let i = 0; i < centers.length; i++) {
-      const d = Math.abs(centers[i] - x)
-      if (d < dist) {
-        dist = d
-        best = i
-      }
-    }
-    return n - 1 - best
-  }
-
-  const hovered = hover !== null && hover !== index ? versions[hover] : null
-  const tickLeft = (i: number) => {
-    const el = track.current?.querySelectorAll<HTMLElement>('.vh-tick')[n - 1 - i]
-    const box = track.current?.getBoundingClientRect()
-    if (!el || !box) return 0
-    const r = el.getBoundingClientRect()
-    return r.left + r.width / 2 - box.left
-  }
-  const v = versions[index]
-
-  return (
-    <div className="vh-time">
-      <IconButton label="Older (←)" size="sm" disabled={index >= n - 1} onClick={() => onPick(index + 1)}>
-        <ChevronLeft size={16} />
-      </IconButton>
-      <div
-        ref={track}
-        className="vh-track"
-        role="slider"
-        tabIndex={0}
-        aria-label="Versions, oldest to newest"
-        aria-valuemin={1}
-        aria-valuemax={n}
-        aria-valuenow={pos + 1}
-        aria-valuetext={v ? `${whenOf(v.time)}${v.label ? `, ${v.label}` : ''}` : undefined}
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId)
-          e.currentTarget.focus()
-          tickCenters.current = readCenters()
-          onPick(at(e.clientX))
-        }}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            onPick(at(e.clientX))
-            setHover(null)
-          } else {
-            tickCenters.current ??= readCenters()
-            setHover(at(e.clientX))
-          }
-        }}
-        onPointerUp={() => {
-          tickCenters.current = null
-        }}
-        onPointerCancel={() => {
-          tickCenters.current = null
-        }}
-        onPointerLeave={() => {
-          tickCenters.current = null
-          setHover(null)
-        }}
-      >
-        {days.map((d) => (
-          <div key={d.from} className="vh-dayrun" style={{ flexGrow: d.items.length }}>
-            <div className="vh-ticks">
-              {d.items.map((item, j) => {
-                const i = n - 1 - (d.from + j)
-                return <span key={item.id} className="vh-tick" data-on={i === index || undefined} data-named={!!item.label || undefined} />
-              })}
-            </div>
-            <span className="vh-daylabel" data-short={/\d/.test(d.label) ? new Date(d.items[0].time).getDate() : d.label}>
-              <span>{d.label}</span>
-            </span>
-          </div>
-        ))}
-        {hovered && (
-          <span className="vh-tip" style={{ left: tickLeft(hover!) }}>
-            {hovered.label ? <strong>{hovered.label}</strong> : null}
-            {`${dayName(hovered.time, true)}, ${timeOf(hovered.time)}`}
-          </span>
-        )}
-      </div>
-      <IconButton label="Newer (→)" size="sm" disabled={index <= 0} onClick={() => onPick(index - 1)}>
-        <ChevronRight size={16} />
-      </IconButton>
-      <span className="vh-count">{`${pos + 1} of ${n}`}</span>
-    </div>
   )
 }
