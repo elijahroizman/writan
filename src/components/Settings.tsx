@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
@@ -38,6 +38,7 @@ import type { MenuEntry } from './ui'
 import { Button, Checkbox, ChoiceTiles, IconButton, KindIcon, LinkButton, Logo, Modal, PillTabs, PopoverMenu, Segmented, SettingsRow, SettingsSection, Spinner, Switch, TextField } from './ui'
 
 const LicensesPage = lazy(() => import('./Licenses'))
+const ComputersPage = lazy(() => import('./ComputersSettings').then((m) => ({ default: m.ComputersPage })))
 
 const DELAYS = [
   { value: '1', label: '1 sec' },
@@ -67,6 +68,8 @@ const PAGES: PageDef[] = [
   { id: 'sidebars', group: 'Documents', label: 'Sidebars', icon: <PanelRight {...ic} />, keywords: 'inspector blocks sections panels order hide show customise customize' },
   { id: 'ocr', group: 'Documents', label: 'Scanned PDFs', icon: <ScanText {...ic} />, keywords: 'ocr text recognition languages scans pdf' },
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address messages' },
+  // Files on the person's other computers need the app, which reaches them.
+  ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
   { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex images formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
@@ -128,7 +131,7 @@ export default function SettingsPanel() {
         // Add theme and the theme editor (with its color picking) close themselves first.
         const target = e.target instanceof Element ? e.target : null
         // So does an open menu (a theme's ⋯).
-        if (document.querySelector('.add-theme, .menu-backdrop') || target?.closest('[data-theme-editor]') || document.documentElement.classList.contains('theme-picking')) return
+        if (document.querySelector('.add-theme, .menu-backdrop, .pair-dialog') || target?.closest('[data-theme-editor]') || document.documentElement.classList.contains('theme-picking')) return
         e.stopPropagation()
         setOpen(false)
       }
@@ -238,6 +241,11 @@ export default function SettingsPanel() {
               {page === 'sidebars' && <SidebarsPage />}
               {page === 'ocr' && <OfflineOcr />}
               {page === 'ai' && <AiPage />}
+              {page === 'computers' && (
+                <Suspense fallback={<Spinner />}>
+                  <ComputersPage />
+                </Suspense>
+              )}
               {page === 'plugins' && <PluginsPage />}
               {page === 'updates' && <UpdatesPage />}
               {page === 'about' && <AboutPage />}

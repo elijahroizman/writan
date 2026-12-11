@@ -443,7 +443,8 @@ export async function openExternal(url: string): Promise<void> {
 }
 
 export async function revealInFinder(path: string): Promise<void> {
-  if (!isTauri || path.startsWith('browser:')) return
+  // A file on another computer has no folder here to show.
+  if (!isTauri || path.startsWith('browser:') || path.startsWith('remote:')) return
   const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
   await revealItemInDir(path)
 }

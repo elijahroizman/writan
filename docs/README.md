@@ -2,7 +2,7 @@
 
 ## Using Writan
 
-- [What each editor can do](user/features.md), including sharing and AI agents
+- [What each editor can do](user/features.md), including sharing, AI agents and files on your other computers
 - [Keyboard shortcuts](user/keyboard-shortcuts.md)
 - [Plugins: images and LaTeX](user/plugins.md)
 - [Updating, and the Linux repositories](user/updating.md)
@@ -19,5 +19,6 @@
 - [Editing together: how sharing works](internals/collaboration.md)
 - [Editing together: limits and what's left](internals/collaboration-todo.md)
 - [The web build: editing a shared document in a browser](internals/web.md)
+- [Files on other computers: pairing and serving](internals/remote-files.md)
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
 - [Writing a plugin](../plugins/README.md)

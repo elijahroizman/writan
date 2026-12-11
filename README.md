@@ -52,7 +52,7 @@ Writan updates itself. On a Mac or Windows PC, a new version downloads in the ba
 
 ### Command line
 
-The `writan` command opens files and folders from a terminal: `writan .` opens the folder you're in, and `writan notes.md` opens a file. `writan mcp` runs the MCP server for AI agents and `writan status` says what's running. The Linux packages and the Windows installer put it on your PATH. On a Mac, turn it on in **Settings › General › Command line**.
+The `writan` command opens files and folders from a terminal: `writan .` opens the folder you're in, and `writan notes.md` opens a file. `writan mcp` runs the MCP server for AI agents and `writan status` says what's running. `writan serve ~/reports` lets your other computers open that folder, even on a server without the desktop app ([files on your other computers](./docs/user/features.md#files-on-your-other-computers)). The Linux packages and the Windows installer put it on your PATH. On a Mac, turn it on in **Settings › General › Command line**.
 
 ### Connect an agent
 

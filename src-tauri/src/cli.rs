@@ -259,7 +259,7 @@ pub fn paths_from_args(args: &[String], cwd: &str) -> Vec<String> {
 /// Windows' canonical paths are verbatim (`\\?\C:\…`), but the open dialog and the rest of the app
 /// use `C:\…`; tabs are matched by path, so a double-clicked file that's already open must
 /// look the same or it opens twice.
-fn plain_path(path: &str) -> String {
+pub(crate) fn plain_path(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");
     }

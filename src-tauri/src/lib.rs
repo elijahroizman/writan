@@ -23,6 +23,8 @@ mod plugins;
 #[cfg(test)]
 mod prop_tests;
 mod quit;
+/// Opening files on the person's other computers (`writan serve`, pairing).
+pub mod remote;
 mod render_report;
 mod spelling;
 mod tex;
@@ -422,6 +424,19 @@ pub fn run() {
             collab::agents_set_launch,
             collab::agents_tailnet,
             collab::agents_tailnet_set,
+            remote::remote_status,
+            remote::remote_set_folders,
+            remote::remote_set_name,
+            remote::remote_forget,
+            remote::remote_folders,
+            remote::pair::remote_pair_show,
+            remote::pair::remote_pair_answer,
+            remote::pair::remote_pair_stop,
+            remote::pair::remote_pair_join,
+            remote::pair::remote_tailnet_offers,
+            remote::client::remote_bridge,
+            remote::client::remote_bridge_send,
+            remote::client::remote_bridge_machines,
             agents::agents_installed,
             agents::agents_install_mcp,
             agents::agents_remove,
@@ -475,6 +490,7 @@ pub fn run() {
         // Quitting ends what's shared, as stopping would, and lets the last usage events go.
         RunEvent::Exit => {
             command::app_quit();
+            remote::client::shutdown();
             collab::end_on_exit();
             agent_launch::stop_all();
             analytics::wait_on_exit();
