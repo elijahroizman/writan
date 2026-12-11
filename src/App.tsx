@@ -31,6 +31,7 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
+import { isRemotePath, startRemote, useRemote } from './lib/remote'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
@@ -684,8 +685,9 @@ export function commandAvailable(command: string) {
     case 'bundle-pdf':
       return ws.tabs.some((t) => canIncludeInPdfBundle(t.kind))
     case 'revert':
-    case 'reveal':
       return !!tab?.path && !tab.path.startsWith('browser:')
+    case 'reveal':
+      return !!tab?.path && !tab.path.startsWith('browser:') && !isRemotePath(tab.path)
     case 'reopen-tab':
       return ws.closedPaths.length > 0
     case 'toggle-left':
@@ -694,6 +696,8 @@ export function commandAvailable(command: string) {
     case 'install-update':
       return false
     case 'version-history':
+      // The other computer keeps its own files; versions are kept only for this one's.
+      return !!tab && !isRemotePath(tab.path)
     case 'report-render':
       return !!tab
     case 'share':
@@ -741,7 +745,9 @@ export default function App() {
   const focus = useFocus((s) => s.on)
   const dim = useFocus(dimming)
   const typewriter = useFocus((s) => s.typewriter)
-  const explorer = useFolder((s) => !!s.root && s.visible)
+  // With no folder open, the sidebar still lists the person's other computers.
+  const hasMachines = useRemote((s) => !!s.status?.machines.length)
+  const explorer = useFolder((s) => (!!s.root || hasMachines) && s.visible)
   const started = useRef(false)
   /** The last session is open again: opens from Finder or the command line can go ahead. */
   const restored = useRef(false)
@@ -859,6 +865,8 @@ export default function App() {
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
     const stopFolderPalette = startFolderPalette()
+    // The person's other computers, and their agents' way into documents opened from them.
+    const stopRemote = startRemote()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
@@ -879,6 +887,7 @@ export default function App() {
       stopAutosave()
       stopRecovery?.()
       stopFolderPalette()
+      stopRemote()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
   }, [])

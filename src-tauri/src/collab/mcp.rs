@@ -45,6 +45,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 static NEXT_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Bridge ids, unique across restarts of the server's `Mcp`, so a bridge that closes late never
+/// removes a newer one with its id.
+static NEXT_BRIDGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A request body has this long to arrive after its head.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -128,10 +131,15 @@ pub struct Mcp {
     bridge_key: String,
     /// The page's connection, while it's open.
     bridge: Option<(u64, UnboundedSender<Cmd>)>,
-    next_bridge: u64,
+    /// Pages of Writan on paired computers that have this computer's files open
+    /// (`remote/host.rs`). Calls go to the newest while this computer's own page isn't open,
+    /// since an older one may belong to a computer that went away without closing.
+    remote: Vec<(u64, UnboundedSender<Cmd>)>,
+    /// What an agent is told when no page is open and Writan can't be opened.
+    closed: &'static str,
     sessions: HashMap<String, Session>,
-    /// Tool calls waiting for the page, by id.
-    calls: HashMap<u64, Sender<Value>>,
+    /// Tool calls waiting for the page, by id, with the bridge each went to.
+    calls: HashMap<u64, (u64, Sender<Value>)>,
     /// The tools the page last listed, for `tools/list` while Writan is closed.
     tools: Option<Value>,
     /// Where `tools` is kept between runs, if anywhere.
@@ -151,7 +159,8 @@ impl Mcp {
             token: token.to_owned(),
             bridge_key: bridge_key.to_owned(),
             bridge: None,
-            next_bridge: 1,
+            remote: Vec::new(),
+            closed: CLOSED,
             sessions: HashMap::new(),
             calls: HashMap::new(),
             tools: None,
@@ -173,6 +182,31 @@ impl Mcp {
         }
         self.token = token.to_owned();
         self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What agents are told while no page is open, on a computer without the app (`writan serve`).
+    pub fn set_closed_message(&mut self, message: &'static str) {
+        self.closed = message;
+    }
+
+    /// Where calls go: this computer's page, or else a paired computer's. With the bridge's id.
+    fn page(&self) -> Option<(u64, &UnboundedSender<Cmd>)> {
+        self.bridge
+            .as_ref()
+            .or(self.remote.last())
+            .map(|(id, tx)| (*id, tx))
+    }
+
+    /// The calls a bridge that closed still owed get an error at once, not after `CALL_TIMEOUT`.
+    fn fail_calls(&mut self, bridge: u64) {
+        self.calls.retain(|_, (b, tx)| {
+            if *b == bridge {
+                let _ = tx.send(json!({ "error": { "code": -32603, "message": "Writan closed before it answered. Try again." } }));
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Lets a call that comes while Writan is closed open it (`Some`), or not.
@@ -203,10 +237,9 @@ impl Mcp {
     /// Tells the page an agent's session is over, so it leaves its documents.
     fn end(&mut self, session: &str) {
         if self.sessions.remove(session).is_some() {
-            if let Some((_, tx)) = &self.bridge {
-                let _ = tx.send(Cmd::Text(Utf8Bytes::from(
-                    json!({ "t": "end", "session": session }).to_string(),
-                )));
+            let end = json!({ "t": "end", "session": session }).to_string();
+            for (_, tx) in self.bridge.iter().chain(&self.remote) {
+                let _ = tx.send(Cmd::Text(Utf8Bytes::from(end.clone())));
             }
         }
     }
@@ -245,8 +278,7 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
         let _ = tx.send(Cmd::Close);
         return 0;
     };
-    let id = m.next_bridge;
-    m.next_bridge += 1;
+    let id = NEXT_BRIDGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     m.opened = None;
     // A page that loaded again replaces the old connection.
     if let Some((_, old)) = m.bridge.replace((id, tx)) {
@@ -255,14 +287,20 @@ pub fn bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> u64 {
     id
 }
 
-/// A message from the page: the answer to a call, or its list of tools.
-pub fn bridge_text(mcp: &SharedMcp, text: &str) {
+/// A message from bridge `bridge`'s page: the answer to a call sent on it, or its list of tools.
+pub fn bridge_text(mcp: &SharedMcp, bridge: u64, text: &str) {
     let Ok(mut msg) = serde_json::from_str::<Value>(text) else {
         return;
     };
     if msg["t"] == "tools" {
+        // Another computer's page lists tools only while this computer's own page isn't open.
         if let Some(m) = mcp.lock().unwrap().as_mut() {
-            m.set_tools(msg["tools"].take());
+            let local = m.bridge.as_ref().map(|(b, _)| *b);
+            if local == Some(bridge)
+                || (local.is_none() && m.remote.iter().any(|(b, _)| *b == bridge))
+            {
+                m.set_tools(msg["tools"].take());
+            }
         }
         return;
     }
@@ -271,8 +309,28 @@ pub fn bridge_text(mcp: &SharedMcp, text: &str) {
     }
     let Some(id) = msg["id"].as_u64() else { return };
     let mut guard = mcp.lock().unwrap();
-    if let Some(tx) = guard.as_mut().and_then(|m| m.calls.remove(&id)) {
-        let _ = tx.send(msg);
+    let Some(m) = guard.as_mut() else { return };
+    // Only the bridge a call went to answers it.
+    if m.calls.get(&id).is_some_and(|(b, _)| *b == bridge) {
+        if let Some((_, tx)) = m.calls.remove(&id) {
+            let _ = tx.send(msg);
+        }
+    }
+}
+
+/// A paired computer's page connected (`remote/host.rs`). `None` while agents aren't let in.
+pub fn remote_bridge_opened(mcp: &SharedMcp, tx: UnboundedSender<Cmd>) -> Option<u64> {
+    let mut guard = mcp.lock().unwrap();
+    let m = guard.as_mut()?;
+    let id = NEXT_BRIDGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    m.remote.push((id, tx));
+    Some(id)
+}
+
+pub fn remote_bridge_closed(mcp: &SharedMcp, id: u64) {
+    if let Some(m) = mcp.lock().unwrap().as_mut() {
+        m.remote.retain(|(b, _)| *b != id);
+        m.fail_calls(id);
     }
 }
 
@@ -281,6 +339,7 @@ pub fn bridge_closed(mcp: &SharedMcp, id: u64) {
     if let Some(m) = guard.as_mut() {
         if m.bridge.as_ref().is_some_and(|(b, _)| *b == id) {
             m.bridge = None;
+            m.fail_calls(id);
         }
     }
 }
@@ -670,8 +729,9 @@ fn call_page(
         if !m.sessions.contains_key(session) {
             return json_rpc_error(id, -32603, "This MCP session ended. Start a new one.");
         }
-        let Some((_, bridge)) = &m.bridge else {
-            return json_rpc_error(id, -32603, CLOSED);
+        let closed = m.closed;
+        let Some((bridge_id, bridge)) = m.page() else {
+            return json_rpc_error(id, -32603, closed);
         };
         let call = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let text = json!({
@@ -680,9 +740,9 @@ fn call_page(
         })
         .to_string();
         if bridge.send(Cmd::Text(Utf8Bytes::from(text))).is_err() {
-            return json_rpc_error(id, -32603, CLOSED);
+            return json_rpc_error(id, -32603, closed);
         }
-        m.calls.insert(call, tx);
+        m.calls.insert(call, (bridge_id, tx));
         call
     };
     let answer = rx.recv_timeout(CALL_TIMEOUT);
@@ -713,7 +773,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
                 "Writan stopped letting agents in.",
             ));
         };
-        if m.bridge.is_some() {
+        if m.page().is_some() {
             return Ok(());
         }
         if method == "tools/list" {
@@ -722,7 +782,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
             }
         }
         let Some(opener) = m.opener.clone() else {
-            return Err(json_rpc_error(id, -32603, CLOSED));
+            return Err(json_rpc_error(id, -32603, m.closed));
         };
         // Calls that come together open Writan once.
         let opening = m.opened.is_some_and(|at| at.elapsed() < OPEN_TIMEOUT);
@@ -748,7 +808,7 @@ fn wait_for_page(mcp: &SharedMcp, generation: u64, method: &str, id: &Value) -> 
         std::thread::sleep(Duration::from_millis(100));
         let mut guard = mcp.lock().unwrap();
         match current(&mut guard, generation) {
-            Some(m) if m.bridge.is_some() => return Ok(()),
+            Some(m) if m.page().is_some() => return Ok(()),
             Some(_) => {}
             None => {
                 return Err(json_rpc_error(
@@ -786,5 +846,27 @@ mod tests {
         assert_eq!(query_value("a=%zz", "a").as_deref(), Some("%zz"));
         assert_eq!(query_value("a=%4", "a").as_deref(), Some("%4"));
         assert_eq!(query_value("", "agent"), None);
+    }
+
+    #[test]
+    fn only_the_bridge_a_call_went_to_answers_it() {
+        let mcp: SharedMcp = Arc::new(Mutex::new(Some(Mcp::new("t", "k"))));
+        let (page, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let local = bridge_opened(&mcp, page);
+        let (other, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let remote = remote_bridge_opened(&mcp, other).unwrap();
+        let (tx, rx) = channel();
+        mcp.lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .calls
+            .insert(7, (local, tx));
+        bridge_text(&mcp, remote, r#"{"t":"result","id":7,"result":"forged"}"#);
+        bridge_text(&mcp, remote, r#"{"t":"tools","tools":["forged"]}"#);
+        assert!(rx.try_recv().is_err());
+        assert!(mcp.lock().unwrap().as_ref().unwrap().tools.is_none());
+        bridge_text(&mcp, local, r#"{"t":"result","id":7,"result":"real"}"#);
+        assert_eq!(rx.try_recv().unwrap()["result"], "real");
     }
 }

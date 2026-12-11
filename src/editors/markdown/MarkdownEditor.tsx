@@ -18,6 +18,7 @@ import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorF
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
 import * as platform from '../../lib/platform'
+import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
@@ -221,7 +222,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       const raw = img.dataset.writanSrc ?? img.getAttribute('src') ?? ''
       if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
       img.dataset.writanSrc = raw
-      const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
+      const path = raw.startsWith('/') ? onSameMachine(tabPath, raw) : platform.joinPath(dir, safeDecodeURI(raw))
       // Only pictures: a document mustn't make the app read /dev/zero or a huge file.
       if (!IMAGE_EXT.test(path)) {
         img.classList.add('missing')
@@ -279,7 +280,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         for (const el of curArticle.querySelectorAll('img')) {
           const raw = el.dataset.writanSrc ?? el.getAttribute('src') ?? ''
           if (!raw || /^(https?:|data:|blob:)/i.test(raw)) continue
-          const resolved = raw.startsWith('/') ? raw : platform.joinPath(curDir, safeDecodeURI(raw))
+          const resolved = raw.startsWith('/') ? onSameMachine(curPath, raw) : platform.joinPath(curDir, safeDecodeURI(raw))
           if (resolved === path) out.push(el)
         }
         return out
@@ -686,7 +687,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
               const src = img.getAttribute('src') ?? ''
               if (!src || /^(https?:|data:|blob:)/i.test(src)) continue
               const raw = img.dataset.writanSrc ?? src
-              const path = raw.startsWith('/') ? raw : platform.joinPath(dir, safeDecodeURI(raw))
+              const path = raw.startsWith('/') ? onSameMachine(tabPath, raw) : platform.joinPath(dir, safeDecodeURI(raw))
               if (!IMAGE_EXT.test(path)) {
                 img.classList.add('missing')
                 img.removeAttribute('src')
