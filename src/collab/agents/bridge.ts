@@ -214,6 +214,8 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let stopped = false
   let unwatch = () => {}
+  /** Tells the app the computers again, even if they're the same. */
+  let retell = () => {}
   const heard = new Set<string>()
   let register: Promise<(() => void) | null> = (async () => {
     const { Channel, invoke } = await import('@tauri-apps/api/core')
@@ -249,12 +251,21 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
     }
     tell()
     unwatch = useWorkspace.subscribe(tell)
+    // A computer paired again was forgotten in between, and the app dropped it from the set.
+    retell = () => {
+      told = ''
+      seen = null
+      tell()
+    }
     return again
   })()
   return {
     refresh: () => {
       register = register.then((again) => {
-        if (!stopped) again?.()
+        if (!stopped) {
+          again?.()
+          retell()
+        }
         return again
       })
     },

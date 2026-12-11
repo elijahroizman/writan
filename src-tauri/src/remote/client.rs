@@ -320,7 +320,8 @@ async fn open_bridge(id: String, conn: Connection) {
     let (tx, mut rx) = unbounded_channel::<Vec<u8>>();
     {
         let mut state = STATE.lock().unwrap();
-        if state.bridges.contains_key(&id) {
+        // The page may have closed its last tab from that computer while this one opened.
+        if state.bridges.contains_key(&id) || !state.used.contains(&id) {
             return;
         }
         state.bridges.insert(id.clone(), tx.clone());
