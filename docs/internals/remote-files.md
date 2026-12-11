@@ -31,7 +31,7 @@ The joining computer dials the invite and sends the key, compared in constant ti
 
 ## Agents on the computer with the files
 
-Agents on the computer with the files connect to its MCP server as usual. When its own Writan page isn't open, `collab/mcp.rs` passes their calls to the newest remote bridge: a `bridge` stream the app on another computer opened (`client.rs`) once it opened a file from this computer. Browsing the folders doesn't open one, so an app with nothing open from this computer doesn't take the calls. Forgetting a computer closes its bridge at once. That page runs the call (`startRemoteBridge` in `src/collab/agents/bridge.ts`) in a session marked with the machine. The session lists only documents opened from that machine and documents it opened itself, and a path it gives in `open_document` or `save_document` becomes a `remote:` path on its machine. When a bridge closes, the calls it owed fail at once. With no bridge, a call gets an error that says to open a folder from this computer in Writan elsewhere.
+Agents on the computer with the files connect to its MCP server as usual. When its own Writan page isn't open, `collab/mcp.rs` passes their calls to the newest remote bridge: a `bridge` stream the app on another computer opened (`client.rs`) while the page has a tab from this computer. The page tells the app which computers it has tabs from (`remote_bridge_machines`), restored tabs included, and a bridge closes when its last tab does, so an app with nothing open from this computer doesn't take the calls. With several bridges, calls go to the one that opened last. Forgetting a computer closes its bridge at once. That page runs the call (`startRemoteBridge` in `src/collab/agents/bridge.ts`) in a session marked with the machine. The session lists only documents opened from that machine and documents it opened itself, and a path it gives in `open_document` or `save_document` becomes a `remote:` path on its machine. When a bridge closes, the calls it owed fail at once. With no bridge, a call gets an error that says to open a folder from this computer in Writan elsewhere.
 
 ## Testing between two computers
 
@@ -51,5 +51,6 @@ Each `XDG_DATA_HOME` keeps that side's `remote.json` and `mcp.json` apart from t
 
 - A computer without the app has no command to stop sharing a folder or forget a computer; that means editing `remote.json`.
 - A computer that drops off without closing its connection keeps its bridge until QUIC's idle timeout, about 30 seconds. Calls sent to it in that time fail after the timeout.
-- A bridge stays open after the app's last tab from that computer closes, until the app quits. With two apps that both opened files from one computer, agents there reach the one that opened a file last.
+- With two apps that both have tabs from one computer, agents there reach only the one whose bridge opened last.
+- A save from the computer with the files and one from another computer that land in the same moment can both pass the digest check, as two local apps saving one file can.
 - Phones and the web build can't open files on other computers.

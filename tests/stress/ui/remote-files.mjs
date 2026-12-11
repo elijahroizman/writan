@@ -12,7 +12,7 @@ const init = ({ id, docx }) => {
   const real = window.__TAURI_INTERNALS__.invoke
   const fake = window.__fake
   const files = new Map([['/home/eli/reports/notes.md', new TextEncoder().encode('# Report\n\nHello from bbb\n')]])
-  const remote = (window.__remote = { writes: [], sent: [], bridge: null, pairing: null, index: new Map(), files })
+  const remote = (window.__remote = { writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
   const strip = (p) => p.replace(/^remote:[^:]+:/, '')
   const emit = (channel, message) => {
     const i = remote.index.get(channel.id) ?? 0
@@ -64,6 +64,9 @@ const init = ({ id, docx }) => {
         return [{ name: 'macbook', invite: 'writan-pair://x' }]
       case 'remote_bridge':
         remote.bridge = args.events
+        return null
+      case 'remote_bridge_machines':
+        remote.told.push(args.machines)
         return null
       case 'remote_bridge_send':
         remote.sent.push({ machine: args.machine, data: JSON.parse(args.data) })
@@ -131,6 +134,8 @@ try {
 
   // An agent on bbb sees only documents from bbb, plus the ones it opens.
   await page.waitForFunction(() => window.__remote.bridge, null, { timeout: 10000 })
+  await page.waitForFunction((id) => window.__remote.told.at(-1)?.join() === id, ID, { timeout: 10000 })
+  check('the app reaches the agents of the computer it has a tab from', true)
   await page.evaluate((docx) => window.__workspace.useWorkspace.getState().openPaths([docx]), DOCX)
   await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'docx'))
   const before = await agentCall(1, 'list_documents')

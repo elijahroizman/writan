@@ -261,6 +261,13 @@ async fn answer(
 /// Passes agents' calls to the app on the other end, which runs them in its page, until either
 /// side closes. Its page is used only while this computer's own page isn't open (`mcp.rs`).
 async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp, who: iroh::EndpointId) {
+    // Listening for a Forget before checking the pairing again, so none slips between the two.
+    let recheck = RECHECK.notified();
+    tokio::pin!(recheck);
+    recheck.as_mut().enable();
+    if !Config::load().allows(&who) {
+        return;
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     let Some(id) = mcp::remote_bridge_opened(&mcp, tx) else {
         let _ = answer(
@@ -297,7 +304,9 @@ async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp, who:
         };
         let revoked = async {
             loop {
-                RECHECK.notified().await;
+                recheck.as_mut().await;
+                recheck.set(RECHECK.notified());
+                recheck.as_mut().enable();
                 if !Config::load().allows(&who) {
                     break;
                 }

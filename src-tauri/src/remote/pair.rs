@@ -304,10 +304,13 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
     );
     if !saved {
         // It didn't keep this one, so this one doesn't keep it either.
+        // Only if the record is still this attempt's: a Forget or another pairing since stays.
         let mut config = Config::load();
-        config.machines.retain(|m| m.host != machine.host);
-        config.machines.extend(previous);
-        let _ = config.save();
+        if config.machines.contains(&machine) {
+            config.machines.retain(|m| m != &machine);
+            config.machines.extend(previous);
+            let _ = config.save();
+        }
         let _ = events.send(
             json!({ "type": "error", "message": "The other computer couldn't save the pairing." }),
         );

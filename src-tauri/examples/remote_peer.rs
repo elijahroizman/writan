@@ -122,6 +122,8 @@ fn run(machine: Value) {
     // Agents on the other computer reach this "page".
     let (btx, brx) = mpsc::channel();
     client::remote_bridge(channel(btx));
+    // Like the page with a tab from that computer open.
+    client::remote_bridge_machines(vec![id.clone()]);
     println!("answering the other computer's agents");
     while let Ok(msg) = brx.recv() {
         let machine = msg["machine"].as_str().unwrap_or_default().to_owned();
