@@ -1,0 +1,161 @@
+// Files on the person's other computers (src-tauri/src/remote). A file there has a path like
+// `remote:<machine id>:/home/eli/reports/a.md`, which the file commands (read_file, write_file,
+// list_dir…) take as they take a local one, so tabs, the folder sidebar and autosave work on it
+// unchanged. The other computer reads and writes the file.
+
+import { create } from 'zustand'
+import { isTauri, tildify } from './platform'
+
+const PREFIX = 'remote:'
+
+export interface Machine {
+  id: string
+  name: string
+}
+
+/** This computer's side: its name to others, the folders it lets them open, who's paired. */
+export interface RemoteStatus {
+  name: string
+  folders: string[]
+  machines: Machine[]
+}
+
+export interface RemoteFolder {
+  name: string
+  /** Already a `remote:` path. */
+  path: string
+}
+
+export interface TailnetOffer {
+  name: string
+  invite: string
+}
+
+export type PairEvent =
+  | { type: 'request'; request: string; name: string }
+  | { type: 'paired'; machine: Machine }
+  | { type: 'error'; message: string }
+
+export const isRemotePath = (path: string | null | undefined): path is string => !!path && path.startsWith(PREFIX)
+
+/** The machine and its own path, for a `remote:` path. */
+export function parseRemotePath(path: string): { id: string; path: string } | null {
+  if (!isRemotePath(path)) return null
+  const rest = path.slice(PREFIX.length)
+  const at = rest.indexOf(':')
+  if (at <= 0) return null
+  return { id: rest.slice(0, at), path: rest.slice(at + 1) }
+}
+
+export const remotePath = (id: string, path: string) => `${PREFIX}${id}:${path}`
+
+/** An absolute path a document names, on the computer the document is on. */
+export function onSameMachine(docPath: string, absolute: string): string {
+  const remote = parseRemotePath(docPath)
+  return remote ? remotePath(remote.id, absolute) : absolute
+}
+
+/** Whether `path` is on machine `id`. */
+export const onMachine = (path: string | null | undefined, id: string) => parseRemotePath(path ?? '')?.id === id
+
+interface RemoteState {
+  status: RemoteStatus | null
+  /** Reads this computer's side again. */
+  load(): Promise<RemoteStatus | null>
+  set(status: RemoteStatus): void
+}
+
+export const useRemote = create<RemoteState>((set) => ({
+  status: null,
+  load: async () => {
+    if (!isTauri) return null
+    try {
+      const status = await call<RemoteStatus>('remote_status')
+      set({ status })
+      return status
+    } catch {
+      return null
+    }
+  },
+  set: (status) => set({ status }),
+}))
+
+export function machineName(id: string): string {
+  return useRemote.getState().status?.machines.find((m) => m.id === id)?.name ?? id
+}
+
+/** A path as the person reads it: `bbb: ~/reports/a.md` for one on another computer. */
+export function displayPath(path: string): string {
+  const remote = parseRemotePath(path)
+  if (!remote) return tildify(path)
+  return `${machineName(remote.id)}: ${tildify(remote.path)}`
+}
+
+/** A path to paste elsewhere: `bbb:/home/eli/reports/a.md` for one on another computer, like scp. */
+export function copyablePath(path: string): string {
+  const remote = parseRemotePath(path)
+  return remote ? `${machineName(remote.id)}:${remote.path}` : path
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<T>(cmd, args)
+}
+
+const setStatus = (status: RemoteStatus) => {
+  useRemote.getState().set(status)
+  return status
+}
+
+export const setSharedFolders = (folders: string[]) => call<RemoteStatus>('remote_set_folders', { folders }).then(setStatus)
+export const setComputerName = (name: string) => call<RemoteStatus>('remote_set_name', { name }).then(setStatus)
+export const forgetMachine = (id: string) => call<RemoteStatus>('remote_forget', { id }).then(setStatus)
+export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folders', { id })
+export const tailnetOffers = () => call<TailnetOffer[]>('remote_tailnet_offers')
+export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
+export const stopPairing = () => call<void>('remote_pair_stop')
+
+/** Pairs with the computer showing `code`, or the tailnet offer's `invite`. Waits for it to allow. */
+export async function joinPairing(by: { code: string } | { invite: string }): Promise<Machine> {
+  const machine = await call<Machine>('remote_pair_join', by)
+  await useRemote.getState().load()
+  return machine
+}
+
+/** Shows a code others pair with. `onEvent` hears who asks and who paired. */
+export async function showPairing(onEvent: (e: PairEvent) => void): Promise<string> {
+  const { Channel } = await import('@tauri-apps/api/core')
+  const events = new Channel<PairEvent>((e) => {
+    if (e.type === 'paired') void useRemote.getState().load()
+    onEvent(e)
+  })
+  const { code } = await call<{ code: string }>('remote_pair_show', { events })
+  return code
+}
+
+/**
+ * Loads who's paired, and lets agents on those computers into documents opened from them
+ * (collab/agents/bridge.ts) once there's one. Returns the undo.
+ */
+export function startRemote(): () => void {
+  if (!isTauri) return () => {}
+  let bridge: Promise<{ refresh(): void; stop(): void } | null> | null = null
+  let disposed = false
+  let known = 0
+  const unsubscribe = useRemote.subscribe((s) => {
+    const count = s.status?.machines.length ?? 0
+    if (count === known) return
+    const more = count > known
+    known = count
+    if (!count || !more) return
+    // A newly paired computer: reach it too.
+    if (bridge) void bridge.then((b) => b?.refresh())
+    else bridge = import('../collab/agents/bridge').then((m) => (disposed ? null : m.startRemoteBridge()))
+  })
+  void useRemote.getState().load()
+  return () => {
+    disposed = true
+    unsubscribe()
+    void bridge?.then((b) => b?.stop())
+  }
+}

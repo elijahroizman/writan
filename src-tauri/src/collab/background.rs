@@ -15,12 +15,17 @@
 //!
 //! A login item starts the server when the person logs in, so agents find it after a restart. A
 //! newer app replaces an older server. Turning agents off stops it and removes the login item.
+//!
+//! The same process serves the folders this computer shares with its paired computers
+//! (`remote/host.rs`). It runs while agents are let in or folders are shared, and serves MCP only
+//! while agents are let in. `writan serve` runs it in the foreground on a computer without the
+//! app (`HEADLESS`), where it keeps running either way.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +55,21 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Only one change to the server at a time.
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// Set by `writan serve`: no app on this computer, so a call never opens one and the server keeps
+/// running with nothing to serve yet.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What agents on a computer without the app hear while no paired Writan has its files open.
+const HEADLESS_CLOSED: &str = "No Writan has this computer's files open. Ask your person to open a folder from this computer in Writan on another computer.";
+
+pub fn set_headless() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn headless() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// What the app and the server share, in `mcp.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -86,6 +106,15 @@ impl Config {
     /// The address agents on this computer use.
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp/{}", self.port, self.token)
+    }
+
+    /// A new config that lets agents on this computer in, for `writan serve` on a computer
+    /// without the app. Saved.
+    pub fn for_agents() -> Result<Config, String> {
+        let mut c = new_config()?;
+        c.enabled = true;
+        c.save()?;
+        Ok(c)
     }
 
     pub fn load() -> Option<Config> {
@@ -252,7 +281,7 @@ pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
         Some(key) => key,
         None => super::random_text(24)?,
     };
-    let mut config = Config {
+    let config = Config {
         port: old.as_ref().map_or(PORT, |c| c.port),
         token: token.to_owned(),
         key,
@@ -260,6 +289,22 @@ pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
         enabled: true,
     };
     config.save()?;
+    run_current(config)
+}
+
+/// A config for a server that only shares folders, until agents are let in.
+fn new_config() -> Result<Config, String> {
+    Ok(Config {
+        port: PORT,
+        token: super::random_text(24)?,
+        key: super::random_text(24)?,
+        launch: false,
+        enabled: false,
+    })
+}
+
+/// Makes sure this build's server runs with `config`, which is saved, and starts at login.
+fn run_current(mut config: Config) -> Result<Config, String> {
     let exe = executable()?;
     let running = health(&config);
     let current = running
@@ -289,7 +334,8 @@ pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
     Ok(config)
 }
 
-/// Stops letting agents in: the server quits and no longer starts at login.
+/// Stops letting agents in: the server quits and no longer starts at login, unless it still
+/// shares folders, when it only stops serving MCP.
 pub fn disable() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut config) = Config::load() else {
@@ -297,8 +343,37 @@ pub fn disable() {
     };
     config.enabled = false;
     let _ = config.save();
+    if crate::remote::Config::load().sharing() && control(&config, "reload") {
+        return;
+    }
     control(&config, "stop");
     login_item(None);
+}
+
+/// Folders are shared with a paired computer (`sharing`), or not any more: starts the server, or
+/// stops it when agents aren't let in either.
+pub fn set_sharing(sharing: bool) -> Result<(), String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let config = match Config::load() {
+        Some(c) => c,
+        None if sharing => {
+            let c = new_config()?;
+            c.save()?;
+            c
+        }
+        None => return Ok(()),
+    };
+    if !sharing && !config.enabled {
+        control(&config, "stop");
+        login_item(None);
+        return Ok(());
+    }
+    run_current(config).map(|_| ())
+}
+
+/// Asks a server that's already running to read its settings again. False when none runs.
+pub fn reload_if_running() -> bool {
+    Config::load().is_some_and(|c| control(&c, "reload"))
 }
 
 /// Points the login item at `writan mcp`, for a server a 1.1 login item started with
@@ -474,7 +549,9 @@ fn opener(launch: bool) -> Option<Opener> {
 /// Runs the server until the app stops it. Returns the process's exit code: 0 when agents aren't
 /// let in, 1 when something else has the port. `listening` runs once it has the port.
 pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
-    let Some(config) = Config::load().filter(|c| c.enabled) else {
+    let Some(config) = Config::load()
+        .filter(|c| c.enabled || headless() || crate::remote::Config::load().sharing())
+    else {
         return 0;
     };
     if let Ok(exe) = executable() {
@@ -485,17 +562,13 @@ pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
         return 1;
     };
     listening(&config);
-    let mut state = Mcp::new(&config.token, &config.key);
-    if let Some(dir) = data_dir() {
-        state.keep_tools_in(dir.join("mcp-tools.json"));
-    }
-    state.set_opener(opener(config.launch));
-    let mcp: SharedMcp = Arc::new(Mutex::new(Some(state)));
+    let mcp: SharedMcp = Arc::new(Mutex::new(config.enabled.then(|| new_mcp(&config))));
     let key: Arc<str> = config.key.into();
     runtime().block_on(async move {
         if listener.set_nonblocking(true).is_err() {
             return 1;
         }
+        reconcile(&mcp).await;
         let Ok(listener) = AsyncTcpListener::from_std(listener) else {
             return 1;
         };
@@ -510,6 +583,62 @@ pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
             }
         }
     })
+}
+
+/// The MCP side, for agents on this computer.
+fn new_mcp(config: &Config) -> Mcp {
+    let mut state = Mcp::new(&config.token, &config.key);
+    if let Some(dir) = data_dir() {
+        state.keep_tools_in(dir.join("mcp-tools.json"));
+    }
+    if headless() {
+        state.set_closed_message(HEADLESS_CLOSED);
+    } else {
+        state.set_opener(opener(config.launch));
+    }
+    state
+}
+
+/// The file host, while this computer shares folders.
+static HOST: LazyLock<tokio::sync::Mutex<Option<crate::remote::host::Host>>> =
+    LazyLock::new(Default::default);
+
+/// Brings the server in line with the settings: MCP on or off, folders served or not. Quits when
+/// there's nothing left to do.
+async fn reconcile(mcp: &SharedMcp) {
+    let config = Config::load();
+    let enabled = config.as_ref().is_some_and(|c| c.enabled);
+    {
+        let mut guard = mcp.lock().unwrap();
+        match (&config, guard.as_mut()) {
+            (Some(c), Some(m)) if c.enabled => {
+                m.set_token(&c.token);
+                if !headless() {
+                    m.set_opener(opener(c.launch));
+                }
+            }
+            (Some(c), None) if c.enabled => *guard = Some(new_mcp(c)),
+            // Agents' sessions and the pages' bridges end with it.
+            _ => *guard = None,
+        }
+    }
+    let sharing = crate::remote::Config::load().sharing() || headless();
+    let mut host = HOST.lock().await;
+    match (sharing, host.is_some()) {
+        (true, false) => match crate::remote::host::Host::start(mcp.clone()).await {
+            Ok(h) => *host = Some(h),
+            Err(e) => eprintln!("writan: {e}"),
+        },
+        (false, true) => {
+            if let Some(h) = host.take() {
+                h.stop().await;
+            }
+        }
+        _ => {}
+    }
+    if !enabled && !sharing {
+        std::process::exit(0);
+    }
 }
 
 async fn connection(stream: AsyncTcpStream, mcp: SharedMcp, key: Arc<str>) {
@@ -568,7 +697,7 @@ async fn controls(
             .to_string(),
         ),
         (_, Some("reload")) => {
-            reload(mcp);
+            reconcile(mcp).await;
             Some(String::new())
         }
         (_, Some("stop")) => {
@@ -592,17 +721,6 @@ async fn controls(
     if stop {
         let _ = stream.shutdown().await;
         std::process::exit(0);
-    }
-}
-
-/// Takes up what the app changed in the config: a new address, or whether calls may open Writan.
-fn reload(mcp: &SharedMcp) {
-    let Some(config) = Config::load() else {
-        return;
-    };
-    if let Some(m) = mcp.lock().unwrap().as_mut() {
-        m.set_token(&config.token);
-        m.set_opener(opener(config.launch));
     }
 }
 
