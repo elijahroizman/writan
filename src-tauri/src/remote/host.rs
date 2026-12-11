@@ -6,7 +6,7 @@
 //! time, so forgetting a computer or a folder in the app takes effect at once.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::Endpoint;
@@ -15,11 +15,15 @@ use tokio::sync::Semaphore;
 
 use super::proto::{self, Hello, Request, Response, ALPN, MAX_BRIDGE, MAX_FILE, MAX_REQUEST};
 use super::{inside, Config};
+use crate::cli::plain_path;
 use crate::collab::mcp::{self, SharedMcp};
 use crate::collab::socket::Cmd;
 
 /// Requests one computer may have going at once.
 const PER_CONNECTION: usize = 16;
+
+/// Saves other computers ask for, one at a time.
+static WRITES: Mutex<()> = Mutex::new(());
 
 pub struct Host {
     endpoint: Endpoint,
@@ -114,7 +118,7 @@ async fn request(
         return;
     }
     match req {
-        Request::Bridge => bridge(send, recv, mcp).await,
+        Request::Bridge => bridge(send, recv, mcp, who).await,
         Request::Read { path } => {
             let got = match inside(&config.folders, &path) {
                 Some(full) => tokio::task::spawn_blocking(move || std::fs::read(full))
@@ -154,6 +158,8 @@ async fn request(
             };
             let result = match inside(&config.folders, &path) {
                 Some(full) => tokio::task::spawn_blocking(move || {
+                    // One save at a time, so two can't both pass the digest check.
+                    let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
                     crate::files::write_local(&full, &bytes, expected_sha256.as_deref(), no_clobber)
                 })
                 .await
@@ -188,7 +194,8 @@ fn small(req: Request, config: &Config) -> Result<serde_json::Value, String> {
         })),
         Request::List { path } => {
             let full = inside(&config.folders, &path).ok_or_else(|| not_shared(&path))?;
-            let entries = crate::files::list_dir_sync(&full.to_string_lossy())?;
+            // Plain paths, without Windows' `\\?\` prefix, match the ones the app asks with.
+            let entries = crate::files::list_dir_sync(&plain_path(&full.to_string_lossy()))?;
             Ok(json!(entries))
         }
         Request::Walk {
@@ -198,7 +205,7 @@ fn small(req: Request, config: &Config) -> Result<serde_json::Value, String> {
         } => {
             let full = inside(&config.folders, &root).ok_or_else(|| not_shared(&root))?;
             Ok(json!(crate::files::walk_dir_sync(
-                &full.to_string_lossy(),
+                &plain_path(&full.to_string_lossy()),
                 &extensions,
                 limit.min(20_000)
             )))
@@ -245,7 +252,7 @@ async fn answer(
 
 /// Passes agents' calls to the app on the other end, which runs them in its page, until either
 /// side closes. Its page is used only while this computer's own page isn't open (`mcp.rs`).
-async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp) {
+async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp, who: iroh::EndpointId) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     let Some(id) = mcp::remote_bridge_opened(&mcp, tx) else {
         let _ = answer(
@@ -259,6 +266,10 @@ async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp) {
     if answer(&mut send, Ok(json!(true))).await.is_ok() {
         let writer = async {
             while let Some(cmd) = rx.recv().await {
+                // A computer forgotten since the bridge opened gets no more calls.
+                if !Config::load().allows(&who) {
+                    break;
+                }
                 let sent = match cmd {
                     Cmd::Text(text) => proto::write_frame(&mut send, text.as_bytes()).await,
                     Cmd::Binary(_) => Ok(()),
@@ -272,7 +283,7 @@ async fn bridge(mut send: SendStream, mut recv: RecvStream, mcp: SharedMcp) {
         let reader = async {
             while let Ok(Some(frame)) = proto::read_frame(&mut recv, MAX_BRIDGE).await {
                 if let Ok(text) = std::str::from_utf8(&frame) {
-                    mcp::bridge_text(&mcp, text);
+                    mcp::bridge_text(&mcp, id, text);
                 }
             }
         };

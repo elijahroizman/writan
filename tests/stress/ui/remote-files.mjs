@@ -79,14 +79,14 @@ const picture = (name, target) => (process.env.SHOTS ? shot(page, join(process.e
 await page.addInitScript(init, { id: ID, docx: DOCX })
 
 /** Sends a tool call from an agent on bbb and waits for the answer. */
-async function agentCall(callId, name, args = {}) {
+async function agentCall(callId, name, args = {}, local = true) {
   await page.evaluate(
-    ({ callId, name, args, id }) =>
+    ({ callId, name, args, id, local }) =>
       window.__remote.emit(window.__remote.bridge, {
         machine: id,
-        data: JSON.stringify({ t: 'call', id: callId, session: 's1', agent: null, client: 'claude-code', local: true, method: 'tools/call', params: { name, arguments: args } }),
+        data: JSON.stringify({ t: 'call', id: callId, session: 's1', agent: null, client: 'claude-code', local, method: 'tools/call', params: { name, arguments: args } }),
       }),
-    { callId, name, args, id: ID },
+    { callId, name, args, id: ID, local },
   )
   await page.waitForFunction((callId) => window.__remote.sent.some((s) => s.data.t === 'result' && s.data.id === callId), callId, { timeout: 20000 })
   return page.evaluate((callId) => window.__remote.sent.find((s) => s.data.t === 'result' && s.data.id === callId).data.result.content[0].text, callId)
@@ -145,6 +145,8 @@ try {
   check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
   const own = await agentCall(5, 'open_document', { path: DOCX.replace(/^\/home\/eli\/reports/, '') })
   check('a path it names is on its own computer, not this one', /no file at/i.test(own), own)
+  const far = await agentCall(6, 'open_document', { path: '/home/eli/reports/notes.md' }, false)
+  check('an agent that reached that computer over the network can’t open by path', /Only an agent on this computer/.test(far), far)
   check('the server heard the tool list', await page.evaluate(() => window.__remote.sent.some((s) => s.data.t === 'tools')))
 
   // Settings › Other computers shows the folders and a pairing code.

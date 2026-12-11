@@ -440,14 +440,17 @@ export function listTools(): Tool[] {
 
 // ── Doing them
 
-/** Runs a tool for an agent. `local` says whether the agent is on this computer. */
+/** Runs a tool for an agent. `local` says whether the agent is on the computer it connected to:
+ * this one, or `session.machine`. */
 export async function runTool(session: AgentSession, name: string, args: Args, local = false): Promise<Answer> {
+  // Paths an agent on another computer names are on that computer, so it never reaches this one's.
+  const here = local && !session.machine
   // Waiting counts from here, so joining first (which can wait for the host to let the agent in)
   // doesn't make the answer too late for the agent's client.
   const began = Date.now()
   if (name === 'list_documents' && !str(args, 'document')) return { text: listDocuments(session) }
-  if (THEME_TOOLS.some((t) => t.name === name)) return runThemeTool(name, args, local)
-  if (FRONTEND_TOOL_NAMES.has(name)) return runFrontendTool(name, args, local, session.who.name)
+  if (THEME_TOOLS.some((t) => t.name === name)) return runThemeTool(name, args, here)
+  if (FRONTEND_TOOL_NAMES.has(name)) return runFrontendTool(name, args, here, session.who.name)
   if (name === 'open_document') return { text: await openDocument(args, local, () => session.documents(), session) }
   if (MESSAGE_TOOL_NAMES.has(name) && !messagesOn()) throw new ToolError(OFF)
   const tab = need(str(args, 'document'), 'the document')
@@ -477,7 +480,7 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   const { copy, engine } = await session.copy(tab)
   let text: Answer
   try {
-    text = await runOn(session, copy, engine, name, args, local, began)
+    text = await runOn(session, copy, engine, name, args, here, began)
   } catch (err) {
     // A refusal brings the chat's new messages too: the answer it waits for may be among them.
     if (err instanceof ToolError) throw new ToolError(`${err.message}${newComings(copy.id)}${newMessages(copy.id)}`)

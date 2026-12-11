@@ -16,6 +16,9 @@ pub const ALPN: &[u8] = b"writan/files/1";
 /// A request's JSON is at most this long.
 pub const MAX_REQUEST: usize = 64 << 10;
 
+/// An answer's JSON is at most this long: a folder's listing can be long.
+pub const MAX_ANSWER: usize = 16 << 20;
+
 /// The biggest file one request reads or writes.
 pub const MAX_FILE: usize = 1 << 30;
 

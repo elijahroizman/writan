@@ -5,7 +5,7 @@
 //! computer, made on first use. Requests run on a runtime of their own, so `files.rs`'s commands,
 //! which block, can wait for them from Tauri's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-use super::proto::{self, Hello, Request, Response, ALPN, MAX_BRIDGE, MAX_FILE, MAX_REQUEST};
+use super::proto::{
+    self, Hello, Request, Response, ALPN, MAX_ANSWER, MAX_BRIDGE, MAX_FILE, MAX_REQUEST,
+};
 use super::{join, Config, Machine};
 use crate::files::{DirEntry, PathInfo};
 
@@ -64,6 +66,9 @@ struct State {
     /// The page's channel for agents' calls, once it asked for them.
     page: Option<Channel<Value>>,
     retrying: bool,
+    /// Computers this app reached for their files. Only these get a bridge, so an app with
+    /// nothing open from a computer doesn't take its agents' calls from one that has.
+    used: HashSet<String>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
@@ -73,6 +78,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         bridges: HashMap::new(),
         page: None,
         retrying: false,
+        used: HashSet::new(),
     })
 });
 
@@ -124,11 +130,11 @@ async fn connection(id: &str) -> Result<Connection, String> {
         .await
         .map_err(|_| unreachable(&m.name))?
         .map_err(|_| unreachable(&m.name))?;
-    STATE
-        .lock()
-        .unwrap()
-        .conns
-        .insert(id.to_owned(), conn.clone());
+    {
+        let mut state = STATE.lock().unwrap();
+        state.conns.insert(id.to_owned(), conn.clone());
+        state.used.insert(id.to_owned());
+    }
     tokio::spawn(open_bridge(id.to_owned(), conn.clone()));
     Ok(conn)
 }
@@ -183,7 +189,7 @@ async fn exchange(
         proto::write_frame(&mut send, body).await.map_err(lost)?;
     }
     let _ = send.finish();
-    let response: Response = tokio::time::timeout(ANSWER, proto::read_json(&mut recv, MAX_REQUEST))
+    let response: Response = tokio::time::timeout(ANSWER, proto::read_json(&mut recv, MAX_ANSWER))
         .await
         .map_err(|_| Failure::Answer("The other computer didn't answer.".into()))?
         .map_err(lost)?;
@@ -279,6 +285,7 @@ pub fn forget(id: &str) {
         conn.close(0u32.into(), b"forgotten");
     }
     state.bridges.remove(id);
+    state.used.remove(id);
 }
 
 // ── Agents on paired computers
@@ -345,10 +352,12 @@ async fn open_bridge(id: String, conn: Connection) {
     }
 }
 
-/// Connects to every paired computer that has no bridge yet, so their agents reach this page.
+/// Connects again to each computer this app reached for files that has no bridge now, so its
+/// agents reach this page.
 async fn connect_all() {
+    let used = STATE.lock().unwrap().used.clone();
     let ids: Vec<String> = Config::load().machines.iter().map(Machine::id).collect();
-    for id in ids {
+    for id in ids.into_iter().filter(|id| used.contains(id)) {
         let has = STATE.lock().unwrap().bridges.contains_key(&id);
         if has {
             continue;

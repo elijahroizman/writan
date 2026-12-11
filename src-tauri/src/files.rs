@@ -97,13 +97,12 @@ pub fn write_file<R: tauri::Runtime>(
         return save_local(&path, bytes, true);
     }
     check_unchanged(&path, expected)?;
-    let digest = crate::history::sha256_hex(bytes);
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
     let label = header("x-history-label").map(percent_decode).transpose()?;
     if let Some(root) = &history {
         crate::history::remember_original(root, &path);
     }
-    save_local(&path, bytes, false)?;
+    let digest = save_local(&path, bytes, false)?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
         // Pin an already-stored object under history's lock so GC cannot delete it while queued,
