@@ -10,6 +10,7 @@ mod commands;
 mod design;
 mod draw;
 mod elements;
+pub mod history;
 mod table_style;
 mod templates;
 mod text;

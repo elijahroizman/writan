@@ -10,7 +10,12 @@ import { isMac, openExternal, shortcut } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
-import { usePlaces } from '../../collab/state'
+import { tabEngines, usePlaces } from '../../collab/state'
+import { History } from 'lucide-react'
+import { describeChange, lastChange } from '../../lib/partHistory'
+import { showPartHistory } from '../../state/partHistory'
+import { useSettings } from '../../state/settings'
+import { useWorkspace } from '../../state/workspace'
 import type { WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
@@ -411,18 +416,30 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
   }, [])
 
+  // Right-click: corrections for a misspelled word, and the history of the paragraph.
   const onContextMenu = (e: React.MouseEvent) => {
-    const mark = spellingAt(engine, e.clientX, e.clientY)
-    if (!mark) return
-    e.preventDefault()
     const { clientX: x, clientY: y } = e
+    const mark = spellingAt(engine, x, y)
+    const history = historyItem(engine, x, y)
+    if (!mark && !history) return
+    e.preventDefault()
+    if (!mark) {
+      setMenu({ x, y, items: [history!] })
+      return
+    }
     // The word is selected, as other apps do, so the correction replaces it.
     run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
     void spellingMenu(mark.word, (word) => {
       run({ cmd: 'select', anchor: [mark.path, mark.start], focus: [mark.path, mark.end] }, false)
       run({ cmd: 'insertText', text: word })
-    }).then((items) => items.length && setMenu({ x, y, items }))
+    }).then((items) => {
+      const all = history ? [...items, { ...history, separatorBefore: items.length > 0 }] : items
+      if (all.length) setMenu({ x, y, items: all })
+    })
   }
+
+  // Resting the pointer on a paragraph says who last changed it, and when.
+  const lastChangeTip = useLastChangeTip(engine)
 
   // Links show where they go, and a hand while ⌘ (Ctrl) is held.
   const onMouseOver = (e: React.MouseEvent) => {
@@ -589,7 +606,10 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }, [places, engine, engine.revision, sizes])
 
   return (
-    <div className="docx-content-mount" ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
+    <div className="docx-content-mount" ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={(e) => {
+        lastChangeTip.hide()
+        onMouseDown(e)
+      }} onMouseOver={onMouseOver} onMouseMove={lastChangeTip.onMove} onMouseLeave={lastChangeTip.hide} onContextMenu={onContextMenu}>
       <div className="docx-pages">
         {/* Only the pages near the screen have frames: a 500-page document doesn't keep 500
             page boxes in the DOM. The window follows scrolling (see draw). */}
@@ -654,6 +674,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
         onCut={(e) => onCopy(e, true)}
         onPaste={(e) => void onPaste(e)}
       />
+      {lastChangeTip.tip && (
+        <div className="ph-hover" role="tooltip" style={{ left: lastChangeTip.tip.x, top: lastChangeTip.tip.y }}>
+          {lastChangeTip.tip.text}
+        </div>
+      )}
       {menu && (
         <PopoverMenu
           anchor={menu}
@@ -666,6 +691,81 @@ export function Pages({ engine, zoom, scroller }: Props) {
       )}
     </div>
   )
+}
+
+/** The tab an editor's engine is open in. */
+function tabOf(engine: WordEngine) {
+  for (const [id, e] of tabEngines) if (e === engine) return id
+  return null
+}
+
+/** The body paragraph at a point on screen: its Word id and text. */
+function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
+  const at = engine.pagePoint?.(x, y)
+  if (!at) return null
+  const hit = JSON.parse(engine.doc.paragraphAt(at.page, at.x, at.y)) as { id: string; path: number[] } | null
+  return hit
+}
+
+/** "History" for the paragraph at a point, for the right-click menu. */
+function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null {
+  const tabId = tabOf(engine)
+  const hit = tabId ? paragraphAtPoint(engine, x, y) : null
+  if (!tabId || !hit) return null
+  return { label: 'History', icon: <History size={14} />, onSelect: () => showPartHistory(tabId, { kind: 'paragraph', id: hit.id, text: '' }) }
+}
+
+const REST_MS = 900
+
+/**
+ * Who last changed the paragraph under the pointer, shown once it rests there: from the file's
+ * versions and, while shared, the changes others made (lib/partHistory.ts). Moving on hides it.
+ */
+function useLastChangeTip(engine: WordEngine) {
+  const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null)
+  const timer = useRef<number | null>(null)
+  const shownAt = useRef<{ x: number; y: number } | null>(null)
+  const live = useRef<{ revision: number; states: Record<string, string> } | null>(null)
+  const asked = useRef(0)
+  const hide = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current)
+    timer.current = null
+    asked.current++
+    shownAt.current = null
+    setTip(null)
+  }
+  useEffect(() => {
+    window.addEventListener('keydown', hide, true)
+    window.addEventListener('wheel', hide, { passive: true })
+    return () => {
+      window.removeEventListener('keydown', hide, true)
+      window.removeEventListener('wheel', hide)
+      if (timer.current !== null) window.clearTimeout(timer.current)
+    }
+  }, [])
+  const onMove = (e: React.MouseEvent) => {
+    const { clientX: x, clientY: y, buttons } = e
+    const was = shownAt.current
+    if (was && Math.hypot(was.x - x, was.y - y) < 4) return
+    if (was || timer.current !== null) hide()
+    if (buttons) return
+    timer.current = window.setTimeout(() => {
+      timer.current = null
+      const tabId = tabOf(engine)
+      const path = tabId && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+      if (!path || !useSettings.getState().history || document.querySelector('.menu')) return
+      const hit = paragraphAtPoint(engine, x, y)
+      if (!hit) return
+      if (live.current?.revision !== engine.revision) live.current = { revision: engine.revision, states: JSON.parse(engine.doc.paragraphStates()) as Record<string, string> }
+      const ask = ++asked.current
+      void lastChange(path, hit.id, live.current.states, () => ask === asked.current).then((change) => {
+        if (!change || ask !== asked.current) return
+        shownAt.current = { x, y }
+        setTip({ x, y, text: describeChange(change) })
+      })
+    }, REST_MS)
+  }
+  return { tip, onMove, hide }
 }
 
 /** One page's frame. Its drawing goes in by hand (see `draw`), so it only re-renders when the

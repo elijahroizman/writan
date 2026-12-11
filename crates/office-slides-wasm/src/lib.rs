@@ -545,3 +545,48 @@ mod tests {
         assert_eq!(SlidesView::open(&saved).unwrap().slide_infos().len(), 1);
     }
 }
+
+// ---- one slide's history (office_slides::view::history) ----
+
+/// A hash of slide `part` in a saved version's bytes (hex), equal for slides that look the same,
+/// or undefined if that version hasn't got the slide.
+#[wasm_bindgen(js_name = slideState)]
+pub fn slide_state(bytes: &[u8], part: &str) -> Result<Option<String>, JsError> {
+    Ok(office_slides::view::history::slide_state(bytes, part).map_err(err)?.map(|h| format!("{h:016x}")))
+}
+
+#[wasm_bindgen]
+impl SlidesDoc {
+    /// Slide `index`'s id: its part in the file, or a name for this session if it's not saved yet.
+    #[wasm_bindgen(js_name = slideId)]
+    pub fn slide_id(&self, index: usize) -> Option<String> {
+        self.view.slide_id(index)
+    }
+
+    /// Where the slide with id `part` is now.
+    #[wasm_bindgen(js_name = slideIndex)]
+    pub fn slide_index(&self, part: &str) -> Option<usize> {
+        self.view.slide_index(part)
+    }
+
+    /// `slideState` for the presentation as it is now.
+    #[wasm_bindgen(js_name = slideHash)]
+    pub fn slide_hash(&self, part: &str) -> Option<String> {
+        self.view.slide_hash(part).map(|h| format!("{h:016x}"))
+    }
+
+    /// Puts slide `part` back as it is in a saved version's bytes, as one change: `"done"`,
+    /// `"same"`, or why it can't (`"notInVersion"`, `"notInDocument"`, `"hasParts"`).
+    #[wasm_bindgen(js_name = restoreSlide)]
+    pub fn restore_slide(&mut self, bytes: &[u8], part: &str) -> String {
+        use office_slides::view::history::RestoreError;
+        match self.view.restore_slide(bytes, part) {
+            Ok(true) => "done",
+            Ok(false) => "same",
+            Err(RestoreError::NotInVersion) => "notInVersion",
+            Err(RestoreError::NotInDocument) => "notInDocument",
+            Err(RestoreError::HasParts) => "hasParts",
+        }
+        .into()
+    }
+}
