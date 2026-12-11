@@ -3,11 +3,14 @@
 //! name: cells are matched by their address, so rows put in above the range since move what's
 //! compared.
 
-use office_core::model::{Body, CellRef, Document, Kind, Range, Sheet};
+use std::collections::HashMap;
+
+use office_core::model::{Body, CellRef, Document, Kind, Range, Sheet, Value};
 use office_core::{Compiler, Csv, Xlsx};
 
+use super::commands::{drop_formula_markup, existing_cells, move_formula_edits};
 use super::SheetsView;
-use crate::{excel, numfmt, SheetFormulas, Sheets};
+use crate::{excel, format_of, numfmt, set_format, SheetFormulas, Sheets};
 
 /// Why a range couldn't be restored.
 #[derive(Debug, PartialEq)]
@@ -112,18 +115,59 @@ impl SheetsView {
 
     /// Puts the cells in `range` on sheet `sheet` back as they are in the workbook `version`
     /// (named `name`): what's typed in them and their number formats. The rest of the workbook
-    /// stays as it is. It's one change, which undo takes back. Returns whether anything changed.
+    /// stays as it is: a formula outside the range that shared its text with a cell inside keeps
+    /// that text. It's one change, which undo takes back. Returns whether anything changed.
     pub fn restore_range(&mut self, version: &[u8], name: &str, sheet: &str, range: Range) -> Result<bool, RestoreError> {
-        let old = SheetsView::open(version, name).map_err(|_| RestoreError::NotInVersion)?;
-        let (old_index, _) = sheet_named(&old.doc, sheet).ok_or(RestoreError::NotInVersion)?;
-        let (index, _) = sheet_named(&self.doc, sheet).ok_or(RestoreError::NotInDocument)?;
+        let old = read(version, name).map_err(|_| RestoreError::NotInVersion)?;
+        let (_, old_sheet) = sheet_named(&old, sheet).ok_or(RestoreError::NotInVersion)?;
+        let (index, now_sheet) = sheet_named(&self.doc, sheet).ok_or(RestoreError::NotInDocument)?;
         let before = self.range_hash(sheet, range);
-        if before == old.range_hash(sheet, range) {
+        if before == Some(range_hash(&old, old_sheet, range)) {
             return Ok(false);
         }
-        // Copied as a move is, with values and number formats, and pasted where it was.
-        let (_, clipboard) = old.copy(old_index, range, Some("\u{0}history"));
-        self.paste(index, range, "", clipboard);
+        // What each cell in the range is to say: its formula or value, and its number format.
+        let mut wanted: HashMap<CellRef, (Option<String>, Value, String)> = HashMap::new();
+        let mut formulas = SheetFormulas::new(old_sheet);
+        for row in old_sheet.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index)) {
+            for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
+                let at = CellRef::new(row.index, cell.col);
+                let formula = formulas.read(at, cell);
+                let value = if formula.is_some() { Value::Empty } else { cell.value.clone() };
+                let format =
+                    excel(&old).map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format).unwrap_or_else(|| "General".into());
+                wanted.insert(at, (formula, value, format));
+            }
+        }
+        // Formulas outside the range that take their text from a cell inside it get it copied.
+        let outside = move_formula_edits(now_sheet, Some(range), None);
+        let mut cells = existing_cells(Some(now_sheet), range);
+        cells.extend(wanted.keys().copied());
+        cells.extend(outside.keys().copied());
+        cells.sort_unstable();
+        cells.dedup();
+        self.change_cells(index, &cells, |v, at| {
+            if let Some(formula) = outside.get(&at) {
+                let Some(s) = v.sheets_mut().get_mut(index) else { return };
+                let cell = s.cell_mut(at);
+                cell.formula = Some(Box::new(formula.clone()));
+                drop_formula_markup(&mut cell.origin);
+                return;
+            }
+            let (formula, value, format) = wanted.get(&at).cloned().unwrap_or((None, Value::Empty, "General".into()));
+            let Some(s) = v.sheets_mut().get_mut(index) else { return };
+            let cell = s.cell_mut(at);
+            if cell.formula.as_deref() != formula.as_ref() || cell.value != value || crate::shared(&cell.origin).is_some() {
+                cell.formula = formula.map(Box::new);
+                cell.value = value;
+                // The cell's markup said what it held; that no longer holds.
+                cell.origin = Default::default();
+            }
+            let mut f = format_of(&v.doc, index, at);
+            if f.number_format != format {
+                f.number_format = format;
+                set_format(&mut v.doc, index, at, &f);
+            }
+        });
         Ok(self.range_hash(sheet, range) != before)
     }
 }
@@ -194,5 +238,63 @@ mod tests {
         assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("C1:D1")), Ok(true));
         assert_eq!(v.sheets()[0].cell(CellRef::new(0, 2)).and_then(|c| c.formula.as_deref()).map(String::as_str), Some("A1+B1"));
         assert!(v.sheets()[0].value(CellRef::new(0, 3)).is_empty());
+    }
+
+    /// A workbook whose B1:B2 share the formula `A1*2` (B1 holds it, B2 only says it shares it),
+    /// as Excel writes copied formulas, with `b1` in A1.
+    fn shared_book(b1: &str) -> Vec<u8> {
+        let mut v = book(&[&["1"]]);
+        let part = v.sheets()[0].part.clone().unwrap();
+        let bytes = v.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let xml = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
+        let start = xml.find("<sheetData").unwrap();
+        let end = xml.find("</sheetData>").map(|e| e + "</sheetData>".len()).unwrap_or_else(|| xml.find("/>").unwrap() + 2);
+        let data = format!(
+            r#"<sheetData><row r="1"><c r="A1"><v>{b1}</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f t="shared" si="0"/><v>6</v></c></row></sheetData>"#
+        );
+        pkg.replace(&part, format!("{}{data}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+        pkg.to_bytes().unwrap()
+    }
+
+    #[test]
+    fn restoring_the_cell_a_shared_formula_comes_from_keeps_the_others() {
+        let first = book(&[&["1", "7"]]).save().unwrap();
+        let mut v = SheetsView::open(&shared_book("1"), "Book.xlsx").unwrap();
+        let name = v.sheets()[0].name.clone();
+        // B1 goes back to 7; B2 still works out A2*2.
+        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("B1")), Ok(true));
+        assert_eq!(shown(&v, 0, 1), "7");
+        assert_eq!(v.sheets()[0].cell(CellRef::new(1, 1)).and_then(|c| c.formula.as_deref()).map(String::as_str), Some("A2*2"));
+        assert_eq!(shown(&v, 1, 1), "6");
+        let back = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
+        assert_eq!(crate::formula(&back.doc, 0, CellRef::new(1, 1)).as_deref(), Some("A2*2"));
+        assert!(v.undo());
+        assert_eq!(crate::formula(&v.doc, 0, CellRef::new(1, 1)).as_deref(), Some("A2*2"));
+        assert_eq!(crate::formula(&v.doc, 0, CellRef::new(0, 1)).as_deref(), Some("A1*2"));
+    }
+
+    #[test]
+    fn restoring_brings_back_a_number_format() {
+        let mut v = book(&[&["0.2"]]);
+        let name = v.sheets()[0].name.clone();
+        let first = v.save().unwrap();
+        v.format(0, range("A1"), &crate::view::FormatPatch { number_format: Some("0%".into()), ..Default::default() });
+        assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "20%");
+        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("A1")), Ok(true));
+        assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "0.2");
+    }
+
+    #[test]
+    fn a_long_range_is_restored_to_its_end() {
+        let mut v = book(&[&["top"]]);
+        v.set_input(0, CellRef::new(100_001, 0), "bottom");
+        let name = v.sheets()[0].name.clone();
+        let first = v.save().unwrap();
+        v.set_input(0, CellRef::new(0, 0), "new top");
+        v.set_input(0, CellRef::new(100_001, 0), "new bottom");
+        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("A1:A100002")), Ok(true));
+        assert_eq!(shown(&v, 0, 0), "top");
+        assert_eq!(shown(&v, 100_001, 0), "bottom");
     }
 }

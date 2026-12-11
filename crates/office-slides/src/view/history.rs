@@ -63,6 +63,17 @@ impl SlidesView {
         Some(h)
     }
 
+    /// Whether frame `here` shows the same picture bytes as frame `there` of `other`: a picture
+    /// can change under the same name.
+    fn same_pictures(&self, here: &Frame, other: &SlidesView, there: &Frame) -> bool {
+        let (mut a, mut b) = (here.clone(), there.clone());
+        let mut mine = Vec::new();
+        let mut theirs = Vec::new();
+        for_each_picture(&mut a, &mut |image| mine.push(self.media(&image.media)));
+        for_each_picture(&mut b, &mut |image| theirs.push(other.media(&image.media)));
+        mine == theirs
+    }
+
     /// Puts slide `part` back as it is in the PowerPoint file `version`, leaving the other slides
     /// as they are. It's one change, which undo takes back. Returns whether anything changed.
     pub fn restore_slide(&mut self, version: &[u8], part: &str) -> Result<bool, RestoreError> {
@@ -72,8 +83,8 @@ impl SlidesView {
         let now = self.slides()[index].clone();
         let mut frames = Vec::with_capacity(old.frames.len());
         for f in &old.frames {
-            // A frame as it is now keeps its markup.
-            if let Some(same) = now.frames.iter().find(|c| c.id == f.id && *c == f) {
+            // A frame as it is now keeps its markup, if its pictures are the same pictures too.
+            if let Some(same) = now.frames.iter().find(|c| c.id == f.id && *c == f && self.same_pictures(c, &old_view, f)) {
                 frames.push(same.clone());
                 continue;
             }
@@ -221,5 +232,39 @@ mod tests {
             .find_map(|f| if let FrameContent::Picture { image } = &f.content { Some(image.media.clone()) } else { None })
             .unwrap();
         assert_eq!(saved.media(&image).as_deref(), Some(PNG));
+    }
+
+    #[test]
+    fn a_picture_changed_under_the_same_name_is_restored() {
+        let mut v = SlidesView::open(&deck(&["One"])).unwrap();
+        v.set_active(0);
+        v.insert_image(PNG.to_vec(), "image/png", 10.0, 10.0, "Dot");
+        let first = v.save().unwrap();
+        let part = SlidesView::open(&first).unwrap().slide_id(0).unwrap();
+        // Another app puts other bytes in the same picture part.
+        let mut pkg = office_core::opc::Package::read(&first).unwrap();
+        let media = pkg.part_names().find(|p| p.starts_with("ppt/media/")).unwrap().to_string();
+        let mut other = PNG.to_vec();
+        let at = other.len() - 20;
+        other[at] ^= 0x55;
+        pkg.replace(&media, other).unwrap();
+        let second = pkg.to_bytes().unwrap();
+        assert_ne!(slide_state(&first, &part).unwrap(), slide_state(&second, &part).unwrap());
+        let mut v = SlidesView::open(&second).unwrap();
+        assert_eq!(v.restore_slide(&first, &part), Ok(true));
+        assert_eq!(v.slide_hash(&part), slide_state(&first, &part).unwrap());
+    }
+
+    #[test]
+    fn a_new_slide_never_takes_the_part_of_one_deleted_in_the_same_save() {
+        let first = deck(&["One", "Two"]);
+        let mut v = SlidesView::open(&first).unwrap();
+        let deleted = v.slide_id(0).unwrap();
+        v.delete_slides(&[0]);
+        v.add_slide(0, None);
+        let saved = SlidesView::open(&v.save().unwrap()).unwrap();
+        let parts: Vec<_> = (0..saved.slides().len()).map(|i| saved.slide_id(i).unwrap()).collect();
+        assert_eq!(parts.len(), 2);
+        assert!(!parts.contains(&deleted), "{parts:?}");
     }
 }

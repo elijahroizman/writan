@@ -145,6 +145,11 @@ try {
   await page.keyboard.press(`${mod}+z`)
   await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.paragraphs())[1].text === 'We open in June.')
   assert.deepEqual(await paragraphs(), ['Opening plan', 'We open in June.', 'Bring snacks. And water.'])
+  // A save while it's open shows on the timeline.
+  await page.keyboard.press('End')
+  await page.keyboard.type(' Soon.')
+  await save(3)
+  await page.waitForFunction(() => document.querySelector('[aria-label^="Changes to this paragraph"]')?.getAttribute('aria-valuemax') === '3')
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'detached' }).catch(async () => {
     await panel.getByRole('button', { name: 'Close (Esc)' }).click()

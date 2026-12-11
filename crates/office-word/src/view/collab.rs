@@ -601,6 +601,20 @@ mod tests {
     }
 
     #[test]
+    fn a_new_paragraph_has_the_same_id_in_every_copy() {
+        let mut room = Room::new(&["Hello world"], 2);
+        caret(&mut room.views[0], 0, 5);
+        room.views[0].enter();
+        room.sync();
+        let a = room.views[0].paragraph_states();
+        assert_eq!(a.len(), 2);
+        assert_eq!(room.views[1].paragraph_states(), a);
+        room.views[0].save().unwrap();
+        room.views[1].save().unwrap();
+        assert_eq!(room.views[1].paragraph_states(), room.views[0].paragraph_states());
+    }
+
+    #[test]
     fn others_see_the_caret_and_selection_where_they_are() {
         let mut host = office_engine::measure::FixedMeasurer::default();
         let mut room = Room::new(&["One", "Two words"], 2);
