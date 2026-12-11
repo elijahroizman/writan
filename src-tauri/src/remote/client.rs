@@ -66,8 +66,8 @@ struct State {
     /// The page's channel for agents' calls, once it asked for them.
     page: Option<Channel<Value>>,
     retrying: bool,
-    /// Computers this app reached for their files. Only these get a bridge, so an app with
-    /// nothing open from a computer doesn't take its agents' calls from one that has.
+    /// Computers this app opened a file from. Only these get a bridge, so an app with nothing
+    /// open from a computer doesn't take its agents' calls from one that has.
     used: HashSet<String>,
 }
 
@@ -130,12 +130,14 @@ async fn connection(id: &str) -> Result<Connection, String> {
         .await
         .map_err(|_| unreachable(&m.name))?
         .map_err(|_| unreachable(&m.name))?;
-    {
+    let used = {
         let mut state = STATE.lock().unwrap();
         state.conns.insert(id.to_owned(), conn.clone());
-        state.used.insert(id.to_owned());
+        state.used.contains(id)
+    };
+    if used {
+        tokio::spawn(open_bridge(id.to_owned(), conn.clone()));
     }
-    tokio::spawn(open_bridge(id.to_owned(), conn.clone()));
     Ok(conn)
 }
 
@@ -220,6 +222,12 @@ pub async fn hello(id: String) -> Result<Hello, String> {
 
 pub async fn read(id: String, path: String) -> Result<Vec<u8>, String> {
     let (_, bytes) = request(&id, &Request::Read { path }, None, true).await?;
+    // A file from it is open here now: its agents may reach this page. Browsing its folders isn't
+    // enough, or an app with nothing open from it would take their calls.
+    let first = STATE.lock().unwrap().used.insert(id.clone());
+    if let Some(conn) = cached(&id).filter(|_| first) {
+        tokio::spawn(open_bridge(id, conn));
+    }
     bytes.ok_or_else(|| "The other computer sent no file.".into())
 }
 
@@ -352,7 +360,7 @@ async fn open_bridge(id: String, conn: Connection) {
     }
 }
 
-/// Connects again to each computer this app reached for files that has no bridge now, so its
+/// Connects again to each computer this app opened a file from that has no bridge now, so its
 /// agents reach this page.
 async fn connect_all() {
     let used = STATE.lock().unwrap().used.clone();

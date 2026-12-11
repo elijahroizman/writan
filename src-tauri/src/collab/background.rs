@@ -623,6 +623,7 @@ async fn reconcile(mcp: &SharedMcp) {
         }
     }
     let sharing = crate::remote::Config::load().sharing() || headless();
+    crate::remote::host::recheck();
     let mut host = HOST.lock().await;
     match (sharing, host.is_some()) {
         (true, false) => match crate::remote::host::Host::start(mcp.clone()).await {
