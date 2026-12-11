@@ -157,13 +157,12 @@ async function setFrontend(args: Args, requester: string, status: FrontendStatus
 const reloadSoon = () => setTimeout(() => void reloadWindow(), 500)
 
 async function viewApp(): Promise<Answer> {
-  const { captureElement } = await import('../../lib/capture')
-  const target = document.body
+  const { canScreenshot, capture } = await import('../../lib/capture')
+  if (!canScreenshot) throw new ToolError('Only the desktop app can take a screenshot of its window.')
   // CSS pixels, at most 1600 wide: enough to read the interface, small enough for an agent.
-  const scale = Math.min(1, 1600 / Math.max(1, window.innerWidth))
-  const canvas = await captureElement(target, { scale, locate: (clone) => clone.body })
+  const canvas = await capture({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, { scale: 1, maxWidth: 1600 })
   return {
-    text: `Writan’s window, ${window.innerWidth} by ${window.innerHeight} pixels, in ${document.documentElement.dataset.theme ?? 'light'} mode. Drawn from the page, so the system’s parts of the window (its buttons and any blur) aren’t in it.`,
+    text: `Writan’s window, ${window.innerWidth} by ${window.innerHeight} pixels, in ${document.documentElement.dataset.theme ?? 'light'} mode. A screenshot of the page, so the system’s parts of the window (its buttons and any blur) aren’t in it.`,
     pictures: [await canvasPicture(canvas)],
   }
 }

@@ -2,7 +2,7 @@
 
 Consented rendering reports are deliberately separate from [usage analytics](analytics.md): analytics are anonymous and cannot carry content, while a report carries a document only after the user inspects a preview and presses **Send report**. Reports are private and land in Writan's Linear workspace, never in a public GitHub issue.
 
-Client preparation, dialog, and transport live in `src/lib/renderReport.ts`, `src/components/RenderReportDialog.tsx`, and `src-tauri/src/render_report.rs`.
+Client preparation, dialog, and transport live in `src/lib/renderReport.ts`, `src/components/RenderReportDialog.tsx`, and `src-tauri/src/render_report.rs`. The screenshot is the webview's own picture of the document view, with the dialog and other people's presence hidden while it's taken ([screenshots](layout-check.md#screenshots-of-the-window)). In the browser build it's the editor's own drawing of the document.
 
 ## Upload, storage and Linear
 

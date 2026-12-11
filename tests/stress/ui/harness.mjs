@@ -115,7 +115,11 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     return route.fulfill({ body: readFileSync(filePath), contentType: 'application/octet-stream' })
   })
   await page.addInitScript(() => localStorage.getItem('workspace.setupDone') || localStorage.setItem('workspace.setupDone', '2'))
-  if (tauri) await page.addInitScript(fakeTauri)
+  if (tauri) {
+    // The webview's own screenshot (src-tauri/src/snapshot.rs), taken here by the browser.
+    await context.exposeBinding('__windowSnapshot', async ({ page: from }) => (await from.screenshot({ animations: 'disabled' })).toString('base64'))
+    await page.addInitScript(fakeTauri)
+  }
   if (init) await page.addInitScript(init)
   return { browser, context, page, logs }
 }
@@ -197,6 +201,13 @@ function fakeTauri() {
         case 'plugin:window|destroy':
           fake.destroyed = true
           return null
+        case 'window_snapshot': {
+          const bin = atob(await window.__windowSnapshot())
+          const png = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) png[i] = bin.charCodeAt(i)
+          fake.snapshots = (fake.snapshots ?? 0) + 1
+          return png.buffer
+        }
         case 'take_pending_opens':
         case 'installed_plugins':
         case 'history_list':

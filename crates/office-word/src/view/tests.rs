@@ -1921,3 +1921,44 @@ fn page_block_range_returns_none_past_end_or_on_empty_body_slice() {
     v.pages.push(empty_page);
     assert_eq!(v.page_block_range(1, 1), None);
 }
+
+#[test]
+fn split_paragraphs_lists_each_page_a_paragraph_is_on() {
+    let mut host = FixedMeasurer::default();
+    let long = "word ".repeat(2500);
+    let mut v = WordView::open(&doc_bytes(&["intro", &long, "outro"])).unwrap();
+    v.layout(&mut host);
+    assert!(v.page_count() >= 2, "expected the long paragraph to need two pages");
+    let split = v.split_paragraphs();
+    assert_eq!(split.len(), 1, "{split:?}");
+    let (path, parts) = (&split[0].path, &split[0].pages);
+    assert_eq!(path.0, vec![1]);
+    assert!(!split[0].fits, "a paragraph longer than a page never fits on one");
+    assert!(parts.len() >= 2);
+    assert!(parts.windows(2).all(|w| w[1].0 == w[0].0 + 1), "{parts:?}");
+    // Widow control is on by default: no part is a single line.
+    assert!(parts.iter().all(|&(_, lines)| lines >= 2), "{parts:?}");
+}
+
+#[test]
+fn direct_looks_count_characters_per_font() {
+    let v = WordView::open(&doc_bytes(&["plain text", "", "more"])).unwrap();
+    let looks = v.direct_looks();
+    assert_eq!(looks.len(), 2, "empty paragraphs are left out");
+    assert_eq!(looks[0].chars, 9);
+    assert_eq!(looks[0].fonts, vec![(None, 9)]);
+}
+
+#[test]
+fn an_empty_font_or_zero_size_takes_the_direct_one_away() {
+    let mut v = WordView::open(&doc_bytes(&["some text"])).unwrap();
+    v.select_all();
+    v.set_font("Georgia");
+    v.set_size(30);
+    assert_eq!(v.direct_looks()[0].fonts, vec![(Some("Georgia".to_string()), 8)]);
+    v.set_font("");
+    v.set_size(0);
+    let look = &v.direct_looks()[0];
+    assert_eq!(look.fonts, vec![(None, 8)]);
+    assert_eq!(look.sizes, vec![(None, 8)]);
+}

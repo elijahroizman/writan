@@ -175,6 +175,14 @@ impl SheetsDoc {
         json(&self.view.cell_info(sheet, CellRef::new(row, col)))
     }
 
+    /// For the layout check: `{ numbers, broken }` on a sheet, each `[[row, col, text], …]`:
+    /// text that reads as a number, and formulas that refer to a cell that's gone. At most
+    /// `limit` of each.
+    #[wasm_bindgen(js_name = checkCells)]
+    pub fn check_cells(&self, sheet: usize, limit: usize) -> String {
+        json(&self.view.check_cells(sheet, limit))
+    }
+
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
     pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str) -> String {

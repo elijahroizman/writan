@@ -7177,6 +7177,8 @@ name = "writan"
 version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
+ "cairo-rs",
  "futures-util",
  "getrandom 0.4.3",
  "gtk",
@@ -7187,6 +7189,8 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "objc2-web-kit",
+ "png 0.17.16",
  "proptest",
  "serde",
  "serde_json",
@@ -7207,6 +7211,7 @@ dependencies = [
  "toml_edit 0.25.17+spec-1.1.0",
  "tungstenite",
  "ureq",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "windows-core 0.62.2",

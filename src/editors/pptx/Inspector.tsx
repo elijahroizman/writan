@@ -54,6 +54,7 @@ import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
 import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
+import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import * as platform from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
@@ -242,6 +243,7 @@ export function Inspector({
             />
           ),
           present: <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />,
+          check: <CheckSection doc={{ kind: 'pptx', engine }} />,
         }}
       />
     </>
