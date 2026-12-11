@@ -374,8 +374,12 @@ impl WordView {
 
     // ---- applying changes ----
 
-    pub(crate) fn record(&mut self, splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
+    pub(crate) fn record(&mut self, mut splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
         let before = (self.story, self.sel.clone());
+        if self.story == StoryId::Body {
+            // New paragraphs get their ids now, so undo and the others keep them (history.rs).
+            self.give_new_paragraphs_ids(&mut splices);
+        }
         if let Some(sel) = selection {
             self.sel = sel;
         }

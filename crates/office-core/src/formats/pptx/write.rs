@@ -33,6 +33,9 @@ pub fn write(doc: &Document) -> Result<Package> {
     // Slides that are gone, and their notes.
     let kept: HashSet<&str> = slides.iter().filter_map(|s| s.part.as_deref()).collect();
     let kept_lower: HashSet<String> = kept.iter().map(|p| p.to_ascii_lowercase()).collect();
+    // A new slide doesn't take the part of one deleted in this save: version history knows a
+    // slide by its part.
+    let mut gone: HashSet<String> = HashSet::new();
     for rel in pres_ctx.rels.of_kind(kind::SLIDE).cloned().collect::<Vec<_>>() {
         let Some(part) = out.pkg.target(&main, &rel) else { continue };
         if same && kept.contains(part.as_str()) {
@@ -42,6 +45,7 @@ pub fn write(doc: &Document) -> Result<Package> {
             out.pkg.remove(&notes);
         }
         out.pkg.remove(&part);
+        gone.insert(part);
         pres_ctx.rels.remove(&rel.id);
     }
 
@@ -98,7 +102,10 @@ pub fn write(doc: &Document) -> Result<Package> {
                 // to keep speaker notes with it), if the name is free.
                 let named = slide.part.clone().filter(|p| !out.pkg.has(p) && p.starts_with("ppt/slides/") && p.ends_with(".xml"));
                 let p = named.unwrap_or_else(|| {
-                    (1..).map(|n| format!("ppt/slides/slide{n}.xml")).find(|p| !out.pkg.has(p) && !requested.contains(p.as_str())).unwrap()
+                    (1..)
+                        .map(|n| format!("ppt/slides/slide{n}.xml"))
+                        .find(|p| !out.pkg.has(p) && !requested.contains(p.as_str()) && !gone.contains(p))
+                        .unwrap()
                 });
                 out.pkg.put_xml(&p, &XmlDoc::new(Element::new(ns::P, "sld")), types::PPTX_SLIDE);
                 match slide

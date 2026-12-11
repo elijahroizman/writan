@@ -490,6 +490,8 @@ impl WordView {
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
         }
+        // Every paragraph has an id from the start, for version history (history.rs).
+        v.assign_para_ids();
         v
     }
 

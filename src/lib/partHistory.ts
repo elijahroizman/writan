@@ -39,17 +39,19 @@ export const partKey = (p: Part) => (p.kind === 'range' ? `range:${p.sheet}!${p.
 // ── Cache
 //
 // Reading a version and finding the part in it costs a few milliseconds a version, every time
-// the history of a part opens. Each version's results are kept while its document is open, up to
-// MAX_VERSIONS versions a document: a Word version's hash of every paragraph (so the next
-// paragraph's history, and who changed each paragraph, read nothing again), and a slide's or a
-// range's hash. Entries go when the document closes.
+// the history of a part opens. Each version's results are kept while its document is open: a
+// Word version's hash of every paragraph (so the next paragraph's history, and who changed each
+// paragraph, read nothing again), up to MAX_PARAGRAPHS hashes a document, and a slide's or a
+// range's hash, up to MAX_PARTS. Entries go when the document closes.
 
-const MAX_VERSIONS = 120
+const MAX_PARAGRAPHS = 100_000
 const MAX_PARTS = 2_000
 
 interface DocCache {
   /** Word: each version's `{ paraId: hash }`, least recently used first. */
   paragraphs: Map<string, Record<string, string>>
+  /** How many hashes `paragraphs` holds. */
+  hashes: number
   /** Slides and ranges: `version id + part key` to hash (or null), least recently used first. */
   parts: Map<string, string | null>
 }
@@ -58,7 +60,7 @@ const caches = new Map<string, DocCache>()
 
 function cacheFor(path: string): DocCache {
   let c = caches.get(path)
-  if (!c) caches.set(path, (c = { paragraphs: new Map(), parts: new Map() }))
+  if (!c) caches.set(path, (c = { paragraphs: new Map(), hashes: 0, parts: new Map() }))
   return c
 }
 
@@ -87,7 +89,7 @@ export function cacheSize() {
   let paragraphs = 0
   let parts = 0
   for (const c of caches.values()) {
-    paragraphs += c.paragraphs.size
+    paragraphs += c.hashes
     parts += c.parts.size
   }
   return { documents: caches.size, paragraphs, parts }
@@ -105,9 +107,9 @@ async function stateIn(path: string, name: string, version: FileVersion, part: P
   const key = `${version.id}|${partKey(part)}`
   const known = hit(cache.parts, key)
   if (known !== undefined) return known
-  const bytes = await platform.readVersion(path, version.id)
   let state: string | null = null
   try {
+    const bytes = await platform.readVersion(path, version.id)
     if (part.kind === 'slide') state = (await loadEngine('slides')).slideState(bytes, part.id) ?? null
     else state = (await loadEngine('sheets')).rangeState(bytes, name, part.sheet, part.r0, part.c0, part.r1, part.c1) ?? null
   } catch (err) {
@@ -122,14 +124,21 @@ async function paragraphsIn(path: string, version: FileVersion): Promise<Record<
   const cache = cacheFor(path)
   const known = hit(cache.paragraphs, version.id)
   if (known) return known
-  const bytes = await platform.readVersion(path, version.id)
   let states: Record<string, string> = {}
   try {
+    const bytes = await platform.readVersion(path, version.id)
     states = JSON.parse((await loadEngine('word')).paragraphStates(bytes)) as Record<string, string>
   } catch (err) {
+    // Deleted since it was listed, or not a Word file: it has none of them.
     console.warn('part history', err)
   }
-  touch(cache.paragraphs, version.id, states, MAX_VERSIONS)
+  touch(cache.paragraphs, version.id, states, Infinity)
+  cache.hashes += Object.keys(states).length
+  while (cache.hashes > MAX_PARAGRAPHS && cache.paragraphs.size > 1) {
+    const [oldest, gone] = cache.paragraphs.entries().next().value as [string, Record<string, string>]
+    cache.paragraphs.delete(oldest)
+    cache.hashes -= Object.keys(gone).length
+  }
   return states
 }
 
@@ -161,8 +170,19 @@ export async function partChanges(path: string, name: string, part: Part, progre
   }
 }
 
-/** Versions (newest first) and the part's state in each, as the versions where it changed. */
+/**
+ * Versions (newest first) and the part's state in each, as the versions where it changed. A
+ * slide's part or a sheet's name can be taken by another slide or sheet once it's gone, so their
+ * history goes back only to the newest version without them. A Word paragraph's id is its own.
+ */
 function fold(path: string, part: Part, versions: FileVersion[], states: (string | null)[]): PartChange[] {
+  if (part.kind !== 'paragraph') {
+    const gap = states.findIndex((s, i) => s === null && states.slice(0, i).some((x) => x !== null))
+    if (gap >= 0) {
+      versions = versions.slice(0, gap + 1)
+      states = states.slice(0, gap + 1)
+    }
+  }
   const out: PartChange[] = []
   for (let i = versions.length - 1; i >= 0; i--) {
     const older = i + 1 < versions.length ? states[i + 1] : undefined
@@ -274,15 +294,18 @@ export async function lastChange(path: string, id: string, live: Record<string, 
     const newest = await paragraphsIn(path, versions[0])
     // Changed since the last save, and not by anyone this session saw: the person.
     if (newest[id] !== now) return { who: { kind: 'you' }, at: null }
+    // As many versions as the cache holds, so looking again reads none of them again.
+    const most = Math.max(2, Math.floor(MAX_PARAGRAPHS / Math.max(1, Object.keys(live).length)))
+    const scan = versions.slice(0, most)
     let i = 0
-    while (i + 1 < versions.length) {
+    while (i + 1 < scan.length) {
       if (!alive()) return null
-      const older = await paragraphsIn(path, versions[i + 1])
+      const older = await paragraphsIn(path, scan[i + 1])
       if (older[id] !== now) break
       i++
     }
-    const v = versions[i]
-    if (i === versions.length - 1) return v.source === 'original' ? { who: { kind: 'before' }, at: v.time } : { who: whoSaved(path, { kind: 'paragraph', id, text: '' }, v, now), at: v.time, since: true }
+    const v = scan[i]
+    if (i === scan.length - 1) return v.source === 'original' ? { who: { kind: 'before' }, at: v.time } : { who: whoSaved(path, { kind: 'paragraph', id, text: '' }, v, now), at: v.time, since: true }
     return { who: whoSaved(path, { kind: 'paragraph', id, text: '' }, v, now), at: v.time }
   } finally {
     release()

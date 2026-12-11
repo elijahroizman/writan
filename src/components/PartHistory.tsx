@@ -17,7 +17,7 @@ import { partChanges, partKey, whoName, type Part, type PartChange } from '../li
 import * as platform from '../lib/platform'
 import type { FileVersion } from '../lib/platform'
 import { closePartHistory, usePartHistory } from '../state/partHistory'
-import type { DocTab } from '../state/workspace'
+import { useWorkspace, type DocTab } from '../state/workspace'
 import { Button, IconButton, Section, Spinner } from './ui'
 import { dayName, timeOf, Timeline } from './VersionTimeline'
 
@@ -65,12 +65,29 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
   const tick = useEngineTick(tab.id)
   const now = useMemo(() => liveState(tab, part), [tab, part, tick]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Another part, or another file: start over.
   useEffect(() => {
-    let live = true
     setChanges(null)
     setRead(null)
     setIndex(0)
     setMessage(null)
+  }, [path, key])
+
+  // A save makes a version: read again once it's written, keeping what's shown meanwhile.
+  const dirty = useWorkspace((s) => s.tabs.find((t) => t.id === tab.id)?.dirty ?? false)
+  const wasDirty = useRef(dirty)
+  useEffect(() => {
+    if (wasDirty.current && !dirty) {
+      const t = window.setTimeout(() => setGeneration((g) => g + 1), 300)
+      wasDirty.current = dirty
+      return () => window.clearTimeout(t)
+    }
+    wasDirty.current = dirty
+    return undefined
+  }, [dirty])
+
+  useEffect(() => {
+    let live = true
     void partChanges(
       path,
       name,
@@ -81,11 +98,20 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
         setRead({ done, of })
       },
       () => live,
-    ).then((list) => {
-      if (!live || !list) return
-      setChanges(list)
-      setRead(null)
-    })
+    ).then(
+      (list) => {
+        if (!live || !list) return
+        setChanges(list)
+        setRead(null)
+      },
+      (err) => {
+        if (!live) return
+        console.warn('part history', err)
+        setChanges((now) => now ?? [])
+        setRead(null)
+        setMessage('The versions couldn’t be read.')
+      },
+    )
     return () => {
       live = false
     }
@@ -225,12 +251,12 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
                 Restore
               </Button>
             </div>
-            {message && (
-              <p className="ph-message" role="alert">
-                {message}
-              </p>
-            )}
           </>
+        )}
+        {message && (
+          <p className="ph-message" role="alert">
+            {message}
+          </p>
         )}
         {changes !== null && !newestFirst.length && !loading && (
           <div className="ph-actions">

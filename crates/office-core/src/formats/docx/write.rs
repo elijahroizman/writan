@@ -80,7 +80,11 @@ fn uses_w14(el: &Element) -> bool {
 fn declare_ignorable(root: &mut Element, prefix: &str, uri: &str) {
     let declared = root.attrs.iter().any(|a| a.is_ns_decl() && a.value == uri);
     if !declared {
-        root.declare(Some(prefix), uri);
+        // A prefix the file already uses for something else keeps its meaning: this one gets
+        // another, which every element then uses.
+        let taken = |p: &str| root.attrs.iter().any(|a| a.is_ns_decl() && a.prefix.is_some() && &*a.local == p);
+        let free = (0..).map(|n| if n == 0 { prefix.to_string() } else { format!("{prefix}x{n}") }).find(|p| !taken(p)).unwrap();
+        root.declare(Some(&free), uri);
     }
     let Some(p) = root.attrs.iter().find(|a| a.is_ns_decl() && a.value == uri && a.prefix.is_some()).map(|a| a.local.to_string()) else {
         return;

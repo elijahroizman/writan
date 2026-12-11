@@ -26,6 +26,37 @@ pub fn para_id(p: &Paragraph) -> Option<&str> {
     p.origin.get()?.attr_ns(ns::W14, "paraId")
 }
 
+/// The list a paragraph is in by its own markup (Word's `w:numPr`): the list's id and level.
+fn list(p: &Paragraph) -> Option<(Option<&str>, Option<&str>)> {
+    let num = p.origin.get()?.path(ns::W, &["pPr", "numPr"])?;
+    let val = |name: &str| num.child(ns::W, name).and_then(|e| e.attr_ns(ns::W, "val"));
+    Some((val("numId"), val("ilvl")))
+}
+
+/// A new paragraph id, made from where the paragraph is and what it says, so the copies of a
+/// shared document make the same one, and none of `taken`.
+fn new_id(place: &[u32], text: &str, taken: &HashSet<String>) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for n in place {
+        fnv(&mut h, &n.to_le_bytes());
+    }
+    fnv(&mut h, text.as_bytes());
+    loop {
+        fnv(&mut h, b"+");
+        let id = format!("{:08X}", (h as u32) % (ID_LIMIT - 1) + 1);
+        if !taken.contains(&id) {
+            return id;
+        }
+    }
+}
+
+/// `p` with Word paragraph id `id`.
+fn set_id(p: &mut Paragraph, id: &str) {
+    let mut el = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+    el.set_attr(ns::W14, "paraId", id);
+    p.origin = Origin::new(el);
+}
+
 fn fnv(h: &mut u64, bytes: &[u8]) {
     for b in bytes {
         *h ^= *b as u64;
@@ -36,7 +67,13 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 /// What a paragraph says, as a number: equal for paragraphs that read and look the same.
 pub fn para_hash(p: &Paragraph) -> u64 {
     let mut out = String::new();
-    let _ = write!(out, "{}|{}|", serde_json::to_string(&p.props).unwrap_or_default(), serde_json::to_string(&p.mark).unwrap_or_default());
+    let _ = write!(
+        out,
+        "{}|{}|{:?}|",
+        serde_json::to_string(&p.props).unwrap_or_default(),
+        serde_json::to_string(&p.mark).unwrap_or_default(),
+        list(p)
+    );
     // Runs that look the same are one run: a save may split or join them.
     let mut last: Option<String> = None;
     for inline in &p.content {
@@ -124,7 +161,8 @@ pub enum RestoreError {
 /// One unit of a paragraph's flat text, for finding what two versions of it have in common.
 #[derive(PartialEq)]
 enum Unit<'a> {
-    Char(char, &'a office_core::model::RunProps, &'a Option<Box<office_core::model::Link>>),
+    /// A character, how it looks, its link, and whether it's tracked as inserted or deleted.
+    Char(char, &'a office_core::model::RunProps, &'a Option<Box<office_core::model::Link>>, (bool, bool)),
     Other(&'a Inline),
 }
 
@@ -133,7 +171,10 @@ fn units(p: &Paragraph) -> Vec<(Unit<'_>, u32)> {
     let mut out = Vec::new();
     for inline in &p.content {
         match inline {
-            Inline::Text(r) => out.extend(r.text.chars().map(|c| (Unit::Char(c, &r.props, &r.link), c.len_utf8() as u32))),
+            Inline::Text(r) => {
+                let tracked = (r.tracked.inserted.is_some(), r.tracked.deleted.is_some());
+                out.extend(r.text.chars().map(|c| (Unit::Char(c, &r.props, &r.link, tracked), c.len_utf8() as u32)))
+            }
             other => out.push((Unit::Other(other), text::inline_len(other))),
         }
     }
@@ -142,8 +183,10 @@ fn units(p: &Paragraph) -> Vec<(Unit<'_>, u32)> {
 
 impl WordView {
     /// Gives each body paragraph without a Word paragraph id, or with the id of one before it, an
-    /// id of its own. Saved with the file, it lets version history follow the paragraph. Ids
-    /// aren't content: this changes nothing that undo or a shared copy sees.
+    /// id of its own. Saved with the file, it lets version history follow the paragraph. A
+    /// document gets them when it opens (`from_document`) and new paragraphs when they're made
+    /// (`give_new_paragraphs_ids`), so undo brings a paragraph back with its id; saving gives
+    /// any still missing. Ids aren't content: this changes nothing undo or a shared copy sees.
     pub fn assign_para_ids(&mut self) {
         let Body::Flow { blocks } = &mut self.doc.body else { return };
         let mut taken: HashSet<String> = HashSet::new();
@@ -156,8 +199,7 @@ impl WordView {
             return;
         }
         let mut seen: HashSet<String> = HashSet::new();
-        let mut index: u64 = 0;
-        let mut n: u64 = 0;
+        let mut index: u32 = 0;
         for_each_para(blocks, &mut |p| {
             index += 1;
             if let Some(id) = para_id(p) {
@@ -165,25 +207,39 @@ impl WordView {
                     return;
                 }
             }
-            // Made from what the paragraph says and where it is, so the copies of a shared
-            // document give it the same id.
-            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            fnv(&mut h, &index.to_le_bytes());
-            fnv(&mut h, text::flat(p).text.as_bytes());
-            let id = loop {
-                n += 1;
-                fnv(&mut h, &n.to_le_bytes());
-                let id = format!("{:08X}", (h as u32) % (ID_LIMIT - 1) + 1);
-                if !taken.contains(&id) {
-                    break id;
-                }
-            };
+            let id = new_id(&[index], &text::flat(p).text, &taken);
             taken.insert(id.clone());
             seen.insert(id.clone());
-            let mut el = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-            el.set_attr(ns::W14, "paraId", id);
-            p.origin = Origin::new(el);
+            set_id(p, &id);
         });
+    }
+
+    /// Gives each paragraph an edit put in the body (`splices`, already applied) an id, in the
+    /// document and in the edit, before the edit goes into undo and to the others when shared.
+    pub(super) fn give_new_paragraphs_ids(&mut self, splices: &mut [office_engine::edit::Splice]) {
+        let lacks = |b: &Block| {
+            let mut any = false;
+            let mut b = b.clone();
+            for_each_para(std::slice::from_mut(&mut b), &mut |p| any |= para_id(p).is_none());
+            any
+        };
+        if !splices.iter().any(|s| s.inserted.iter().any(lacks)) {
+            return;
+        }
+        let Body::Flow { blocks } = &mut self.doc.body else { return };
+        let mut taken: HashSet<String> = HashSet::new();
+        for_each_para(blocks, &mut |p| {
+            if let Some(id) = para_id(p) {
+                taken.insert(id.to_string());
+            }
+        });
+        for s in splices.iter_mut() {
+            for (i, b) in s.inserted.iter_mut().enumerate() {
+                let mut path = s.container.clone();
+                path.push(s.index + i as u32);
+                give_ids(b, path, blocks, &mut taken);
+            }
+        }
     }
 
     /// Whether the body is being edited (not a header, footer or note).
@@ -220,7 +276,7 @@ impl WordView {
         let (now_from, now_to) = (bytes(&a[..prefix]), bytes(&a[..a.len() - suffix]));
         let (old_from, old_to) = (bytes(&b[..prefix]), bytes(&b[..b.len() - suffix]));
         let text_same = prefix == a.len() && prefix == b.len();
-        let props_same = now.props == old.props && now.mark == old.mark;
+        let props_same = now.props == old.props && now.mark == old.mark && list(&now) == list(old);
         if text_same && props_same {
             return Ok(false);
         }
@@ -263,10 +319,22 @@ impl WordView {
         }
         if !props_same {
             let (props, mark) = (old.props.clone(), old.mark.clone());
+            let num_pr = old.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr"])).cloned();
+            let relist = list(&now) != list(old);
             let root = self.blocks_mut(StoryId::Body);
             if let Some(s) = edit::change_para(root, &path, |p| {
                 p.props = props;
                 p.mark = mark;
+                // The list it was in, which Word keeps in the paragraph's markup.
+                if relist {
+                    let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+                    let ppr = o.child_or_insert(ns::W, "pPr");
+                    ppr.remove_children(ns::W, "numPr");
+                    if let Some(n) = num_pr {
+                        ppr.place(n, office_core::formats::docx::PPR);
+                    }
+                    p.origin = Origin::new(o);
+                }
             }) {
                 self.record(vec![s], None, None);
             }
@@ -279,6 +347,40 @@ impl WordView {
         if !(e.splices.is_empty() && e.selection.is_none()) {
             self.record(e.splices, e.selection, None);
         }
+    }
+}
+
+/// Gives paragraphs in `b`, put in at `path` of the body `blocks`, ids: the one the body's
+/// paragraph there already has, or a new one, set on both.
+fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut HashSet<String>) {
+    match b {
+        Block::Paragraph(p) if para_id(p).is_none() => {
+            let text = text::flat(p).text;
+            let there = pos::para_mut(blocks, &Path(path.clone())).filter(|d| text::flat(d).text == text);
+            let id = match there.as_ref().and_then(|d| para_id(d)) {
+                Some(id) => id.to_string(),
+                None => new_id(&path, &text, taken),
+            };
+            taken.insert(id.clone());
+            if let Some(d) = there {
+                if para_id(d).is_none() {
+                    set_id(d, &id);
+                }
+            }
+            set_id(p, &id);
+        }
+        Block::Table(t) => {
+            for (r, row) in t.rows.iter_mut().enumerate() {
+                for (c, cell) in row.cells.iter_mut().enumerate() {
+                    for (k, inner) in cell.blocks.iter_mut().enumerate() {
+                        let mut at = path.clone();
+                        at.extend([r as u32, c as u32, k as u32]);
+                        give_ids(inner, at, blocks, taken);
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -334,11 +436,14 @@ mod tests {
     }
 
     #[test]
-    fn saving_gives_every_paragraph_an_id_that_stays() {
+    fn every_paragraph_has_an_id_that_saving_keeps() {
         let mut v = WordView::open(&doc_bytes(&["One", "Two", "Three"])).unwrap();
-        assert!(v.paragraph_states().is_empty(), "a new document's paragraphs have no ids yet");
-        let saved = v.save().unwrap();
         let ids: Vec<_> = v.paragraph_states().into_iter().map(|(id, _)| id).collect();
+        // A file without them reads with the same ones each time.
+        let again: Vec<_> =
+            WordView::open(&doc_bytes(&["One", "Two", "Three"])).unwrap().paragraph_states().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(again, ids);
+        let saved = v.save().unwrap();
         assert_eq!(ids.len(), 3);
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3, "each id is its own");
         assert!(ids.iter().all(|id| id.len() == 8 && u32::from_str_radix(id, 16).unwrap() < ID_LIMIT));
@@ -354,11 +459,14 @@ mod tests {
     }
 
     #[test]
-    fn a_split_paragraph_gets_an_id_of_its_own() {
+    fn a_split_paragraph_gets_an_id_of_its_own_at_once() {
         let mut v = WordView::open(&doc_bytes(&["Hello world"])).unwrap();
         v.save().unwrap();
         v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
         v.enter();
+        let states = v.paragraph_states();
+        assert_eq!(states.len(), 2, "the new paragraph has an id before any save");
+        assert_ne!(states[0].0, states[1].0);
         // As if both halves had kept the first's markup.
         let first = v.body()[0].clone();
         if let (Block::Paragraph(a), Block::Paragraph(b)) = (&first, &mut v.blocks_mut(StoryId::Body)[1]) {
@@ -443,5 +551,67 @@ mod tests {
         v.set_selection(all);
         v.backspace(false);
         assert_eq!(v.restore_paragraph(&first, &id), Err(RestoreError::NotInDocument));
+    }
+
+    #[test]
+    fn undo_brings_a_paragraph_back_with_its_id() {
+        let mut v = WordView::open(&doc_bytes(&["Hello world"])).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+        v.enter();
+        v.insert_text("new");
+        let first = paragraph_states(&v.save().unwrap()).unwrap();
+        assert!(v.undo());
+        assert!(v.redo());
+        let second = paragraph_states(&v.save().unwrap()).unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn text_a_version_had_tracked_as_deleted_doesnt_come_back_as_text() {
+        let mut v = WordView::open(&doc_bytes(&["old deleted"])).unwrap();
+        v.set_tracking(true);
+        v.set_author("Ann");
+        select(&mut v, 0, 3, 11);
+        v.backspace(false);
+        let first = v.save().unwrap();
+        let id = v.paragraph_states()[0].0.clone();
+        v.set_tracking(false);
+        let mut now = WordView::open(&doc_bytes(&["new deleted"])).unwrap();
+        // The same paragraph, by id.
+        let Body::Flow { blocks } = &mut now.doc.body else { panic!() };
+        let Block::Paragraph(p) = &mut blocks[0] else { panic!() };
+        set_id(p, &id);
+        assert_eq!(now.restore_paragraph(&first, &id), Ok(true));
+        assert_eq!(texts(&now), ["old"]);
+    }
+
+    #[test]
+    fn a_paragraph_moved_between_lists_is_a_change_restore_takes_back() {
+        let mut v = WordView::open(&doc_bytes(&["Item"])).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), 1)));
+        v.list(Some(crate::ListKind::Bullets));
+        let first = v.save().unwrap();
+        let id = v.paragraph_states()[0].0.clone();
+        v.list(Some(crate::ListKind::Numbers));
+        let second = v.save().unwrap();
+        assert_ne!(paragraph_states(&first).unwrap(), paragraph_states(&second).unwrap());
+        assert_eq!(v.restore_paragraph(&first, &id), Ok(true));
+        assert_eq!(v.paragraph_states(), paragraph_states(&first).unwrap());
+    }
+
+    #[test]
+    fn a_w14_prefix_the_file_uses_for_something_else_keeps_its_meaning() {
+        let bytes = doc_bytes(&["One"]);
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let xml = xml.replacen("<w:document ", r#"<w:document xmlns:w14="urn:example:custom" "#, 1);
+        pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        let saved = v.save().unwrap();
+        let out = String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap();
+        assert!(out.contains(r#"xmlns:w14="urn:example:custom""#), "{out}");
+        assert!(out.contains(r#"xmlns:w14x1="http://schemas.microsoft.com/office/word/2010/wordml""#), "{out}");
+        assert!(out.contains("w14x1:paraId="), "{out}");
+        assert_eq!(paragraph_states(&saved).unwrap(), v.paragraph_states());
     }
 }
