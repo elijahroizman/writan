@@ -192,7 +192,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const initialTitles = await inspectorTitles()
   check(
     'Word inspector starts with default order and all non-contextual blocks shown',
-    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'File']),
+    JSON.stringify(initialTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'Check', 'File']),
     JSON.stringify(initialTitles),
   )
 
@@ -247,7 +247,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const livePreview = await shownIds()
   check(
     'Sidebars list reflects hidden and reordered blocks live',
-    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'table', 'comments', 'page', 'linked-excel', 'file']),
+    JSON.stringify(livePreview) === JSON.stringify(['insert', 'text', 'header-footer', 'equation', 'image', 'table', 'comments', 'page', 'linked-excel', 'check', 'file']),
     JSON.stringify(livePreview),
   )
   check('Reset to default is enabled after changing Word', !(await resetKindBtn.isDisabled()))
@@ -259,7 +259,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const updatedTitles = await inspectorTitles()
   check(
     'Word inspector hides Paragraph and applies reordered blocks',
-    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'File']),
+    JSON.stringify(updatedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'Check', 'File']),
     JSON.stringify(updatedTitles),
   )
 
@@ -270,7 +270,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const reloadedTitles = await inspectorTitles()
   check(
     'sidebar customisation survives reload',
-    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'File']),
+    JSON.stringify(reloadedTitles) === JSON.stringify(['Insert', 'Text', 'Comments', 'Page', 'Linked Excel', 'Check', 'File']),
     JSON.stringify(reloadedTitles),
   )
 
@@ -288,7 +288,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const resetWordPreview = await shownIds()
   check(
     'Reset to default restores Word order and visibility',
-    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'insert', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel', 'page', 'file']),
+    JSON.stringify(resetWordPreview) === JSON.stringify(['text', 'paragraph', 'insert', 'header-footer', 'equation', 'image', 'table', 'comments', 'linked-excel', 'page', 'check', 'file']),
     JSON.stringify(resetWordPreview),
   )
   check('Reset to default disables after resetting Word', await page.getByRole('button', { name: 'Reset to default' }).isDisabled())
@@ -308,7 +308,7 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const restoredTitles = await inspectorTitles()
   check(
     'Restore defaults on Sidebars restores original order and visibility',
-    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'File']),
+    JSON.stringify(restoredTitles) === JSON.stringify(['Text', 'Paragraph', 'Insert', 'Comments', 'Linked Excel', 'Page', 'Check', 'File']),
     JSON.stringify(restoredTitles),
   )
 

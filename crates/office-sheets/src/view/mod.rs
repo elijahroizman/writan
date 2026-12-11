@@ -24,6 +24,7 @@ use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use serde::Serialize;
 
+pub use crate::check::CheckedCells;
 use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub use commands::{ClipboardRange, FormatPatch};
@@ -392,6 +393,40 @@ impl SheetsView {
         if worked_out || zeroed {
             self.changed(None);
         }
+    }
+
+    /// For the layout check: on sheet `sheet`, text that reads as a number (`numbers`) and
+    /// formulas that refer to a cell that's gone (`broken`), each as `(row, col, what it holds)`,
+    /// at most `limit` of each.
+    pub fn check_cells(&self, sheet: usize, limit: usize) -> CheckedCells {
+        let mut out = CheckedCells::default();
+        let Some(s) = self.sheets().get(sheet) else { return out };
+        for row in &s.rows {
+            for cell in &row.cells {
+                let at = CellRef::new(row.index, cell.col);
+                let formula = cell.formula.as_deref().map(String::as_str);
+                // A shared formula's copies have no text of their own: one showing #REF! is looked up.
+                let shows_ref = matches!(&cell.value, Value::Error(e) if &**e == "#REF!");
+                let broken = match formula {
+                    Some(f) => crate::check::has_ref_error(f),
+                    None => shows_ref && crate::formula(&self.doc, sheet, at).is_some_and(|f| crate::check::has_ref_error(&f)),
+                };
+                if broken && out.broken.len() < limit {
+                    let text = crate::formula(&self.doc, sheet, at).map(|f| format!("={f}")).unwrap_or_else(|| "#REF!".into());
+                    out.broken.push((at.row, at.col, text));
+                } else if formula.is_none() && out.numbers.len() < limit {
+                    if let Value::Text(t) = &cell.value {
+                        if crate::check::reads_as_number(t) && crate::formula(&self.doc, sheet, at).is_none() {
+                            out.numbers.push((at.row, at.col, t.to_string()));
+                        }
+                    }
+                }
+                if out.broken.len() >= limit && out.numbers.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        out
     }
 
     /// The formulas in a circular reference (sheet index and cell), in sheet order.

@@ -270,6 +270,8 @@ export default defineConfig({
     target: 'safari16.4',
     chunkSizeWarningLimit: 4000,
     sourcemap: false,
+    // The desktop app also has headless.html, the page `writan check` and `writan render` load.
+    rollupOptions: web ? undefined : { input: { main: resolve(import.meta.dirname, 'index.html'), headless: resolve(import.meta.dirname, 'headless.html') } },
   },
   worker: { format: 'es' },
 })

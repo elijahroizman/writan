@@ -36,6 +36,7 @@ const all = [
   'tests/stress/ui/onboarding.mjs',
   'tests/stress/native/pdf-flatten.mjs',
   'tests/stress/ui/render-report.mjs',
+  'tests/stress/ui/layout-check.mjs',
   'tests/stress/ui/pdf-selection.mjs',
   'tests/stress/ui/pdf-text-select.mjs',
   'tests/stress/ui/track-changes-recording.mjs',
@@ -91,6 +92,7 @@ if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no test
 export const notInCI = [
   ['tests/stress/ui/agents-ask.mjs', 'needs standalone collab_relay with MCP and a development build'],
   ['tests/stress/ui/agents.mjs', 'needs standalone collab_relay with MCP'],
+  ['tests/stress/ui/agents-check.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-editing.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-messages.mjs', 'needs two standalone collab_relay instances with MCP'],
   ['tests/stress/ui/agents-style-chaining.mjs', 'needs standalone collab_relay with MCP'],
