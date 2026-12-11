@@ -138,6 +138,16 @@ Each time a file is saved, by you or by autosave, Writan keeps a copy of that ve
 - **⋯** opens the version as a copy in a new tab without touching the file, or deletes it.
 - **Save version** appears when the document has unsaved changes, and saves it now.
 
+### One paragraph, slide or range
+
+Right-click a paragraph in a Word document, a slide in the slide list, or a selected range of cells and pick **History**. The right-hand panel shows that part as it was, with a timeline of only the saved versions where it changed. Drag along the timeline, click it, or press ← and → on it. In Word, words that come back on restore are highlighted and words that go are struck out. In a workbook, cells that differ from now are highlighted.
+
+- **Restore** puts back only that part and leaves the rest of the document as it is now. It's an ordinary change, so undo takes it back. In Word, with **Track changes** on, the text it takes out and puts in is tracked.
+- The panel says when the part changed and who changed it: you, another app, or the file as it was before Writan first saved it.
+- In Word, rest the pointer on a paragraph to see who last changed it and when. While a document is shared, a change someone else or an agent made in this session shows their name.
+
+Writan follows a paragraph by its Word paragraph id, and gives every paragraph one when it saves. A slide is followed by its place in the file, which stays the same from save to save. A range is followed by its sheet's name and the cells' addresses, so a row put in above the range since moves what's compared. A part that a version hasn't got is shown as not in that version, and can't be restored from it. A paragraph or slide that's new since the last save has no history yet. A slide with a chart, diagram or video that changed since can't be restored on its own: open the whole version from **Version History** instead.
+
 Every save from the last hour is kept, then one per ten minutes for a day, one per day for a month and one per week after that. Identical versions are stored once. The copies live in Writan's own data folder on this computer, not next to your files. The first time Writan saves over a file, it also keeps the file as it was. **Settings › Version history** turns version history off, shows how much space it takes, and can delete it all. A file that's moved or renamed outside Writan starts a new history.
 
 ## Sharing

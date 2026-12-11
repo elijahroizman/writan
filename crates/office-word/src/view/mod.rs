@@ -7,6 +7,7 @@ mod collab;
 mod commands;
 pub mod extras;
 mod fingerprint;
+pub mod history;
 pub mod math;
 mod paginate;
 pub mod resolve;
@@ -489,11 +490,15 @@ impl WordView {
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
         }
+        // Every paragraph has an id from the start, for version history (history.rs).
+        v.assign_para_ids();
         v
     }
 
     /// The document's bytes, saved as Word.
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
+        // Each paragraph keeps an id from save to save, for version history (history.rs).
+        self.assign_para_ids();
         Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
     }
 

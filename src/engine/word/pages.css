@@ -331,3 +331,18 @@
     display: none;
   }
 }
+
+/* Who last changed the paragraph under the pointer (Pages.tsx `useLastChangeTip`). */
+.ph-hover {
+  position: fixed;
+  z-index: 40;
+  max-width: 320px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--fg);
+  color: var(--panel);
+  font-size: 11.5px;
+  pointer-events: none;
+  transform: translate(6px, 20px);
+  white-space: nowrap;
+}

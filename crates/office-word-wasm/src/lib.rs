@@ -886,3 +886,93 @@ impl WordDoc {
 }
 
 office_wasm::impl_wasm_doc_common!(WordDoc, presence);
+
+// ---- one paragraph's history (office_word::view::history) ----
+
+/// `{ paraId: hash }` for each body paragraph with an id, from a saved version's bytes. Hashes
+/// are hex: equal when the paragraph reads and looks the same.
+#[wasm_bindgen(js_name = paragraphStates)]
+pub fn paragraph_states(bytes: &[u8]) -> Result<String, JsError> {
+    let states = office_word::view::history::paragraph_states(bytes).map_err(err)?;
+    Ok(states_json(states))
+}
+
+/// The text of the paragraph with Word id `id` in a saved version's bytes (U+FFFC for each
+/// picture or other object), or undefined if that version hasn't got it.
+#[wasm_bindgen(js_name = paragraphText)]
+pub fn paragraph_text(bytes: &[u8], id: &str) -> Result<Option<String>, JsError> {
+    office_word::view::history::paragraph_text(bytes, id).map_err(err)
+}
+
+fn states_json(states: Vec<(String, u64)>) -> String {
+    let map: serde_json::Map<String, serde_json::Value> =
+        states.into_iter().map(|(id, h)| (id, serde_json::Value::String(format!("{h:016x}")))).collect();
+    json(&map)
+}
+
+#[wasm_bindgen]
+impl WordDoc {
+    /// `{ paraId: hash }` for the document as it is now, as `paragraphStates` gives a saved
+    /// version's. Gives paragraphs without an id one first.
+    #[wasm_bindgen(js_name = paragraphStates)]
+    pub fn live_paragraph_states(&mut self) -> String {
+        self.view.assign_para_ids();
+        states_json(self.view.paragraph_states())
+    }
+
+    /// The body paragraph at a point on a page: `{ id, path }`, or `null` outside the body text.
+    /// Gives paragraphs without an id one first.
+    #[wasm_bindgen(js_name = paragraphAt)]
+    pub fn paragraph_at(&mut self, page: usize, x: f64, y: f64) -> String {
+        if !self.view.in_body() {
+            return "null".into();
+        }
+        self.complete_layout();
+        let mut m = JsMeasurer(&self.host);
+        let Some(at) = self.view.hit(&mut m, page, x, y) else { return "null".into() };
+        self.view.assign_para_ids();
+        let Some(p) = office_engine::pos::para(self.view.body(), &at.path) else { return "null".into() };
+        match office_word::view::history::para_id(p) {
+            Some(id) => json(&serde_json::json!({ "id": id, "path": at.path.0 })),
+            None => "null".into(),
+        }
+    }
+
+    /// The body paragraph the caret is in: `{ id, path }`, or `null` outside the body text.
+    #[wasm_bindgen(js_name = caretParagraph)]
+    pub fn caret_paragraph(&mut self) -> String {
+        if !self.view.in_body() {
+            return "null".into();
+        }
+        self.view.assign_para_ids();
+        let path = self.view.selection().focus.path.clone();
+        let Some(p) = office_engine::pos::para(self.view.body(), &path) else { return "null".into() };
+        match office_word::view::history::para_id(p) {
+            Some(id) => json(&serde_json::json!({ "id": id, "path": path.0 })),
+            None => "null".into(),
+        }
+    }
+
+    /// Where the paragraph with Word id `id` is now, or `null`.
+    #[wasm_bindgen(js_name = paragraphPath)]
+    pub fn paragraph_path(&self, id: &str) -> String {
+        self.view.para_path(id).map(|p| json(&p.0)).unwrap_or_else(|| "null".into())
+    }
+
+    /// Puts back the paragraph with Word id `id` as it is in a saved version's bytes, as one
+    /// change: `"done"`, `"same"` (nothing to change), or why it can't (`"notInVersion"`,
+    /// `"notInDocument"`, `"hasParts"`).
+    #[wasm_bindgen(js_name = restoreParagraph)]
+    pub fn restore_paragraph(&mut self, bytes: &[u8], id: &str) -> String {
+        use office_word::view::history::RestoreError;
+        self.complete_layout();
+        match self.view.restore_paragraph(bytes, id) {
+            Ok(true) => "done",
+            Ok(false) => "same",
+            Err(RestoreError::NotInVersion) => "notInVersion",
+            Err(RestoreError::NotInDocument) => "notInDocument",
+            Err(RestoreError::HasParts) => "hasParts",
+        }
+        .into()
+    }
+}

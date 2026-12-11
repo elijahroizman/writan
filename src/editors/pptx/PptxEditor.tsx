@@ -19,6 +19,7 @@ import {
   StickyNote,
   Trash2,
   Ungroup,
+  History,
 } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -58,6 +59,7 @@ import type { Deck } from './types'
 import { parseVideoLink, videoPoster } from './video'
 import { VideoFrame } from './VideoFrame'
 import './pptx.css'
+import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 
 export default function PptxEditor({ tab, active }: EditorProps) {
@@ -442,6 +444,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         { label: slides[index]?.hidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: [index] }) },
         ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index - 1 }) }] : []),
         ...(index < slides.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index + 1 }) }] : []),
+        { label: 'History', icon: <History size={14} />, separatorBefore: true, onSelect: () => slides[index] && showPartHistory(tab.id, { kind: 'slide', id: slides[index].id, number: index + 1 }) },
         { label: 'Delete slide', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides([index]) },
       ],
     })
