@@ -155,10 +155,8 @@ try {
   check('the server heard the tool list', await page.evaluate(() => window.__remote.sent.some((s) => s.data.t === 'tools')))
 
   // Settings › Other computers shows the folders and a pairing code.
-  await page.evaluate(async () => {
-    const { useSettings } = await import('/src/state/settings.ts')
-    useSettings.getState().setOpen(true, 'computers')
-  })
+  await page.keyboard.press('Control+Comma')
+  await page.getByRole('button', { name: /Other computers/ }).first().click()
   await page.waitForSelector('text=Add a computer')
   await picture('remote-settings', '.settings-column')
   check('Settings lists the shared folder and the paired computer', (await page.locator('.settings-column').textContent())?.includes('~/notes') && (await page.locator('.settings-column').textContent())?.includes('bbb'))
