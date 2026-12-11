@@ -6,6 +6,8 @@
 // tools, which the server gives agents while Writan is closed.
 
 import { isTauri } from '../../lib/platform'
+import { parseRemotePath } from '../../lib/remote'
+import { useWorkspace } from '../../state/workspace'
 import { browserRelay, connect, type Transport } from '../connect'
 import { resetNative } from '../state'
 import { track } from '../../state/analytics'
@@ -205,11 +207,13 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 /**
  * Lets agents on paired computers (lib/remote.ts) into the documents opened from those computers.
  * Their calls reach this page through the app (`remote_bridge`), each with the machine it came
- * from, and the answers go back with `remote_bridge_send`. `refresh` asks the app to reach the
- * paired computers again, after a new one is paired.
+ * from, and the answers go back with `remote_bridge_send`. Only computers this page has tabs
+ * from get a bridge (`remote_bridge_machines`), so their agents reach the app that has their
+ * files open. `refresh` asks the app to reach them again, after a new one is paired.
  */
 export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let stopped = false
+  let unwatch = () => {}
   const heard = new Set<string>()
   let register: Promise<(() => void) | null> = (async () => {
     const { Channel, invoke } = await import('@tauri-apps/api/core')
@@ -231,6 +235,20 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
     const again = () => void invoke('remote_bridge', { events }).catch(() => {})
     if (stopped) return null
     again()
+    // The computers this page has tabs from, restored ones included, told again when they change.
+    let told = ''
+    let seen: unknown = null
+    const tell = () => {
+      const tabs = useWorkspace.getState().tabs
+      if (tabs === seen) return
+      seen = tabs
+      const machines = [...new Set(tabs.flatMap((t) => parseRemotePath(t.path ?? '')?.id ?? []))].sort()
+      if (stopped || machines.join() === told) return
+      told = machines.join()
+      void invoke('remote_bridge_machines', { machines }).catch(() => {})
+    }
+    tell()
+    unwatch = useWorkspace.subscribe(tell)
     return again
   })()
   return {
@@ -242,6 +260,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
     },
     stop: () => {
       stopped = true
+      unwatch()
       for (const [key, s] of sessions) {
         if (!s.machine) continue
         s.end()

@@ -436,6 +436,7 @@ pub fn run() {
             remote::pair::remote_tailnet_offers,
             remote::client::remote_bridge,
             remote::client::remote_bridge_send,
+            remote::client::remote_bridge_machines,
             agents::agents_installed,
             agents::agents_install_mcp,
             agents::agents_remove,

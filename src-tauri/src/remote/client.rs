@@ -66,8 +66,8 @@ struct State {
     /// The page's channel for agents' calls, once it asked for them.
     page: Option<Channel<Value>>,
     retrying: bool,
-    /// Computers this app opened a file from. Only these get a bridge, so an app with nothing
-    /// open from a computer doesn't take its agents' calls from one that has.
+    /// Computers the page has tabs from (`remote_bridge_machines`). Only these get a bridge, so
+    /// an app with nothing open from a computer doesn't take its agents' calls from one that has.
     used: HashSet<String>,
 }
 
@@ -222,12 +222,6 @@ pub async fn hello(id: String) -> Result<Hello, String> {
 
 pub async fn read(id: String, path: String) -> Result<Vec<u8>, String> {
     let (_, bytes) = request(&id, &Request::Read { path }, None, true).await?;
-    // A file from it is open here now: its agents may reach this page. Browsing its folders isn't
-    // enough, or an app with nothing open from it would take their calls.
-    let first = STATE.lock().unwrap().used.insert(id.clone());
-    if let Some(conn) = cached(&id).filter(|_| first) {
-        tokio::spawn(open_bridge(id, conn));
-    }
     bytes.ok_or_else(|| "The other computer sent no file.".into())
 }
 
@@ -333,7 +327,8 @@ async fn open_bridge(id: String, conn: Connection) {
     }
     let writer = async {
         while let Some(data) = rx.recv().await {
-            if proto::write_frame(&mut send, &data).await.is_err() {
+            // Empty: the page has no tab from that computer any more.
+            if data.is_empty() || proto::write_frame(&mut send, &data).await.is_err() {
                 break;
             }
         }
@@ -360,7 +355,7 @@ async fn open_bridge(id: String, conn: Connection) {
     }
 }
 
-/// Connects again to each computer this app opened a file from that has no bridge now, so its
+/// Connects to each computer the page has tabs from that has no bridge now, so its
 /// agents reach this page.
 async fn connect_all() {
     let used = STATE.lock().unwrap().used.clone();
@@ -401,6 +396,24 @@ pub fn remote_bridge(events: Channel<Value>) {
             }
         });
     }
+}
+
+/// The computers the page has tabs from, each time that changes. Their agents reach this page;
+/// others' bridges close, so their agents reach an app that has their files open.
+#[tauri::command]
+pub fn remote_bridge_machines(machines: Vec<String>) {
+    {
+        let mut state = STATE.lock().unwrap();
+        let next: HashSet<String> = machines.into_iter().collect();
+        let gone: Vec<String> = state.used.difference(&next).cloned().collect();
+        for id in gone {
+            if let Some(tx) = state.bridges.remove(&id) {
+                let _ = tx.send(Vec::new());
+            }
+        }
+        state.used = next;
+    }
+    RT.spawn(connect_all());
 }
 
 /// The page's answer to computer `machine`'s server.
