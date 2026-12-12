@@ -191,7 +191,7 @@ struct LibraryPanel: View {
                     }
                     Section("Sharing") {
                         Label {
-                            TextField("Display name", text: $model.name).onChange(of: model.name) { _ in model.persistPreferences() }
+                            TextField("Display name", text: $model.name).onDisappear { model.persistPreferences() }
                         } icon: { Image(systemName: "person") }
                     }
                     Section("Camera") {
@@ -235,9 +235,6 @@ struct LibraryPanel: View {
                     exportButtons
                 }
             }
-            .onChange(of: model.name) { UserDefaults.standard.set($0, forKey: "mobileName") }
-            .onChange(of: model.detect) { UserDefaults.standard.set($0, forKey: "mobileDetect") }
-            .onChange(of: model.autosave) { UserDefaults.standard.set($0, forKey: "mobileAutosave") }
             .environment(\.defaultMinListRowHeight, 48)
             .tint(panel == .more || panel == .share ? Color.primary : model.accent)
             .navigationTitle(title)

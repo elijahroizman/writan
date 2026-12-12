@@ -11,13 +11,25 @@ private struct ThemeFile: Decodable, Identifiable {
     let path: String
     let type: String
     let size: Int?
-    let sha: String
+    var label: String?
     var id: String { path }
 }
 
 private enum ThemeSource {
     struct Results: Decodable { let items: [Repository] }
     struct Tree: Decodable { let tree: [ThemeFile] }
+    struct Manifest: Decodable {
+        struct Contributions: Decodable {
+            struct Theme: Decodable { let label: String?; let path: String }
+            let themes: [Theme]
+        }
+        let contributes: Contributions
+    }
+
+    static func rawFile(_ repo: Repository, _ path: String) -> URL {
+        URL(string: "https://raw.githubusercontent.com")!.appendingPathComponent(repo.id)
+            .appendingPathComponent(repo.default_branch).appendingPathComponent(path)
+    }
 
     static func fetch(_ url: URL, raw: Bool = false) async throws -> Data {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
@@ -25,29 +37,39 @@ private enum ThemeSource {
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("Writan-iOS", forHTTPHeaderField: "User-Agent")
         request.setValue(raw ? "application/vnd.github.raw+json" : "application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (file, response) = try await URLSession.shared.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 403 || status == 429 { throw Failure.Rejected(message: "GitHub’s request limit was reached. Try again later.") }
         guard status == 200 else { throw URLError(.resourceUnavailable) }
         let limit = raw ? 1_048_576 : 4_194_304
-        guard response.expectedContentLength <= limit else { throw URLError(.dataLengthExceedsMaximum) }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
-            data.append(byte)
-        }
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        let data = try input.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
         return data
     }
 
     static func search(_ query: String) async throws -> [Repository] {
         var url = URLComponents(string: "https://api.github.com/search/repositories")!
-        let term = query.isEmpty ? "topic:vscode-theme" : query + " theme"
+        let term = query.isEmpty ? "topic:vscode-theme theme in:name" : query + " theme"
         url.queryItems = [URLQueryItem(name: "q", value: term), URLQueryItem(name: "per_page", value: "25")]
         let data = try await fetch(url.url!)
         return try JSONDecoder().decode(Results.self, from: data).items
     }
 
     static func files(_ repo: Repository) async throws -> [ThemeFile] {
+        if let data = try? await fetch(rawFile(repo, "package.json"), raw: true),
+           let manifest = try? JSONDecoder().decode(Manifest.self, from: data) {
+            let choices = manifest.contributes.themes.compactMap { theme -> ThemeFile? in
+                let path = theme.path.hasPrefix("./") ? String(theme.path.dropFirst(2)) : theme.path
+                guard !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
+                      ["json","jsonc"].contains((path as NSString).pathExtension.lowercased()) else { return nil }
+                return ThemeFile(path: path, type: "blob", size: nil, label: theme.label)
+            }
+            if !choices.isEmpty { return choices }
+        }
+        try Task.checkCancellation()
         let url = URL(string: "https://api.github.com/repos")!.appendingPathComponent(repo.id)
             .appendingPathComponent("git/trees").appendingPathComponent(repo.default_branch)
             .appending(queryItems: [URLQueryItem(name: "recursive", value: "1")])
@@ -58,7 +80,7 @@ private enum ThemeSource {
             return file.type == "blob" && (file.size ?? 0) <= 1_048_576 &&
                 (name.hasSuffix(".json") || name.hasSuffix(".jsonc")) &&
                 !["package.json","package-lock.json","tsconfig.json","settings.json"].contains(name) &&
-                (!path.contains("/") || path.contains("theme") || path.contains("color"))
+                (!path.contains("/") || ["theme","color","palette","dist/","styles/"].contains(where: { path.contains($0) }))
         }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
@@ -104,11 +126,11 @@ struct GitHubThemes: View {
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .task(id: String(retry) + ":" + query) {
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            busy = true
             failure = ""
             defer { if !Task.isCancelled { busy = false } }
             do {
                 if !term.isEmpty { try await Task.sleep(nanoseconds: 550_000_000) }
+                busy = true
                 if term.contains("://") {
                     guard var parts = URLComponents(string: term), var host = parts.host else { throw URLError(.badURL) }
                     var path = parts.path.split(separator: "/").map(String.init)
@@ -152,7 +174,7 @@ private struct RepositoryThemes: View {
                 ForEach(files) { file in
                     Button { selection = file } label: {
                         HStack {
-                            Text(file.path).foregroundStyle(.primary)
+                            Text(file.label ?? file.path).foregroundStyle(.primary)
                             Spacer()
                             if selection?.id == file.id { ProgressView() }
                             else { Image(systemName: "arrow.down.circle") }
@@ -172,8 +194,7 @@ private struct RepositoryThemes: View {
             defer { selection = nil }
             failure = ""
             do {
-                let url = URL(string: "https://api.github.com/repos")!.appendingPathComponent(repo.id)
-                    .appendingPathComponent("git/blobs").appendingPathComponent(file.sha)
+                let url = ThemeSource.rawFile(repo, file.path)
                 let theme = try await ThemeSource.read(url, name: ((file.path as NSString).lastPathComponent as NSString).deletingPathExtension)
                 try Task.checkCancellation()
                 model.draft = theme

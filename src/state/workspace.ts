@@ -1248,12 +1248,13 @@ export function persistSession() {
   localStorage.setItem(STORAGE.session, serialized)
 }
 
-export async function restoreSession() {
+export async function restoreSession(startOnHome = false) {
+  const session = startOnHome ? { ...initialSession, active: null, activeTab: HOME_TAB_ID } : initialSession
   try {
-    await reopen(initialSession)
+    await reopen(session)
   } finally {
     try {
-      await recover(initialSession)
+      await recover(session)
     } finally {
       sessionRestored = true
       persistSession()

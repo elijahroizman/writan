@@ -27,7 +27,7 @@ jobs:
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
       # The document engines from ci.yml / release-cache.yml (same key as build.yml's Linux x64
-      # build), and the collaboration client from ci.yml / main, so warm web deploys skip Rust.
+      # build), with native Rust collaboration built separately below.
       - name: Restore the document engines
         id: engine
         uses: actions/cache@v4
@@ -37,25 +37,14 @@ jobs:
             src/lib/pdf/wasm
             src/engine/ppt/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      - name: Restore the collaboration client
-        id: collab
-        uses: actions/cache@v4
-        with:
-          path: src/collab/wasm
-          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
-      - name: Use the restored WASM builds
-        if: ${{ (steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true') }}
-        env:
-          ENGINE: ${{ steps.engine.outputs.cache-hit }}
-          COLLAB: ${{ steps.collab.outputs.cache-hit }}
-        run: |
-          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; fi
-          if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
+      - name: Use restored document engines
+        if: steps.engine.outputs.cache-hit == 'true'
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
       - name: Add wasm32 target
-        if: ${{ (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
+        if: steps.engine.outputs.cache-hit != 'true'
         run: rustup target add wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
-        if: ${{ (steps.engine.outputs.cache-hit != 'true' || steps.collab.outputs.cache-hit != 'true') }}
+        if: steps.engine.outputs.cache-hit != 'true'
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - run: npm ci --no-audit --no-fund
@@ -64,7 +53,7 @@ jobs:
         uses: ./.github/actions/install-binaryen
         with:
           save: false
-      - run: npm run build:mobile
+      - run: npm run build:ios
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-web

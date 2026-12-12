@@ -6,7 +6,7 @@ const handler =
   typeof window === 'undefined'
     ? undefined
     : (window as Window & { webkit?: { messageHandlers?: { writan?: Handler } } }).webkit?.messageHandlers?.writan
-export const native = !!handler
+export const native = import.meta.env.VITE_IOS === '1' || !!handler
 
 export async function request<T = void>(event: string, data: Record<string, unknown> = {}): Promise<T> {
   if (!handler) throw Error('This command requires Writan on iPhone.')
@@ -58,7 +58,7 @@ export async function joinNative(
         const frame = await request<{ text?: string; binary?: string }>('guestNext', { id, first })
         if (done) return
         first = false
-        if (frame.binary) events.binary?.(Uint8Array.from(atob(frame.binary), (c) => c.charCodeAt(0)))
+        if (frame.binary) events.binary?.(new Uint8Array(await (await fetch(frame.binary)).arrayBuffer()))
         else if (frame.text != null) events.message(frame.text)
       }
     }

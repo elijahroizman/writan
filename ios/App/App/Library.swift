@@ -30,7 +30,7 @@ struct WorkspaceView: View {
                 Library(model: model).background(model.background.ignoresSafeArea())
                     .transition(.opacity)
             }
-            if model.loading {
+            if model.loading || model.imports > 0 {
                 ProgressView().padding(18).background(.regularMaterial, in: Circle())
             }
         }
@@ -41,8 +41,17 @@ struct WorkspaceView: View {
             Welcome(model: model).interactiveDismissDisabled()
         }
         .fullScreenCover(isPresented: $model.camera, onDismiss: {
+            model.capture?(nil)
+            model.capture = nil
             if !model.scannedCode.isEmpty { model.panel = .join }
-        }) { CameraScreen(model: model) }
+        }) {
+            if let capture = model.capture {
+                CameraScreen(model: model) { data in
+                    model.capture = nil
+                    capture(data)
+                }
+            } else { CameraScreen(model: model) }
+        }
         .sheet(item: $model.panel, onDismiss: {
             if model.findOnDismiss {
                 model.findOnDismiss = false
@@ -81,15 +90,16 @@ struct WorkspaceView: View {
             Button("OK", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            if model.home && model.panel == nil && model.ready && model.editor.tabs.isEmpty && !model.loading {
-                model.releaseIdleCanvas()
+            if model.ready && !model.loading {
+                if model.editor.tabs.isEmpty { model.releaseIdleCanvas() }
+                else { model.send("memoryWarning") }
             }
         }
         .onAppear { model.updateScheme(scheme) }
         .onChange(of: scheme) { model.updateScheme($0) }
         .onChange(of: phase) { newPhase in
-            if newPhase == .active { model.refresh() }
-            else if model.ready { model.send("flush") }
+            if newPhase == .active { model.resumeCanvas(); model.refresh() }
+            else if newPhase == .background { model.saveForBackground() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             model.keyboard = true
@@ -219,7 +229,6 @@ struct Library: View {
                 .padding(.horizontal, 18).padding(.bottom, 98)
             }
             .scrollDismissesKeyboard(.interactively)
-            .id(model.page)
             .overlay(alignment: .bottom) {
                 if !model.searching {
                     dock.padding(.horizontal, 16).padding(.bottom, 7).padding(.top, 22)
@@ -314,14 +323,12 @@ struct Library: View {
             let x = min(width * 2, max(0, (at ?? (selected + 0.5) * width) - width / 2))
             ZStack(alignment: .leading) {
                 Group {
-                    if #available(iOS 26, *), dragX != nil, !reduceMotion {
-                        Color.clear.glassEffect(.regular.interactive(), in: Capsule())
-                    } else {
-                        Capsule().fill(Color.primary.opacity(0.09))
-                    }
+                    Capsule().fill(Color.primary.opacity(dragX == nil ? 0.09 : 0.14))
+                        .overlay(Capsule().stroke(Color.white.opacity(dragX == nil ? 0 : 0.5), lineWidth: 1))
                 }
                 .frame(width: width, height: 46)
                 .scaleEffect(dragX != nil && !reduceMotion ? 1.08 : 1)
+                .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.8), value: dragX != nil)
                 .offset(x: direction == .rightToLeft ? -x : x)
                 .animation(reduceMotion || dragX != nil ? nil : .spring(response: 0.25, dampingFraction: 0.84), value: x)
                 HStack(spacing: 0) {
@@ -339,17 +346,24 @@ struct Library: View {
             .contentShape(Capsule())
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .updating($dragX) { value, position, _ in
-                    if abs(value.translation.width) > 3 { position = value.location.x }
+                    if abs(value.location.y - 23) > 60 { position = nil }
+                    else if position != nil || abs(value.translation.width) > 3 { position = value.location.x }
                 }
                 .onEnded { value in
-                    guard width > 0 else { return }
+                    guard width > 0, abs(value.location.y - 23) <= 60 else { return }
                     let slot = min(2, max(0, Int(value.location.x / width)))
                     select(direction == .rightToLeft ? 2 - slot : slot)
                 })
-        }.frame(height: 46).padding(4).capsuleSurface()
+        }.frame(height: 46).padding(4).capsuleSurface(interactive: true)
     }
 
-    private var dock: some View {
+    @ViewBuilder private var dock: some View {
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: 8) { dockItems }
+        } else { dockItems }
+    }
+
+    private var dockItems: some View {
         HStack(spacing: 10) {
             tabs
             Button { model.camera = true } label: {
@@ -392,14 +406,15 @@ struct RecentRow: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, grid ? 0 : 8).contentShape(Rectangle())
-        .task(id: doc) {
+        .task(id: doc.id + (grid ? "-grid" : "-list") + String(doc.date ?? 0)) {
             guard doc.kind == "image", let path = doc.path, path.hasPrefix("local:/") else { return }
             let url = LibraryFiles.directory.appendingPathComponent(String(path.dropFirst(7)))
+            let pixels = grid ? 420 : 144
             let cg = await Task.detached(priority: .utility) { () -> CGImage? in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 480
+                    kCGImageSourceThumbnailMaxPixelSize: pixels
                 ] as CFDictionary)
             }.value
             if !Task.isCancelled, let cg { photo = UIImage(cgImage: cg) }

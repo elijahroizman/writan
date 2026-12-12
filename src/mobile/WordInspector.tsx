@@ -124,7 +124,7 @@ export function WordInspector({
               getEditor(id)?.actions?.['docx.link']?.()
               return
             case 'photo': {
-              const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0))
+              const bytes = await (await fetch(value)).arrayBuffer()
               await insertImageFile(editor, new File([bytes], 'Photo.jpg', { type: 'image/jpeg' }))
               return
             }

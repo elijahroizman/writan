@@ -528,10 +528,10 @@ export default function MobileApp() {
   const id = useWorkspace((s) => s.activeId)
   const tab = tabs.find((t) => t.id === id)
   const panels = usePanels((s) => s[id])
-  const session = useCollab((s) => s[id])
   const [sheet, open] = useState<Sheet | undefined>(() =>
     !native && !store().recents.length && !localStorage.getItem('mobile.welcome') ? 'welcome' : undefined,
   )
+  const session = useCollab((s) => (!native || sheet === 'people' ? s[id] : undefined))
   const [focus, setFocus] = useState(false)
   const saveStatus = useAutosaveStatus((s) => s[id])
   const [typing, setTyping] = useState(false)
@@ -539,8 +539,14 @@ export default function MobileApp() {
   const defaultTheme = useAppearance((s) => s[mode] === 'workspace')
   const insert = useRef<((file: File) => Promise<void>) | undefined>(undefined)
   const capture = useCallback((fn: (file: File) => Promise<void>) => {
-    insert.current = fn
-    open('camera')
+    if (native) {
+      void request<string>('capture').then(async (route) => {
+        if (route) await fn(new File([await (await fetch(route)).arrayBuffer()], 'Photo.jpg', { type: 'image/jpeg' }))
+      }).catch(fail)
+    } else {
+      insert.current = fn
+      open('camera')
+    }
   }, [])
   const [pdf, setPdf] = useState(false)
   const page = sheet === 'settings' || sheet === 'appearance' || sheet === 'join' || sheet === 'welcome'
@@ -581,11 +587,8 @@ export default function MobileApp() {
   const [restored, setRestored] = useState(false)
   const [keyboard, setKeyboard] = useState(false)
   const [canFind, setCanFind] = useState(false)
-  const sessions = useCollab()
+  const sharing = useCollab((s) => tabs.map((tab) => (s[tab.id] ? '1' : '0')).join(''))
   const dialog = useDialogs((s) => !!s.queue.length)
-  const appearance = useAppearance()
-  const theme = useWorkspace((s) => s.themeMode)
-  const autosave = useSettings((s) => s.autosave.enabled)
   const [presenting, setPresenting] = useState(false)
   useEffect(() => {
     const show = (event: Event) => setPresenting((event as CustomEvent<boolean>).detail)
@@ -595,6 +598,9 @@ export default function MobileApp() {
   const covered = presenting || !!sheet || dialog || !!panels?.leftOpen || !!panels?.rightOpen
   useEffect(() => {
     if (!native) return
+    const appearance = useAppearance.getState()
+    const theme = store().themeMode
+    const autosave = useSettings.getState().autosave.enabled
     const selected = [...PRESET_THEMES, ...appearance.custom].find((t) => t.id === appearance[mode])
     let machines: unknown = []
     try {
@@ -613,7 +619,8 @@ export default function MobileApp() {
           accent,
           custom: !!custom,
         })),
-        selected: selected?.id ?? 'workspace',
+        selected: appearance.light,
+        darkSelection: appearance.dark,
         realPages: appearance.realPages,
       },
       theme,
@@ -623,7 +630,7 @@ export default function MobileApp() {
       name: displayName(),
       detect: localStorage.getItem('mobile.detect') !== 'off',
     })
-  }, [theme, mode, appearance, autosave])
+  }, [])
   useEffect(() => {
     if (!native) return
     if (!restored) return
@@ -635,13 +642,13 @@ export default function MobileApp() {
     }
     void request('state', {
       active: id,
-      tabs: tabs.map(({ id, title, path, kind, dirty }) => ({
+      tabs: tabs.map(({ id, title, path, kind, dirty }, index) => ({
         id,
         title,
         path,
         kind,
         dirty,
-        shared: !!sessions[id],
+        shared: sharing[index] === '1',
       })),
       typing,
       focus,
@@ -649,7 +656,7 @@ export default function MobileApp() {
       status: saveStatus?.state || '',
       canFind,
     })
-  }, [restored, id, tabs, typing, focus, covered, sessions, saveStatus, canFind])
+  }, [restored, id, tabs, typing, focus, covered, sharing, saveStatus, canFind])
   useEffect(() => {
     if (restored && native && tab) return publishTools(id, tab.kind, keyboard, () => setCanFind(!!getEditor(id)?.find))
   }, [restored, id, tab?.kind, keyboard])
@@ -680,9 +687,22 @@ export default function MobileApp() {
             case 'close':
               await s.closeTab(text)
               break
+            case 'memoryWarning': {
+              // Keep edits, undo state for unsaved documents and live sessions intact.
+              const live = useCollab.getState()
+              const saves = useAutosaveStatus.getState()
+              useWorkspace.setState((state) => ({
+                tabs: state.tabs.map((t) =>
+                  !t.path || t.id === state.activeId || t.dirty || t.recovered || t.deferred || live[t.id] || saves[t.id]?.state === 'saving'
+                    ? t
+                    : { ...t, bytes: null, deferred: true, loadId: t.loadId + 1 },
+                ),
+              }))
+              break
+            }
             case 'flush':
               await Promise.all([flushAutosave(), flushRecovery()])
-              await request('flushed', { closing: value === 'close' })
+              await request('flushed', { closing: value === 'close', background: value === 'background' })
               break
             case 'home':
               ;(document.activeElement as HTMLElement)?.blur()
@@ -779,6 +799,9 @@ export default function MobileApp() {
               open(action)
               break
           }
+          if (['open', 'new', 'activate'].includes(action) && store().activeId === HOME_TAB_ID && !useDialogs.getState().queue.length) {
+            await request('openFailed')
+          }
         } catch (e) {
           await request('error', {
             message: e instanceof Error ? e.message : String(e),
@@ -791,7 +814,7 @@ export default function MobileApp() {
       if (!live) return
       stopRecovery = startRecovery()
       try {
-        await restoreSession()
+        await restoreSession(true)
       } catch {
         await request('error', { message: 'Couldn’t restore all open tabs. Your saved files are still available on Home.' })
       }
@@ -816,6 +839,17 @@ export default function MobileApp() {
             if (ok) close()
           })
       : open('save')
+  const people = sheet === 'people' && session && (
+                      <Suspense>
+                        {session.peers.map((peer) => (
+                          <div className="m-row" key={peer.client}>
+                            <PeerAvatar peer={peer} />
+                            {peer.name}
+                          </div>
+                        ))}
+                        <p>{session.message || 'The host saves your edits.'}</p>
+                      </Suspense>
+                    )
   return (
     <div
       className="app mobile"
@@ -844,7 +878,7 @@ export default function MobileApp() {
             : undefined
         }
       >
-        {native ? null : tab ? (
+        {import.meta.env.VITE_IOS === '1' || native ? null : tab ? (
           <header className="m-head">
             <button
               aria-label="Home"
@@ -899,14 +933,23 @@ export default function MobileApp() {
         )}
         <Capture.Provider value={capture}>
           <div className="views">
-            {tabs.map((t) => (
+            {tabs.map((t) => t.deferred && t.id !== id ? null : (
               <EditorSlot key={t.id} tab={t} active={t.id === id} />
             ))}
             {(panels?.leftOpen || panels?.rightOpen) && <button className="m-dismiss" aria-label="Dismiss panel" onClick={dismissPanel} />}
           </div>
         </Capture.Provider>
       </div>
-      {sheet === 'camera' ? (
+      {import.meta.env.VITE_IOS === '1' ? (
+        people && (
+          <div className="m-backdrop" onClick={(e) => { if (e.target === e.currentTarget) close() }}>
+            <section role="dialog" aria-label="People" className="m-sheet">
+              <Heading title="People" close={close} />
+              <div className="m-scroll">{people}</div>
+            </section>
+          </div>
+        )
+      ) : sheet === 'camera' ? (
         <Camera
           insert={insert.current}
           close={close}
@@ -1006,17 +1049,7 @@ export default function MobileApp() {
                       </>
                     )}
                     {sheet === 'save' && tab && <Save tab={tab} close={close} />}
-                    {sheet === 'people' && session && (
-                      <Suspense>
-                        {session.peers.map((peer) => (
-                          <div className="m-row" key={peer.client}>
-                            <PeerAvatar peer={peer} />
-                            {peer.name}
-                          </div>
-                        ))}
-                        <p>{session.message || 'The host saves your edits.'}</p>
-                      </Suspense>
-                    )}
+                    {people}
                     {sheet === 'actions' && tab && (
                       <>
                         <div className="m-hero">

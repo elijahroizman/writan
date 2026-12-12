@@ -200,15 +200,17 @@ struct WordInspector: View {
             Button { finish("link") } label: { tile("Link","link") }.disabled(!state.selection).opacity(state.selection ? 1 : 0.45)
             Button { finish("comment") } label: { tile("Comment","bubble.left") }
         }
-        .fullScreenCover(isPresented: $takingPhoto) { CameraScreen(model: model) { data in finish("photo",data.base64EncodedString()) } }
+        .fullScreenCover(isPresented: $takingPhoto) { CameraScreen(model: model) { data in if let path = model.assets?.publish(data) { finish("photo", path) } } }
         .onChange(of: photo) { item in
             guard let item else { return }
             Task {
                 do {
-                    guard let raw = try await item.loadTransferable(type: Data.self), let data = UIImage(data: raw)?.jpegData(compressionQuality: 0.92) else {
+                    guard let raw = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadCorruptFile) }
+                    let jpeg = await Task.detached { photoPreview(raw)?.jpegData(compressionQuality: 0.92) }.value
+                    guard let data = jpeg, let path = model.assets?.publish(data) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    finish("photo", data.base64EncodedString())
+                    finish("photo", path)
                 } catch { model.panel = nil; model.error = error.localizedDescription }
             }
         }
