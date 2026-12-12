@@ -4,9 +4,6 @@ key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
 trap 'rm -f "$key"' EXIT
 archive="$RUNNER_TEMP/Writan.xcarchive"
 auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$APPLE_API_ISSUER")
-if [[ "$DESTINATION" == upload && "${EXPORT_EXEMPT:-}" == true ]]; then
-  plutil -insert ITSAppUsesNonExemptEncryption -bool NO ios/App/App/Info.plist
-fi
 # The archive contains only the app target. Xcode handles App Store signing during export.
 xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" MARKETING_VERSION="$VERSION" \

@@ -118,7 +118,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           BUILD: ${{ steps.train.outputs.build }}
           VERSION: ${{ steps.train.outputs.version }}
-          EXPORT_EXEMPT: ${{ steps.train.outputs.exempt }}
           DESTINATION: >-
             ${{ (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload')) && 'upload' || 'export' }}
       - name: Verify the uploaded build in TestFlight
