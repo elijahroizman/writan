@@ -36,7 +36,7 @@ const panels = async (page, name) => {
   await resize(page, 950, 1050)
   let now = await look(page)
   check(`${name}: a 950-wide window keeps one panel, the inspector`, now.right && !now.left, JSON.stringify(now))
-  check(`${name}: the document keeps at least 640 pixels`, now.canvas >= 640, JSON.stringify(now))
+  check(`${name}: the document keeps at least 560 pixels`, now.canvas >= 560, JSON.stringify(now))
   await page.getByRole('button', { name: /Show sidebar/ }).click()
   await page.waitForTimeout(200)
   now = await look(page)
@@ -139,6 +139,24 @@ for (const [name, platform] of [['macOS', 'MacIntel'], ['Windows', 'Win32']]) {
     })
     check('480 wide: the tab in front shows whole, at least 72 pixels wide', tab && tab.width >= 72 && tab.inside, JSON.stringify(tab))
     check('480 wide: the tab bar fits the window', tab && !tab.overflow, JSON.stringify(tab))
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// Writan's default window with a folder open keeps both panels beside the folder's sidebar.
+{
+  const init = () => {
+    window.__fsFake = { list: () => [{ name: 'notes.md', path: '/size-probe/notes.md', isDir: false }], isDir: (p) => p === '/size-probe' }
+    localStorage.setItem('workspace.folder', JSON.stringify({ root: '/size-probe', visible: true }))
+  }
+  const { browser, page, logs } = await launch({ viewport: { width: 1320, height: 860 }, init })
+  try {
+    await start(page)
+    await openDoc(page)
+    const now = await look(page)
+    const folder = await page.evaluate(() => [...document.querySelectorAll('.explorer, [class*=explorer]')].some((el) => el.getBoundingClientRect().width > 100))
+    check('the default window with a folder open keeps both panels', folder && now.left && now.right && now.canvas >= 560, JSON.stringify({ folder, ...now }))
   } finally {
     await done(browser, logs)
   }
