@@ -13,6 +13,7 @@ public struct CapacitorView: UIViewControllerRepresentable {
 
 final class WritanController: CAPBridgeViewController {
     override func capacitorDidLoad() {
+        webView?.scrollView.delaysContentTouches = false
         bridge?.registerPluginInstance(WritanDevice())
     }
 }
@@ -129,6 +130,7 @@ private final class LibraryDock: UIView {
     private let names = ["Home", "Browse", "Shared"]
     private var selected = 0
     private let plus = UIGlassEffect(style: .regular)
+    private let create = UIVisualEffectView()
     var onTap: ((String) -> Void)?
 
     init(parent: UIView) {
@@ -182,8 +184,12 @@ private final class LibraryDock: UIView {
         }
         let camera = glass(UIGlassEffect(style: .regular))
         camera.contentView.addSubview(button("Camera", "camera", label: false))
-        let create = glass(plus)
-        create.contentView.addSubview(button("New document", "plus", label: false))
+        plus.isInteractive = true
+        create.cornerConfiguration = .capsule()
+        addSubview(create)
+        let add = button("New document", "plus", label: false)
+        add.configuration?.baseForegroundColor = .white
+        create.contentView.addSubview(add)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -208,10 +214,14 @@ private final class LibraryDock: UIView {
 
     func update(_ page: String, dark: Bool, accent: UIColor) {
         overrideUserInterfaceStyle = dark ? .dark : .light
-        plus.tintColor = accent
+        if plus.tintColor != accent {
+            plus.tintColor = accent
+            create.effect = plus
+        }
+        selection.backgroundColor = accent.withAlphaComponent(0.14)
         selected = names.firstIndex(of: page) ?? 0
         for (index, button) in tabs.arrangedSubviews.enumerated() {
-            button.tintColor = selected == index ? accent : .label
+            (button as? UIButton)?.configuration?.baseForegroundColor = selected == index ? accent : .label
             button.accessibilityTraits = selected == index ? [.button, .selected] : .button
         }
         setNeedsLayout()
