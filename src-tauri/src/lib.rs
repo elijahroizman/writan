@@ -261,6 +261,15 @@ pub fn run() {
     } else {
         builder.menu(menu::build)
     };
+    // On Omarchy, Hyprland tiles the window: no window buttons or drag area, and any size.
+    #[cfg(target_os = "linux")]
+    let tiled = !headless && omarchy::current_dir().is_some();
+    #[cfg(target_os = "linux")]
+    let builder = if tiled {
+        builder.plugin(omarchy::tiling_plugin())
+    } else {
+        builder
+    };
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
@@ -366,6 +375,10 @@ pub fn run() {
                 // Linux has no system menu bar, so the native menu otherwise takes a second strip
                 // over the tab bar. The tab strip carries the window controls itself.
                 let _ = window.set_decorations(false);
+                if tiled {
+                    let (width, height) = omarchy::TILED_MIN_SIZE;
+                    let _ = window.set_min_size(Some(tauri::LogicalSize::new(width, height)));
+                }
             }
             Ok(())
         })
