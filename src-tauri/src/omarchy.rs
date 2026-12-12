@@ -59,7 +59,7 @@ pub fn current_dir() -> Option<PathBuf> {
 
 /// The smallest window Writan asks for on Omarchy, in logical pixels. Hyprland tiles windows at
 /// any size, a quarter of a laptop screen included, and a window that asks for more than its
-/// tile gets cut off. Writan's own minimum, 720 by 460, stays everywhere else.
+/// tile gets cut off. Writan's own minimum, 480 by 360 (tauri.conf.json), stays everywhere else.
 #[cfg(target_os = "linux")]
 pub const TILED_MIN_SIZE: (f64, f64) = (360.0, 240.0);
 

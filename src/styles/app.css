@@ -211,17 +211,6 @@ button {
   padding-right: 8px;
 }
 
-/* A narrow Hyprland tile: the tabs keep the room the spacer and Share's label would take. */
-@media (max-width: 600px) {
-  .titlebar.tiled > .titlebar-spacer {
-    min-width: 8px;
-  }
-
-  .titlebar.tiled .tab {
-    min-width: 72px;
-  }
-}
-
 .linux-menubar {
   flex: none;
   display: flex;
@@ -509,6 +498,48 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* A narrow window: the tabs keep room for the tab in front, which the spacer and the gaps at the
+   right end give up. After the rules it narrows. */
+@media (max-width: 600px) {
+  .titlebar > .titlebar-spacer {
+    flex: 0 0 8px;
+    min-width: 8px;
+  }
+
+  .titlebar > .tabs {
+    flex: 1 1 auto;
+    min-width: 112px;
+    padding-left: 4px;
+  }
+
+  /* The tab's dot still says when changes aren't saved. */
+  .titlebar-end .autosave-chip {
+    display: none;
+  }
+
+  .titlebar .tabs-scroll {
+    padding: 0 4px;
+  }
+
+  /* Tabs shrink, their titles cut short, so the one in front shows whole. */
+  .titlebar .tabs-scroll > .tab {
+    flex: 0 1 auto;
+    min-width: 72px;
+  }
+
+  .titlebar-end {
+    gap: 2px;
+  }
+
+  .titlebar-end .share-btn {
+    padding: 0 6px;
+  }
+
+  .titlebar-end .panel-toggles {
+    margin-left: 0;
+  }
 }
 
 .panel-toggles {
