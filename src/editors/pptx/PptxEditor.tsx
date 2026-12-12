@@ -1,3 +1,4 @@
+import { MessageSquare } from 'lucide-react'
 import {
   Image, Type, Palette, ArrowDown,
   ArrowUp,
@@ -545,8 +546,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Speaker notes. In a short window they give way to the slide, until they're asked for there
   // (state/tileFit.ts). Hiding them there leaves them on for a taller window.
-  const [notesOn, setNotesOn] = useState(true)
-  const short = useTileFit((s) => s.height < SHORT_WINDOW)
+  const [notesOn, setNotesOn] = useState(import.meta.env.VITE_MOBILE !== '1')
+  const short = useTileFit((s) => import.meta.env.VITE_MOBILE !== '1' && s.height < SHORT_WINDOW)
   const [notesWhenShort, setNotesWhenShort] = useState(false)
   const notesOpen = notesOn && (!short || notesWhenShort)
   const toggleNotes = () => {
@@ -802,6 +803,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         <button aria-label="Add text" onClick={()=>engine.run({cmd:'insertTextBox'})}><Type/></button>
         <button aria-label="Add photo" onClick={()=>void insertImage()}><Image/></button>
         <button aria-label="Design" onClick={()=>useWorkspace.getState().toggleRight()}><Palette/></button>
+        <button aria-label="Speaker notes" aria-pressed={notesOpen} onClick={toggleNotes}><MessageSquare/></button>
         <button className="m-selected" aria-label="Present" onClick={()=>present(engine.state.active)}><Play/></button>
       </CanvasBar>:<DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}

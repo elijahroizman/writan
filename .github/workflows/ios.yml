@@ -85,8 +85,7 @@ jobs:
         with:
           name: mobile-web
           path: dist-mobile
-      - run: npm ci --no-audit --no-fund
-      - run: npx cap sync ios
+      - run: mv dist-mobile ios/App/App/public
       - name: Build for the ARM64 simulator
         if: "!startsWith(github.event.head_commit.message, 'build(ios): sign')"
         run: |

@@ -37,10 +37,10 @@ export async function lookupCode(code: string): Promise<string> {
     const url = `${DIRECTORY}/rooms/${code}`
     const res = await (async () => {
       if (import.meta.env.VITE_MOBILE === '1') {
-        const { CapacitorHttp, Capacitor } = await import('@capacitor/core')
-        if (Capacitor.isNativePlatform()) {
-          const { status, data } = await CapacitorHttp.get({ url, connectTimeout: 8000, readTimeout: 8000, responseType: 'json' })
-          return new Response(JSON.stringify(data), { status })
+        const { native, request } = await import('../mobile/device')
+        if (native) {
+          const { status, body } = await request<{ status: number; body: string }>('lookup', { code })
+          return new Response(body, { status })
         }
       }
       return fetch(url, { cache: 'no-store', signal: abort.signal })
