@@ -635,7 +635,7 @@ export default function MobileApp() {
     <div
       className="app mobile"
       data-default={defaultTheme}
-      data-focus={focus}
+      data-focus={focus || undefined}
       onFocus={(e) => {
         if (e.target.matches('.wp-input,.formula-input')) setTyping(true)
       }}
