@@ -750,7 +750,7 @@ export default function MobileApp() {
             case 'preferences': {
               const prefs = value as unknown as {
                 theme: 'light' | 'dark' | 'system'
-                colors: { choices: ThemeDef[]; selected: string; realPages: boolean }
+                colors: { choices: ThemeDef[]; selected: string; darkSelection?: string; realPages: boolean }
                 autosave: boolean
                 name: string
                 detect: boolean
@@ -763,7 +763,9 @@ export default function MobileApp() {
                 const previous = a.custom.find((x) => x.id === t.id)
                 a.save({ ...t, variants: t.variants ?? previous?.variants })
               }
-              if (a.light !== selected || a.dark !== selected) a.use(selected)
+              const dark = prefs.colors.darkSelection ?? selected
+              if (a.light !== selected) a.use(selected, 'light')
+              if (a.dark !== dark) a.use(dark, 'dark')
               if (a.realPages !== realPages) a.setRealPages(realPages)
               if (s.themeMode !== prefs.theme) s.setThemeMode(prefs.theme)
               if (useSettings.getState().autosave.enabled !== prefs.autosave) useSettings.getState().setAutosave({ enabled: prefs.autosave })

@@ -32,13 +32,23 @@ struct ThemeChoices: Codable {
     var choices: [Palette]
     var selected: String
     var realPages: Bool
+    // "selected" also decodes the single choice from build 38.
+    var darkSelection: String?
+    var darkID: String { darkSelection ?? selected }
+    mutating func choose(_ id: String, for scheme: ColorScheme? = nil) {
+        let oldDark = darkID
+        if scheme != .dark { selected = id }
+        darkSelection = scheme == .light ? oldDark : id
+    }
     static let builtIn: ThemeChoices = {
         let url = Bundle.main.url(forResource: "palettes", withExtension: "json", subdirectory: "public")
         let palettes = url.flatMap { try? JSONDecoder().decode([Palette].self, from: Data(contentsOf: $0)) }
         let standard = Palette(id: "workspace", name: "Writan", light: "#e6e6e6", dark: "#1c1c1c", accent: "#4f8cff", custom: false)
         return ThemeChoices(choices: palettes ?? [standard], selected: "workspace", realPages: false)
     }()
-    var current: Palette? { choices.first { $0.id == selected } }
+    func current(dark: Bool) -> Palette? {
+        choices.first { $0.id == (dark ? darkID : selected) }
+    }
 }
 
 struct ModePicker: View {
@@ -56,6 +66,8 @@ struct AppearanceSettings: View {
     @ObservedObject var model: Workspace
     @State private var importing = false
     @State private var reading = false
+    @State private var github = false
+    @State private var removing: Palette?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -66,32 +78,40 @@ struct AppearanceSettings: View {
                     set: { model.colors.realPages = !$0; model.persistPreferences() }))
             }
             let colors = model.colors
-            Group {
-                Section("Themes") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 12)], spacing: 14) {
-                        ForEach(colors.choices) { choice in
-                            Button { model.colors.selected = choice.id; model.persistPreferences() } label: {
-                                preview(choice, selected: choice.id == colors.selected)
-                            }.buttonStyle(.plain)
-                                .accessibilityAddTraits(choice.id == colors.selected ? .isSelected : [])
-                        }
-                    }.padding(.vertical, 8)
-                    if let current = colors.current {
-                        if current.custom {
-                            Button { model.draft = current } label: { Label("Edit " + current.name, systemImage: "pencil") }
-                        }
-                        Button {
-                            var copy = current
-                            copy.name = String((copy.name + " copy").prefix(48))
-                            copy.custom = true
-                            copy.id = "custom-" + UUID().uuidString
-                            model.draft = copy
-                        } label: { Label("Create theme", systemImage: "plus") }
-                    }
-                }
+            Section("App icon") {
+                IconPicker(palette: colors.current(dark: scheme == .dark))
             }
             Section {
-                NavigationLink { GitHubThemes(model: model) } label: {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 14) {
+                    ForEach(colors.choices) { choice in
+                        VStack(spacing: 2) {
+                            HStack(spacing: 10) {
+                                orb(choice, .light, colors.selected == choice.id)
+                                orb(choice, .dark, colors.darkID == choice.id)
+                            }
+                            HStack(spacing: 0) {
+                                Button {
+                                    model.colors.choose(choice.id)
+                                    model.persistPreferences()
+                                } label: {
+                                    Text(choice.name).font(.subheadline.weight(.medium))
+                                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
+                                }.accessibilityHint("Use for light and dark")
+                                if choice.custom {
+                                    Button { removing = choice } label: {
+                                        Image(systemName: "trash").font(.footnote).foregroundStyle(.secondary).frame(width: 36, height: 36)
+                                    }.accessibilityLabel("Remove " + choice.name)
+                                }
+                            }
+                        }.padding(.top, 10).padding(.horizontal, 4)
+                            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 17))
+                    }
+                }.buttonStyle(.plain).padding(.vertical, 5)
+            } header: { Text("Themes") } footer: {
+                Text("Choose a circle for light or dark mode, or tap a name to use it for both.")
+            }
+            Section {
+                Button { github = true } label: {
                     Label("Search GitHub themes", systemImage: "magnifyingglass")
                 }
                 Button { importing = true } label: { Label("Choose a theme file", systemImage: "folder") }
@@ -102,8 +122,34 @@ struct AppearanceSettings: View {
             }
         }
         .navigationTitle("Appearance").navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $github) { GitHubThemes(model: model) }
         .sheet(item: $model.draft) { theme in
-            ThemeEditor(model: model, theme: theme)
+            VStack(spacing: 22) {
+                HStack(spacing: 12) {
+                    ThemeOrb(choice: theme, scheme: .light, selected: false)
+                    ThemeOrb(choice: theme, scheme: .dark, selected: false)
+                }
+                Text(theme.name).font(.title3.bold())
+                Button {
+                    model.colors.choices.insert(theme, at: 0)
+                    model.colors.choose(theme.id)
+                    model.persistPreferences()
+                    model.draft = nil
+                    github = false
+                } label: {
+                    Text("Import and use").frame(maxWidth: .infinity, minHeight: 42)
+                }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                Button("Cancel") { model.draft = nil }
+            }.padding(24).presentationDetents([.height(300)]).presentationDragIndicator(.visible)
+        }
+        .confirmationDialog("Remove this theme?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { theme in
+            Button("Remove " + theme.name, role: .destructive) {
+                let dark = model.colors.darkID
+                if model.colors.selected == theme.id { model.colors.selected = "workspace" }
+                model.colors.darkSelection = dark == theme.id ? "workspace" : dark
+                model.colors.choices.removeAll { $0.id == theme.id }
+                model.persistPreferences()
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, UTType(filenameExtension: "jsonc") ?? .plainText]) { result in
             reading = true
@@ -127,77 +173,89 @@ struct AppearanceSettings: View {
         }
     }
 
-    private func preview(_ choice: Palette, selected: Bool) -> some View {
-        let accent = Color(hex: choice.accent)
-        return VStack(spacing: 6) {
-            HStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 5).fill(accent.opacity(0.3)).frame(width: 17)
-                VStack(alignment: .leading, spacing: 5) {
-                    Capsule().fill(accent).frame(width: 25, height: 5)
-                    Capsule().fill(.primary.opacity(0.24)).frame(height: 3)
-                    Capsule().fill(.primary.opacity(0.24)).frame(width: 30, height: 3)
-                }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 5))
-            }.padding(6).frame(height: 58)
-                .background(Color(hex: scheme == .dark ? choice.dark : choice.light), in: RoundedRectangle(cornerRadius: 11))
-                .overlay { if selected { RoundedRectangle(cornerRadius: 11).stroke(model.accent, lineWidth: 2) } }
-            HStack(spacing: 3) {
-                if selected { Image(systemName: "checkmark").foregroundStyle(model.accent) }
-                Text(choice.name).lineLimit(1)
-            }.font(.footnote.weight(.medium))
+    private func orb(_ choice: Palette, _ mode: ColorScheme, _ selected: Bool) -> some View {
+        Button {
+            model.colors.choose(choice.id, for: mode)
+            model.persistPreferences()
+        } label: {
+            ThemeOrb(choice: choice, scheme: mode, selected: selected)
         }
+        .accessibilityLabel(choice.name + (mode == .dark ? " for dark mode" : " for light mode"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-struct ThemeEditor: View {
-    @ObservedObject var model: Workspace
-    @State var theme: Palette
-    @State private var deleting = false
-    @Environment(\.dismiss) private var dismiss
+private struct ThemeOrb: View {
+    let choice: Palette
+    let scheme: ColorScheme
+    let selected: Bool
 
-    private func binding(_ path: WritableKeyPath<Palette,String>) -> Binding<Color> {
-        Binding(get: { Color(hex: theme[keyPath: path]) }, set: { color in
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
-                let values = [r,g,b].map { Int((min(1,max(0,$0))*255).rounded()) }
-                theme.variants = nil
-                theme[keyPath: path] = String(format: "#%02x%02x%02x", values[0], values[1], values[2])
+    var body: some View {
+        let dark = scheme == .dark
+        let tone = Color(hex: dark ? choice.dark : choice.light)
+        let accent = Color(hex: choice.accent)
+        let glow = Color.white.opacity(dark ? 0.24 : 0.82)
+        Circle().fill(tone)
+            .overlay(Circle().fill(RadialGradient(colors: [glow,.clear,accent.opacity(0.7)], center: UnitPoint(x: 0.30, y: 0.24), startRadius: 0, endRadius: 44)))
+            .overlay(Circle().stroke(.secondary.opacity(0.18),lineWidth: 1))
+            .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+            .frame(width: 42, height: 42)
+            .padding(5)
+            .overlay(Circle().stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
+            .overlay(alignment: .bottomTrailing) {
+                if selected {
+                    Image(systemName: dark ? "moon.fill" : "sun.max.fill").font(.system(size: 11))
+                        .frame(width: 20, height: 20).background(.background,in: Circle())
+                        .shadow(color: .black.opacity(0.15), radius: 1).offset(x: 3, y: 3)
+                }
             }
-        })
+            .contentShape(Circle())
+    }
+}
+
+private struct IconPicker: View {
+    let palette: Palette?
+    @State private var current = UIApplication.shared.alternateIconName
+    @State private var changing = false
+    @State private var failure = ""
+
+    private func icon(_ style: String) -> String {
+        let key = palette.flatMap { $0.custom ? nil : $0.id } ?? "workspace"
+        return key == "workspace" && style == "Dark" ? "AppIcon" : "Writan-" + key + "-" + style
+    }
+
+    private func select(_ icon: String) {
+        let app = UIApplication.shared
+        guard app.supportsAlternateIcons else { failure = "This device doesn’t support alternate app icons."; return }
+        changing = true
+        failure = ""
+        Task { @MainActor in
+            defer { changing = false }
+            do {
+                try await app.setAlternateIconName(icon == "AppIcon" ? nil : icon)
+                current = app.alternateIconName
+            } catch { failure = error.localizedDescription }
+        }
     }
 
     var body: some View {
-        let exists = model.colors.choices.contains { $0.id == theme.id }
-        NavigationStack {
-            Form {
-                TextField("Theme name", text: $theme.name)
-                ColorPicker("Accent", selection: binding(\.accent), supportsOpacity: false)
-                ColorPicker("Light tone", selection: binding(\.light), supportsOpacity: false)
-                ColorPicker("Dark tone", selection: binding(\.dark), supportsOpacity: false)
-                if exists { Button("Delete theme", role: .destructive) { deleting = true } }
+        HStack {
+            ForEach(["Light","Colour","Dark"], id: \.self) { style in
+                let name = icon(style)
+                let selected = name == (current ?? "AppIcon")
+                Button { select(name) } label: {
+                    VStack(spacing: 8) {
+                        Image(name + "-preview").resizable().frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+                            .padding(4)
+                            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
+                        Text(style).font(.footnote.weight(.medium))
+                    }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                }.disabled(changing || selected).accessibilityLabel(style + " app icon")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            .navigationTitle(exists ? "Edit theme" : "Create theme").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        theme.name = String(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
-                        model.colors.choices.removeAll { $0.id == theme.id }
-                        model.colors.choices.insert(theme, at: 0)
-                        model.colors.selected = theme.id
-                        model.persistPreferences()
-                        dismiss()
-                    }.disabled(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .confirmationDialog("Delete this theme?", isPresented: $deleting) {
-                Button("Delete", role: .destructive) {
-                    model.colors.choices.removeAll { $0.id == theme.id }
-                    model.colors.selected = "workspace"
-                    model.persistPreferences()
-                    dismiss()
-                }
-            }
-        }.presentationDetents([.medium,.large])
+        }.buttonStyle(.plain).padding(.vertical, 4)
+        if !failure.isEmpty { Text(failure).font(.footnote).foregroundStyle(.red) }
     }
 }

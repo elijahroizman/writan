@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react'
-import { Download, Ellipsis, FileUp, Link, Plus, Trash2 } from 'lucide-react'
+import { Download, FileUp, Link, Trash2 } from 'lucide-react'
 import { ThemeGrid } from '../components/ThemePicker'
-import { useAppearance, shownTheme } from '../state/appearance'
+import { useAppearance } from '../state/appearance'
 import { useWorkspace } from '../state/workspace'
-import { PRESET_THEMES, parseThemeFile, toHex6, type ThemeDef } from '../lib/themes'
+import { PRESET_THEMES, parseThemeFile } from '../lib/themes'
 import { confirmDialog } from '../lib/platform'
 import { Heading, Row, Segments, Toggle } from './Controls'
 
@@ -42,7 +42,6 @@ export default function Appearance({ back }: { back: () => void }) {
   const mode = useWorkspace((s) => s.themeMode)
   const custom = useAppearance((s) => s.custom)
   const real = useAppearance((s) => s.realPages)
-  const [draft, edit] = useState<ThemeDef>()
   const [adding, add] = useState(false)
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
@@ -50,12 +49,10 @@ export default function Appearance({ back }: { back: () => void }) {
   const picker = useRef<HTMLInputElement>(null)
   const { save, use: select, remove, setRealPages } = useAppearance.getState()
   const close = () => {
-    edit(undefined)
     add(false)
     setError('')
     setLink('')
   }
-  const existing = draft && custom.some((t) => t.id === draft.id)
   async function load(file?: File) {
     setError('')
     setBusy(true)
@@ -65,8 +62,10 @@ export default function Appearance({ back }: { back: () => void }) {
         file ? await file.text() : await fromGitHub(link.trim()),
         (file?.name ?? link.split('/').pop() ?? 'Theme').replace(/\.jsonc?$/i, ''),
       )
-      edit({ ...theme, css: undefined, id: newId(), custom: true })
-      add(false)
+      const id = newId()
+      save({ ...theme, css: undefined, id, custom: true })
+      select(id)
+      close()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -75,69 +74,9 @@ export default function Appearance({ back }: { back: () => void }) {
   }
   return (
     <>
-      <Heading
-        title={draft ? (existing ? 'Edit theme' : 'Create theme') : adding ? 'Add theme' : 'Appearance'}
-        back
-        close={draft || adding ? close : back}
-      />
-      <div className="m-scroll" key={draft ? 'edit' : adding ? 'add' : 'themes'}>
-        {draft ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              save({ ...draft, name: draft.name.trim() })
-              select(draft.id)
-              close()
-            }}
-          >
-            <div className="m-group">
-              <label className="m-row">
-                Name
-                <input
-                  aria-label="Theme name"
-                  maxLength={48}
-                  value={draft.name}
-                  onChange={(e) => edit({ ...draft, name: e.target.value })}
-                />
-              </label>
-              {(['accent', 'light', 'dark'] as const).map((key) => (
-                <label key={key} className="m-row">
-                  {key === 'accent' ? 'Accent' : key === 'light' ? 'Light tone' : 'Dark tone'}
-                  <input
-                    type="color"
-                    aria-label={key}
-                    value={toHex6(draft[key]) ?? '#888888'}
-                    onChange={(e) => edit({ ...draft, [key]: e.target.value, variants: undefined })}
-                  />
-                </label>
-              ))}
-            </div>
-            <button className="m-primary" disabled={!draft.name.trim()}>
-              Save and use theme
-            </button>
-            {existing && (
-              <button
-                type="button"
-                className="m-delete"
-                onClick={async () => {
-                  if (
-                    await confirmDialog('This removes the theme from this device.', {
-                      title: 'Delete ' + draft.name + '?',
-                      danger: true,
-                      okLabel: 'Delete',
-                    })
-                  ) {
-                    remove(draft.id)
-                    close()
-                  }
-                }}
-              >
-                <Trash2 size={18} />
-                Delete theme
-              </button>
-            )}
-          </form>
-        ) : adding ? (
+      <Heading title={adding ? 'Add theme' : 'Appearance'} back close={adding ? close : back} />
+      <div className="m-scroll" key={adding ? 'add' : 'themes'}>
+        {adding ? (
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -193,22 +132,18 @@ export default function Appearance({ back }: { back: () => void }) {
                 <Download size={18} />
                 Add theme
               </button>
-              <button
-                onClick={() => {
-                  const t = shownTheme().theme
-                  edit({ ...t, id: newId(), name: (t.name + ' copy').slice(0, 48) })
-                }}
-              >
-                <Plus size={20} />
-                Create theme
-              </button>
             </div>
             <ThemeGrid
               themes={[...custom, ...PRESET_THEMES]}
               extra={(t) =>
                 t.custom ? (
-                  <button aria-label={'Edit ' + t.name} onClick={() => edit(t)}>
-                    <Ellipsis size={20} />
+                  <button
+                    aria-label={'Remove ' + t.name}
+                    onClick={async () => {
+                      if (await confirmDialog('Remove this imported theme?', { title: t.name, danger: true, okLabel: 'Remove' })) remove(t.id)
+                    }}
+                  >
+                    <Trash2 size={18} />
                   </button>
                 ) : null
               }

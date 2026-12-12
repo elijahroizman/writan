@@ -4,6 +4,7 @@ import ImageIO
 
 struct WorkspaceView: View {
     @ObservedObject var model: Workspace
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -84,6 +85,8 @@ struct WorkspaceView: View {
                 model.releaseIdleCanvas()
             }
         }
+        .onAppear { model.updateScheme(scheme) }
+        .onChange(of: scheme) { model.updateScheme($0) }
         .onChange(of: phase) { newPhase in
             if newPhase == .active { model.refresh() }
             else if model.ready { model.send("flush") }
