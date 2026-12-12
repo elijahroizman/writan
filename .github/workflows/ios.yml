@@ -126,6 +126,13 @@ jobs:
           name: Writan-simulator
           path: Writan.zip
           retention-days: 7
+      - name: Verify unsigned iPhone build
+        if: "github.event_name == 'push' && startsWith(github.event.head_commit.message, 'build(ios): verify')"
+        run: |
+          bash scripts/ios/build-core.sh aarch64-apple-ios
+          xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
       - name: Resolve the existing TestFlight release
         id: train
         if: >-
