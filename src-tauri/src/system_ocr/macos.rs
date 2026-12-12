@@ -1,6 +1,9 @@
 //! Vision's text recognition (VNRecognizeTextRequest), in the languages asked for that it has.
 
-use super::{lerp, pick_languages, Gray, Plan, Pt, Quad, RawLine, RawWord};
+use super::{
+    lerp, line_height, pick_languages, resize, stretch_contrast, unscale, Gray, Plan, Pt, Quad,
+    RawLine, RawWord,
+};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::AnyThread;
 use objc2_core_foundation::{CFData, CGPoint};
@@ -28,18 +31,37 @@ pub struct Options {
     pub reuse: bool,
 }
 
-/// The first reading of a page.
-pub const QUICK: Options = Options {
-    fast: false,
-    correction: true,
-    reuse: true,
-};
+/// How a page is read, in steps (`read_with_strategy`).
+#[derive(Clone, Copy, Debug)]
+pub struct Strategy {
+    /// Faint text is made dark first (mod.rs `stretch_contrast`).
+    pub contrast: bool,
+    /// Pages are read at the fast level, in languages it reads.
+    pub fast: Options,
+    /// Lines the fast level finds shorter than this, in pixels, are read again from a copy big
+    /// enough to make them this tall. 0 never does.
+    pub small_text_px: f64,
+    /// How other languages, and pages the fast level finds nothing on, are read.
+    pub accurate: Options,
+    /// The accurate level reads a copy scaled so lines are this tall, in pixels, measured by the
+    /// fast level. 0 reads the page as it is.
+    pub accurate_line_px: f64,
+}
 
-/// The second reading of a page the first wasn't sure of (`Plan::careful_below`).
-pub const CAREFUL: Options = Options {
-    fast: false,
-    correction: true,
-    reuse: true,
+pub const STRATEGY: Strategy = Strategy {
+    contrast: true,
+    fast: Options {
+        fast: true,
+        correction: true,
+        reuse: true,
+    },
+    small_text_px: 24.0,
+    accurate: Options {
+        fast: false,
+        correction: true,
+        reuse: true,
+    },
+    accurate_line_px: 0.0,
 };
 
 pub fn plan() -> Plan {
@@ -47,7 +69,6 @@ pub fn plan() -> Plan {
         // Vision scales big pictures down itself; this keeps a huge photo's copy in bounds.
         max_side: 6000,
         good_confidence: 45.0,
-        careful_below: None,
     }
 }
 
@@ -79,8 +100,42 @@ pub fn languages() -> Vec<String> {
     supported(false).to_vec()
 }
 
-pub fn read(gray: &Gray, langs: &[String], careful: bool) -> Result<Vec<RawLine>, String> {
-    read_with(gray, langs, if careful { CAREFUL } else { QUICK })
+pub fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
+    read_with_strategy(gray, langs, STRATEGY)
+}
+
+/// Reads at the fast level where it can, as it's many times quicker than the accurate one, and
+/// at the accurate level where it can't.
+pub fn read_with_strategy(
+    gray: &Gray,
+    langs: &[String],
+    strategy: Strategy,
+) -> Result<Vec<RawLine>, String> {
+    let stretched = strategy.contrast.then(|| stretch_contrast(gray)).flatten();
+    let gray = stretched.as_ref().unwrap_or(gray);
+    let fast_reads = !pick_languages(langs, supported(true)).is_empty() || langs.is_empty();
+    // In languages the fast level doesn't read, this still finds where the lines are.
+    let quick = read_with(gray, langs, strategy.fast)?;
+    let height = line_height(&quick);
+    if fast_reads {
+        match height {
+            Some(h) if strategy.small_text_px > 0.0 && h < strategy.small_text_px => {
+                let factor = (strategy.small_text_px / h).min(3.0);
+                let bigger = read_with(&resize(gray, factor), langs, strategy.fast)?;
+                return Ok(unscale(bigger, factor));
+            }
+            Some(_) => return Ok(quick),
+            None => {}
+        }
+    }
+    match height {
+        Some(h) if strategy.accurate_line_px > 0.0 && h > strategy.accurate_line_px => {
+            let factor = strategy.accurate_line_px / h;
+            let lines = read_with(&resize(gray, factor), langs, strategy.accurate)?;
+            Ok(unscale(lines, factor))
+        }
+        _ => read_with(gray, langs, strategy.accurate),
+    }
 }
 
 /// Requests kept for reuse, by how they read and in which languages.
@@ -121,13 +176,9 @@ pub fn read_with(gray: &Gray, langs: &[String], options: Options) -> Result<Vec<
     autoreleasepool(|_| read_image(gray, langs, options))
 }
 
-fn read_image(gray: &Gray, langs: &[String], mut options: Options) -> Result<Vec<RawLine>, String> {
-    let mut picked = pick_languages(langs, supported(options.fast));
-    // The fast level reads fewer languages; the others are read at the accurate one.
-    if options.fast && picked.is_empty() && !pick_languages(langs, supported(false)).is_empty() {
-        options.fast = false;
-        picked = pick_languages(langs, supported(false));
-    }
+fn read_image(gray: &Gray, langs: &[String], options: Options) -> Result<Vec<RawLine>, String> {
+    // The fast level finds the lines of languages it doesn't read, without reading them.
+    let picked = pick_languages(langs, supported(options.fast));
     let (width, height) = (gray.width as usize, gray.height as usize);
     let data = CFData::from_bytes(&gray.pixels);
     let provider = CGDataProvider::with_cf_data(Some(&data)).ok_or(FAILED)?;

@@ -29,7 +29,6 @@ pub fn plan() -> Plan {
     Plan {
         max_side: OcrEngine::MaxImageDimension().unwrap_or(2600),
         good_confidence: 75.0,
-        careful_below: None,
     }
 }
 
@@ -57,7 +56,7 @@ fn engine(langs: &[String]) -> Result<OcrEngine, String> {
     })
 }
 
-pub fn read(gray: &Gray, langs: &[String], _careful: bool) -> Result<Vec<RawLine>, String> {
+pub fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     let engine = engine(langs)?;
     let buffer = CryptographicBuffer::CreateFromByteArray(&gray.pixels).map_err(failed)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
