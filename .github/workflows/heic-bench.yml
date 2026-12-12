@@ -61,6 +61,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             # Peak memory of the test binary with nothing decoded, then with the six photos.
             /usr/bin/time -l "$bin" heic_upright 2>&1 | grep -E 'maximum resident'
-            /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos in|maximum resident'
+            for n in 1 2; do
+              for i in 1 2 3; do HEIC_BENCH_AT_ONCE=$n /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos,|maximum resident'; done
+            done
           fi
-          for i in 1 2 3; do cargo test -q --release --lib heic_bench -- --ignored --nocapture 2>&1 | grep -E 'photos in|HEIC'; done

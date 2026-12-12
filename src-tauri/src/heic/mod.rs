@@ -274,8 +274,9 @@ mod tests {
             .map(|e| e.unwrap().path())
             .collect();
         files.sort();
+        let at_once: usize = std::env::var("HEIC_BENCH_AT_ONCE").map_or(2, |n| n.parse().unwrap());
         let start = std::time::Instant::now();
-        for pair in files.chunks(2) {
+        for pair in files.chunks(at_once) {
             std::thread::scope(|s| {
                 for path in pair {
                     s.spawn(move || {
@@ -296,7 +297,7 @@ mod tests {
             });
         }
         eprintln!(
-            "system: {} photos in {} ms",
+            "system: {} photos, {at_once} at a time, in {} ms",
             files.len(),
             start.elapsed().as_millis()
         );
