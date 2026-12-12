@@ -309,6 +309,32 @@ function apply() {
   void applyBackground(theme)
   applyPageColors()
   if (isTauri && isWindows) void paintWindowChrome()
+  syncOmarchyIcon()
+}
+
+/** What Writan last told the app about its icon on Omarchy, and whether a look is due. */
+let omarchyIcon: boolean | null = null
+let omarchyIconDue = false
+/**
+ * On Omarchy, Writan's icon in Omarchy's launcher and dock follows the theme: drawn like Omarchy's
+ * own apps while Writan uses the Omarchy theme, Writan's own icon with any other theme
+ * (src-tauri/src/omarchy_icons.rs). The theme editor's preview doesn't change it. Off Omarchy, or
+ * before Omarchy's palette is read, there's nothing to say.
+ */
+function syncOmarchyIcon() {
+  // Once the changes made together have landed: on a first run, Omarchy's palette arrives a step
+  // before the Omarchy theme is put in use, and the icon shouldn't go out and back in between.
+  if (omarchyIconDue) return
+  omarchyIconDue = true
+  queueMicrotask(() => {
+    omarchyIconDue = false
+    const { light, dark, omarchy } = useAppearance.getState()
+    if (!isTauri || !omarchy) return
+    const on = (useWorkspace.getState().theme === 'dark' ? dark : light) === OMARCHY_THEME_ID
+    if (on === omarchyIcon) return
+    omarchyIcon = on
+    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('omarchy_icon', { on })).catch((err) => console.warn('Omarchy icon', err))
+  })
 }
 
 /** Dark pages in dark mode, in the theme's colors, unless the real pages are asked for. */

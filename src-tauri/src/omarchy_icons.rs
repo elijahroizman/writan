@@ -1,28 +1,36 @@
 //! Writan's icon in Omarchy's icon sets. Omarchy 4 draws the launcher's and dock's app icons from
 //! an icon set (Papercraft by default, or Arcade) in the colors of the theme in use, and a user's
 //! set with a built-in set's name is laid over it icon by icon, from
-//! `~/.config/omarchy/icons/<set>/<Icon= name>.svg.tpl`. On Omarchy, Writan puts its own drawings
-//! there (src-tauri/linux/omarchy-icons), and Omarchy draws them on every theme or set switch, as
-//! it does its own apps'. The Original set draws nothing, so the packaged icon shows under it.
+//! `~/.config/omarchy/icons/<set>/<Icon= name>.svg.tpl`. While Writan uses its Omarchy theme, it
+//! puts its own drawings there (src-tauri/linux/omarchy-icons), and Omarchy draws them on every
+//! theme or set switch, as it does its own apps'. With any other Writan theme, Writan takes them
+//! out again and its own icon shows. The interface says which (`omarchy_icon`, called from
+//! src/state/appearance.ts). The Original set draws nothing, so the packaged icon shows under it.
 //!
 //! Anywhere else this does nothing: no Omarchy theme folder (omarchy.rs), or an Omarchy without
 //! icon sets (Omarchy 3), means no write.
 //!
-//! Writan never overwrites a file it didn't write. A drawing it wrote starts with a comment naming
-//! its version, and only a file with an older version is replaced. A file someone deletes stays
-//! deleted: `omarchy-icons.json` in Writan's config folder records each set it has written to, and
-//! a set on that list doesn't get the file back.
+//! Writan never overwrites or deletes a file it didn't write. A drawing it wrote starts with a
+//! comment naming its version, and only a file with an older version is replaced. A file someone
+//! deletes stays deleted: `omarchy-icons.json` in Writan's config folder records each set it has
+//! written to, and a set on that list doesn't get the file back. Taking a drawing out for another
+//! theme takes the set off the list, so the Omarchy theme brings it back.
 
+#[cfg(any(target_os = "linux", test))]
 use std::collections::BTreeMap;
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(any(target_os = "linux", test))]
 /// The desktop entry's `Icon=` (Tauri names it after `mainBinaryName`).
 const FILE: &str = "writan.svg.tpl";
+#[cfg(any(target_os = "linux", test))]
 /// What every drawing Writan writes starts with, before its version.
 const MARK: &str = "<!-- Drawn by Writan, version ";
 
+#[cfg(any(target_os = "linux", test))]
 /// Omarchy's built-in sets Writan draws for, with the drawing for each.
 const SETS: [(&str, &str); 2] = [
     (
@@ -35,6 +43,7 @@ const SETS: [(&str, &str); 2] = [
     ),
 ];
 
+#[cfg(any(target_os = "linux", test))]
 /// The version in a drawing's opening comment, or None for a file Writan didn't write.
 fn version(text: &str) -> Option<u32> {
     let start = text.find(MARK)? + MARK.len();
@@ -45,6 +54,7 @@ fn version(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
 /// Whether to write `ours` over what's there (`None` when there's no file), given whether Writan
 /// has written to this set before.
 fn should_write(existing: Option<&str>, ours: &str, written_before: bool) -> bool {
@@ -67,6 +77,7 @@ fn omarchy_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/usr/share/omarchy"))
 }
 
+#[cfg(any(target_os = "linux", test))]
 /// Writes Writan's drawing into each set the Omarchy at `omarchy` has, under `user_sets`
 /// (`~/.config/omarchy/icons`). `record` is the list of sets written to before, which this
 /// updates. Returns whether anything was written.
@@ -121,6 +132,37 @@ fn install(omarchy: &Path, user_sets: &Path, record: &Path) -> bool {
     changed
 }
 
+#[cfg(any(target_os = "linux", test))]
+/// Takes Writan's drawings out of the sets under `user_sets`, leaving any file Writan didn't write,
+/// and takes those sets off `record`. Returns whether anything was removed.
+fn remove(user_sets: &Path, record: &Path) -> bool {
+    let mut written: BTreeMap<String, u32> = std::fs::read_to_string(record)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut changed = false;
+    for (set, _) in SETS {
+        let file = user_sets.join(set).join(FILE);
+        let ours = std::fs::symlink_metadata(&file)
+            .is_ok_and(|m| m.is_file() && m.len() <= 256 * 1024)
+            && std::fs::read_to_string(&file).is_ok_and(|text| version(&text).is_some());
+        if ours && std::fs::remove_file(&file).is_ok() {
+            changed = true;
+        }
+        // Only a drawing Writan took out comes back with the Omarchy theme. One the user deleted
+        // stays deleted, and stays on the list.
+        if ours && written.remove(set).is_some() {
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(json) = serde_json::to_string(&written) {
+            let _ = std::fs::write(record, json);
+        }
+    }
+    changed
+}
+
 /// Has Omarchy draw the set in use again, so the new icon shows without a theme switch.
 #[cfg(target_os = "linux")]
 fn redraw(omarchy: &Path) {
@@ -149,28 +191,46 @@ fn redraw(omarchy: &Path) {
         .status();
 }
 
-/// On Omarchy, puts Writan's icon into Omarchy's icon sets, on a thread of its own.
+/// One change at a time: a quick switch back and forth ends with the last one.
 #[cfg(target_os = "linux")]
-pub fn install_in_background<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
-    if crate::omarchy::current_dir().is_none() {
-        return;
-    }
-    let (Some(home), Ok(config)) = (
-        std::env::var_os("HOME").map(PathBuf::from),
-        app.path().app_config_dir(),
-    ) else {
-        return;
-    };
-    let _ = std::thread::Builder::new()
-        .name("omarchy-icons".into())
-        .spawn(move || {
+static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// On Omarchy, puts Writan's drawings into Omarchy's icon sets (`on`, while Writan uses its
+/// Omarchy theme) or takes them out (any other theme), and has Omarchy draw its icons again when
+/// that changed anything. Does nothing anywhere else, or in a run from source, which has no
+/// desktop entry to draw an icon for.
+#[tauri::command]
+pub async fn omarchy_icon<R: tauri::Runtime>(app: tauri::AppHandle<R>, on: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        if tauri::is_dev() || crate::omarchy::current_dir().is_none() {
+            return;
+        }
+        let (Some(home), Ok(config)) = (
+            std::env::var_os("HOME").map(PathBuf::from),
+            app.path().app_config_dir(),
+        ) else {
+            return;
+        };
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _one = SYNC.lock();
             let omarchy = omarchy_path();
             let user_sets = home.join(".config/omarchy/icons");
-            if install(&omarchy, &user_sets, &config.join("omarchy-icons.json")) {
+            let record = config.join("omarchy-icons.json");
+            let changed = if on {
+                install(&omarchy, &user_sets, &record)
+            } else {
+                remove(&user_sets, &record)
+            };
+            if changed {
                 redraw(&omarchy);
             }
-        });
+        })
+        .await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, on);
 }
 
 #[cfg(test)]
@@ -248,6 +308,26 @@ mod tests {
 
         // Deleted by the user: not written again.
         std::fs::remove_file(sets.join("papercraft").join(FILE)).unwrap();
+        assert!(!install(&omarchy, &sets, &record));
+        assert!(!sets.join("papercraft").join(FILE).exists());
+
+        // Another theme takes Writan's drawing out, leaving a file of the user's own, and the
+        // Omarchy theme brings it back.
+        let _ = std::fs::remove_file(&record);
+        std::fs::remove_dir_all(sets.join("papercraft")).unwrap();
+        assert!(install(&omarchy, &sets, &record));
+        assert!(remove(&sets, &record));
+        assert!(!sets.join("papercraft").join(FILE).exists());
+        assert_eq!(
+            std::fs::read_to_string(sets.join("arcade").join(FILE)).unwrap(),
+            "<svg/>"
+        );
+        assert!(!remove(&sets, &record));
+        assert!(install(&omarchy, &sets, &record));
+        assert!(sets.join("papercraft").join(FILE).exists());
+        // Deleted by the user, then another theme and back: still deleted.
+        std::fs::remove_file(sets.join("papercraft").join(FILE)).unwrap();
+        assert!(!remove(&sets, &record));
         assert!(!install(&omarchy, &sets, &record));
         assert!(!sets.join("papercraft").join(FILE).exists());
 
