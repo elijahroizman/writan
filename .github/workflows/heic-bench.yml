@@ -61,7 +61,10 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             # Peak memory of the test binary with nothing decoded, then with the six photos.
             /usr/bin/time -l "$bin" heic_upright 2>&1 | grep -E 'maximum resident'
-            for n in 1 2; do
-              for i in 1 2 3; do HEIC_BENCH_AT_ONCE=$n /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos,|maximum resident'; done
+            for way in thumbnail drawn; do
+              for n in 1 2; do
+                for i in 1 2 3; do echo "$way:"; WRITAN_HEIC_WAY=$way HEIC_BENCH_AT_ONCE=$n /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos,|maximum resident'; done
+              done
             done
+            WRITAN_HEIC_WAY=thumbnail "$bin" heic_system --nocapture 2>&1 | grep -E 'test heic|panicked'
           fi

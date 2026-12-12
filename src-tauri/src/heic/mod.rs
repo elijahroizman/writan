@@ -54,7 +54,7 @@ fn pixels(width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 /// The size of a stored width × height picture once turned upright by EXIF `orientation`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn upright_size(width: u32, height: u32, orientation: u16) -> (u32, u32) {
     if (5..=8).contains(&orientation) {
         (height, width)
@@ -66,7 +66,7 @@ fn upright_size(width: u32, height: u32, orientation: u16) -> (u32, u32) {
 /// The stored picture (RGBA, `width` × `height`) turned upright by EXIF `orientation`:
 /// 2 mirrors it, 3 turns it half way, 4 flips it, 5 mirrors it along its diagonal, 6 turns it a
 /// quarter clockwise, 7 mirrors it along the other diagonal and 8 turns it a quarter anticlockwise.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn upright(stored: &[u8], width: u32, height: u32, orientation: u16) -> Result<Vec<u8>, String> {
     let (w, h) = (width as usize, height as usize);
     let (out_w, out_h) = upright_size(width, height, orientation);
