@@ -109,6 +109,7 @@ struct LibraryPanel: View {
         NavigationStack {
             Form {
                 switch panel {
+                case .join, .pair, .folders: EmptyView()
                 case .create:
                     ForEach(Document.kinds) { doc in
                         Button { perform("new", doc.id) } label: {
@@ -140,7 +141,7 @@ struct LibraryPanel: View {
                     Brand()
                     Button("Create a document") { model.panel = .create }
                     Button("Open a file") { model.panel = nil; model.picker = true }
-                    Button("Join with a code") { perform("join") }
+                    Button("Join with a code") { model.panel = .join }
                 case .more:
                     if let doc = model.editor.current {
                         Section {

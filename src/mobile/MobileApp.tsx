@@ -1,14 +1,7 @@
-import {
-  useCallback,
-  lazy,
-  Suspense,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import { native, request } from "./device";
-import { publishTools } from "./native";
-import { PRESET_THEMES } from "../lib/themeRuntime";
+import { useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { native, request } from './device'
+import { publishTools } from './native'
+import { PRESET_THEMES } from '../lib/themeRuntime'
 import {
   Camera as CameraIcon,
   Check,
@@ -35,93 +28,76 @@ import {
   Share as ShareIcon,
   UsersRound,
   X,
-} from "lucide-react";
-import { EditorSlot } from "../components/EditorSlot";
-import { Dialogs } from "../components/Dialogs";
-import { KindIcon, Logo } from "../components/ui";
-import { usePanels } from "../components/Workbench";
-import { useSettings } from "../state/settings";
-import { Heading, Row, Toggle, Capture } from "./Controls";
-import { useAppearance } from "../state/appearance";
-import Appearance from "./Appearance";
-import { Camera } from "./Camera";
-import { ComputerList, Computers, type Machine } from "./Computers";
-import { usePreviews } from "../lib/previews/usePreviews";
-import {
-  useWorkspace,
-  getEditor,
-  HOME_TAB_ID,
-  type RecentFile,
-  type DocTab,
-} from "../state/workspace";
-import { useCollab, displayName, setDisplayName } from "../collab/state";
-import { KINDS, stripExtension } from "../lib/kinds";
-import { basename, showError } from "../lib/platform";
-import {
-  startAutosave,
-  flushAutosave,
-  autosaveBlocker,
-  useAutosaveStatus,
-} from "../lib/autosave";
-import { available, list, send } from "./files";
-import { useDialogs } from "../lib/dialogs";
-import { installDismissal } from "./gestures";
-import "./mobile.css";
+} from 'lucide-react'
+import { EditorSlot } from '../components/EditorSlot'
+import { Dialogs } from '../components/Dialogs'
+import { KindIcon, Logo } from '../components/ui'
+import { usePanels } from '../components/Workbench'
+import { useSettings } from '../state/settings'
+import { Heading, Row, Toggle, Capture } from './Controls'
+import { useAppearance } from '../state/appearance'
+import Appearance from './Appearance'
+import { Camera } from './Camera'
+import { ComputerList, Computers, type Machine } from './Computers'
+import { usePreviews } from '../lib/previews/usePreviews'
+import { useWorkspace, getEditor, HOME_TAB_ID, type RecentFile, type DocTab } from '../state/workspace'
+import { useCollab, displayName, setDisplayName } from '../collab/state'
+import { KINDS, stripExtension } from '../lib/kinds'
+import { basename, showError } from '../lib/platform'
+import { startAutosave, flushAutosave, autosaveBlocker, useAutosaveStatus } from '../lib/autosave'
+import { available, list, send } from './files'
+import { useDialogs } from '../lib/dialogs'
+import { installDismissal } from './gestures'
+import './mobile.css'
 
-const PeerAvatar = lazy(() =>
-  import("../collab/cursors").then((m) => ({ default: m.PeerAvatar })),
-);
-const store = useWorkspace.getState;
-useWorkspace.setState({ leftOpen: {}, rightOpen: {} });
+const PeerAvatar = lazy(() => import('../collab/cursors').then((m) => ({ default: m.PeerAvatar })))
+const store = useWorkspace.getState
+useWorkspace.setState({ leftOpen: {}, rightOpen: {} })
 const titles = {
-  create: "New",
-  settings: "Settings",
-  appearance: "Appearance",
-  actions: "Document",
-  join: "Join a document",
-  people: "People",
-  save: "Save a copy",
-  camera: "Camera",
-  welcome: "Welcome",
-  export: "Send a copy",
-  share: "Share document",
-};
-type Sheet = keyof typeof titles;
-type Open = (sheet: Sheet) => void;
-const fail = (e: unknown) =>
-  void showError(e instanceof Error ? e.message : String(e));
+  create: 'New',
+  settings: 'Settings',
+  appearance: 'Appearance',
+  actions: 'Document',
+  join: 'Join a document',
+  people: 'People',
+  save: 'Save a copy',
+  camera: 'Camera',
+  welcome: 'Welcome',
+  export: 'Send a copy',
+  share: 'Share document',
+}
+type Sheet = keyof typeof titles
+type Open = (sheet: Sheet) => void
+const fail = (e: unknown) => void showError(e instanceof Error ? e.message : String(e))
 const kinds = {
-  docx: "Word document",
-  xlsx: "Spreadsheet",
-  pptx: "Presentation",
-  md: "Markdown",
-  txt: "Plain text",
-};
-const pick = () => void store().openDialog().catch(fail);
+  docx: 'Word document',
+  xlsx: 'Spreadsheet',
+  pptx: 'Presentation',
+  md: 'Markdown',
+  txt: 'Plain text',
+}
+const pick = () => void store().openDialog().catch(fail)
 function kindIcon(kind: string) {
   return (
     <span className="m-kind" style={{ color: KINDS[kind].color }}>
       <KindIcon kind={kind} size={22} />
     </span>
-  );
+  )
 }
 function relative(time: number) {
-  const mins = Math.floor((Date.now() - time) / 60000);
-  if (mins < 1) return "Just now";
-  if (mins < 60) return mins + " min ago";
+  const mins = Math.floor((Date.now() - time) / 60000)
+  if (mins < 1) return 'Just now'
+  if (mins < 60) return mins + ' min ago'
   const date = new Date(time),
-    today = new Date();
+    today = new Date()
   if (date.toDateString() === today.toDateString())
     return date.toLocaleTimeString(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  today.setDate(today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return "Yesterday";
-  return date.toLocaleDateString(
-    undefined,
-    mins < 10080 ? { weekday: "long" } : { month: "short", day: "numeric" },
-  );
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+  today.setDate(today.getDate() - 1)
+  if (date.toDateString() === today.toDateString()) return 'Yesterday'
+  return date.toLocaleDateString(undefined, mins < 10080 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })
 }
 function Welcome({ open, close }: { open: Open; close: () => void }) {
   return (
@@ -134,8 +110,8 @@ function Welcome({ open, close }: { open: Open; close: () => void }) {
         No account needed.
       </p>
       <div className="m-fan" aria-hidden="true">
-        {["pptx", "xlsx", "docx"].map((k) => (
-          <div key={k} className={"m-thumb m-template m-" + k}>
+        {['pptx', 'xlsx', 'docx'].map((k) => (
+          <div key={k} className={'m-thumb m-template m-' + k}>
             <div>
               <i />
               <i />
@@ -146,73 +122,63 @@ function Welcome({ open, close }: { open: Open; close: () => void }) {
           </div>
         ))}
       </div>
-      <button className="m-primary" onClick={() => open("create")}>
+      <button className="m-primary" onClick={() => open('create')}>
         Create a document
       </button>
       <button
         className="m-primary m-quiet"
         onClick={() => {
-          close();
-          pick();
+          close()
+          pick()
         }}
       >
         Open a file
       </button>
-      <button onClick={() => open("join")}>Join with a code</button>
+      <button onClick={() => open('join')}>Join with a code</button>
     </div>
-  );
+  )
 }
 function Library({ open }: { open: Open }) {
-  const recents = useWorkspace((s) => s.recents);
-  const tabs = useWorkspace((s) => s.tabs);
-  const sessions = useCollab();
-  const [page, go] = useState<"Home" | "Browse" | "Shared" | "Search">("Home");
-  const [remote, showRemote] = useState<{ machine?: Machine }>();
-  const computers = (
-    <ComputerList show={(machine) => showRemote({ machine })} />
-  );
-  const [files, setFiles] = useState<RecentFile[]>([]);
-  const [search, filter] = useState("");
-  const [rows, layout] = useState(false);
-  const home = page === "Home",
-    searching = page === "Search";
+  const recents = useWorkspace((s) => s.recents)
+  const tabs = useWorkspace((s) => s.tabs)
+  const sessions = useCollab()
+  const [page, go] = useState<'Home' | 'Browse' | 'Shared' | 'Search'>('Home')
+  const [remote, showRemote] = useState<{ machine?: Machine }>()
+  const computers = <ComputerList show={(machine) => showRemote({ machine })} />
+  const [files, setFiles] = useState<RecentFile[]>([])
+  const [search, filter] = useState('')
+  const [rows, layout] = useState(false)
+  const home = page === 'Home',
+    searching = page === 'Search'
   useEffect(() => {
-    if (searching) void list().then(setFiles).catch(fail);
-  }, [searching, recents]);
-  const hit = (name: string) =>
-    name.toLowerCase().includes(search.toLowerCase());
+    if (searching) void list().then(setFiles).catch(fail)
+  }, [searching, recents])
+  const hit = (name: string) => name.toLowerCase().includes(search.toLowerCase())
   const shown = home
     ? recents.filter((f) => !tabs.some((t) => t.path === f.path))
     : searching
       ? files.filter((f) => hit(basename(f.path)))
-      : [];
-  const shots = usePreviews(shown);
-  const shared = tabs.filter((t) => sessions[t.id]);
+      : []
+  const shots = usePreviews(shown)
+  const shared = tabs.filter((t) => sessions[t.id])
   if (remote)
     return (
       <div className="m-library m-subpage">
-        <Computers
-          initial={remote.machine}
-          close={() => showRemote(undefined)}
-        />
+        <Computers initial={remote.machine} close={() => showRemote(undefined)} />
       </div>
-    );
+    )
   function searchPage() {
-    filter("");
-    go("Search");
+    filter('')
+    go('Search')
   }
   return (
-    <div className={searching ? "m-library m-subpage" : "m-library"}>
+    <div className={searching ? 'm-library m-subpage' : 'm-library'}>
       {home ? (
         <>
           <header className="m-brand">
             <Logo size={39} variant="mark" />
             <h1>Writan</h1>
-            <button
-              className="m-circle"
-              aria-label="Settings"
-              onClick={() => open("settings")}
-            >
+            <button className="m-circle" aria-label="Settings" onClick={() => open('settings')}>
               <Settings />
             </button>
           </header>
@@ -224,15 +190,11 @@ function Library({ open }: { open: Open }) {
       ) : (
         <Heading
           back
-          close={searching ? () => go("Home") : undefined}
+          close={searching ? () => go('Home') : undefined}
           title={page}
           action={
-            page === "Browse" ? (
-              <button
-                aria-label="Search"
-                className="m-circle"
-                onClick={searchPage}
-              >
+            page === 'Browse' ? (
+              <button aria-label="Search" className="m-circle" onClick={searchPage}>
                 <Search />
               </button>
             ) : undefined
@@ -240,7 +202,7 @@ function Library({ open }: { open: Open }) {
         />
       )}
       <div className="m-scroll" key={page}>
-        {page === "Browse" ? (
+        {page === 'Browse' ? (
           <>
             <h3>Locations</h3>
             <div className="m-group">
@@ -250,21 +212,16 @@ function Library({ open }: { open: Open }) {
             </div>
             {computers}
           </>
-        ) : page === "Shared" ? (
+        ) : page === 'Shared' ? (
           <>
-            <button className="m-primary" onClick={() => open("join")}>
+            <button className="m-primary" onClick={() => open('join')}>
               <UsersRound />
               Join with a code
             </button>
             <h3>Editing together</h3>
             <div className="m-group">
               {shared.map((t) => (
-                <Row
-                  key={t.id}
-                  icon={kindIcon(t.kind)}
-                  detail={sessions[t.id].status}
-                  onClick={() => store().activate(t.id)}
-                >
+                <Row key={t.id} icon={kindIcon(t.kind)} detail={sessions[t.id].status} onClick={() => store().activate(t.id)}>
                   {t.title}
                 </Row>
               ))}
@@ -288,18 +245,18 @@ function Library({ open }: { open: Open }) {
                 </label>
                 <h3>Actions</h3>
                 <div className="m-group">
-                  {hit("New document") && (
-                    <Row icon={<FilePlus />} onClick={() => open("create")}>
+                  {hit('New document') && (
+                    <Row icon={<FilePlus />} onClick={() => open('create')}>
                       New document
                     </Row>
                   )}
-                  {hit("Join with a code") && (
-                    <Row icon={<UsersRound />} onClick={() => open("join")}>
+                  {hit('Join with a code') && (
+                    <Row icon={<UsersRound />} onClick={() => open('join')}>
                       Join with a code
                     </Row>
                   )}
-                  {hit("Scan a document") && (
-                    <Row icon={<CameraIcon />} onClick={() => open("camera")}>
+                  {hit('Scan a document') && (
+                    <Row icon={<CameraIcon />} onClick={() => open('camera')}>
                       Scan a document
                     </Row>
                   )}
@@ -318,10 +275,7 @@ function Library({ open }: { open: Open }) {
                         <span>{t.title}</span>
                         {t.dirty && <b aria-label="Unsaved">•</b>}
                       </button>
-                      <button
-                        aria-label={"Close " + t.title}
-                        onClick={() => void store().closeTab(t.id)}
-                      >
+                      <button aria-label={'Close ' + t.title} onClick={() => void store().closeTab(t.id)}>
                         <X size={16} />
                       </button>
                     </div>
@@ -332,26 +286,16 @@ function Library({ open }: { open: Open }) {
             {home && (shown.length > 0 || !tabs.length) && (
               <div className="m-heading">
                 <h2>Recent</h2>
-                <button
-                  aria-label={rows ? "Show grid" : "Show list"}
-                  onClick={() => layout(!rows)}
-                >
+                <button aria-label={rows ? 'Show grid' : 'Show list'} onClick={() => layout(!rows)}>
                   {rows ? <LayoutGrid /> : <List />}
                 </button>
               </div>
             )}
-            <div className={"m-grid" + (rows || !home ? " m-list" : "")}>
+            <div className={'m-grid' + (rows || !home ? ' m-list' : '')}>
               {shown.map((f) => (
-                <button
-                  key={f.path}
-                  onClick={() => void store().openPaths([f.path]).catch(fail)}
-                >
+                <button key={f.path} onClick={() => void store().openPaths([f.path]).catch(fail)}>
                   <div className="m-thumb">
-                    {shots.has(f.path) ? (
-                      <img src={shots.get(f.path)!.url} alt="" />
-                    ) : (
-                      <KindIcon kind={f.kind} size={46} />
-                    )}
+                    {shots.has(f.path) ? <img src={shots.get(f.path)!.url} alt="" /> : <KindIcon kind={f.kind} size={46} />}
                   </div>
                   <div>
                     {kindIcon(f.kind)}
@@ -380,61 +324,40 @@ function Library({ open }: { open: Open }) {
           <nav>
             {(
               [
-                ["Home", LayoutGrid],
-                ["Browse", Folder],
-                ["Shared", UsersRound],
+                ['Home', LayoutGrid],
+                ['Browse', Folder],
+                ['Shared', UsersRound],
               ] as const
             ).map(([name, Icon]) => (
-              <button
-                key={name}
-                aria-pressed={page === name}
-                onClick={() => go(name)}
-              >
+              <button key={name} aria-pressed={page === name} onClick={() => go(name)}>
                 <Icon />
                 {name}
               </button>
             ))}
           </nav>
-          <button
-            className="m-circle"
-            aria-label="Camera"
-            onClick={() => open("camera")}
-          >
+          <button className="m-circle" aria-label="Camera" onClick={() => open('camera')}>
             <CameraIcon size={27} />
           </button>
-          <button
-            className="m-circle m-blue"
-            aria-label="New document"
-            onClick={() => open("create")}
-          >
+          <button className="m-circle m-blue" aria-label="New document" onClick={() => open('create')}>
             <Plus size={32} />
           </button>
         </div>
       )}
     </div>
-  );
+  )
 }
 function SettingsPage({ open }: { open: Open }) {
-  const theme = useWorkspace((s) => s.theme);
-  const autosave = useSettings((s) => s.autosave.enabled);
-  const [name, setName] = useState(displayName);
-  const [detect, setDetect] = useState(
-    () => localStorage.getItem("mobile.detect") !== "off",
-  );
+  const theme = useWorkspace((s) => s.theme)
+  const autosave = useSettings((s) => s.autosave.enabled)
+  const [name, setName] = useState(displayName)
+  const [detect, setDetect] = useState(() => localStorage.getItem('mobile.detect') !== 'off')
   return (
     <>
       <div className="m-group">
-        <Row
-          icon={<Palette />}
-          detail={theme === "dark" ? "Dark" : "Light"}
-          onClick={() => open("appearance")}
-        >
+        <Row icon={<Palette />} detail={theme === 'dark' ? 'Dark' : 'Light'} onClick={() => open('appearance')}>
           Appearance
         </Row>
-        <Toggle
-          checked={autosave}
-          change={(enabled) => useSettings.getState().setAutosave({ enabled })}
-        >
+        <Toggle checked={autosave} change={(enabled) => useSettings.getState().setAutosave({ enabled })}>
           <Clock />
           Autosave
         </Toggle>
@@ -450,8 +373,8 @@ function SettingsPage({ open }: { open: Open }) {
             value={name}
             maxLength={48}
             onChange={(e) => {
-              setName(e.target.value);
-              setDisplayName(e.target.value);
+              setName(e.target.value)
+              setDisplayName(e.target.value)
             }}
           />
         </label>
@@ -461,8 +384,8 @@ function SettingsPage({ open }: { open: Open }) {
         <Toggle
           checked={detect}
           change={(v) => {
-            localStorage.setItem("mobile.detect", v ? "on" : "off");
-            setDetect(v);
+            localStorage.setItem('mobile.detect', v ? 'on' : 'off')
+            setDetect(v)
           }}
         >
           <ScanLine />
@@ -471,36 +394,36 @@ function SettingsPage({ open }: { open: Open }) {
       </div>
       <p>Handoff codes are detected on this device.</p>
       <div className="m-group">
-        <Row icon={<ArrowRight />} onClick={() => open("welcome")}>
+        <Row icon={<ArrowRight />} onClick={() => open('welcome')}>
           Welcome to Writan
         </Row>
       </div>
     </>
-  );
+  )
 }
 function Join({ initial, close }: { initial: string; close: () => void }) {
-  const [name, setName] = useState(displayName);
-  const [code, setCode] = useState(initial);
-  const [waiting, setWaiting] = useState(false);
-  const [error, setError] = useState("");
-  const cancelled = useRef(false);
+  const [name, setName] = useState(displayName)
+  const [code, setCode] = useState(initial)
+  const [waiting, setWaiting] = useState(false)
+  const [error, setError] = useState('')
+  const cancelled = useRef(false)
   useEffect(() => {
-    cancelled.current = false;
+    cancelled.current = false
     return () => {
-      cancelled.current = true;
-    };
-  }, []);
+      cancelled.current = true
+    }
+  }, [])
   async function connect() {
-    setWaiting(true);
-    setError("");
+    setWaiting(true)
+    setError('')
     try {
-      const { join } = await import("../collab/session");
-      setDisplayName(name);
-      await join(code, name.trim(), () => cancelled.current);
-      if (!cancelled.current) close();
+      const { join } = await import('../collab/session')
+      setDisplayName(name)
+      await join(code, name.trim(), () => cancelled.current)
+      if (!cancelled.current) close()
     } catch (e) {
-      setWaiting(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setWaiting(false)
+      setError(e instanceof Error ? e.message : String(e))
     }
   }
   if (waiting)
@@ -511,12 +434,12 @@ function Join({ initial, close }: { initial: string; close: () => void }) {
         <p>The document will open as soon as the host lets you in.</p>
         <button onClick={close}>Cancel request</button>
       </div>
-    );
+    )
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        void connect();
+        e.preventDefault()
+        void connect()
       }}
     >
       <section className="m-intro">
@@ -527,13 +450,7 @@ function Join({ initial, close }: { initial: string; close: () => void }) {
       <div className="m-group">
         <label className="m-row">
           Your name
-          <input
-            required
-            aria-label="Your name"
-            value={name}
-            maxLength={48}
-            onChange={(e) => setName(e.target.value)}
-          />
+          <input required aria-label="Your name" value={name} maxLength={48} onChange={(e) => setName(e.target.value)} />
         </label>
       </div>
       <label className="m-digits">
@@ -546,56 +463,44 @@ function Join({ initial, close }: { initial: string; close: () => void }) {
           inputMode="numeric"
           autoComplete="one-time-code"
           value={code}
-          onChange={(e) =>
-            setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-          }
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
         />
       </label>
       {error && <p role="alert">{error}</p>}
-      <button
-        className="m-primary"
-        disabled={!name.trim() || code.length !== 6}
-      >
+      <button className="m-primary" disabled={!name.trim() || code.length !== 6}>
         Ask to join
       </button>
     </form>
-  );
+  )
 }
 
 async function share(tab: DocTab, pdf = false) {
-  const { tabToPdf, readTabBytes } = await import("../lib/convert");
-  const name = tab.path
-    ? basename(tab.path)
-    : tab.title + "." + KINDS[tab.kind].extensions[0];
-  if (!getEditor(tab.id)) throw Error("Wait for the file to finish opening.");
-  await send(
-    pdf ? tab.title + ".pdf" : name,
-    pdf ? await tabToPdf(tab) : await readTabBytes(tab),
-  );
+  const { tabToPdf, readTabBytes } = await import('../lib/convert')
+  const name = tab.path ? basename(tab.path) : tab.title + '.' + KINDS[tab.kind].extensions[0]
+  if (!getEditor(tab.id)) throw Error('Wait for the file to finish opening.')
+  await send(pdf ? tab.title + '.pdf' : name, pdf ? await tabToPdf(tab) : await readTabBytes(tab))
 }
 
 function Save({ tab, close }: { tab: DocTab; close: () => void }) {
-  const [name, setName] = useState(tab.title);
-  const [busy, setBusy] = useState(false);
-  const ext = KINDS[tab.kind].extensions[0];
+  const [name, setName] = useState(tab.title)
+  const [busy, setBusy] = useState(false)
+  const ext = KINDS[tab.kind].extensions[0]
   async function save() {
-    setBusy(true);
+    setBusy(true)
     try {
-      const path = await available(
-        name.trim().replace(new RegExp("\\." + ext + "$", "i"), "") + "." + ext,
-      );
-      if (await store().save(tab.id, { to: path })) close();
+      const path = await available(name.trim().replace(new RegExp('\\.' + ext + '$', 'i'), '') + '.' + ext)
+      if (await store().save(tab.id, { to: path })) close()
     } catch (e) {
-      fail(e);
+      fail(e)
     } finally {
-      setBusy(false);
+      setBusy(false)
     }
   }
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        void save();
+        e.preventDefault()
+        void save()
       }}
     >
       <input
@@ -611,106 +516,88 @@ function Save({ tab, close }: { tab: DocTab; close: () => void }) {
         Save
       </button>
     </form>
-  );
+  )
 }
 
 export default function MobileApp() {
-  useEffect(installDismissal, []);
-  const tabs = useWorkspace((s) => s.tabs);
-  const id = useWorkspace((s) => s.activeId);
-  const tab = tabs.find((t) => t.id === id);
-  const panels = usePanels((s) => s[id]);
-  const session = useCollab((s) => s[id]);
+  useEffect(installDismissal, [])
+  const tabs = useWorkspace((s) => s.tabs)
+  const id = useWorkspace((s) => s.activeId)
+  const tab = tabs.find((t) => t.id === id)
+  const panels = usePanels((s) => s[id])
+  const session = useCollab((s) => s[id])
   const [sheet, open] = useState<Sheet | undefined>(() =>
-    !native &&
-    !store().recents.length &&
-    !localStorage.getItem("mobile.welcome")
-      ? "welcome"
-      : undefined,
-  );
-  const [focus, setFocus] = useState(false);
-  const saveStatus = useAutosaveStatus((s) => s[id]);
-  const [typing, setTyping] = useState(false);
-  const mode = useWorkspace((s) => s.theme);
-  const defaultTheme = useAppearance((s) => s[mode] === "workspace");
-  const insert = useRef<((file: File) => Promise<void>) | undefined>(undefined);
+    !native && !store().recents.length && !localStorage.getItem('mobile.welcome') ? 'welcome' : undefined,
+  )
+  const [focus, setFocus] = useState(false)
+  const saveStatus = useAutosaveStatus((s) => s[id])
+  const [typing, setTyping] = useState(false)
+  const mode = useWorkspace((s) => s.theme)
+  const defaultTheme = useAppearance((s) => s[mode] === 'workspace')
+  const insert = useRef<((file: File) => Promise<void>) | undefined>(undefined)
   const capture = useCallback((fn: (file: File) => Promise<void>) => {
-    insert.current = fn;
-    open("camera");
-  }, []);
-  const [pdf, setPdf] = useState(false);
-  const page =
-    sheet === "settings" ||
-    sheet === "appearance" ||
-    sheet === "join" ||
-    sheet === "welcome";
+    insert.current = fn
+    open('camera')
+  }, [])
+  const [pdf, setPdf] = useState(false)
+  const page = sheet === 'settings' || sheet === 'appearance' || sheet === 'join' || sheet === 'welcome'
   useEffect(() => {
-    if (sheet === "welcome") localStorage.setItem("mobile.welcome", "seen");
-  }, [sheet]);
+    if (sheet === 'welcome') localStorage.setItem('mobile.welcome', 'seen')
+  }, [sheet])
   useEffect(() => {
-    if (sheet !== "camera") insert.current = undefined;
-  }, [sheet]);
-  const [code, setCode] = useState("");
+    if (sheet !== 'camera') insert.current = undefined
+  }, [sheet])
+  const [code, setCode] = useState('')
   const close = () => {
-    open(undefined);
-    setCode("");
-  };
+    open(undefined)
+    setCode('')
+  }
   const dismissPanel = () => {
-    if (panels?.leftOpen) store().toggleLeft();
-    if (panels?.rightOpen) store().toggleRight();
-  };
+    if (panels?.leftOpen) store().toggleLeft()
+    if (panels?.rightOpen) store().toggleRight()
+  }
   useEffect(() => {
-    const stop = startAutosave();
-    const root = document.documentElement;
-    if (native) return stop;
+    const stop = startAutosave()
+    const root = document.documentElement
+    if (native) return stop
     const resize = () => {
-      const vp = window.visualViewport;
-      root.toggleAttribute(
-        "data-software-keyboard",
-        !!vp && innerHeight - vp.height > 110,
-      );
-      root.style.setProperty("--mobile-h", (vp?.height ?? innerHeight) + "px");
-      root.style.setProperty("--mobile-y", (vp?.offsetTop ?? 0) + "px");
-    };
-    resize();
-    visualViewport?.addEventListener("resize", resize);
-    visualViewport?.addEventListener("scroll", resize);
+      const vp = window.visualViewport
+      root.toggleAttribute('data-software-keyboard', !!vp && innerHeight - vp.height > 110)
+      root.style.setProperty('--mobile-h', (vp?.height ?? innerHeight) + 'px')
+      root.style.setProperty('--mobile-y', (vp?.offsetTop ?? 0) + 'px')
+    }
+    resize()
+    visualViewport?.addEventListener('resize', resize)
+    visualViewport?.addEventListener('scroll', resize)
     return () => {
-      stop();
-      visualViewport?.removeEventListener("resize", resize);
-      visualViewport?.removeEventListener("scroll", resize);
-    };
-  }, []);
-  const [remote, setRemote] = useState<Machine | null | undefined>();
-  const [keyboard, setKeyboard] = useState(false);
-  const [canFind, setCanFind] = useState(false);
-  const sessions = useCollab();
-  const dialog = useDialogs((s) => !!s.queue.length);
-  const appearance = useAppearance();
-  const theme = useWorkspace((s) => s.themeMode);
-  const autosave = useSettings((s) => s.autosave.enabled);
-  const covered =
-    !!sheet ||
-    remote !== undefined ||
-    dialog ||
-    !!panels?.leftOpen ||
-    !!panels?.rightOpen;
+      stop()
+      visualViewport?.removeEventListener('resize', resize)
+      visualViewport?.removeEventListener('scroll', resize)
+    }
+  }, [])
+  const [keyboard, setKeyboard] = useState(false)
+  const [canFind, setCanFind] = useState(false)
+  const sessions = useCollab()
+  const dialog = useDialogs((s) => !!s.queue.length)
+  const appearance = useAppearance()
+  const theme = useWorkspace((s) => s.themeMode)
+  const autosave = useSettings((s) => s.autosave.enabled)
+  const covered = !!sheet || dialog || !!panels?.leftOpen || !!panels?.rightOpen
   useEffect(() => {
-    if (!native) return;
-    const selected = [...PRESET_THEMES, ...appearance.custom].find(
-      (t) => t.id === appearance[mode],
-    );
-    void request("settings", {
+    if (!native) return
+    const selected = [...PRESET_THEMES, ...appearance.custom].find((t) => t.id === appearance[mode])
+    void request('settings', {
       theme,
       autosave,
-      accent: selected?.id === "workspace" ? "#2375f7" : selected?.accent,
+      accent: selected?.id === 'workspace' ? '#2375f7' : selected?.accent,
+      machines: JSON.parse(localStorage.getItem('mobile.computers') || '[]'),
       name: displayName(),
-      detect: localStorage.getItem("mobile.detect") !== "off",
-    });
-  }, [theme, mode, appearance, autosave, remote]);
+      detect: localStorage.getItem('mobile.detect') !== 'off',
+    })
+  }, [theme, mode, appearance, autosave])
   useEffect(() => {
-    if (!native) return;
-    void request("state", {
+    if (!native) return
+    void request('state', {
       active: id,
       tabs: tabs.map(({ id, title, path, kind, dirty }) => ({
         id,
@@ -723,138 +610,134 @@ export default function MobileApp() {
       typing,
       focus,
       covered,
-      status: saveStatus?.state || "",
+      status: saveStatus?.state || '',
       canFind,
-    });
-  }, [id, tabs, typing, focus, covered, sessions, saveStatus, canFind]);
+    })
+  }, [id, tabs, typing, focus, covered, sessions, saveStatus, canFind])
   useEffect(() => {
-    if (native && tab)
-      return publishTools(id, tab.kind, keyboard, () =>
-        setCanFind(!!getEditor(id)?.find),
-      );
-  }, [id, tab?.kind, keyboard]);
+    if (native && tab) return publishTools(id, tab.kind, keyboard, () => setCanFind(!!getEditor(id)?.find))
+  }, [id, tab?.kind, keyboard])
   useEffect(() => {
-    if (!native) return;
-    let live = true;
+    if (!native) return
+    let live = true
+    let attempt = 0
     Object.assign(window, {
-      writan: async ({
-        action,
-        value,
-        id,
-      }: {
-        action: string;
-        value: string | string[] | boolean;
-        id: string;
-      }) => {
-        const s = store();
-        const doc = s.tabs.find((t) => t.id === id);
-        const text = String(value);
+      writan: async ({ action, value, id }: { action: string; value: string | string[] | boolean; id: string }) => {
+        const s = store()
+        const doc = s.tabs.find((t) => t.id === id)
+        const text = String(value)
         try {
           switch (action) {
-            case "keyboard":
-              document.documentElement.toggleAttribute(
-                "data-software-keyboard",
-                !!value,
-              );
-              setKeyboard(!!value);
-              break;
-            case "open":
-              if (Array.isArray(value)) await s.openPaths(value);
-              break;
-            case "new":
-              s.newDocument(text);
-              break;
-            case "activate":
-              s.activate(text);
-              break;
-            case "close":
-              await s.closeTab(text);
-              break;
-            case "flush":
-              await flushAutosave();
-              break;
-            case "home":
-              (document.activeElement as HTMLElement)?.blur();
-              s.activate(HOME_TAB_ID);
-              break;
-            case "tool":
+            case 'keyboard':
+              document.documentElement.toggleAttribute('data-software-keyboard', !!value)
+              setKeyboard(!!value)
+              break
+            case 'open':
+              if (Array.isArray(value)) await s.openPaths(value)
+              break
+            case 'new':
+              s.newDocument(text)
+              break
+            case 'activate':
+              s.activate(text)
+              break
+            case 'close':
+              await s.closeTab(text)
+              break
+            case 'flush':
+              await flushAutosave()
+              break
+            case 'home':
+              ;(document.activeElement as HTMLElement)?.blur()
+              s.activate(HOME_TAB_ID)
+              break
+            case 'tool':
               if (id === s.activeId)
-                document
-                  .querySelector<HTMLButtonElement>(
-                    '.view[data-active=true] [data-ios-tool="' +
-                      CSS.escape(text) +
-                      '"]',
-                  )
-                  ?.click();
-              break;
-            case "focus":
-              setFocus(true);
-              break;
-            case "find":
-              (getEditor(id)?.replace ?? getEditor(id)?.find)?.();
-              break;
-            case "review":
-              getEditor(id)?.actions?.["mobile.review"]?.();
-              break;
-            case "save":
-              await s.save(id);
-              break;
-            case "saveAs":
+                document.querySelector<HTMLButtonElement>('.view[data-active=true] [data-ios-tool="' + CSS.escape(text) + '"]')?.click()
+              break
+            case 'focus':
+              setFocus(true)
+              break
+            case 'find':
+              ;(getEditor(id)?.replace ?? getEditor(id)?.find)?.()
+              break
+            case 'review':
+              getEditor(id)?.actions?.['mobile.review']?.()
+              break
+            case 'save':
+              await s.save(id)
+              break
+            case 'saveAs':
               if (doc) {
-                const ext = KINDS[doc.kind].extensions[0];
+                const ext = KINDS[doc.kind].extensions[0]
                 const base = text
                   .trim()
                   .toLowerCase()
-                  .endsWith("." + ext)
+                  .endsWith('.' + ext)
                   ? text.trim().slice(0, -ext.length - 1)
-                  : text.trim();
-                await s.save(id, { to: await available(base + "." + ext) });
+                  : text.trim()
+                await s.save(id, { to: await available(base + '.' + ext) })
               }
-              break;
-            case "export":
-              if (doc) await share(doc, !!value);
-              break;
-            case "computers":
-              setRemote(null);
-              break;
-            case "name":
-              setDisplayName(text);
-              break;
-            case "autosave":
-              useSettings.getState().setAutosave({ enabled: !!value });
-              break;
-            case "detect":
-              localStorage.setItem("mobile.detect", value ? "on" : "off");
-              break;
-            case "appearance":
-            case "camera":
-            case "join":
-            case "people":
-              open(action);
-              break;
+              break
+            case 'export':
+              if (doc) await share(doc, !!value)
+              break
+            case 'joinCode': {
+              if (!Array.isArray(value)) break
+              const current = ++attempt
+              const [code, name] = value
+              try {
+                const { join } = await import('../collab/session')
+                setDisplayName(name)
+                await join(code, name.trim(), () => current !== attempt)
+                if (current === attempt) await request('joined')
+              } catch (e) {
+                if (current === attempt) await request('joinError', { message: e instanceof Error ? e.message : String(e) })
+              }
+              break
+            }
+            case 'cancelJoin':
+              attempt++
+              window.dispatchEvent(new Event('cancelWritanJoin'))
+              break
+            case 'name':
+              setDisplayName(text)
+              break
+            case 'autosave':
+              useSettings.getState().setAutosave({ enabled: !!value })
+              break
+            case 'detect':
+              localStorage.setItem('mobile.detect', value ? 'on' : 'off')
+              break
+            case 'appearance':
+            case 'camera':
+            case 'join':
+            case 'people':
+              open(action)
+              break
           }
         } catch (e) {
-          await request("error", {
+          await request('error', {
             message: e instanceof Error ? e.message : String(e),
-          });
+          })
         }
       },
-    });
+    })
     queueMicrotask(() => {
-      if (live) void request("ready");
-    });
+      if (live) void request('ready')
+    })
     return () => {
-      live = false;
-    };
-  }, []);
+      live = false
+    }
+  }, [])
   const save = () =>
     tab?.path
       ? void store()
           .save(id)
           .then((ok) => {
-            if (ok) close();
+            if (ok) close()
           })
-      : open("save");
+      : open('save')
   return (
     <div
       className="app mobile"
@@ -862,21 +745,12 @@ export default function MobileApp() {
       data-default={defaultTheme}
       data-focus={focus || undefined}
       onFocus={(e) => {
-        if (
-          e.target.matches(
-            ".wp-input,.formula-input,[contenteditable=true],textarea",
-          )
-        )
-          setTyping(true);
+        if (e.target.matches('.wp-input,.formula-input,[contenteditable=true],textarea')) setTyping(true)
       }}
       onBlur={() => setTyping(false)}
     >
       {focus && (
-        <button
-          className="m-exit-focus"
-          aria-label="Leave focus"
-          onClick={() => setFocus(false)}
-        >
+        <button className="m-exit-focus" aria-label="Leave focus" onClick={() => setFocus(false)}>
           <X />
         </button>
       )}
@@ -886,8 +760,8 @@ export default function MobileApp() {
         onClickCapture={
           focus
             ? (e) => {
-                e.stopPropagation();
-                setFocus(false);
+                e.stopPropagation()
+                setFocus(false)
               }
             : undefined
         }
@@ -898,13 +772,13 @@ export default function MobileApp() {
               aria-label="Home"
               className="m-circle"
               onClick={() => {
-                dismissPanel();
-                store().activate(HOME_TAB_ID);
+                dismissPanel()
+                store().activate(HOME_TAB_ID)
               }}
             >
               <ChevronLeft />
             </button>
-            <button className="m-title" onClick={() => open("actions")}>
+            <button className="m-title" onClick={() => open('actions')}>
               <span>{tab.title}</span>
               <ChevronDown size={16} />
               {session && <small>{session.status}</small>}
@@ -920,32 +794,22 @@ export default function MobileApp() {
               </button>
             ) : (
               <>
-                {!session &&
-                  (!tab.path ||
-                    (tab.dirty &&
-                      (autosaveBlocker(tab) ||
-                        saveStatus?.state === "error"))) && (
-                    <button className="m-save" onClick={save}>
-                      Save
-                    </button>
-                  )}
+                {!session && (!tab.path || (tab.dirty && (autosaveBlocker(tab) || saveStatus?.state === 'error'))) && (
+                  <button className="m-save" onClick={save}>
+                    Save
+                  </button>
+                )}
                 <div className="m-more">
-                  {["docx", "xlsx", "pptx"].includes(tab.kind) ? (
-                    <button
-                      aria-label={session ? "People" : "Share"}
-                      onClick={() => open(session ? "people" : "share")}
-                    >
+                  {['docx', 'xlsx', 'pptx'].includes(tab.kind) ? (
+                    <button aria-label={session ? 'People' : 'Share'} onClick={() => open(session ? 'people' : 'share')}>
                       <UsersRound />
                     </button>
                   ) : (
-                    <button
-                      aria-label="Share a copy"
-                      onClick={() => void share(tab).catch(fail)}
-                    >
+                    <button aria-label="Share a copy" onClick={() => void share(tab).catch(fail)}>
                       <ShareIcon />
                     </button>
                   )}
-                  <button aria-label="More" onClick={() => open("actions")}>
+                  <button aria-label="More" onClick={() => open('actions')}>
                     <Ellipsis />
                   </button>
                 </div>
@@ -960,48 +824,17 @@ export default function MobileApp() {
             {tabs.map((t) => (
               <EditorSlot key={t.id} tab={t} active={t.id === id} />
             ))}
-            {(panels?.leftOpen || panels?.rightOpen) && (
-              <button
-                className="m-dismiss"
-                aria-label="Dismiss panel"
-                onClick={dismissPanel}
-              />
-            )}
+            {(panels?.leftOpen || panels?.rightOpen) && <button className="m-dismiss" aria-label="Dismiss panel" onClick={dismissPanel} />}
           </div>
         </Capture.Provider>
       </div>
-      {remote !== undefined && (
-        <div className="m-library m-subpage">
-          {remote === null ? (
-            <>
-              <Heading
-                title="Computers"
-                back
-                close={() => setRemote(undefined)}
-              />
-              <div className="m-scroll">
-                <ComputerList
-                  show={(machine) =>
-                    setRemote(machine ?? { id: "", name: "", addr: null })
-                  }
-                />
-              </div>
-            </>
-          ) : (
-            <Computers
-              initial={remote.id ? remote : undefined}
-              close={() => setRemote(undefined)}
-            />
-          )}
-        </div>
-      )}
-      {sheet === "camera" ? (
+      {sheet === 'camera' ? (
         <Camera
           insert={insert.current}
           close={close}
           join={(c) => {
-            setCode(c);
-            open("join");
+            setCode(c)
+            open('join')
           }}
         />
       ) : (
@@ -1009,38 +842,25 @@ export default function MobileApp() {
           <div
             className="m-backdrop"
             onClick={(e) => {
-              if (e.target === e.currentTarget) close();
+              if (e.target === e.currentTarget) close()
             }}
           >
-            <section
-              role="dialog"
-              aria-modal="true"
-              aria-label={titles[sheet]}
-              className={"m-sheet" + (page ? " m-page" : "")}
-            >
-              {sheet === "appearance" ? (
-                <Appearance
-                  back={() => (native ? close() : open("settings"))}
-                />
-              ) : sheet === "welcome" ? (
+            <section role="dialog" aria-modal="true" aria-label={titles[sheet]} className={'m-sheet' + (page ? ' m-page' : '')}>
+              {sheet === 'appearance' ? (
+                <Appearance back={() => (native ? close() : open('settings'))} />
+              ) : sheet === 'welcome' ? (
                 <Welcome open={open} close={close} />
               ) : (
                 <>
                   <Heading
                     back={page}
-                    title={
-                      sheet === "actions"
-                        ? tab!.title
-                        : sheet === "save" && !tab?.path
-                          ? "Save document"
-                          : titles[sheet]
-                    }
+                    title={sheet === 'actions' ? tab!.title : sheet === 'save' && !tab?.path ? 'Save document' : titles[sheet]}
                     close={close}
                   />
                   <div className="m-scroll" key={sheet}>
-                    {sheet === "settings" && <SettingsPage open={open} />}
-                    {sheet === "join" && <Join initial={code} close={close} />}
-                    {sheet === "create" && (
+                    {sheet === 'settings' && <SettingsPage open={open} />}
+                    {sheet === 'join' && <Join initial={code} close={close} />}
+                    {sheet === 'create' && (
                       <>
                         <div className="m-group">
                           {Object.entries(kinds).map(([kind, label]) => (
@@ -1048,8 +868,8 @@ export default function MobileApp() {
                               key={kind}
                               icon={kindIcon(kind)}
                               onClick={() => {
-                                close();
-                                store().newDocument(kind);
+                                close()
+                                store().newDocument(kind)
                               }}
                             >
                               {label}
@@ -1058,25 +878,22 @@ export default function MobileApp() {
                         </div>
                       </>
                     )}
-                    {sheet === "share" && tab && (
+                    {sheet === 'share' && tab && (
                       <>
                         <div className="m-hero">
                           {kindIcon(tab.kind)}
                           <b>{tab.title}</b>
                         </div>
                         <div className="m-group">
-                          <Row
-                            icon={<UsersRound />}
-                            onClick={() => open("join")}
-                          >
+                          <Row icon={<UsersRound />} onClick={() => open('join')}>
                             Join with a code
                           </Row>
                           <Row
                             icon={<ShareIcon />}
                             detail="Original file or PDF"
                             onClick={() => {
-                              setPdf(false);
-                              open("export");
+                              setPdf(false)
+                              open('export')
                             }}
                           >
                             Send a copy
@@ -1084,23 +901,15 @@ export default function MobileApp() {
                         </div>
                       </>
                     )}
-                    {sheet === "export" && tab && (
+                    {sheet === 'export' && tab && (
                       <>
                         <h3>Format</h3>
                         <div className="m-group">
                           {[false, true].map((isPDF) => (
-                            <button
-                              key={String(isPDF)}
-                              className="m-row"
-                              onClick={() => setPdf(isPDF)}
-                            >
+                            <button key={String(isPDF)} className="m-row" onClick={() => setPdf(isPDF)}>
                               <span>
-                                {isPDF
-                                  ? "PDF"
-                                  : KINDS[tab.kind].extensions[0].toUpperCase()}
-                                <small>
-                                  {isPDF ? "Fixed layout" : "Original format"}
-                                </small>
+                                {isPDF ? 'PDF' : KINDS[tab.kind].extensions[0].toUpperCase()}
+                                <small>{isPDF ? 'Fixed layout' : 'Original format'}</small>
                               </span>
                               {pdf === isPDF && <Check />}
                             </button>
@@ -1109,22 +918,17 @@ export default function MobileApp() {
                         <button
                           className="m-primary"
                           onClick={() => {
-                            close();
-                            void share(tab, pdf).catch(fail);
+                            close()
+                            void share(tab, pdf).catch(fail)
                           }}
                         >
                           <ShareIcon />
-                          Share{" "}
-                          {pdf
-                            ? "PDF"
-                            : KINDS[tab.kind].extensions[0].toUpperCase()}
+                          Share {pdf ? 'PDF' : KINDS[tab.kind].extensions[0].toUpperCase()}
                         </button>
                       </>
                     )}
-                    {sheet === "save" && tab && (
-                      <Save tab={tab} close={close} />
-                    )}
-                    {sheet === "people" && session && (
+                    {sheet === 'save' && tab && <Save tab={tab} close={close} />}
+                    {sheet === 'people' && session && (
                       <Suspense>
                         {session.peers.map((peer) => (
                           <div className="m-row" key={peer.client}>
@@ -1132,45 +936,35 @@ export default function MobileApp() {
                             {peer.name}
                           </div>
                         ))}
-                        <p>{session.message || "The host saves your edits."}</p>
+                        <p>{session.message || 'The host saves your edits.'}</p>
                       </Suspense>
                     )}
-                    {sheet === "actions" && tab && (
+                    {sheet === 'actions' && tab && (
                       <>
                         <div className="m-hero">
                           {kindIcon(tab.kind)}
                           <b>{tab.path ? basename(tab.path) : tab.title}</b>
-                          <small>
-                            {session
-                              ? "Shared document"
-                              : tab.path
-                                ? "On this device"
-                                : "Not saved yet"}
-                          </small>
+                          <small>{session ? 'Shared document' : tab.path ? 'On this device' : 'Not saved yet'}</small>
                         </div>
                         <div className="m-group">
                           {getEditor(id)?.find && (
                             <Row
                               icon={<Search />}
                               onClick={() => {
-                                close();
-                                (
-                                  getEditor(id)?.replace ?? getEditor(id)?.find
-                                )?.();
+                                close()
+                                ;(getEditor(id)?.replace ?? getEditor(id)?.find)?.()
                               }}
                             >
-                              {getEditor(id)?.replace
-                                ? "Find and replace"
-                                : "Find"}
+                              {getEditor(id)?.replace ? 'Find and replace' : 'Find'}
                             </Row>
                           )}
-                          {tab.kind === "docx" && (
+                          {tab.kind === 'docx' && (
                             <>
                               <Row
                                 icon={<Scan />}
                                 onClick={() => {
-                                  close();
-                                  setFocus(true);
+                                  close()
+                                  setFocus(true)
                                 }}
                               >
                                 Focus mode
@@ -1178,8 +972,8 @@ export default function MobileApp() {
                               <Row
                                 icon={<FilePenLine />}
                                 onClick={() => {
-                                  close();
-                                  getEditor(id)?.actions?.["mobile.review"]?.();
+                                  close()
+                                  getEditor(id)?.actions?.['mobile.review']?.()
                                 }}
                               >
                                 Review changes
@@ -1191,44 +985,41 @@ export default function MobileApp() {
                           <Row
                             icon={<ShareIcon />}
                             onClick={() => {
-                              close();
-                              void share(tab).catch(fail);
+                              close()
+                              void share(tab).catch(fail)
                             }}
                           >
                             Send a copy
                           </Row>
-                          {tab.kind !== "pdf" && (
+                          {tab.kind !== 'pdf' && (
                             <Row
                               icon={<FileDown />}
                               onClick={() => {
-                                close();
-                                void share(tab, true).catch(fail);
+                                close()
+                                void share(tab, true).catch(fail)
                               }}
                             >
                               Share as PDF
                             </Row>
                           )}
                           {!session && (
-                            <Row icon={<Copy />} onClick={() => open("save")}>
-                              {tab.path ? "Duplicate" : "Save document"}
+                            <Row icon={<Copy />} onClick={() => open('save')}>
+                              {tab.path ? 'Duplicate' : 'Save document'}
                             </Row>
                           )}
                         </div>
                         <div className="m-group">
-                          <Row
-                            icon={<Settings />}
-                            onClick={() => open("settings")}
-                          >
+                          <Row icon={<Settings />} onClick={() => open('settings')}>
                             Settings
                           </Row>
                           <Row
                             icon={<X />}
                             onClick={() => {
-                              close();
-                              void store().closeTab(id);
+                              close()
+                              void store().closeTab(id)
                             }}
                           >
-                            {session ? "Leave document" : "Close document"}
+                            {session ? 'Leave document' : 'Close document'}
                           </Row>
                         </div>
                       </>
@@ -1242,5 +1033,5 @@ export default function MobileApp() {
       )}
       <Dialogs />
     </div>
-  );
+  )
 }
