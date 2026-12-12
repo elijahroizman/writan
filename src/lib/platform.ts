@@ -449,10 +449,17 @@ export async function revealInFinder(path: string): Promise<void> {
   await revealItemInDir(path)
 }
 
-export async function takePendingOpens(): Promise<string[]> {
+/** A file or folder the OS asked Writan to open. `as: 'docx'`: a PDF to open as a Word document
+ * (`writan --as docx`, or Open as Word document in the file manager's right-click menu). */
+export interface PendingOpen {
+  path: string
+  as?: 'docx'
+}
+
+export async function takePendingOpens(): Promise<PendingOpen[]> {
   if (!isTauri) return []
   const { invoke } = await core()
-  return invoke<string[]>('take_pending_opens')
+  return invoke<PendingOpen[]>('take_pending_opens')
 }
 
 export interface CliStatus {

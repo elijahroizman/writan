@@ -57,8 +57,9 @@ notify = "8"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError"] }
 # ⌘O's panel, which picks files or a folder.
 objc2 = "0.6"
-# NSSpellChecker: spelling in Word documents and presentations (spelling.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent"] }
+# NSSpellChecker: spelling in Word documents and presentations (spelling.rs). NSPasteboard: the
+# files Finder's Services hand over (services.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"

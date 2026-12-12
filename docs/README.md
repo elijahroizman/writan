@@ -22,4 +22,5 @@
 - [Files on other computers: pairing and serving](internals/remote-files.md)
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
 - [The layout check, screenshots, and `writan check` and `writan render`](internals/layout-check.md)
+- [Right-click menus in Finder, File Explorer and Linux file managers](internals/file-manager-menus.md)
 - [Writing a plugin](../plugins/README.md)

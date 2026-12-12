@@ -1,0 +1,14 @@
+# Dolphin's right-click menu (src-tauri/src/services.rs): Open in Writan on folders and the file
+# types Writan opens. Dolphin also matches the types under these, so plain text (which source code
+# is under) isn't listed.
+[Desktop Entry]
+Type=Service
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=inode/directory;application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel.sheet.macroenabled.12;text/csv;text/tab-separated-values;text/markdown;text/x-tex;image/png;image/jpeg;image/heic;image/heif;image/webp;image/avif;image/gif;image/bmp;image/tiff;image/vnd.microsoft.icon;image/svg+xml;image/emf;image/wmf;
+Actions=open
+X-KDE-Priority=TopLevel
+
+[Desktop Action open]
+Name=Open in Writan
+Icon=writan
+Exec=writan -- %F
