@@ -100,9 +100,10 @@ type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'Sout
 const LINUX_RESIZE_EDGES: LinuxResizeDirection[] = ['North', 'East', 'South', 'West']
 const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 'SouthWest', 'NorthWest']
 
-/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it. */
+/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it.
+ * Not on Omarchy, where Hyprland sizes the tiles. */
 function LinuxResizeHandles() {
-  if (!platform.isTauri || !platform.isLinux) return null
+  if (!platform.isTauri || !platform.isLinux || platform.isOmarchy) return null
   const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
     e.preventDefault()
     void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))

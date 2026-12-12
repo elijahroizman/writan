@@ -206,6 +206,22 @@ button {
   padding-left: 8px;
 }
 
+/* On Omarchy there are no window buttons at the right end. */
+.titlebar.linux.tiled {
+  padding-right: 8px;
+}
+
+/* A narrow Hyprland tile: the tabs keep the room the spacer and Share's label would take. */
+@media (max-width: 600px) {
+  .titlebar.tiled > .titlebar-spacer {
+    min-width: 8px;
+  }
+
+  .titlebar.tiled .tab {
+    min-width: 72px;
+  }
+}
+
 .linux-menubar {
   flex: none;
   display: flex;
