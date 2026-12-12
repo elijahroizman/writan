@@ -54,7 +54,8 @@ try {
     throw Error(name + ' timed out ' + JSON.stringify([last('state'), last('tools')]))
   }
   const tool = async (label) => {
-    const find = () => [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label)
+    const find = () =>
+      last('tools')?.id === last('state')?.active && [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label)
     await waitFor(find, label)
     await send('tool', find().id)
   }
@@ -107,7 +108,13 @@ try {
     await waitFor(() => last('state').active === 'home', 'Home')
     await send('new', kind)
     await tool(label)
-    if (kind === 'xlsx') await waitFor(() => last('tools').sheets.length === 3, 'Sheet switcher')
+    if (kind === 'xlsx') {
+      await waitFor(() => last('tools').sheets.length === 3, 'Sheet switcher')
+      await page.getByRole('button', { name: 'Edit cell' }).click()
+      await page.keyboard.type('discard me')
+      await page.getByRole('button', { name: 'Cancel edit' }).click()
+      assert.equal(await page.getByLabel('Cell contents').inputValue(), '')
+    }
     if (kind === 'pptx') {
       await page.locator('.notes-pane').waitFor()
       await tool('Present')
