@@ -1,0 +1,67 @@
+# TEMPORARY (removed before merge): times decoding six iPhone-sized HEIC photos with the system's
+# decoder (src-tauri/src/heic) and with libheif-js, on macOS and Windows, with peak memory.
+name: HEIC bench
+
+on:
+  pull_request:
+    paths: ['src-tauri/src/heic/**', 'scripts/heic-bench/**', '.github/workflows/heic-bench.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: HEIF and HEVC extensions on this Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-AppxPackage -AllUsers | Where-Object { $_.Name -match 'HEIF|HEVC|AV1|Webp|Raw' } | Format-Table Name, Version
+          (Get-CimInstance Win32_OperatingSystem).Caption
+      - name: Photos
+        shell: bash
+        run: |
+          pip install pillow pillow-heif
+          mkdir photos empty
+          python scripts/heic-bench/make_photos.py photos src-tauri/src/heic/fixtures/p3.heic
+      - name: libheif-js
+        shell: bash
+        run: |
+          npm install --no-save --ignore-scripts --no-package-lock libheif-js@1.23.5
+          node scripts/heic-bench/libheif.mjs empty
+          for i in 1 2 3; do node scripts/heic-bench/libheif.mjs photos; done
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: heic-bench
+      - name: System decoder
+        shell: bash
+        working-directory: src-tauri
+        env:
+          HEIC_BENCH_DIR: ${{ github.workspace }}/photos
+        run: |
+          cargo test --release --lib heic -- --include-ignored --nocapture --test-threads 1
+          bin=$(ls target/release/deps/writan_lib-* | grep -v '\.d$' | grep -v '\.pdb$' | head -1)
+          echo "test binary: $bin"
+          if [ "$RUNNER_OS" = macOS ]; then
+            /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos in|maximum resident'
+            for i in 1 2 3; do "$bin" heic_bench --ignored --nocapture 2>&1 | grep 'photos in'; done
+            /usr/bin/time -l "$bin" heic_upright --nocapture 2>&1 | grep -E 'maximum resident'
+          else
+            for i in 1 2 3; do "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos in|HEIC'; done
+          fi
