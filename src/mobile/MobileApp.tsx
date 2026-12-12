@@ -36,7 +36,8 @@ import { usePanels } from '../components/Workbench'
 import { useSettings } from '../state/settings'
 import { Heading, Row, Toggle, Capture } from './Controls'
 import { useAppearance } from '../state/appearance'
-import Appearance from './Appearance'
+import Appearance, { fromGitHub } from './Appearance'
+import { parseThemeFile } from '../lib/themes'
 import { Camera } from './Camera'
 import { ComputerList, Computers, type Machine } from './Computers'
 import { usePreviews } from '../lib/previews/usePreviews'
@@ -44,6 +45,8 @@ import { useWorkspace, getEditor, HOME_TAB_ID, type RecentFile, type DocTab } fr
 import { useCollab, displayName, setDisplayName } from '../collab/state'
 import { KINDS, stripExtension } from '../lib/kinds'
 import { basename, showError } from '../lib/platform'
+import { startRecovery, flushRecovery } from '../lib/recovery'
+import { persistSession, restoreSession } from '../state/workspace'
 import { startAutosave, flushAutosave, autosaveBlocker, useAutosaveStatus } from '../lib/autosave'
 import { available, list, send } from './files'
 import { useDialogs } from '../lib/dialogs'
@@ -575,6 +578,7 @@ export default function MobileApp() {
       visualViewport?.removeEventListener('scroll', resize)
     }
   }, [])
+  const [restored, setRestored] = useState(false)
   const [keyboard, setKeyboard] = useState(false)
   const [canFind, setCanFind] = useState(false)
   const sessions = useCollab()
@@ -582,21 +586,47 @@ export default function MobileApp() {
   const appearance = useAppearance()
   const theme = useWorkspace((s) => s.themeMode)
   const autosave = useSettings((s) => s.autosave.enabled)
-  const covered = !!sheet || dialog || !!panels?.leftOpen || !!panels?.rightOpen
+  const [presenting, setPresenting] = useState(false)
+  useEffect(() => {
+    const show = (event: Event) => setPresenting((event as CustomEvent<boolean>).detail)
+    window.addEventListener('writanPresent', show)
+    return () => window.removeEventListener('writanPresent', show)
+  }, [])
+  const covered = presenting || !!sheet || dialog || !!panels?.leftOpen || !!panels?.rightOpen
   useEffect(() => {
     if (!native) return
     const selected = [...PRESET_THEMES, ...appearance.custom].find((t) => t.id === appearance[mode])
+    let machines: unknown = []
+    try {
+      machines = JSON.parse(localStorage.getItem('mobile.computers') || '[]')
+    } catch {
+      /* Leave damaged records untouched. */
+    }
     void request('settings', {
+      colors: {
+        choices: [...appearance.custom, ...PRESET_THEMES].map(({ id, name, light, dark, accent, custom }) => ({
+          id,
+          name,
+          light,
+          dark,
+          accent,
+          custom: !!custom,
+        })),
+        selected: selected?.id ?? 'workspace',
+        realPages: appearance.realPages,
+      },
       theme,
       autosave,
       accent: selected?.id === 'workspace' ? '#2375f7' : selected?.accent,
-      machines: JSON.parse(localStorage.getItem('mobile.computers') || '[]'),
+      machines,
       name: displayName(),
       detect: localStorage.getItem('mobile.detect') !== 'off',
     })
   }, [theme, mode, appearance, autosave])
   useEffect(() => {
     if (!native) return
+    if (!restored) return
+    persistSession()
     void request('state', {
       active: id,
       tabs: tabs.map(({ id, title, path, kind, dirty }) => ({
@@ -613,14 +643,15 @@ export default function MobileApp() {
       status: saveStatus?.state || '',
       canFind,
     })
-  }, [id, tabs, typing, focus, covered, sessions, saveStatus, canFind])
+  }, [restored, id, tabs, typing, focus, covered, sessions, saveStatus, canFind])
   useEffect(() => {
-    if (native && tab) return publishTools(id, tab.kind, keyboard, () => setCanFind(!!getEditor(id)?.find))
-  }, [id, tab?.kind, keyboard])
+    if (restored && native && tab) return publishTools(id, tab.kind, keyboard, () => setCanFind(!!getEditor(id)?.find))
+  }, [restored, id, tab?.kind, keyboard])
   useEffect(() => {
     if (!native) return
     let live = true
     let attempt = 0
+    let imported: import('../lib/themeRuntime').ThemeDef | undefined
     Object.assign(window, {
       writan: async ({ action, value, id }: { action: string; value: string | string[] | boolean; id: string }) => {
         const s = store()
@@ -645,11 +676,13 @@ export default function MobileApp() {
               await s.closeTab(text)
               break
             case 'flush':
-              await flushAutosave()
+              await Promise.all([flushAutosave(), flushRecovery()])
+              await request('flushed')
               break
             case 'home':
               ;(document.activeElement as HTMLElement)?.blur()
               s.activate(HOME_TAB_ID)
+              void flushRecovery()
               break
             case 'word':
               if (id === s.activeId && Array.isArray(value)) window.dispatchEvent(new CustomEvent('wordInspector', { detail: value }))
@@ -712,7 +745,44 @@ export default function MobileApp() {
             case 'detect':
               localStorage.setItem('mobile.detect', value ? 'on' : 'off')
               break
-            case 'appearance':
+            case 'mode':
+              if (text === 'system' || text === 'dark' || text === 'light') s.setThemeMode(text)
+              break
+            case 'realPages':
+              useAppearance.getState().setRealPages(!!value)
+              break
+            case 'chooseTheme':
+              useAppearance.getState().use(text)
+              break
+            case 'deleteTheme':
+              useAppearance.getState().remove(text)
+              break
+            case 'readTheme': {
+              if (!Array.isArray(value)) break
+              const [source, name, url] = value
+              try {
+                const theme = parseThemeFile(url ? await fromGitHub(url) : source, name)
+                imported = { ...theme, id: 'custom-' + crypto.randomUUID(), custom: true, css: undefined }
+                const { id, light, dark, accent } = imported
+                await request('themeDraft', { id, light, dark, accent, name: imported.name, custom: true })
+              } catch (e) {
+                await request('themeError', { message: e instanceof Error ? e.message : 'Couldn’t read this theme.' })
+              }
+              break
+            }
+            case 'saveTheme': {
+              if (!Array.isArray(value)) break
+              const [id, name, accent, light, dark] = value
+              if (!id.startsWith('custom-') || !name.trim() || ![accent, light, dark].every((x) => /^#[\da-f]{6}$/i.test(x)))
+                throw Error('Choose a name and valid colours.')
+              const a = useAppearance.getState()
+              const old = imported?.id === id ? imported : a.custom.find((t) => t.id === id)
+              const variants = old && old.accent === accent && old.light === light && old.dark === dark ? old.variants : undefined
+              a.save({ id, name: name.trim().slice(0, 48), accent, light, dark, variants })
+              a.use(id)
+              imported = undefined
+              break
+            }
             case 'camera':
             case 'join':
             case 'people':
@@ -726,13 +796,26 @@ export default function MobileApp() {
         }
       },
     })
-    queueMicrotask(() => {
-      if (live) void request('ready')
+    let stopRecovery: (() => void) | undefined
+    queueMicrotask(async () => {
+      if (!live) return
+      stopRecovery = startRecovery()
+      try {
+        await restoreSession()
+        store().activate(HOME_TAB_ID)
+      } catch {
+        await request('error', { message: 'Couldn’t restore all open tabs. Your saved files are still available on Home.' })
+      }
+      if (live) setRestored(true)
     })
     return () => {
       live = false
+      stopRecovery?.()
     }
   }, [])
+  useEffect(() => {
+    if (restored) void request('ready')
+  }, [restored])
   const save = () =>
     tab?.path
       ? void store()

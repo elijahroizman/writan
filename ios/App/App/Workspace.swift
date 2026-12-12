@@ -91,6 +91,9 @@ final class Workspace: ObservableObject {
     @Published var ready = false
     @Published var autosave = true
     @Published var detect = true
+    @Published var colors: ThemeChoices?
+    @Published var draft: Palette?
+    @Published var themeError = ""
     @Published var theme = "system"
     @Published var accent = Color.blue
     @Published var background = Color(uiColor: .systemBackground)
@@ -104,7 +107,33 @@ final class Workspace: ObservableObject {
 
     init() {
         theme = UserDefaults.standard.string(forKey: "appearance") ?? "system"
+        if let data = UserDefaults.standard.data(forKey: "mobileColors"),
+           let preferences = try? JSONDecoder().decode(ThemeChoices.self, from: data) { apply(preferences) }
+        name = UserDefaults.standard.string(forKey: "mobileName") ?? ""
+        detect = UserDefaults.standard.object(forKey: "mobileDetect") as? Bool ?? true
+        autosave = UserDefaults.standard.object(forKey: "mobileAutosave") as? Bool ?? true
+        // Load the canvas on launch only when a previous session needs recovery.
+        started = UserDefaults.standard.bool(forKey: "hasOpenDocuments")
         refresh()
+    }
+
+    private func apply(_ preferences: ThemeChoices) {
+        colors = preferences
+        guard let palette = preferences.current, palette.id != "workspace" else {
+            accent = .blue
+            background = Color(uiColor: .systemBackground)
+            return
+        }
+        accent = Color(hex: palette.accent)
+        background = Color(uiColor: UIColor { traits in
+            let dark = traits.userInterfaceStyle == .dark
+            let rgb = Int((dark ? palette.dark : palette.light).dropFirst(), radix: 16) ?? 0
+            func channel(_ n: Int) -> CGFloat {
+                let c = CGFloat((rgb >> n) & 255)/255
+                return dark ? c * 0.6 : 0.74 + c * 0.26
+            }
+            return UIColor(red: channel(16), green: channel(8), blue: channel(0), alpha: 1)
+        })
     }
 
     func refresh() {
@@ -172,6 +201,9 @@ final class Workspace: ObservableObject {
                 if let path = next.current?.path { LibraryFiles.touch(path) }
             }
             if next.current == nil && !next.covered && !home { refresh() }
+            if next.tabs.isEmpty != editor.tabs.isEmpty || !ready {
+                UserDefaults.standard.set(!next.tabs.isEmpty, forKey: "hasOpenDocuments")
+            }
             editor = next
             if !home || ready { loading = false }
         case "tools":
@@ -186,19 +218,25 @@ final class Workspace: ObservableObject {
         case "joinError":
             joining = false
             joinError = data["message"] as? String ?? "Couldn’t join this document."
+        case "themeDraft": draft = try decode(Palette.self, data)
+        case "themeError": themeError = data["message"] as? String ?? "Couldn’t read this theme."
         case "settings":
-            if !FileManager.default.fileExists(atPath: Computers.url.path), let old = data["machines"] as? [[String: Any]] {
+            if !UserDefaults.standard.bool(forKey: "computersMigrated"), let old = data["machines"] as? [[String: Any]] {
                 let records = try old.map { try Machine(String(decoding: JSONSerialization.data(withJSONObject: $0), as: UTF8.self)) }
-                try Computers.save(records)
-                machines = records
+                let combined = machines + records.filter { record in !machines.contains { $0.id == record.id } }
+                try Computers.save(combined)
+                machines = combined
+                UserDefaults.standard.set(true, forKey: "computersMigrated")
             }
             name = data["name"] as? String ?? ""
             autosave = data["autosave"] as? Bool ?? true
             detect = data["detect"] as? Bool ?? true
             theme = data["theme"] as? String ?? "system"
             UserDefaults.standard.set(theme, forKey: "appearance")
-            if let hex = data["accent"] as? String, let rgb = Int(hex.dropFirst(), radix: 16) {
-                accent = Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8)&255)/255, blue: Double(rgb&255)/255)
+            if let json = data["colors"] {
+                let preferences = try decode(ThemeChoices.self, json)
+                UserDefaults.standard.set(try JSONEncoder().encode(preferences), forKey: "mobileColors")
+                apply(preferences)
             }
         case "error":
             loading = false

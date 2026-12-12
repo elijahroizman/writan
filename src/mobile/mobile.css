@@ -1691,6 +1691,7 @@ body:has(.app.mobile) > .menu .menu-item {
 
 /* The native host already occupies the usable area between the header and keyboard. */
 .mobile[data-ios] {
+  -webkit-text-size-adjust: 100%;
   padding: 0;
   --bottom: 0px;
   --pad: 18px;
@@ -1764,4 +1765,21 @@ body:has(.app.mobile) > .menu .menu-item {
 }
 .mobile[data-ios] .m-find {
   bottom: 0;
+}
+
+.mobile[data-ios] .m-present-nav {
+  inset: auto auto 6px 50%;
+  transform: translateX(-50%);
+  border-radius: 100px;
+  padding: 3px 8px;
+  gap: 12px;
+  background: #242427ea;
+}
+.mobile[data-ios] .m-present-nav .m-circle {
+  height: 44px;
+  width: 44px;
+  background: transparent;
+}
+:root[data-software-keyboard] .mobile[data-ios] .m-slides {
+  display: none;
 }

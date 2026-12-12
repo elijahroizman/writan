@@ -3,7 +3,8 @@ import { sign } from 'node:crypto'
 import { writeFileSync, readFileSync, appendFileSync } from 'node:fs'
 
 const { ASC_KEY_ID: kid, APPLE_API_ISSUER: iss, ASC_KEY, RUNNER_TEMP, GITHUB_OUTPUT } = process.env
-const bundle = JSON.parse(readFileSync('capacitor.config.json')).appId
+const bundle = readFileSync('ios/App/App.xcodeproj/project.pbxproj', 'utf8').match(/PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);/)?.[1]
+if (!bundle) throw Error('Missing iOS app identifier')
 const path = RUNNER_TEMP + '/AuthKey_' + kid + '.p8'
 const raw = ASC_KEY.trim().replaceAll('\\n', '\n')
 const key = raw.includes('BEGIN') ? raw : Buffer.from(raw, 'base64').toString()
