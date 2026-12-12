@@ -83,12 +83,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx cap sync ios
       - name: Build for the ARM64 simulator
+        if: "!startsWith(github.event.head_commit.message, 'build(ios): sign')"
         run: |
           xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
           ditto -c -k --keepParent "$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator/App.app" Writan.zip
       - uses: actions/upload-artifact@v4
+        if: "!startsWith(github.event.head_commit.message, 'build(ios): sign')"
         with:
           name: Writan-simulator
           path: Writan.zip
