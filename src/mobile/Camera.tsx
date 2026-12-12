@@ -8,7 +8,15 @@ export function handoffCode(payload: string) {
   return /^WRT1:(\d{6})$/.exec(payload)?.[1]
 }
 
-export function Camera({ close, join }: { close: () => void; join: (code: string) => void }) {
+export function Camera({
+  close,
+  join,
+  insert,
+}: {
+  insert?: (file: File) => Promise<void>
+  close: () => void
+  join: (code: string) => void
+}) {
   const video = useRef<HTMLVideoElement>(null)
   const [photo, setPhoto] = useState<Blob>()
   const [url, setUrl] = useState('')
@@ -36,6 +44,7 @@ export function Camera({ close, join }: { close: () => void; join: (code: string
       await v.play()
       if (stopped) return
       setReady(true)
+      if (localStorage.getItem('mobile.detect') === 'off') return
       const { default: decode } = await import('jsqr')
       const canvas = document.createElement('canvas')
       const ctx = canvas.getContext('2d', { willReadFrequently: true })!
@@ -85,9 +94,14 @@ export function Camera({ close, join }: { close: () => void; join: (code: string
       0.94,
     )
   }
-  async function usePhoto(action: 'pdf' | 'image' | 'share') {
+  async function usePhoto(action: 'pdf' | 'image' | 'share' | 'insert') {
     setBusy(true)
     try {
+      if (action === 'insert' && insert) {
+        await insert(new File([photo!], 'Photo.jpg', { type: 'image/jpeg' }))
+        close()
+        return
+      }
       const bytes = new Uint8Array(await photo!.arrayBuffer())
       if (action === 'share') return await send('Photo.jpg', bytes)
       const file =
@@ -116,8 +130,8 @@ export function Camera({ close, join }: { close: () => void; join: (code: string
       )}
       {photo ? (
         <fieldset className="m-photo" disabled={busy}>
-          <button className="m-primary" onClick={() => void usePhoto('image')}>
-            Open photo
+          <button className="m-primary" onClick={() => void usePhoto(insert ? 'insert' : 'image')}>
+            {insert ? 'Insert photo' : 'Open photo'}
           </button>
           <button onClick={() => void usePhoto('pdf')}>Save as PDF</button>
           <button onClick={() => void usePhoto('share')}>Share photo</button>
