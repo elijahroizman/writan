@@ -3,11 +3,12 @@
 // A container has no logind, so no process has a session. Loaded into polkitd with LD_PRELOAD,
 // this gives a process a session by its name (/proc/<pid>/comm, which polkitd can read):
 //
-//   s-local-active  a session on seat0 that's active: someone at the machine
-//   s-local-idle    a session on seat0 that isn't active: a user switched away
-//   s-remote        an active session without a seat: SSH
+//   s-local-active  a session on seat0 that's active: someone at the machine (uid 1000)
+//   s-local-idle    a session on seat0 that isn't active: a user switched away (uid 1001)
+//   s-remote        a session without a seat: SSH, by the person at the machine (uid 1000)
 //
-// Any other process has no session. Users, their ids, the policy, the rules and polkit's
+// polkit counts a session as active when its user has an active session (sd_uid_get_state), so
+// uid 1000 is active and uid 1001 only online. Any other process has no session. Users, their ids, the policy, the rules and polkit's
 // JavaScript engine are all real. Build: cc -shared -fPIC -O2 -o fake-logind.so fake-logind.c
 #define _GNU_SOURCE
 #include <errno.h>
@@ -73,9 +74,14 @@ int sd_session_get_state(const char *session, char **state) {
   return 0;
 }
 
-// The sessions belong to the container's one ordinary user, made with uid 1000.
 int sd_session_get_uid(const char *session, uid_t *uid) {
-  (void)session;
-  *uid = 1000;
+  if (!session) return -ENODATA;
+  *uid = strcmp(session, "c2") ? 1000 : 1001;
+  return 0;
+}
+
+int sd_uid_get_state(uid_t uid, char **state) {
+  TRACE("sd_uid_get_state(%u)\n", (unsigned)uid);
+  *state = strdup(uid == 1000 ? "active" : "online");
   return 0;
 }

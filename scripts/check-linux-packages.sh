@@ -348,6 +348,7 @@ docker run --rm -v "$work:/work:ro" ghcr.io/archlinux/archlinux:latest bash -euo
   pacman -U --noconfirm -dd /work/polkit-test.pkg.tar.zst > /dev/null 2>&1
   [ -e /etc/polkit-1/rules.d/49-writan-update.rules ]
   useradd -m -u 1000 person
+  useradd -m -u 1001 away
   mkdir -p /run/dbus
   dbus-daemon --system --fork
   G_MESSAGES_DEBUG=all LD_PRELOAD=/work/fake-logind.so /usr/lib/polkit-1/polkitd > /tmp/polkitd.log 2>&1 &
@@ -358,16 +359,16 @@ docker run --rm -v "$work:/work:ro" ghcr.io/archlinux/archlinux:latest bash -euo
     sleep 0.2
   done
   pkaction --action-id com.eliroizman.writan.update --verbose | grep -q "org.freedesktop.policykit.exec.path -> /usr/lib/writan/pacman-update"
-  # A process of the ordinary user, named after the session it stands for.
-  as_person() {
-    cp /usr/bin/sleep "/tmp/$1"
-    su person -s /bin/bash -c "\"/tmp/$1\" 300 > /dev/null 2>&1 & echo \$!"
+  # A process of user $1, named after the session it stands for.
+  as_user() {
+    cp /usr/bin/sleep "/tmp/$2"
+    su "$1" -s /bin/bash -c "\"/tmp/$2\" 300 > /dev/null 2>&1 & echo \$!"
   }
   check() { set +e; pkcheck --action-id "$1" --process "$2" > /dev/null 2>&1; echo $?; set -e; }
-  at_machine="$(as_person s-local-active)"
-  switched_away="$(as_person s-local-idle)"
-  over_ssh="$(as_person s-remote)"
-  no_session="$(as_person s-none)"
+  at_machine="$(as_user person s-local-active)"
+  switched_away="$(as_user away s-local-idle)"
+  over_ssh="$(as_user person s-remote)"
+  no_session="$(as_user person s-none)"
   # pkcheck: 0 is allowed, 2 needs a password.
   results="$(check com.eliroizman.writan.update "$at_machine") $(check com.eliroizman.writan.update "$switched_away") $(check com.eliroizman.writan.update "$over_ssh") $(check com.eliroizman.writan.update "$no_session") $(check org.freedesktop.policykit.exec "$at_machine")"
   echo "polkit: at the machine, switched away, over SSH, no session, other pkexec: $results"
