@@ -74,9 +74,19 @@ SigLevel = Required
 Server = https://github.com/elijahroizman/writan/releases/download/arch/$arch
 ```
 
-After that, new versions come with your system's other updates (`sudo pacman -Syu`). The update button can also install one: it asks for your password, runs `pacman -U` on the new package from Writan's repository (it doesn't refresh or upgrade the rest of the system), and reopens the app. pacman checks the signatures on the repository's database and on every package, and refuses either if it doesn't match.
+After that, new versions come with your system's other updates (`sudo pacman -Syu`). The update button can also install one: it asks for your password, installs the new package from Writan's repository with `pacman -U` (it doesn't refresh or upgrade the rest of the system), and reopens the app. pacman checks the signatures on the repository's database and on every package, and refuses either if it doesn't match.
+
+The button runs `/usr/lib/writan/pacman-update`, which the package installs with a polkit action, `com.eliroizman.writan.update`. The helper takes only a version number. It downloads that package and its signature, checks the signature against Writan's key alone, and installs the package only if it's Writan and newer than the copy you have.
 
 To stop updates, put a `#` before the three lines. Upgrading Writan leaves them commented out. Removing Writan deletes the lines, commented out or not, and leaves the rest of `pacman.conf` alone. Packages from 0.10.10 and earlier don't add the repository. Install the newest package once by hand and it will.
+
+### Omarchy
+
+On Omarchy the update button doesn't ask for a password. Installing the package adds a polkit rule, `/etc/polkit-1/rules.d/49-writan-update.rules`, that lets the person at the machine run the update helper without one. Omarchy's own curated installs work the same way. Over SSH or from another session, polkit still asks. Removing Writan deletes the rule. A copy older than the rule asks for your password one last time, for the update that adds it.
+
+Omarchy updates through `omarchy update`, which brings new Writan versions along with the rest of the system. Omarchy stops a plain `sudo pacman -Syu`. The update button runs `pacman -U` on Writan's package alone, which Omarchy allows.
+
+Switching Omarchy's channel, or running `omarchy-refresh-pacman`, writes `/etc/pacman.conf` anew from Omarchy's template, without Writan's `[writan]` section. The update button still works. The next update puts the section back, so `omarchy update` brings Writan again. To stop updates on Omarchy, put a `#` before the section's three lines, as on Arch Linux.
 
 The package depends on `gtk3`, `webkit2gtk-4.1`, `libayatana-appindicator`, `openssl` and `xdotool`, which pacman installs from the official repositories. For spell checking in Word and PowerPoint documents, install a Hunspell dictionary such as `hunspell-en_us`.
 
