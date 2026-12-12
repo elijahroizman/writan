@@ -1,8 +1,8 @@
 //! Vision's text recognition (VNRecognizeTextRequest), in the languages asked for that it has.
 
 use super::{
-    despeckle, lerp, line_height, pick_languages, resize, stretch_contrast, unscale, Gray, Plan,
-    Pt, Quad, RawLine, RawWord,
+    despeckle, lerp, line_height, looks_like_a_word, pick_languages, resize, stretch_contrast,
+    unscale, Gray, Plan, Pt, Quad, RawLine, RawWord,
 };
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::AnyThread;
@@ -59,7 +59,7 @@ pub const STRATEGY: Strategy = Strategy {
         correction: true,
         reuse: true,
     },
-    small_text_px: 24.0,
+    small_text_px: 18.0,
     small_text_target_px: 36.0,
     accurate: Options {
         fast: false,
@@ -134,7 +134,9 @@ pub fn read_with_strategy(
         return Ok(quick);
     };
     if fast_reads {
-        if strategy.small_text_px > 0.0 && height < strategy.small_text_px {
+        // Sideways text read upright looks like small lines of nonsense; that's for turning.
+        if strategy.small_text_px > 0.0 && height < strategy.small_text_px && reads_as_words(&quick)
+        {
             let factor = (strategy.small_text_target_px / height).min(3.0);
             let bigger = read_with(&resize(gray, factor), langs, strategy.fast, 6.0)?;
             return Ok(unscale(bigger, factor));
@@ -157,6 +159,18 @@ pub fn read_with_strategy(
         strategy.accurate,
         strategy.accurate_min_text_px,
     )
+}
+
+/// Whether most of what was read looks like words (mod.rs `looks_like_a_word`).
+fn reads_as_words(lines: &[RawLine]) -> bool {
+    let (words, all) = lines
+        .iter()
+        .flat_map(|l| &l.words)
+        .fold((0, 0), |(w, a), word| {
+            let n = word.text.chars().count();
+            (w + if looks_like_a_word(&word.text) { n } else { 0 }, a + n)
+        });
+    words * 2 > all
 }
 
 /// The languages the fast level reads.
