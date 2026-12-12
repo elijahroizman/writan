@@ -30,7 +30,17 @@ export async function findWeb(code: string): Promise<string> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 8000)
   try {
-    const res = await fetch(`${DIRECTORY}/rooms/${code}`, { cache: 'no-store', signal: abort.signal }).catch(() => null)
+    const url = `${DIRECTORY}/rooms/${code}`
+    const res = await (async () => {
+      if (import.meta.env.VITE_MOBILE === '1') {
+        const { CapacitorHttp, Capacitor } = await import('@capacitor/core')
+        if (Capacitor.isNativePlatform()) {
+          const { status, data } = await CapacitorHttp.get({ url, connectTimeout: 8000, readTimeout: 8000, responseType: 'json' })
+          return new Response(JSON.stringify(data), { status })
+        }
+      }
+      return fetch(url, { cache: 'no-store', signal: abort.signal })
+    })().catch(() => null)
     if (!res) throw new Error(unreachable)
     if (res.status === 404) throw new Error('Nobody is sharing with that link any more. Ask for a new one.')
     if (res.status === 429) throw new Error('Too many tries. Wait a minute and try again.')
