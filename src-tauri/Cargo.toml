@@ -63,10 +63,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"
-# HEIC photos through ImageIO (heic/macos.rs), the same versions wry uses.
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
+# HEIC photos through ImageIO (heic/macos.rs), and text recognition in scanned pages and pictures
+# through Vision (system_ocr/macos.rs), with a CGImage of the page. The same versions wry uses.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext", "CGDataProvider"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -96,6 +98,12 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
+    # Text recognition in scanned pages and pictures (system_ocr/windows.rs).
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
 ] }
 
 # ⌘O's dialog, with an Open Folder button.
@@ -111,6 +119,12 @@ png = "0.17"
 
 [dev-dependencies]
 proptest = "1"
+# Reads the scans the system text recognition is measured on (system_ocr/accuracy.rs).
+png = "0.17"
+
+# The peak memory that reading those scans takes (system_ocr/accuracy.rs).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 
 # No LTO across crates, and the default codegen units: the app compiles in 40s instead of 106s
 # with thin LTO (measured on Linux, and the Mac release compiles it once per architecture), for a
