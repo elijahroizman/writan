@@ -41,6 +41,20 @@ function systemOcrBuild(): Plugin {
   }
 }
 
+// Scope relay URL handling to the generated bindings. Never override the
+// browser's global WebSocket or Request constructors.
+function relayTransport(): Plugin {
+  return {
+    name: 'iroh-browser-transport',
+    transform(code, id) {
+      if (!id.endsWith('/src/collab/wasm/collab_wasm.js')) return
+      if (!code.includes('new WebSocket(') || !code.includes('new Request(')) this.error('Check the updated iroh browser bindings.')
+      return `import { relayRequest, relaySocket } from '../relayTransport'\n` +
+        code.replaceAll('new WebSocket(', 'relaySocket(').replaceAll('new Request(', 'relayRequest(')
+    },
+  }
+}
+
 /**
  * Plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist).
  * Download plugins are fetched when turned on. Ones with `"bundled": true` (Images) are
@@ -266,7 +280,7 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), systemOcrBuild(), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  plugins: [react(), systemOcrBuild(), ...(web ? [relayTransport()] : []), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
