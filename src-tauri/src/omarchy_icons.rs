@@ -1,0 +1,263 @@
+//! Writan's icon in Omarchy's icon sets. Omarchy 4 draws the launcher's and dock's app icons from
+//! an icon set (Papercraft by default, or Arcade) in the colors of the theme in use, and a user's
+//! set with a built-in set's name is laid over it icon by icon, from
+//! `~/.config/omarchy/icons/<set>/<Icon= name>.svg.tpl`. On Omarchy, Writan puts its own drawings
+//! there (src-tauri/linux/omarchy-icons), and Omarchy draws them on every theme or set switch, as
+//! it does its own apps'. The Original set draws nothing, so the packaged icon shows under it.
+//!
+//! Anywhere else this does nothing: no Omarchy theme folder (omarchy.rs), or an Omarchy without
+//! icon sets (Omarchy 3), means no write.
+//!
+//! Writan never overwrites a file it didn't write. A drawing it wrote starts with a comment naming
+//! its version, and only a file with an older version is replaced. A file someone deletes stays
+//! deleted: `omarchy-icons.json` in Writan's config folder records each set it has written to, and
+//! a set on that list doesn't get the file back.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+
+/// The desktop entry's `Icon=` (Tauri names it after `mainBinaryName`).
+const FILE: &str = "writan.svg.tpl";
+/// What every drawing Writan writes starts with, before its version.
+const MARK: &str = "<!-- Drawn by Writan, version ";
+
+/// Omarchy's built-in sets Writan draws for, with the drawing for each.
+const SETS: [(&str, &str); 2] = [
+    (
+        "papercraft",
+        include_str!("../linux/omarchy-icons/papercraft/writan.svg.tpl"),
+    ),
+    (
+        "arcade",
+        include_str!("../linux/omarchy-icons/arcade/writan.svg.tpl"),
+    ),
+];
+
+/// The version in a drawing's opening comment, or None for a file Writan didn't write.
+fn version(text: &str) -> Option<u32> {
+    let start = text.find(MARK)? + MARK.len();
+    let digits: String = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+/// Whether to write `ours` over what's there (`None` when there's no file), given whether Writan
+/// has written to this set before.
+fn should_write(existing: Option<&str>, ours: &str, written_before: bool) -> bool {
+    match existing {
+        None => !written_before,
+        Some(text) => match (version(text), version(ours)) {
+            (Some(theirs), Some(ours)) => theirs < ours,
+            _ => false,
+        },
+    }
+}
+
+/// Where Omarchy keeps its built-in sets: `$OMARCHY_PATH`, which Omarchy's session sets, or the
+/// package's folder.
+#[cfg(target_os = "linux")]
+fn omarchy_path() -> PathBuf {
+    std::env::var_os("OMARCHY_PATH")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/usr/share/omarchy"))
+}
+
+/// Writes Writan's drawing into each set the Omarchy at `omarchy` has, under `user_sets`
+/// (`~/.config/omarchy/icons`). `record` is the list of sets written to before, which this
+/// updates. Returns whether anything was written.
+fn install(omarchy: &Path, user_sets: &Path, record: &Path) -> bool {
+    let mut written: BTreeMap<String, u32> = std::fs::read_to_string(record)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut changed = false;
+    for (set, ours) in SETS {
+        if !omarchy.join("icons").join(set).is_dir() {
+            continue;
+        }
+        let dir = user_sets.join(set);
+        // A set the user linked in, or cloned with git, is theirs: an extra file there would show
+        // as uncommitted work and stop `omarchy icons update` from replacing it.
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| !m.is_dir()) || dir.join(".git").exists() {
+            continue;
+        }
+        let file = dir.join(FILE);
+        let existing = match std::fs::symlink_metadata(&file) {
+            Err(_) => None,
+            Ok(m) if m.is_file() && m.len() <= 256 * 1024 => match std::fs::read_to_string(&file) {
+                Ok(text) => Some(text),
+                Err(_) => continue,
+            },
+            // A link, a folder or something huge: not Writan's.
+            Ok(_) => continue,
+        };
+        if !should_write(existing.as_deref(), ours, written.contains_key(set)) {
+            continue;
+        }
+        let tmp = dir.join(format!(".{FILE}.writan"));
+        let ok = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(&tmp, ours).is_ok()
+            && std::fs::rename(&tmp, &file).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&tmp);
+            continue;
+        }
+        written.insert(set.to_owned(), version(ours).unwrap_or(0));
+        changed = true;
+    }
+    if changed {
+        if let Some(parent) = record.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string(&written) {
+            let _ = std::fs::write(record, json);
+        }
+    }
+    changed
+}
+
+/// Has Omarchy draw the set in use again, so the new icon shows without a theme switch.
+#[cfg(target_os = "linux")]
+fn redraw(omarchy: &Path) {
+    use std::process::{Command, Stdio};
+    let bin = omarchy.join("bin");
+    let path = match std::env::var_os("PATH") {
+        Some(path) => {
+            let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+            dirs.push(bin.clone());
+            std::env::join_paths(dirs).unwrap_or(path)
+        }
+        None => bin.clone().into_os_string(),
+    };
+    let script = bin.join("omarchy-theme-set-icons");
+    let program = if script.is_file() {
+        script.into_os_string()
+    } else {
+        "omarchy-theme-set-icons".into()
+    };
+    let _ = Command::new(program)
+        .env("OMARCHY_PATH", omarchy)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// On Omarchy, puts Writan's icon into Omarchy's icon sets, on a thread of its own.
+#[cfg(target_os = "linux")]
+pub fn install_in_background<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if crate::omarchy::current_dir().is_none() {
+        return;
+    }
+    let (Some(home), Ok(config)) = (
+        std::env::var_os("HOME").map(PathBuf::from),
+        app.path().app_config_dir(),
+    ) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("omarchy-icons".into())
+        .spawn(move || {
+            let omarchy = omarchy_path();
+            let user_sets = home.join(".config/omarchy/icons");
+            if install(&omarchy, &user_sets, &config.join("omarchy-icons.json")) {
+                redraw(&omarchy);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_drawing_is_marked() {
+        for (set, ours) in SETS {
+            assert!(ours.contains(MARK), "{set} has no mark");
+            assert!(version(ours).is_some(), "{set} has no version");
+            assert!(
+                ours.contains("{{ icon_main }}"),
+                "{set} isn't drawn in the theme's colors"
+            );
+        }
+    }
+
+    #[test]
+    fn decides_what_to_replace() {
+        let v1 = format!("{MARK}1. -->");
+        let v2 = format!("{MARK}2. -->");
+        assert!(should_write(None, &v2, false));
+        // Deleted after Writan wrote it: stays deleted.
+        assert!(!should_write(None, &v2, true));
+        assert!(should_write(Some(&v1), &v2, true));
+        assert!(!should_write(Some(&v2), &v2, true));
+        // A newer Writan wrote it; this one is older.
+        assert!(!should_write(Some(&v2), &v1, true));
+        // The user's own drawing, or Writan's with its comment taken out.
+        assert!(!should_write(Some("<svg/>"), &v2, false));
+    }
+
+    #[test]
+    fn writes_into_the_sets_omarchy_has() {
+        let root =
+            std::env::temp_dir().join(format!("writan-omarchy-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let omarchy = root.join("omarchy");
+        let sets = root.join("config/omarchy/icons");
+        let record = root.join("writan/omarchy-icons.json");
+
+        // Omarchy 3: no icon sets, nothing written.
+        std::fs::create_dir_all(&omarchy).unwrap();
+        assert!(!install(&omarchy, &sets, &record));
+        assert!(!sets.exists());
+
+        std::fs::create_dir_all(omarchy.join("icons/papercraft")).unwrap();
+        assert!(install(&omarchy, &sets, &record));
+        assert_eq!(
+            std::fs::read_to_string(sets.join("papercraft").join(FILE)).unwrap(),
+            SETS[0].1
+        );
+        assert!(!sets.join("arcade").exists());
+        // Nothing changes the second time.
+        assert!(!install(&omarchy, &sets, &record));
+
+        // A file of the user's own stays.
+        std::fs::create_dir_all(omarchy.join("icons/arcade")).unwrap();
+        std::fs::create_dir_all(sets.join("arcade")).unwrap();
+        std::fs::write(sets.join("arcade").join(FILE), "<svg/>").unwrap();
+        assert!(!install(&omarchy, &sets, &record));
+        assert_eq!(
+            std::fs::read_to_string(sets.join("arcade").join(FILE)).unwrap(),
+            "<svg/>"
+        );
+
+        // An older drawing of Writan's is replaced.
+        std::fs::write(sets.join("papercraft").join(FILE), format!("{MARK}0. -->")).unwrap();
+        assert!(install(&omarchy, &sets, &record));
+        assert_eq!(
+            std::fs::read_to_string(sets.join("papercraft").join(FILE)).unwrap(),
+            SETS[0].1
+        );
+
+        // Deleted by the user: not written again.
+        std::fs::remove_file(sets.join("papercraft").join(FILE)).unwrap();
+        assert!(!install(&omarchy, &sets, &record));
+        assert!(!sets.join("papercraft").join(FILE).exists());
+
+        // A set cloned with git is left alone.
+        let _ = std::fs::remove_dir_all(&sets);
+        let _ = std::fs::remove_file(&record);
+        std::fs::create_dir_all(sets.join("papercraft/.git")).unwrap();
+        install(&omarchy, &sets, &record);
+        assert!(!sets.join("papercraft").join(FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
