@@ -1,6 +1,7 @@
-// HEIC photos (iPhones save them) decode natively only in Safari's engine on recent macOS. Elsewhere
-// they're decoded with libheif (LGPL-3.0) compiled to WebAssembly, a chunk of its own loaded the
-// first time a HEIC needs it. This runs in heic.ts's worker.
+// HEIC photos (iPhones save them) for a web view and system that can't read them: Linux, and Windows
+// without the HEIF and HEVC Video Extensions (see heic.ts). They're decoded with libheif (LGPL-3.0)
+// compiled to WebAssembly, a chunk of its own loaded the first time a HEIC needs it. It ignores the
+// photo's color profile. This runs in heic.ts's worker.
 
 /// <reference path="./libheif.d.ts" />
 
