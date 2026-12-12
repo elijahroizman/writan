@@ -10,23 +10,33 @@ use objc2_core_graphics::{
 };
 use objc2_image_io::{
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    CGImageSource,
+    kCGImageSourceShouldCache, CGImageSource,
 };
 
 pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    // A pool of its own: the blocking thread this runs on has none, so what ImageIO autoreleases
+    // would stay until the thread ends.
+    objc2::rc::autoreleasepool(|_| decode_in_pool(bytes))
+}
+
+fn decode_in_pool(bytes: &[u8]) -> Result<Picture, String> {
     let data = CFData::from_bytes(bytes);
     // SAFETY: the options are a dictionary of CFStrings to CFBooleans, as ImageIO expects, and
     // the bitmap's memory outlives its context.
     unsafe {
-        let source = CGImageSource::with_data(&data, None).ok_or(DAMAGED)?;
-        let yes = CFBoolean::new(true);
+        let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
+        // ImageIO keeps no decoded copy: the bitmap below is the only one that stays.
+        let uncached =
+            CFDictionary::<CFString, CFBoolean>::from_slices(&[kCGImageSourceShouldCache], &[no]);
+        let source = CGImageSource::with_data(&data, Some(uncached.as_opaque())).ok_or(DAMAGED)?;
         // No kCGImageSourceThumbnailMaxPixelSize: the thumbnail is as big as the picture.
         let options = CFDictionary::<CFString, CFBoolean>::from_slices(
             &[
                 kCGImageSourceCreateThumbnailFromImageAlways,
                 kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceShouldCache,
             ],
-            &[yes, yes],
+            &[yes, yes, no],
         );
         let image = source
             .thumbnail_at_index(source.primary_image_index(), Some(options.as_opaque()))
@@ -51,6 +61,7 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
         let bounds = CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64));
         CGContext::draw_image(Some(&context), bounds, Some(&image));
         drop(context);
+        drop(image);
         unpremultiply(&mut rgba);
         Ok(Picture {
             width: w,
