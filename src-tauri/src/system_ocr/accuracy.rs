@@ -120,7 +120,7 @@ fn peak_memory() -> f64 {
 fn measure(
     scans: &[(Scan, Gray, Vec<String>)],
     plan: Plan,
-    read: &mut impl FnMut(&Gray, &[String]) -> Result<Vec<RawLine>, String>,
+    read: &mut impl FnMut(&Gray, &[String], bool) -> Result<Vec<RawLine>, String>,
 ) -> Vec<(Page, f64)> {
     recognize_gray(&scans[0].1, &scans[0].2, plan, read).unwrap();
     scans
@@ -196,40 +196,47 @@ fn vision_variants() {
         change(&mut strategy);
         strategy
     };
+    println!(
+        "The fast level reads {}",
+        super::macos::fast_languages().join(", ")
+    );
     let variants: Vec<(&str, Option<Strategy>)> = vec![
         ("accurate only", None),
         ("strategy", Some(STRATEGY)),
         ("no contrast", Some(with(&|s| s.contrast = false))),
-        ("small text 20 px", Some(with(&|s| s.small_text_px = 20.0))),
-        ("small text 32 px", Some(with(&|s| s.small_text_px = 32.0))),
         (
-            "fast without correction",
-            Some(with(&|s| s.fast.correction = false)),
+            "small text to 30 px",
+            Some(with(&|s| s.small_text_target_px = 30.0)),
         ),
         (
-            "accurate at 24 px lines",
-            Some(with(&|s| s.accurate_line_px = 24.0)),
+            "small text to 48 px",
+            Some(with(&|s| s.small_text_target_px = 48.0)),
+        ),
+        (
+            "accurate at 20 px lines",
+            Some(with(&|s| s.accurate_line_px = 20.0)),
         ),
         (
             "accurate at 32 px lines",
             Some(with(&|s| s.accurate_line_px = 32.0)),
         ),
         (
-            "accurate at 40 px lines",
-            Some(with(&|s| s.accurate_line_px = 40.0)),
+            "accurate, smallest text 12 px",
+            Some(with(&|s| s.accurate_min_text_px = 12.0)),
         ),
         (
-            "accurate uncorrected, 32 px lines",
-            Some(with(&|s| {
-                s.accurate = uncorrected;
-                s.accurate_line_px = 32.0;
-            })),
+            "accurate, smallest text 16 px",
+            Some(with(&|s| s.accurate_min_text_px = 16.0)),
         ),
         (
-            "accurate uncorrected, 24 px lines",
+            "accurate uncorrected",
+            Some(with(&|s| s.accurate = uncorrected)),
+        ),
+        (
+            "accurate uncorrected, smallest text 12 px",
             Some(with(&|s| {
                 s.accurate = uncorrected;
-                s.accurate_line_px = 24.0;
+                s.accurate_min_text_px = 12.0;
             })),
         ),
     ];
@@ -241,9 +248,9 @@ fn vision_variants() {
     }
     let mut rows = vec![header, rule];
     for (name, strategy) in variants {
-        let results = measure(&scans, plan, &mut |g, l| match strategy {
-            Some(strategy) => read_with_strategy(g, l, strategy),
-            None => read_with(g, l, accurate),
+        let results = measure(&scans, plan, &mut |g, l, careful| match strategy {
+            Some(strategy) => read_with_strategy(g, l, careful, strategy),
+            None => read_with(g, l, accurate, 6.0),
         });
         let mut row = String::new();
         let (mut total, mut worst) = (0.0, 0.0f64);
@@ -275,8 +282,10 @@ fn vision_variants() {
                     if next >= scans.len() * 2 {
                         break;
                     }
-                    recognize_gray(gray, langs, plan, &mut |g, l| read_with(g, l, accurate))
-                        .unwrap();
+                    recognize_gray(gray, langs, plan, &mut |g, l, _| {
+                        read_with(g, l, accurate, 6.0)
+                    })
+                    .unwrap();
                 });
             }
         });
