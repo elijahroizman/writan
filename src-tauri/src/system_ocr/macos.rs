@@ -15,6 +15,9 @@ use objc2_vision::{
 
 const FAILED: &str = "macOS couldn't read the page.";
 
+/// How sure a reading of the upright page has to be to keep it (mod.rs `read_turned`).
+pub const GOOD_CONFIDENCE: f64 = 45.0;
+
 /// Vision scales big pictures down itself; this only keeps a huge photo's copy in bounds.
 pub fn max_side() -> u32 {
     6000
@@ -57,9 +60,6 @@ fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     let supported: Vec<String> = unsafe { request.supportedRecognitionLanguagesAndReturnError() }
         .map(|list| list.iter().map(|tag| tag.to_string()).collect())
         .unwrap_or_default();
-    if cfg!(test) {
-        println!("Vision reads {}", supported.join(", "));
-    }
     let picked = pick_languages(langs, &supported);
     if !picked.is_empty() {
         let tags: Vec<_> = picked.iter().map(|tag| NSString::from_str(tag)).collect();

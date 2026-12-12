@@ -1,7 +1,7 @@
 //! Windows' text recognition (Windows.Media.Ocr). It reads one language at a time: the first one
 //! asked for that Windows has, or else the languages of the person's Windows settings.
 
-use super::{looks_like_a_word, pick_languages, Gray, Quad, RawLine, RawWord};
+use super::{logical_order, looks_like_a_word, pick_languages, Gray, Quad, RawLine, RawWord};
 use windows::core::HSTRING;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -21,6 +21,10 @@ fn confidence(word: &str) -> f64 {
 fn failed(error: windows::core::Error) -> String {
     format!("Windows couldn't read the page: {}", error.message())
 }
+
+/// Most of an upright page's words look like words; a page upside down still reads as half
+/// words (`eul`, `ssone`), so it takes more than half to keep the upright reading.
+pub const GOOD_CONFIDENCE: f64 = 75.0;
 
 pub fn max_side() -> u32 {
     OcrEngine::MaxImageDimension().unwrap_or(2600)
@@ -81,6 +85,8 @@ pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> 
                 ),
             });
         }
+        // Windows gives a right-to-left line's words from left to right.
+        let words = logical_order(words);
         let Some(first) = words.first() else {
             continue;
         };
@@ -90,7 +96,11 @@ pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> 
         });
         let confidence = super::mean(words.iter().map(|w| w.confidence));
         lines.push(RawLine {
-            text: line.Text().map_err(failed)?.to_string().trim().to_owned(),
+            text: words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
             quad: Quad::rect(bounds.x, bounds.y, bounds.w, bounds.h),
             confidence,
             words,

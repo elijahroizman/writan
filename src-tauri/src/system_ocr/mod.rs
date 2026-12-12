@@ -26,6 +26,7 @@ mod engine {
     pub fn recognize(_: &super::Gray, _: &[String]) -> Result<Vec<super::RawLine>, String> {
         Err("This system has no text recognition of its own.".into())
     }
+    pub const GOOD_CONFIDENCE: f64 = 45.0;
     pub fn max_side() -> u32 {
         u32::MAX
     }
@@ -147,6 +148,24 @@ fn looks_like_a_word(text: &str) -> bool {
     } else {
         false
     }
+}
+
+/// A line's words, given from left to right, in reading order: a line mostly in Hebrew or
+/// Arabic reads from the right, with runs of other words (English, numbers) kept left to right.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn logical_order(words: Vec<RawWord>) -> Vec<RawWord> {
+    let rtl = words.iter().filter(|w| is_rtl(&w.text)).count();
+    if rtl * 2 <= words.len() {
+        return words;
+    }
+    let mut runs: Vec<Vec<RawWord>> = Vec::new();
+    for word in words {
+        match runs.last_mut() {
+            Some(run) if !is_rtl(&word.text) && !is_rtl(&run[0].text) => run.push(word),
+            _ => runs.push(vec![word]),
+        }
+    }
+    runs.into_iter().rev().flatten().collect()
 }
 
 /// A word the engine read. `confidence` is 0 to 100.
@@ -413,8 +432,8 @@ fn mean_confidence(lines: &[RawLine]) -> f64 {
     }
 }
 
-/// A reading of the page upright is kept when it's this sure of at least this much text.
-const GOOD_CONFIDENCE: f64 = 45.0;
+/// A reading of the page upright is kept when it has at least this much text, as sure as the
+/// engine's `GOOD_CONFIDENCE`.
 const GOOD_CHARS: f64 = 20.0;
 
 /// Reads `gray` upright, and turned when that reads little, keeping the turn that reads most.
@@ -424,7 +443,7 @@ fn read_turned(
 ) -> Result<(Vec<RawLine>, u32), String> {
     let upright = read(gray)?;
     let upright_score = score(&upright);
-    if upright_score >= GOOD_CHARS && mean_confidence(&upright) >= GOOD_CONFIDENCE {
+    if upright_score >= GOOD_CHARS && mean_confidence(&upright) >= engine::GOOD_CONFIDENCE {
         return Ok((upright, 0));
     }
     let mut best = (upright, 0, upright_score);
@@ -853,6 +872,27 @@ mod tests {
         for word in ["910Jeq", "e6P!1q", "•uounl", "pe)ilem", "", "."] {
             assert!(!looks_like_a_word(word), "{word}");
         }
+    }
+
+    #[test]
+    fn right_to_left_lines_read_from_the_right() {
+        let order = |texts: &[&str]| {
+            let words = texts.iter().map(|t| word(t, 0.0, 0.0, 1.0, 1.0)).collect();
+            logical_order(words)
+                .into_iter()
+                .map(|w| w.text)
+                .collect::<Vec<_>>()
+        };
+        // As Windows gives them, left to right.
+        assert_eq!(order(&["עולם", "שלום"]), ["שלום", "עולם"]);
+        assert_eq!(
+            order(&["Writan", "2026", "את", "אוהב", "אני"]),
+            ["אני", "אוהב", "את", "Writan", "2026"]
+        );
+        assert_eq!(
+            order(&["Hello", "world", "שלום"]),
+            ["Hello", "world", "שלום"]
+        );
     }
 
     #[test]
