@@ -1,5 +1,5 @@
-import {useEffect,useRef,useState} from 'react'
-import {HOME_TAB_ID,useWorkspace,type RecentFile} from '../../state/workspace'
+import { useEffect, useRef, useState } from 'react'
+import { HOME_TAB_ID, useWorkspace, type RecentFile } from '../../state/workspace'
 
 const PREVIEW_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'latex'])
 
@@ -35,7 +35,12 @@ export function usePreviews(shown: RecentFile[]): Map<string, Shot> {
         const next = new Map<string, Shot>()
         for (const [path, p] of found) {
           const had = before.get(path)
-          next.set(path, had && had.at === p.at ? had : { url: URL.createObjectURL(new Blob([p.bytes], { type: p.type })), width: p.width, height: p.height, at: p.at })
+          next.set(
+            path,
+            had && had.at === p.at
+              ? had
+              : { url: URL.createObjectURL(new Blob([p.bytes], { type: p.type })), width: p.width, height: p.height, at: p.at },
+          )
         }
         for (const [path, had] of before) if (next.get(path) !== had) URL.revokeObjectURL(had.url)
         setShots(next)
@@ -50,4 +55,3 @@ export function usePreviews(shown: RecentFile[]): Map<string, Shot> {
   useEffect(() => () => current.current.forEach((s) => URL.revokeObjectURL(s.url)), [])
   return shots
 }
-

@@ -34,20 +34,28 @@ export async function write(path: string, bytes: Uint8Array) {
   await Filesystem.writeFile({ ...local(path), data: encode(bytes) })
 }
 export async function exists(path: string) {
-  return Filesystem.stat(local(path)).then(() => true, () => false)
+  return Filesystem.stat(local(path)).then(
+    () => true,
+    () => false,
+  )
 }
 export async function list() {
-  if (!Capacitor.isNativePlatform()) await Filesystem.mkdir({directory, path:'',recursive:true}).catch(()=>{})
-  const {files} = await Filesystem.readdir({ directory, path: '' })
-  return files.filter(f => f.type === 'file' && !f.name.startsWith('.') && kindFromPath(f.name)).map(f => ({
-    path: prefix + f.name, kind: kindFromPath(f.name)!, openedAt: f.mtime
-  })).sort((a,b) => b.openedAt-a.openedAt)
+  if (!Capacitor.isNativePlatform()) await Filesystem.mkdir({ directory, path: '', recursive: true }).catch(() => {})
+  const { files } = await Filesystem.readdir({ directory, path: '' })
+  return files
+    .filter((f) => f.type === 'file' && !f.name.startsWith('.') && kindFromPath(f.name))
+    .map((f) => ({
+      path: prefix + f.name,
+      kind: kindFromPath(f.name)!,
+      openedAt: f.mtime,
+    }))
+    .sort((a, b) => b.openedAt - a.openedAt)
 }
 export async function available(name: string) {
   fileName(name)
-  const taken = new Set((await list()).map(f => f.path.toLowerCase()))
+  const taken = new Set((await list()).map((f) => f.path.toLowerCase()))
   let path = prefix + name
-  for (let n=2; taken.has(path.toLowerCase()); n++) path = prefix + name.replace(/(\.[^.]+)?$/, ' ' + n + '$1')
+  for (let n = 2; taken.has(path.toLowerCase()); n++) path = prefix + name.replace(/(\.[^.]+)?$/, ' ' + n + '$1')
   return path
 }
 // Imports are always copies. Serialize multi-file imports, including equal names from two providers.
@@ -55,7 +63,7 @@ export async function importFile(name: string, bytes: Uint8Array) {
   if (!kindFromPath(name)) throw Error('Unsupported file type.')
   const path = await available(name)
   await write(path, bytes)
-  return {name: basename(path), path, bytes}
+  return { name: basename(path), path, bytes }
 }
 export async function receive(url: string) {
   const parsed = new URL(url)
@@ -63,19 +71,21 @@ export async function receive(url: string) {
   const name = fileName(decodeURIComponent(basename(parsed.pathname)))
   // Without opening in place iOS delivers a copy into this app's Inbox.
   const source = { directory, path: 'Inbox/' + name }
-  const {uri} = await Filesystem.getUri(source)
+  const { uri } = await Filesystem.getUri(source)
   if (decodeURIComponent(new URL(uri).pathname) !== decodeURIComponent(parsed.pathname)) return
   const copy = await importFile(name, await decode((await Filesystem.readFile(source)).data))
-  await Filesystem.deleteFile(source).catch(()=>{})
+  await Filesystem.deleteFile(source).catch(() => {})
   return copy
 }
 export async function send(name: string, bytes: Uint8Array) {
   if (!Capacitor.isNativePlatform()) return download(name, bytes)
   const folder = { directory: Directory.Cache, path: 'share-' + crypto.randomUUID() }
-  const {uri} = await Filesystem.writeFile({ ...folder, path: folder.path + '/' + fileName(name), data: encode(bytes), recursive: true })
+  const { uri } = await Filesystem.writeFile({ ...folder, path: folder.path + '/' + fileName(name), data: encode(bytes), recursive: true })
   try {
     await Share.share({ files: [uri] })
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'Share canceled')) throw error
   } finally {
-    await Filesystem.rmdir({...folder, recursive:true}).catch(()=>{})
+    await Filesystem.rmdir({ ...folder, recursive: true }).catch(() => {})
   }
 }
