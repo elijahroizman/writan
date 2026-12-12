@@ -23,6 +23,22 @@ pub fn max_side() -> u32 {
     6000
 }
 
+fn supported(request: &VNRecognizeTextRequest) -> Vec<String> {
+    // SAFETY: a plain method call on a request.
+    unsafe { request.supportedRecognitionLanguagesAndReturnError() }
+        .map(|list| list.iter().map(|tag| tag.to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// The languages Vision reads, as BCP 47 tags.
+pub fn languages() -> Vec<String> {
+    autoreleasepool(|_| {
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        supported(&request)
+    })
+}
+
 pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     autoreleasepool(|_| read(gray, langs))
 }
@@ -56,10 +72,7 @@ fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     request.setUsesLanguageCorrection(true);
     // Text a few pixels tall still counts; the default skips text under 1/32 of the height.
     request.setMinimumTextHeight((6.0 / height as f32).min(1.0));
-    // SAFETY: plain method calls on a fresh request.
-    let supported: Vec<String> = unsafe { request.supportedRecognitionLanguagesAndReturnError() }
-        .map(|list| list.iter().map(|tag| tag.to_string()).collect())
-        .unwrap_or_default();
+    let supported = supported(&request);
     let picked = pick_languages(langs, &supported);
     if !picked.is_empty() {
         let tags: Vec<_> = picked.iter().map(|tag| NSString::from_str(tag)).collect();

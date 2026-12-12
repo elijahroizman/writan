@@ -30,15 +30,19 @@ pub fn max_side() -> u32 {
     OcrEngine::MaxImageDimension().unwrap_or(2600)
 }
 
-fn engine(langs: &[String]) -> Result<OcrEngine, String> {
-    let available = OcrEngine::AvailableRecognizerLanguages()
+/// The languages Windows has text recognition for, as BCP 47 tags.
+pub fn languages() -> Vec<String> {
+    OcrEngine::AvailableRecognizerLanguages()
         .and_then(|list| {
             list.into_iter()
                 .map(|language| language.LanguageTag().map(|tag| tag.to_string()))
                 .collect::<windows::core::Result<Vec<String>>>()
         })
-        .map_err(failed)?;
-    for tag in pick_languages(langs, &available) {
+        .unwrap_or_default()
+}
+
+fn engine(langs: &[String]) -> Result<OcrEngine, String> {
+    for tag in pick_languages(langs, &languages()) {
         let language = Language::CreateLanguage(&HSTRING::from(tag)).map_err(failed)?;
         if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
             return Ok(engine);

@@ -27,6 +27,9 @@ mod engine {
         Err("This system has no text recognition of its own.".into())
     }
     pub const GOOD_CONFIDENCE: f64 = 45.0;
+    pub fn languages() -> Vec<String> {
+        Vec::new()
+    }
     pub fn max_side() -> u32 {
         u32::MAX
     }
@@ -655,6 +658,12 @@ pub fn ocr_recognize(request: Request<'_>) -> Result<Page, String> {
     )?;
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     recognize_gray(&gray, &langs, engine::max_side(), &mut engine::recognize)
+}
+
+/// The languages the system reads, as BCP 47 tags; none on Linux.
+#[tauri::command(async)]
+pub fn ocr_languages() -> Vec<String> {
+    engine::languages()
 }
 
 #[cfg(test)]
