@@ -1,41 +1,31 @@
-// Resolve the current TestFlight train, including builds uploaded outside Actions.
+// Resolve the next build on Writan's existing iOS train, including uploads made outside Actions.
 import { sign } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, appendFileSync } from 'node:fs'
 
-const env = process.env
+const { ASC_KEY_ID: kid, APPLE_API_ISSUER: iss, ASC_KEY, RUNNER_TEMP, GITHUB_OUTPUT } = process.env
+const bundle = JSON.parse(readFileSync('capacitor.config.json')).appId
+const path = RUNNER_TEMP + '/AuthKey_' + kid + '.p8'
+const raw = ASC_KEY.trim().replaceAll('\\n', '\n')
+const key = raw.includes('BEGIN') ? raw : Buffer.from(raw, 'base64').toString()
 const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url')
-const api = 'https://api.appstoreconnect.apple.com/v1/'
-async function lookup(prefix, issuer) {
-  const kid = env[prefix + '_ID']
-  let key = env[prefix]?.trim().replaceAll('\\n', '\n')
-  if (!key || !kid) return
-  if (!key.includes('BEGIN')) key = Buffer.from(key, 'base64').toString()
-  const now = Math.floor(Date.now() / 1000)
-  const token = encode({ alg: 'ES256', kid, typ: 'JWT' }) + '.' + encode({
-    ...(issuer ? {iss: issuer} : {sub:'user'}), aud:'appstoreconnect-v1', iat:now, exp:now + 600
+const now = Math.floor(Date.now() / 1000)
+const token = encode({ alg: 'ES256', kid, typ: 'JWT' }) + '.' + encode({ iss, aud: 'appstoreconnect-v1', iat: now, exp: now + 600 })
+const signature = sign('sha256', Buffer.from(token), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+async function get(resource) {
+  const result = await fetch('https://api.appstoreconnect.apple.com/v1/' + resource, {
+    headers: { Authorization: 'Bearer ' + token + '.' + signature },
   })
-  const signature = sign('sha256',Buffer.from(token),{key,dsaEncoding:'ieee-p1363'}).toString('base64url')
-  const headers = { Authorization: 'Bearer ' + token + '.' + signature }
-  const list = await fetch(api + 'apps?limit=200',{headers})
-  if (!list.ok) { console.log(prefix, issuer ? 'team' : 'individual',list.status); return }
-  const apps = (await list.json()).data.filter(a => /writan/i.test(a.attributes.name))
-  if (apps.length !== 1) {console.log('Matching apps', apps.length); return}
-  const app = apps[0]
-  const builds = await fetch(api+'builds?filter[app]='+app.id+'&sort=-uploadedDate&limit=10&include=preReleaseVersion',{headers})
-  if (!builds.ok) {console.log('Build lookup', builds.status); return}
-  const {data,included} = await builds.json()
-  const train = included?.find(v=>v.attributes.platform==='IOS')
-  const build = data.find(b=>b.relationships.preReleaseVersion.data?.id===train?.id)
-  if (!train || !build) { console.log('No recent iOS train'); return }
-  const values = {bundle:app.attributes.bundleId, version:train.attributes.version, latest:build.attributes.version, source:prefix, teamKey:!!issuer}
-  console.log(values)
-  for (const [key,value] of Object.entries(values)) appendFileSync(env.GITHUB_OUTPUT,key+'='+value+'\n')
-  return true
+  if (!result.ok) throw Error('App Store Connect returned ' + result.status)
+  return result.json()
 }
-for(const prefix of ['ASC_KEY','APPLE_API_KEY']) {
-  for (const issuer of [env.APPLE_API_ISSUER,undefined]) {
-    try { if(await lookup(prefix,issuer)) process.exit(0) }
-    catch { console.log('Could not read app metadata with',prefix) }
-  }
-}
-throw Error('Could not identify a unique Writan iOS app with an existing TestFlight build')
+const { data: apps } = await get('apps?filter[bundleId]=' + encodeURIComponent(bundle))
+if (apps.length !== 1 || apps[0].attributes.bundleId !== bundle) throw Error('Existing Writan app not found')
+const { data, included } = await get('builds?filter[app]=' + apps[0].id + '&sort=-uploadedDate&limit=100&include=preReleaseVersion')
+const ios = new Map(included.filter((t) => t.attributes.platform === 'IOS').map((t) => [t.id, t.attributes.version]))
+const train = (b) => ios.get(b.relationships.preReleaseVersion.data?.id)
+const version = train(data.find(train))
+const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version))) + 1
+if (!Number.isSafeInteger(build) || !/^\d+(\.\d+){1,2}$/.test(version)) throw Error('Expected an existing iOS train with integer builds')
+console.log('Preparing', bundle, version, 'build', build)
+appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nbuild=' + build + '\n')
+writeFileSync(path, key, { mode: 0o600 })
