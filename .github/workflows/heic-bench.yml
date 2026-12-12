@@ -56,9 +56,11 @@ jobs:
           HEIC_BENCH_DIR: ${{ github.workspace }}/photos
         run: |
           cargo test --release --lib heic -- --include-ignored --nocapture --test-threads 1 || true
+          bin=$(cargo test --release --lib --no-run --message-format=json | jq -r 'select(.executable != null) | .executable' | head -1)
+          echo "test binary: $bin"
           if [ "$RUNNER_OS" = macOS ]; then
-            # Peak memory of cargo and the test it runs, with nothing decoded, then with the six photos.
-            /usr/bin/time -l cargo test -q --release --lib heic_upright 2>&1 | grep -E 'maximum resident'
-            /usr/bin/time -l cargo test -q --release --lib heic_bench -- --ignored --nocapture 2>&1 | grep -E 'photos in|maximum resident'
+            # Peak memory of the test binary with nothing decoded, then with the six photos.
+            /usr/bin/time -l "$bin" heic_upright 2>&1 | grep -E 'maximum resident'
+            /usr/bin/time -l "$bin" heic_bench --ignored --nocapture 2>&1 | grep -E 'photos in|maximum resident'
           fi
           for i in 1 2 3; do cargo test -q --release --lib heic_bench -- --ignored --nocapture 2>&1 | grep -E 'photos in|HEIC'; done

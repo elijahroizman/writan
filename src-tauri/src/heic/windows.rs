@@ -5,7 +5,9 @@
 
 use super::{pixels, upright, upright_size, Picture, DAMAGED, UNAVAILABLE};
 use windows::core::{w, Interface, HRESULT};
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, WINCODEC_ERR_COMPONENTNOTFOUND};
+use windows::Win32::Foundation::{
+    RPC_E_CHANGED_MODE, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameDecode, IWICBitmapSource,
     IWICColorContext, IWICFormatConverter, IWICImagingFactory, WICBitmapDitherTypeNone,
@@ -17,7 +19,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VT_UI2;
 
-/// Media Foundation has no HEVC decoder: the HEVC Video Extensions aren't installed.
+/// Media Foundation has no HEVC decoder: the HEVC Video Extensions aren't installed. Windows
+/// without them (such as Server 2025, whose HEIF decoder is built in) may instead answer
+/// WINCODEC_ERR_COMPONENTINITIALIZEFAILURE.
 const MF_E_TOPO_CODEC_NOT_FOUND: HRESULT = HRESULT(0xC00D5212_u32 as i32);
 
 pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
@@ -37,11 +41,15 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
 }
 
 fn wic_error(e: windows::core::Error) -> String {
-    if e.code() == WINCODEC_ERR_COMPONENTNOTFOUND || e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
+    let missing = [
+        WINCODEC_ERR_COMPONENTNOTFOUND,
+        WINCODEC_ERR_COMPONENTINITIALIZEFAILURE,
+        MF_E_TOPO_CODEC_NOT_FOUND,
+    ];
+    if missing.contains(&e.code()) {
         UNAVAILABLE.into()
     } else {
-        // TEMPORARY: the code, to learn what a runner without the extensions answers.
-        format!("{DAMAGED} {:#010x} {}", e.code().0, e.message())
+        DAMAGED.into()
     }
 }
 
