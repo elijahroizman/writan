@@ -1,24 +1,31 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+interface Handler {
+  postMessage(message: Record<string, unknown>): Promise<unknown>;
+}
 
-export const device = registerPlugin<{
-  updateDock(options: { page?: string; accent?: number[]; dark?: boolean }): Promise<{ native: boolean }>
-  addListener(name: 'dockTap', fn: (action: { name: string }) => void): Promise<PluginListenerHandle>
-  check(options: { words: string[] }): Promise<{ words: string[] }>
-  suggest(options: { word: string }): Promise<{ words: string[] }>
-  learn(options: { word: string }): Promise<void>
-  pairingKey(): Promise<{ key: string }>
-}>('WritanDevice')
+const handler = (
+  window as Window & { webkit?: { messageHandlers?: { writan?: Handler } } }
+).webkit?.messageHandlers?.writan;
+export const native = !!handler;
 
-export const nativeSpelling =
-  Capacitor.getPlatform() === 'ios'
-    ? {
-        check: async (words: string[]) => (await device.check({ words })).words,
-        suggest: async (word: string) => (await device.suggest({ word })).words,
-        learn: (word: string) => device.learn({ word }),
-      }
-    : null
+export async function request<T = void>(
+  event: string,
+  data: Record<string, unknown> = {},
+): Promise<T> {
+  if (!handler) throw Error("This command requires Writan on iPhone.");
+  return (await handler.postMessage({ ...data, event })) as T;
+}
+
+export const nativeSpelling = native
+  ? {
+      check: async (words: string[]) =>
+        (await request<{ words: string[] }>("check", { words })).words,
+      suggest: async (word: string) =>
+        (await request<{ words: string[] }>("suggest", { word })).words,
+      learn: (word: string) => request("learn", { word }),
+    }
+  : null;
 
 export async function pairingKey() {
-  const { key } = await device.pairingKey()
-  return Uint8Array.from(atob(key), (c) => c.charCodeAt(0))
+  const { key } = await request<{ key: string }>("pairingKey");
+  return Uint8Array.from(atob(key), (c) => c.charCodeAt(0));
 }
