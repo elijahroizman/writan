@@ -7,10 +7,9 @@ use super::{pixels, upright, upright_size, Picture, DAMAGED, UNAVAILABLE};
 use windows::core::{w, Interface, HRESULT};
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, WINCODEC_ERR_COMPONENTNOTFOUND};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameDecode,
-    IWICBitmapSource, IWICColorContext, IWICFormatConverter, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICColorContextProfile,
-    WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameDecode, IWICBitmapSource,
+    IWICColorContext, IWICFormatConverter, IWICImagingFactory, WICBitmapDitherTypeNone,
+    WICBitmapPaletteTypeCustom, WICColorContextProfile, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
 use windows::Win32::System::Com::{
@@ -41,13 +40,15 @@ fn wic_error(e: windows::core::Error) -> String {
     if e.code() == WINCODEC_ERR_COMPONENTNOTFOUND || e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
         UNAVAILABLE.into()
     } else {
-        DAMAGED.into()
+        // TEMPORARY: the code, to learn what a runner without the extensions answers.
+        format!("{DAMAGED} {:#010x} {}", e.code().0, e.message())
     }
 }
 
 unsafe fn decode_with_com(bytes: &[u8]) -> Result<Picture, String> {
     let factory: IWICImagingFactory =
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(wic_error)?;
+        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+            .map_err(wic_error)?;
     let stream = factory.CreateStream().map_err(wic_error)?;
     stream.InitializeFromMemory(bytes).map_err(wic_error)?;
     let decoder = factory

@@ -165,7 +165,11 @@ mod tests {
             (8, (2, 3), [2, 5, 1, 4, 0, 3]),
         ];
         for (orientation, size, expected) in cases {
-            assert_eq!(upright_size(3, 2, orientation), size, "orientation {orientation}");
+            assert_eq!(
+                upright_size(3, 2, orientation),
+                size,
+                "orientation {orientation}"
+            );
             let out = upright(&numbered(), 3, 2, orientation).unwrap();
             assert_eq!(numbers(&out), expected, "orientation {orientation}");
         }
