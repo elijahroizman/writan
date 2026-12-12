@@ -20,11 +20,34 @@ async function get(resource) {
 }
 const { data: apps } = await get('apps?filter[bundleId]=' + encodeURIComponent(bundle))
 if (apps.length !== 1 || apps[0].attributes.bundleId !== bundle) throw Error('Existing Writan app not found')
+// Check Apple's processing result separately from the upload command. Never upload a
+// second copy on a timeout or answer an export compliance question on someone's behalf.
+if (process.env.VERIFY_BUILD) {
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const result = await get('builds?filter[app]=' + apps[0].id + '&filter[version]=' + encodeURIComponent(process.env.VERIFY_BUILD) + '&include=preReleaseVersion')
+    const release = result.included?.find(t => t.attributes.platform === 'IOS' && t.attributes.version === process.env.VERSION)
+    const match = release && result.data.find(b => b.relationships.preReleaseVersion.data?.id === release.id)
+    if (match) {
+      const state = match.attributes.processingState
+      console.log('Build', process.env.VERIFY_BUILD, state)
+      if (state === 'VALID') {
+        const detail = await get('builds/' + match.id + '/buildBetaDetail')
+        console.log('Internal TestFlight status:', detail.data.attributes.internalBuildState)
+        process.exit(0)
+      }
+      if (state !== 'PROCESSING') throw Error('App Store Connect did not accept the uploaded build.')
+    }
+    await new Promise(resolve => setTimeout(resolve, 15000))
+  }
+  console.warn('::warning::Upload completed. Processing is still pending in App Store Connect.')
+  process.exit(0)
+}
+
 const { data, included } = await get('builds?filter[app]=' + apps[0].id + '&sort=-uploadedDate&limit=100&include=preReleaseVersion')
 const ios = new Map(included.filter((t) => t.attributes.platform === 'IOS').map((t) => [t.id, t.attributes.version]))
 const train = (b) => ios.get(b.relationships.preReleaseVersion.data?.id)
 const version = train(data.find(train))
-const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version.split(".")[0]))) + 1
+const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version.split('.')[0]))) + 1
 if (!Number.isSafeInteger(build) || !/^\d+(\.\d+){1,2}$/.test(version)) throw Error('Expected an existing iOS train with integer builds')
 console.log('Preparing', bundle, version, 'build', build)
 appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nbuild=' + build + '\n')
