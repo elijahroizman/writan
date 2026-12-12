@@ -4,6 +4,7 @@
 // and remembered so each is asked about once. Markdown and text files use the web view's.
 
 import type { MenuEntry } from '../components/ui'
+import { nativeSpelling } from '../mobile/device'
 import { isTauri } from './platform'
 
 interface Backend {
@@ -19,6 +20,7 @@ function backend(): Backend | null {
     const fake = (window as { __spellFake?: Backend }).__spellFake
     if (fake) return fake
   }
+  if (import.meta.env.VITE_MOBILE === '1') return nativeSpelling
   if (!isTauri) return null
   const invoke = async <T,>(cmd: string, args: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
   return {

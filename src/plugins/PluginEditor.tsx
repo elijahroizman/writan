@@ -64,7 +64,9 @@ function loadModule(kind: string): Promise<PluginModule> {
   if (!module) {
     // An update downloading at launch replaces the files; load the new ones once it's done.
     module = installSettled(plugin.id)
-      .then(() => import(/* @vite-ignore */ `${pluginBaseUrl(plugin)}index.js`))
+      .then(() => import.meta.env.VITE_MOBILE === '1' && plugin.id === 'images'
+        ? import('../../plugins/images/index')
+        : import(/* @vite-ignore */ `${pluginBaseUrl(plugin)}index.js`))
       .then((m: PluginModule) => {
       if (m.apiVersion !== PLUGIN_API_VERSION) throw new Error(`This version of the ${plugin.name} plugin doesn't fit this version of Writan.`)
       return m

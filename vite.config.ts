@@ -246,7 +246,7 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  plugins: [react(), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
   define: { __APP_VERSION__: JSON.stringify(version), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
   clearScreen: false,
   resolve: {
