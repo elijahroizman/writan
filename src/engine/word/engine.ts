@@ -105,6 +105,8 @@ const EMPTY_STATE: WordState = {
   page: { current: 1, total: 1 },
 }
 
+export const readingWidth = (width: number) => Math.min(680, Math.round(width / 1.42))
+
 export class WordEngine extends OfficeEngineBase<WordDoc> {
   readingWidth = 0
   /** Every page's size, in pixels. */
@@ -175,7 +177,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       const e = track(new WordEngine(doc, release, engine))
       // Exports, printing and other consumers always use the original paper size.
       if (import.meta.env.VITE_MOBILE === '1' && progressive && innerWidth < 740) {
-        e.readingWidth = Math.round(innerWidth / 1.22)
+        e.readingWidth = readingWidth(innerWidth)
         doc.setReadingWidth(e.readingWidth)
       }
       const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'

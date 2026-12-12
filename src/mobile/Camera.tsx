@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CameraOff, X } from 'lucide-react'
+import { CameraOff, RotateCcw, FileText, Share, X } from 'lucide-react'
 import { importFile, send } from './files'
 import { useWorkspace } from '../state/workspace'
 
@@ -129,19 +129,26 @@ export function Camera({
         </div>
       )}
       {photo ? (
-        <fieldset className="m-photo" disabled={busy}>
-          <button className="m-primary" onClick={() => void usePhoto(insert ? 'insert' : 'image')}>
-            {insert ? 'Insert photo' : 'Open photo'}
-          </button>
-          <button onClick={() => void usePhoto('pdf')}>Save as PDF</button>
-          <button onClick={() => void usePhoto('share')}>Share photo</button>
+        <fieldset className="m-photo m-review-photo" disabled={busy}>
           <button
             onClick={() => {
               setPhoto(undefined)
               setError('')
             }}
           >
+            <RotateCcw />
             Retake
+          </button>
+          <button aria-label="Save as PDF" onClick={() => void usePhoto('pdf')}>
+            <FileText />
+            PDF
+          </button>
+          <button aria-label="Share photo" onClick={() => void usePhoto('share')}>
+            <Share />
+            Share
+          </button>
+          <button className="m-primary" onClick={() => void usePhoto(insert ? 'insert' : 'image')}>
+            {insert ? 'Insert photo' : 'Open photo'}
           </button>
         </fieldset>
       ) : code ? (
