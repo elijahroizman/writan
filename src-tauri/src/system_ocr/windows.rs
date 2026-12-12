@@ -1,15 +1,22 @@
 //! Windows' text recognition (Windows.Media.Ocr). It reads one language at a time: the first one
 //! asked for that Windows has, or else the languages of the person's Windows settings.
 
-use super::{pick_languages, Gray, Quad, RawLine, RawWord};
+use super::{looks_like_a_word, pick_languages, Gray, Quad, RawLine, RawWord};
 use windows::core::HSTRING;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Security::Cryptography::CryptographicBuffer;
 
-/// Windows gives no confidence, so every word it reads counts as this sure.
-const CONFIDENCE: f64 = 90.0;
+/// Windows gives no confidence, so a word counts as sure when it looks like a word, and unsure
+/// when it doesn't, as on a page read the wrong way up (mod.rs `read_turned`).
+fn confidence(word: &str) -> f64 {
+    if looks_like_a_word(word) {
+        90.0
+    } else {
+        10.0
+    }
+}
 
 fn failed(error: windows::core::Error) -> String {
     format!("Windows couldn't read the page: {}", error.message())
@@ -62,15 +69,16 @@ pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> 
             if text.trim().is_empty() {
                 continue;
             }
+            let text = text.trim().to_owned();
             words.push(RawWord {
-                text: text.trim().to_owned(),
+                confidence: confidence(&text),
+                text,
                 quad: Quad::rect(
                     rect.X.into(),
                     rect.Y.into(),
                     rect.Width.into(),
                     rect.Height.into(),
                 ),
-                confidence: CONFIDENCE,
             });
         }
         let Some(first) = words.first() else {
@@ -80,10 +88,11 @@ pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> 
             let q = w.quad.bounds();
             super::union([b, q])
         });
+        let confidence = super::mean(words.iter().map(|w| w.confidence));
         lines.push(RawLine {
             text: line.Text().map_err(failed)?.to_string().trim().to_owned(),
             quad: Quad::rect(bounds.x, bounds.y, bounds.w, bounds.h),
-            confidence: CONFIDENCE,
+            confidence,
             words,
         });
     }

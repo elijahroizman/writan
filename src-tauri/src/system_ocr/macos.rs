@@ -57,6 +57,9 @@ fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     let supported: Vec<String> = unsafe { request.supportedRecognitionLanguagesAndReturnError() }
         .map(|list| list.iter().map(|tag| tag.to_string()).collect())
         .unwrap_or_default();
+    if cfg!(test) {
+        println!("Vision reads {}", supported.join(", "));
+    }
     let picked = pick_languages(langs, &supported);
     if !picked.is_empty() {
         let tags: Vec<_> = picked.iter().map(|tag| NSString::from_str(tag)).collect();
