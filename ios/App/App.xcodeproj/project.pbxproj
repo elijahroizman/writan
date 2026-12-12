@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B181EC518C4E09B054448760 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCBEB14221D6EEE55A96413E /* Camera.swift */; };
+		F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */; };
 		5F4A812C008E8EE7AE40F416 /* Computers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A11AB07E692B2357B7F0D30 /* Computers.swift */; };
 		067BC1D74E1DDC9463FA1ACC /* writan_ios.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA5E968DFB14F3C98D786AF /* writan_ios.swift */; };
 		A82380AC73C4BC1046218368 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EBDE8ADBB50728E7D51CC92 /* Tools.swift */; };
@@ -21,6 +23,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BCBEB14221D6EEE55A96413E /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
+		0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordInspector.swift; sourceTree = "<group>"; };
 		1A11AB07E692B2357B7F0D30 /* Computers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Computers.swift; sourceTree = "<group>"; };
 		FAA5E968DFB14F3C98D786AF /* writan_ios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = writan_ios.swift; sourceTree = "<group>"; };
 		2EBDE8ADBB50728E7D51CC92 /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
@@ -66,6 +70,8 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				BCBEB14221D6EEE55A96413E /* Camera.swift */,
+				0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */,
 				1A11AB07E692B2357B7F0D30 /* Computers.swift */,
 				FAA5E968DFB14F3C98D786AF /* writan_ios.swift */,
 				2EBDE8ADBB50728E7D51CC92 /* Tools.swift */,
@@ -159,6 +165,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B181EC518C4E09B054448760 /* Camera.swift in Sources */,
+				F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */,
 				5F4A812C008E8EE7AE40F416 /* Computers.swift in Sources */,
 				067BC1D74E1DDC9463FA1ACC /* writan_ios.swift in Sources */,
 				A82380AC73C4BC1046218368 /* Tools.swift in Sources */,
@@ -309,7 +317,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = App/writan_iosFFI.h;
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/../core/target/aarch64-apple-ios-sim/release";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/../core/target/aarch64-apple-ios/release";
-				OTHER_LDFLAGS = "$(inherited) -lwritan_ios -framework Security -framework SystemConfiguration -framework CoreFoundation -liconv -lz";
+				OTHER_LDFLAGS = "$(inherited) -lwritan_ios -framework Security -framework SystemConfiguration -framework CoreFoundation -liconv -lresolv -lz";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
@@ -334,7 +342,7 @@
 				SWIFT_OBJC_BRIDGING_HEADER = App/writan_iosFFI.h;
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(PROJECT_DIR)/../core/target/aarch64-apple-ios-sim/release";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(PROJECT_DIR)/../core/target/aarch64-apple-ios/release";
-				OTHER_LDFLAGS = "$(inherited) -lwritan_ios -framework Security -framework SystemConfiguration -framework CoreFoundation -liconv -lz";
+				OTHER_LDFLAGS = "$(inherited) -lwritan_ios -framework Security -framework SystemConfiguration -framework CoreFoundation -liconv -lresolv -lz";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;

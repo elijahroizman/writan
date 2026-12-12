@@ -36,8 +36,18 @@ struct WorkspaceView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.home)
         .preferredColorScheme(model.theme == "system" ? nil : model.theme == "dark" ? .dark : .light)
         .tint(model.accent)
-        .sheet(item: $model.panel) { panel in
+        .fullScreenCover(isPresented: $model.camera, onDismiss: {
+            if !model.scannedCode.isEmpty { model.panel = .join }
+        }) { CameraScreen(model: model) }
+        .sheet(item: $model.panel, onDismiss: {
+            if model.resumeWord {
+                model.resumeWord = false
+                model.send("word", ["resume"])
+            }
+        }) { panel in
             switch panel {
+            case .format, .insert:
+                WordInspector(model: model, insert: panel == .insert)
             case .join, .pair:
                 ConnectSheet(model: model, joining: panel == .join)
             case .folders:
@@ -268,7 +278,7 @@ struct Library: View {
                     }.accessibilityLabel(page).accessibilityAddTraits(active ? .isSelected : [])
                 }
             }.padding(4).capsuleSurface()
-            Button { model.send("camera") } label: {
+            Button { model.camera = true } label: {
                 Image(systemName: "camera").font(.system(size: 21, weight: .medium)).frame(width: 54, height: 54).capsuleSurface()
             }.accessibilityLabel("Camera")
             Button { model.panel = .create } label: {
