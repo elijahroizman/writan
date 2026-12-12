@@ -147,7 +147,7 @@ fn pick_languages(wanted: &[String], available: &[String]) -> Vec<String> {
 
 /// Whether `text` reads as a word or a number: letters, or digits, with punctuation only at its
 /// ends. A page read the wrong way up gives words like `910Jeq` and `e6P!1q`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn looks_like_a_word(text: &str) -> bool {
     let core = text
         .trim_start_matches(|c: char| "([{\"'“‘«¿¡".contains(c))
