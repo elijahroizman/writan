@@ -138,7 +138,7 @@ export function ColorButton({ value, onChange, label, icon, disabled }: { value:
 function MobileBlocks({kind,blocks}:{kind:SidebarKind;blocks:Partial<Record<string,ReactNode>>}){
   const [selected,select]=useState('')
   const groups: Record<string,string> = kind==='pptx' ? {
-    Theme:'design',Layout:'slide',Transition:'transition',Text:'text',Fill:'fill',Object:'object',Table:'table',Insert:'insert'
+    Theme:'design',Layout:'slide',Transition:'transition',Text:'text',Fill:'fill',Object:'object',Table:'table'
   } : kind==='xlsx' ? {
     Cells:'cells',Alignment:'alignment',Grid:'rows-columns',Chart:'chart',Axes:'chart-axes',Series:'chart-series'
   } : {Annotate:'annotate',Sign:'sign',Form:'form',Page:'page',Edit:'edit'}

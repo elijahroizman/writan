@@ -1,4 +1,4 @@
-import {useWorkspace} from '../../state/workspace'
+import { useWorkspace } from '../../state/workspace'
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -344,19 +344,36 @@ const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: S
   const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
   const [themeError, setThemeError] = useState(false)
   const shared = useCollab((s) => Boolean(s[tabId]))
-  const [choice,choose]=useState(engine.themes[0])
-  if(import.meta.env.VITE_MOBILE==='1')return <>
-    <div className="m-design">
-      {engine.themes.map(name=><button key={name} aria-pressed={name===choice} onClick={()=>choose(name)}><span>{name}</span>{name}</button>)}
-    </div>
-    <button className="m-apply" disabled={shared||!choice} onClick={async()=>{
+  const [choice, choose] = useState(engine.themes[0])
+  if (import.meta.env.VITE_MOBILE === '1') {
+    // Accent 1 from each bundled theme. Preview colours without opening ten more presentations.
+    const accents: Record<string, string> = {
+      Default: '4472C4', Harbor: '244D77', Summit: '16669A', Grove: '365F4E', Copper: '9C5239',
+      Graphite: '88A9CE', Meridian: '793852', Standard: '5A6874', Gallery: '356F71', Dune: '926323',
+    }
+    const apply = async () => {
       try {
         await engine.applyTheme(choice)
         useWorkspace.getState().toggleRight()
-      } catch {setThemeError(true)}
-    }}>Apply to all slides</button>
-    {(themeError||shared)&&<p role="alert">{shared?'Themes can’t be changed while sharing':'Couldn’t apply the theme.'}</p>}
-  </>
+      } catch {
+        setThemeError(true)
+      }
+    }
+    return (
+      <>
+        <div className="m-design">
+          {engine.themes.map((name) => (
+            <button key={name} aria-pressed={name === choice} onClick={() => choose(name)}>
+              <span aria-hidden="true" style={{ backgroundColor: '#' + accents[name] }}>Aa</span>
+              {name}
+            </button>
+          ))}
+        </div>
+        <button className="m-apply" disabled={shared || !choice} onClick={apply}>Apply to all slides</button>
+        {(themeError || shared) && <p role="alert">{shared ? 'Themes can’t be changed while sharing' : 'Couldn’t apply the theme.'}</p>}
+      </>
+    )
+  }
   return (
     <Section title="Design">
       <ActGrid columns={1}>

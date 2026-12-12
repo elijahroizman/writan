@@ -1307,40 +1307,43 @@
   color: white;
 }
 .mobile .m-present-nav {
-  inset: auto 0 var(--bottom);
-  justify-content: center;
-  gap: 48px;
+  inset: auto 14px calc(var(--bottom) + 14px);
+  justify-content: space-between;
 }
 .mobile .present button.m-circle {
   background: #29292b;
   box-shadow: none;
 }
 .mobile .m-design {
-  display: flex;
+  display: grid;
+  grid-template-rows: repeat(2, 84px);
+  grid-auto-columns: calc((100% - 20px) / 3);
+  grid-auto-flow: column;
   gap: 10px;
   overflow-x: auto;
-  scrollbar-width: none;
-  padding: 5px 4px 20px;
+  scroll-snap-type: x proximity;
+  padding: 8px 0 20px;
 }
 .mobile .m-design button {
-  background: none;
+  background: var(--raised);
   border: 0;
+  border-radius: 18px;
   display: grid;
-  gap: 8px;
+  gap: 7px;
   justify-items: center;
+  align-content: center;
+  scroll-snap-align: start;
   font-size: 14px;
   padding: 0;
 }
 .mobile .m-design span {
-  background: #f6f6f8;
-  color: #23304e;
-  box-shadow: var(--lift);
-  border-radius: 6px;
-  width: 96px;
-  height: 54px;
+  color: white;
+  border-radius: 5px;
+  width: 64px;
+  height: 36px;
   display: grid;
   place-items: center;
-  font-weight: 650;
+  font: 19px Georgia, serif;
 }
 .mobile .m-design button[aria-pressed='true'] span {
   outline: 2px solid var(--accent);
