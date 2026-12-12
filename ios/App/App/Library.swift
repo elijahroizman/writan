@@ -40,6 +40,11 @@ struct WorkspaceView: View {
             if !model.scannedCode.isEmpty { model.panel = .join }
         }) { CameraScreen(model: model) }
         .sheet(item: $model.panel, onDismiss: {
+            if model.findOnDismiss {
+                model.findOnDismiss = false
+                model.web?.becomeFirstResponder()
+                model.send("find")
+            }
             if model.resumeWord {
                 model.resumeWord = false
                 model.send("word", ["resume"])
@@ -245,6 +250,8 @@ struct Library: View {
             }
         } else if model.searching {
             Text("No matching files").foregroundStyle(.secondary).padding(.top, 18)
+        } else if model.readingLibrary {
+            ProgressView().frame(maxWidth: .infinity).padding(.top, 32)
         } else if model.editor.tabs.isEmpty {
             section("Recent")
             action("Open a file", "folder") { model.picker = true }

@@ -156,7 +156,11 @@ struct LibraryPanel: View {
     @Environment(\.dismiss) private var dismiss
     private func perform(_ action: String, _ value: Any = "") {
         model.panel = nil
-        model.send(action, value)
+        if action == "find" {
+            model.findOnDismiss = true
+        } else {
+            model.send(action, value)
+        }
     }
 
     var body: some View {

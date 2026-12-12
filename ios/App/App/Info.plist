@@ -51,10 +51,12 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to nearby computers to open shared files and work on documents together.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Take photos, create PDFs and scan a Writan handoff code.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose images to open or insert into your document.</string>
+	<string>Choose photos to insert into your document.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
