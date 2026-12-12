@@ -10,6 +10,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 430, height: 770 }, hasTouch: true, isMobile: true })
   const messages = []
   const files = new Map([['Library Update.docx', await readFile('scripts/tour/Library Update.docx', 'base64')]])
+  files.set('Photo.png', await readFile('src-tauri/icons/128x128.png', 'base64'))
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.setDefaultTimeout(8000)
@@ -55,7 +56,7 @@ try {
   }
   const tool = async (label) => {
     const find = () =>
-      last('tools')?.id === last('state')?.active && [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label)
+      last('tools')?.id === last('state')?.active && [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label && !t.disabled)
     await waitFor(find, label)
     await send('tool', find().id)
   }
@@ -129,6 +130,11 @@ try {
       await waitFor(() => !last('tools').tools.some((t) => t.label === '#'), 'Hide Markdown')
     }
   }
+  await send('open', ['local:/Photo.png'])
+  await tool('Draw')
+  await waitFor(() => last('tools').tools.some((t) => t.color), 'Show image colours')
+  await tool('Pan')
+  await waitFor(() => last('tools').tools.every((t) => !t.color), 'Hide image colours')
   await send('new', 'docx')
   await waitFor(() => last('state').tabs.at(-1)?.kind === 'docx', 'Untitled document')
   await tool('Edit')

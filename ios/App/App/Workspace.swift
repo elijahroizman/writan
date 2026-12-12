@@ -46,6 +46,7 @@ struct Tool: Identifiable, Decodable, Equatable {
     let label: String
     let selected: Bool
     let disabled: Bool
+    let color: String?
 }
 
 struct EditorState: Decodable {
