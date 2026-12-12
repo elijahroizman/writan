@@ -78,7 +78,14 @@ struct EditorTools: View {
                 }.accessibilityLabel("Worksheets")
             }
             ForEach(model.tools) { tool in
-                Button { model.send("tool", tool.id) } label: {
+                Button {
+                    if model.editor.current?.kind == "docx", ["Format","Insert"].contains(tool.label) {
+                        model.resumeWord = model.editor.typing
+                        model.word = nil
+                        model.send("word", ["open"])
+                        model.panel = tool.label == "Insert" ? .insert : .format
+                    } else { model.send("tool", tool.id) }
+                } label: {
                     Group {
                         if let symbol = symbols[tool.label] { Image(systemName: symbol) }
                         else { Text(["Format","Number format"].contains(tool.label) ? "Aa" : tool.label).lineLimit(1).minimumScaleFactor(0.75) }
@@ -109,11 +116,11 @@ struct LibraryPanel: View {
         NavigationStack {
             Form {
                 switch panel {
-                case .join, .pair, .folders: EmptyView()
+                case .join, .pair, .folders, .format, .insert: EmptyView()
                 case .create:
                     ForEach(Document.kinds) { doc in
                         Button { perform("new", doc.id) } label: {
-                            Label { Text(doc.title).foregroundStyle(.primary) } icon: { Image(systemName: doc.symbol).foregroundStyle(doc.color) }
+                            Label { Text(doc.title).foregroundStyle(Color.primary) } icon: { Image(systemName: doc.symbol).foregroundStyle(doc.color) }
                         }
                     }
                 case .settings:
@@ -178,6 +185,8 @@ struct LibraryPanel: View {
                 }
             }
             .environment(\.defaultMinListRowHeight, 48)
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

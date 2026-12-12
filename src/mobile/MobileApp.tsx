@@ -651,6 +651,9 @@ export default function MobileApp() {
               ;(document.activeElement as HTMLElement)?.blur()
               s.activate(HOME_TAB_ID)
               break
+            case 'word':
+              if (id === s.activeId && Array.isArray(value)) window.dispatchEvent(new CustomEvent('wordInspector', { detail: value }))
+              break
             case 'tool':
               if (id === s.activeId)
                 document.querySelector<HTMLButtonElement>('.view[data-active=true] [data-ios-tool="' + CSS.escape(text) + '"]')?.click()
@@ -745,7 +748,7 @@ export default function MobileApp() {
       data-default={defaultTheme}
       data-focus={focus || undefined}
       onFocus={(e) => {
-        if (e.target.matches('.wp-input,.formula-input,[contenteditable=true],textarea')) setTyping(true)
+        if (e.target.matches('.wp-input,.formula-input,[contenteditable=true],textarea:not(.sg-input)')) setTyping(true)
       }}
       onBlur={() => setTyping(false)}
     >
