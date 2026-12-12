@@ -677,17 +677,23 @@ export default function MobileApp() {
               break
             case 'flush':
               await Promise.all([flushAutosave(), flushRecovery()])
-              await request('flushed')
+              await request('flushed', { closing: value === 'close' })
               break
             case 'home':
               ;(document.activeElement as HTMLElement)?.blur()
               s.activate(HOME_TAB_ID)
               void flushRecovery()
               break
+            case 'blur':
+              ;(document.activeElement as HTMLElement)?.blur()
+              break
             case 'word':
               if (id === s.activeId && Array.isArray(value)) window.dispatchEvent(new CustomEvent('wordInspector', { detail: value }))
               break
             case 'tool':
+              if (id === s.activeId && text.endsWith(':Edit')) {
+                ;(document.activeElement as HTMLElement)?.blur()
+              }
               if (id === s.activeId)
                 document.querySelector<HTMLButtonElement>('.view[data-active=true] [data-ios-tool="' + CSS.escape(text) + '"]')?.click()
               break
@@ -695,7 +701,7 @@ export default function MobileApp() {
               setFocus(true)
               break
             case 'find':
-              ;(getEditor(id)?.replace ?? getEditor(id)?.find)?.()
+              ;(getEditor(id)?.find ?? getEditor(id)?.replace)?.()
               break
             case 'review':
               getEditor(id)?.actions?.['mobile.review']?.()
@@ -1038,7 +1044,7 @@ export default function MobileApp() {
                               icon={<Search />}
                               onClick={() => {
                                 close()
-                                ;(getEditor(id)?.replace ?? getEditor(id)?.find)?.()
+                                ;(getEditor(id)?.find ?? getEditor(id)?.replace)?.()
                               }}
                             >
                               {getEditor(id)?.replace ? 'Find and replace' : 'Find'}

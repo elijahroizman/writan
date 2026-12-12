@@ -19,8 +19,8 @@ struct DocumentHeader: View {
                     Image(systemName: "chevron.down").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
-            if model.editor.typing {
-                Button { model.web?.endEditing(true) } label: {
+            if model.editor.typing && model.keyboard {
+                Button { model.send("blur"); model.web?.endEditing(true) } label: {
                     Image(systemName: "checkmark").font(.headline).foregroundStyle(.white)
                         .frame(width: 36, height: 36).capsuleSurface(model.accent).frame(width: 44, height: 44)
                 }.accessibilityLabel("Done")
@@ -61,7 +61,7 @@ struct EditorTools: View {
             buttons.frame(minWidth: width)
             ScrollView(.horizontal, showsIndicators: false) { buttons.frame(width: width) }.frame(height: 44)
         }
-        .padding(.horizontal, 6).padding(.vertical, 3)
+        .padding(.leading, model.sheets.isEmpty ? 6 : 15).padding(.trailing, 6).padding(.vertical, 3)
         .frame(maxWidth: min(width + 60, 438))
         .capsuleSurface().padding(.horizontal, 10)
     }
@@ -89,7 +89,10 @@ struct EditorTools: View {
                         model.word = nil
                         model.send("word", ["open"])
                         model.panel = tool.label == "Insert" ? .insert : .format
-                    } else { model.send("tool", tool.id) }
+                    } else {
+                        if tool.label == "Edit" { model.web?.becomeFirstResponder() }
+                        model.send("tool", tool.id)
+                    }
                 } label: {
                     Group {
                         if let symbol = symbols[tool.label] { Image(systemName: symbol) }
@@ -144,12 +147,16 @@ struct LibraryPanel: View {
                         }
                     }
                     Section("Sharing") {
-                        TextField("Display name", text: $model.name).onChange(of: model.name) { model.send("name", $0) }
+                        Label {
+                            TextField("Display name", text: $model.name).onChange(of: model.name) { model.send("name", $0) }
+                        } icon: { Image(systemName: "person") }
                     }
                     Section("Camera") {
-                        Toggle("Detect handoff codes", isOn: Binding(get: { model.detect }, set: { model.detect = $0; model.send("detect", $0) }))
+                        Toggle(isOn: Binding(get: { model.detect }, set: { model.detect = $0; model.send("detect", $0) })) {
+                            Label("Detect handoff codes", systemImage: "viewfinder")
+                        }
                     }
-                    Button("Welcome to Writan") { model.panel = .welcome }
+                    Button { model.panel = .welcome } label: { Label("Welcome to Writan", systemImage: "hand.wave") }
                 case .welcome:
                     Brand()
                     Button("Create a document") { model.panel = .create }
@@ -194,8 +201,7 @@ struct LibraryPanel: View {
             .onChange(of: model.detect) { UserDefaults.standard.set($0, forKey: "mobileDetect") }
             .onChange(of: model.autosave) { UserDefaults.standard.set($0, forKey: "mobileAutosave") }
             .environment(\.defaultMinListRowHeight, 48)
-            .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .tint(panel == .more || panel == .share ? Color.primary : model.accent)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -204,14 +210,15 @@ struct LibraryPanel: View {
                 }
             }
         }
-        .presentationDetents([.height(height), .large])
+        .presentationDetents(panel == .settings ? [.large] : [.height(height), .large])
+        .modifier(SheetBackground())
     }
 
     private var height: CGFloat {
         switch panel {
         case .share, .save: return 242
         case .create: return 374
-        case .more: return 554
+        case .more: return model.editor.current?.kind == "docx" ? 652 : 550
         default: return 580
         }
     }
@@ -231,5 +238,14 @@ struct LibraryPanel: View {
         if model.editor.current?.kind != "pdf" {
             Button { perform("export", true) } label: { Label("Share as PDF", systemImage: "doc.richtext") }
         }
+    }
+}
+
+
+struct SheetBackground: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationBackground(Color(uiColor: .systemGroupedBackground))
+        } else { content }
     }
 }

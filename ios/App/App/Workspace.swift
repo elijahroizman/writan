@@ -172,6 +172,17 @@ final class Workspace: ObservableObject {
         else { pending.append(command) }
     }
 
+    func releaseIdleCanvas() {
+        guard editor.tabs.isEmpty, home, ready, !joining, !loading, panel == nil else { return }
+        web?.stopLoading()
+        web = nil
+        ready = false
+        started = false
+        tools = []
+        sheets = []
+        word = nil
+    }
+
     private func dispatch(_ command: [String: Any]) {
         // evaluateJavaScript preserves the user gesture needed by WebKit to show the keyboard.
         guard let data = try? JSONSerialization.data(withJSONObject: command) else { return }
@@ -204,8 +215,12 @@ final class Workspace: ObservableObject {
             if next.tabs.isEmpty != editor.tabs.isEmpty || !ready {
                 UserDefaults.standard.set(!next.tabs.isEmpty, forKey: "hasOpenDocuments")
             }
+            let closedLast = !editor.tabs.isEmpty && next.tabs.isEmpty && !next.covered
             editor = next
+            if closedLast { send("flush", "close") }
             if !home || ready { loading = false }
+        case "flushed":
+            if data["closing"] as? Bool == true { releaseIdleCanvas() }
         case "tools":
             guard data["id"] as? String == editor.active else { return }
             tools = try decode([Tool].self, data["tools"] ?? [])

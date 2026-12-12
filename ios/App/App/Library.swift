@@ -66,6 +66,11 @@ struct WorkspaceView: View {
         .alert("Writan", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if model.home && model.panel == nil && model.ready && model.editor.tabs.isEmpty && !model.loading {
+                model.releaseIdleCanvas()
+            }
+        }
         .onChange(of: phase) { newPhase in
             if newPhase == .active { model.refresh() }
             else if model.ready { model.send("flush") }

@@ -1783,3 +1783,33 @@ body:has(.app.mobile) > .menu .menu-item {
 :root[data-software-keyboard] .mobile[data-ios] .m-slides {
   display: none;
 }
+.mobile[data-ios] .formula-bar {
+  gap: 6px;
+  padding: 0 8px 0 16px;
+}
+.mobile[data-ios] .formula-bar button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+}
+.mobile[data-ios] .m-find {
+  border: 0;
+  background: transparent;
+  padding: 5px 10px 0;
+}
+.mobile[data-ios] .m-find .m-search {
+  border-radius: 100px;
+  padding: 3px 10px;
+  min-height: 50px;
+  margin: 0;
+  gap: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.mobile[data-ios] .m-find > * + * {
+  margin-top: 6px;
+}
+.mobile[data-ios] .m-find .m-apply {
+  border-radius: 100px;
+  min-height: 44px;
+}

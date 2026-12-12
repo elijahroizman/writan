@@ -303,6 +303,62 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn join_wait_resume_and_leave() {
+        let host = Endpoint::builder(presets::N0)
+            .alpns(vec![b"writan/collab/1".to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let entry = json!({"addr":host.addr(),"session":"doc","key":"code"}).to_string();
+        let serve = tokio::spawn(async move {
+            for resume in [false, true] {
+                let conn = host.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let hello: Value = read_json(&mut recv, wire::MAX_REQUEST).await.unwrap();
+                assert_eq!(hello["session"], "doc");
+                if resume {
+                    assert_eq!(hello["resume"], true);
+                    assert_eq!(hello["seat"], "saved-seat");
+                } else {
+                    assert_eq!(hello["key"], "code");
+                    write_json(&mut send, &json!({"waiting":true}))
+                        .await
+                        .unwrap();
+                }
+                write_json(
+                    &mut send,
+                    &json!({"ok":true,"token":"room","seat":"saved-seat"}),
+                )
+                .await
+                .unwrap();
+                write_frame(&mut send, &[1, 2, 3]).await.unwrap();
+                assert_eq!(
+                    read_frame(&mut recv, 1024).await.unwrap().unwrap(),
+                    b"change"
+                );
+                write_frame(&mut send, b"saved").await.unwrap();
+                assert!(read_frame(&mut recv, 1024).await.unwrap().is_none());
+            }
+        });
+        let mut seat = None;
+        for resume in [false, true] {
+            let guest = join_room(entry.clone(), "Phone".into(), seat, resume)
+                .await
+                .unwrap();
+            assert_eq!(guest.token(), "room");
+            seat = Some(guest.seat());
+            assert_eq!(guest.next(true).await.unwrap(), [1, 2, 3]);
+            guest.write("change".into()).await.unwrap();
+            assert_eq!(guest.next(false).await.unwrap(), b"saved");
+            guest.close().await;
+        }
+        timeout(Duration::from_secs(5), serve)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn pair_reconnect_and_read() {
         let host = Endpoint::builder(presets::N0)
             .alpns(vec![b"writan/pair/1".to_vec(), wire::ALPN.to_vec()])
