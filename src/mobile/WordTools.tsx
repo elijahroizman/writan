@@ -21,7 +21,7 @@ import {
   MessageCircle,
   Minus,
   Plus,
-  Sigma,
+  ChartColumn,
   SquarePen,
   Strikethrough,
   Table2,
@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import {
   useDocxEditor,
+  useWordSelector,
   useEditorCommand,
   useEditorValueCommand,
   useFontFamily,
@@ -40,9 +41,9 @@ import { insertImageFile } from '../engine/word/Pages'
 import { pickImages, showError } from '../lib/platform'
 import { TableSizePicker } from '../components/ui'
 import { useWorkspace } from '../state/workspace'
-import { Segments, Row } from './Controls'
+import { Segments, Row, Toggle } from './Controls'
 
-export type WordPanel = 'Format' | 'Insert' | 'Comments'
+export type WordPanel = 'Format' | 'Insert' | 'Comments' | 'Review changes'
 function Command({ slot, label, children }: { slot: Parameters<typeof useEditorCommand>[0]; label: string; children: ReactNode }) {
   const cmd = useEditorCommand(slot)
   return (
@@ -246,18 +247,19 @@ export function Format({ page }: { page: ReactNode }) {
 export function Insert({
   camera,
   comment,
-  math,
-  headerFooter,
+  chart,
+  shared,
   close,
 }: {
   camera: () => void
   comment: () => void
-  math: () => void
-  headerFooter: (where: 'header' | 'footer') => void
+  chart: () => void
+  shared: boolean
   close: () => void
 }) {
   const editor = useDocxEditor(),
     link = useHyperlinkPopup()
+  const [note, setNote] = useState<string>()
   const [table, setTable] = useState(false)
   const pageBreak = useEditorCommand('insert.pageBreak')
   const act = (fn: () => void) => () => {
@@ -290,9 +292,9 @@ export function Insert({
           <Table2 />
           Table
         </button>
-        <button onClick={act(math)}>
-          <Sigma />
-          Equation
+        <button onClick={act(chart)}>
+          <ChartColumn />
+          Chart
         </button>
         <button disabled={!editor?.state.hasSelection} onClick={act(link.openAtCaret)}>
           <Link />
@@ -313,9 +315,72 @@ export function Insert({
       )}
       <div className="m-group">
         <Row onClick={act(pageBreak.execute)}>Page break</Row>
-        <Row onClick={act(() => headerFooter('header'))}>Header</Row>
-        <Row onClick={act(() => headerFooter('footer'))}>Footer</Row>
+        <Row onClick={() => setNote('')}>Footnote</Row>
+        {note !== undefined &&
+          (shared ? (
+            <p>Finish live editing before adding a footnote.</p>
+          ) : (
+            <form
+              className="m-row"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (note.trim()) {
+                  editor?.run({ cmd: 'insertFootnote', text: note.trim() })
+                  close()
+                }
+              }}
+            >
+              <input autoFocus placeholder="Footnote" aria-label="Footnote text" value={note} onChange={(e) => setNote(e.target.value)} />
+              <button disabled={!note.trim()} aria-label="Add footnote">
+                <Check />
+              </button>
+            </form>
+          ))}
+        <Row
+          onClick={act(() => {
+            editor?.run({ cmd: 'pageField', field: 'PAGE' })
+          })}
+        >
+          Page number
+        </Row>
       </div>
+    </>
+  )
+}
+
+export function Review({ author, done }: { author: string; done: () => void }) {
+  const editor = useDocxEditor()
+  const changes = useWordSelector((e) => e.revisions(), [])
+  const tracking = useWordSelector((e) => e.state.tracking, false)
+  const current = changes[0]
+  return (
+    <>
+      <div className="m-group">
+        <Toggle checked={tracking} change={(on) => editor?.setTracking(on, author)}>
+          Track changes
+        </Toggle>
+      </div>
+      {current ? (
+        <>
+          <div className="m-group">
+            <Row onClick={() => editor?.selectRevision(0)} detail={current.text || current.kind}>
+              {current.author || 'Unknown author'}
+            </Row>
+          </div>
+          <div className="m-pair">
+            <button className="m-apply" onClick={() => editor?.resolveRevision(0, false)}>
+              Reject
+            </button>
+            <button className="m-apply" onClick={() => editor?.resolveRevision(0, true)}>
+              Accept
+            </button>
+          </div>
+        </>
+      ) : (
+        <button className="m-apply" onClick={done}>
+          Done reviewing
+        </button>
+      )}
     </>
   )
 }

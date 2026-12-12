@@ -172,6 +172,7 @@ enum Cmd {
     },
     ExitHeaderFooter,
     RemoveHeaderFooter,
+    InsertFootnote { text: String },
     PageField {
         field: String,
     },
@@ -863,6 +864,7 @@ impl WordDoc {
             }
             Cmd::ExitHeaderFooter => v.exit_header_footer(),
             Cmd::RemoveHeaderFooter => v.remove_header_footer(),
+            Cmd::InsertFootnote { text } => v.insert_footnote(&text),
             Cmd::PageField { field } => v.insert_page_field(&field),
             Cmd::MarkSaved => v.mark_saved(),
             Cmd::InsertParagraphs { container, index, like, paras } => {

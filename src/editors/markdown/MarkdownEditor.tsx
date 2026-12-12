@@ -46,7 +46,7 @@ const highlight = HighlightStyle.define([
   { tag: tags.strikethrough, textDecoration: 'line-through' },
   { tag: [tags.link, tags.url], color: 'var(--accent)' },
   { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--md-code)' },
-  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: 'var(--fg-faint)' },
+  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: import.meta.env.VITE_MOBILE==='1'?'var(--accent-ink)':'var(--fg-faint)' },
   { tag: tags.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
   { tag: [tags.keyword, tags.operator], color: '#c678dd' },
   { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
@@ -806,17 +806,18 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       />
       <CanvasBar>
         {import.meta.env.VITE_MOBILE === '1' ? (
-          mode==='read'?<>
-            <button aria-label="Read" aria-pressed="true" onClick={()=>previewRef.current?.scrollTo({top:0,behavior:'smooth'})}><BookOpen /></button>
-            <button aria-label="Source" onClick={() => editSource(false)}><Code /></button>
+          <>
+            <button aria-label="Read" aria-pressed={mode==='read'} onClick={()=>setMode('read')}><BookOpen /></button>
+            <button aria-label="Source" aria-pressed={mode==='write'} onClick={() => editSource(false)}><Code /></button>
             <button aria-label="Edit" onClick={() => editSource(true)}><SquarePen /></button>
-          </> : <div className="m-quick" onMouseDown={e=>e.preventDefault()}>
+          {mode==='write' && <div className="m-quick" onMouseDown={e=>e.preventDefault()}>
             {['#','**','[]','- [ ]','>','`'].map(token=><button key={token} onClick={()=>{
               const v=viewRef.current
               if(v){v.dispatch(v.state.replaceSelection(token));v.focus()}
             }}>{token}</button>)}
-            <button aria-label="Read" onClick={()=>setMode('read')}><Eye/></button>
-          </div>
+            <button aria-label="Preview" onClick={()=>setMode('read')}><Eye/></button>
+          </div>}
+          </>
         ) : <ViewSwitch mode={mode} setMode={setMode} />}
       </CanvasBar>
     </Workbench>

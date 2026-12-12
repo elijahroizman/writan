@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { App } from '@capacitor/app'
+import { Keyboard, KeyboardResize } from '@capacitor/keyboard'
 import { Capacitor } from '@capacitor/core'
 import {
   Camera as CameraIcon,
@@ -9,7 +10,8 @@ import {
   Ellipsis,
   FileDown,
   FolderOpen,
-  MessageCircle,
+  FilePenLine,
+  Scan,
   Folder,
   ArrowRight,
   Clock,
@@ -42,7 +44,7 @@ import { useWorkspace, getEditor, HOME_TAB_ID, type RecentFile, type DocTab } fr
 import { useCollab, displayName, setDisplayName } from '../collab/state'
 import { KINDS, stripExtension } from '../lib/kinds'
 import { basename, showError } from '../lib/platform'
-import { startAutosave, flushAutosave } from '../lib/autosave'
+import { startAutosave, flushAutosave, autosaveBlocker, useAutosaveStatus } from '../lib/autosave'
 import { available, list, receive, send } from './files'
 import './mobile.css'
 
@@ -535,6 +537,8 @@ export default function MobileApp() {
   const [sheet, open] = useState<Sheet | undefined>(() =>
     !store().recents.length && !localStorage.getItem('mobile.welcome') ? 'welcome' : undefined,
   )
+  const [focus, setFocus] = useState(false)
+  const saveStatus = useAutosaveStatus((s) => s[id])
   const [typing, setTyping] = useState(false)
   const mode = useWorkspace((s) => s.theme)
   const defaultTheme = useAppearance((s) => s[mode] === 'workspace')
@@ -558,9 +562,28 @@ export default function MobileApp() {
   }
   useEffect(() => {
     const stop = startAutosave()
+    const root = document.documentElement
+    const native = Capacitor.isNativePlatform()
+    const ios = Capacitor.getPlatform() === 'ios'
+    let overlap = 0
+    const showKeyboard = ({ keyboardHeight }: { keyboardHeight: number }) => {
+      overlap = ios ? keyboardHeight : 0
+      root.toggleAttribute('data-software-keyboard', keyboardHeight > 0)
+      resize()
+    }
+    const hideKeyboard = () => {
+      overlap = 0
+      root.removeAttribute('data-software-keyboard')
+      resize()
+    }
+    if (ios) {
+      void Keyboard.setResizeMode({ mode: KeyboardResize.None })
+      void Keyboard.setAccessoryBarVisible({ isVisible: false })
+    }
     const resize = () => {
       const vp = window.visualViewport
-      document.documentElement.style.setProperty('--mobile-h', (vp?.height ?? innerHeight) + 'px')
+      if (!native) root.toggleAttribute('data-software-keyboard', !!vp && innerHeight - vp.height > 110)
+      document.documentElement.style.setProperty('--mobile-h', Math.min(vp?.height ?? innerHeight, innerHeight - overlap) + 'px')
       document.documentElement.style.setProperty('--mobile-y', (vp?.offsetTop ?? 0) + 'px')
     }
     resize()
@@ -578,7 +601,13 @@ export default function MobileApp() {
       }
     }
     const listeners = Capacitor.isNativePlatform()
-      ? [App.addListener('appUrlOpen', inbound), App.addListener('pause', () => void flushAutosave())]
+      ? [
+          Keyboard.addListener('keyboardWillShow', showKeyboard),
+          Keyboard.addListener('keyboardDidShow', showKeyboard),
+          Keyboard.addListener('keyboardWillHide', hideKeyboard),
+          App.addListener('appUrlOpen', inbound),
+          App.addListener('pause', () => void flushAutosave()),
+        ]
       : []
     let active = true
     if (listeners.length)
@@ -588,6 +617,7 @@ export default function MobileApp() {
     return () => {
       active = false
       stop()
+      hideKeyboard()
       for (const l of listeners) void l.then((handle) => handle.remove())
       visualViewport?.removeEventListener('resize', resize)
       visualViewport?.removeEventListener('scroll', resize)
@@ -605,12 +635,29 @@ export default function MobileApp() {
     <div
       className="app mobile"
       data-default={defaultTheme}
+      data-focus={focus}
       onFocus={(e) => {
         if (e.target.matches('.wp-input,.formula-input')) setTyping(true)
       }}
       onBlur={() => setTyping(false)}
     >
-      <div className="m-content" inert={!!sheet}>
+      {focus && (
+        <button className="m-exit-focus" aria-label="Leave focus" onClick={() => setFocus(false)}>
+          <X />
+        </button>
+      )}
+      <div
+        className="m-content"
+        inert={!!sheet}
+        onClickCapture={
+          focus
+            ? (e) => {
+                e.stopPropagation()
+                setFocus(false)
+              }
+            : undefined
+        }
+      >
         {tab ? (
           <header className="m-head">
             <button
@@ -639,7 +686,7 @@ export default function MobileApp() {
               </button>
             ) : (
               <>
-                {!session && (!tab.path || tab.dirty) && (
+                {!session && (!tab.path || (tab.dirty && (autosaveBlocker(tab) || saveStatus?.state === 'error'))) && (
                   <button className="m-save" onClick={save}>
                     Save
                   </button>
@@ -843,15 +890,26 @@ export default function MobileApp() {
                             </Row>
                           )}
                           {tab.kind === 'docx' && (
-                            <Row
-                              icon={<MessageCircle />}
-                              onClick={() => {
-                                close()
-                                getEditor(id)?.actions?.['docx.comment']?.()
-                              }}
-                            >
-                              Add comment
-                            </Row>
+                            <>
+                              <Row
+                                icon={<Scan />}
+                                onClick={() => {
+                                  close()
+                                  setFocus(true)
+                                }}
+                              >
+                                Focus mode
+                              </Row>
+                              <Row
+                                icon={<FilePenLine />}
+                                onClick={() => {
+                                  close()
+                                  getEditor(id)?.actions?.['mobile.review']?.()
+                                }}
+                              >
+                                Review changes
+                              </Row>
+                            </>
                           )}
                         </div>
                         <div className="m-group">

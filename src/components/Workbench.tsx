@@ -1,5 +1,5 @@
 import { Heading } from '../mobile/Controls'
-import { X, Search, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
+import { ChevronLeft, X, Search, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -132,7 +132,7 @@ export function Workbench({
   const leftOpen = left != null && (split ? split.left : leftShown)
   const rightOpen = history || agents || (right != null && (split ? split.right : rightShown))
   const mobile = import.meta.env.VITE_MOBILE === '1'
-  const leftTitle = tab.kind === 'pdf' ? 'Pages' : tab.kind === 'pptx' ? 'Slides' : tab.kind === 'xlsx' ? 'Sheets' : 'Outline'
+  const leftTitle = tab.kind === 'pptx' ? 'Slides' : tab.kind === 'xlsx' ? 'Sheets' : 'Outline'
   const rightTitle = mobileTitle ?? (tab.kind === 'pptx' ? 'Design' : 'Format')
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
@@ -153,8 +153,8 @@ export function Workbench({
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
           {mobile && <Heading title={leftTitle} close={()=>useWorkspace.getState().toggleLeft()} />}
-          <div className="sidebar-scroll" onClick={mobile ? e=>{if ((e.target as Element).closest('.outline-item')) useWorkspace.getState().toggleLeft()} : undefined}>
-            {mobile && leftFooter && <div className="m-count">{leftFooter}</div>}
+          <div className="sidebar-scroll" onClick={mobile ? e=>{if ((e.target as Element).closest('.outline-item') && !(e.target as Element).closest('.outline-twisty')) useWorkspace.getState().toggleLeft()} : undefined}>
+            {mobile && tab.kind!=='pdf' && leftFooter && <div className="m-count">{leftFooter}</div>}
             {left}
           </div>
           <Resizer side="left" />
@@ -283,6 +283,22 @@ export function FindBar({
     onClose()
     return true
   }
+  if(import.meta.env.VITE_MOBILE==='1')return <div className="m-find" role="search">
+    <div className="m-search">
+      <input ref={input} aria-label="Find" placeholder={placeholder} value={query} onChange={e=>{setQuery(e.target.value);onQuery(e.target.value)}} onKeyDown={e=>{if(e.key==='Enter')onNext();else escape(e)}}/>
+      {query&&count!=null&&<small>{count?(current??0)+1:0} of {count}</small>}
+      <button aria-label="Previous match" disabled={!count} onClick={onPrev}><ChevronLeft/></button>
+      <button aria-label="Next match" disabled={!count} onClick={onNext}><ChevronRight/></button>
+      <button aria-label="Close search" onClick={onClose}><X/></button>
+    </div>
+    {canReplace&&<>
+      <label className="m-search"><input aria-label="Replace with" placeholder="Replace with" value={replacement} onChange={e=>setReplacement(e.target.value)}/></label>
+      <div className="m-pair">
+        <button className="m-apply" disabled={!count} onClick={()=>onReplace(replacement)}>Replace</button>
+        <button className="m-apply" disabled={!count} onClick={()=>onReplaceAll(replacement)}>Replace all</button>
+      </div>
+    </>}
+  </div>
   return (
     <div className="find-bar" role="search" data-searching={searching ? 'true' : undefined}>
       <div className="find-row">

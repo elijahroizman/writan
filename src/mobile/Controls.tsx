@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { createContext, type ReactNode } from 'react'
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
 
 export function Heading({
@@ -76,5 +76,4 @@ export function Segments<T extends string>({ options, value, change }: { options
   )
 }
 
-import { createContext } from 'react'
 export const Capture = createContext<(insert: (file: File) => Promise<void>) => void>(() => {})

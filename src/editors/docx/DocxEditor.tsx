@@ -1,4 +1,4 @@
-import { WordBar, Format, Insert, type WordPanel } from '../../mobile/WordTools'
+import { WordBar, Format, Insert, Review, type WordPanel } from '../../mobile/WordTools'
 import { Capture, Row } from '../../mobile/Controls'
 import { insertImageFile } from '../../engine/word/Pages'
 import {
@@ -327,6 +327,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
             if (!editorRef.current?.state.hasSelection) return false
             openLinkRef.current()
           },
+          ...(import.meta.env.VITE_MOBILE==='1'?{'mobile.review':()=>{
+            setWordPanel('Review changes')
+            useWorkspace.getState().toggleRight('docx',tab.id)
+          }}:{}),
           'docx.comment': () => {
             const h = hostRef.current
             if (!h || !comments.begin(h)) return false
@@ -456,10 +460,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       mobileTitle={wordPanel}
       leftFooter={footer.length ? footer.map((f) => <span key={f}>{f}</span>) : undefined}
       right={import.meta.env.VITE_MOBILE === '1' ? (
-        wordPanel==='Insert' ? <Insert close={()=>useWorkspace.getState().toggleRight()}
+        wordPanel==='Review changes' ? <Review done={()=>useWorkspace.getState().toggleRight()} author={trackAuthor()}/> : wordPanel==='Insert' ? <Insert close={()=>useWorkspace.getState().toggleRight()}
           camera={()=>{if(editor){useWorkspace.getState().toggleRight();camera(file=>insertImageFile(editor,file))}}}
-          math={()=>openMathModal(false)}
-          headerFooter={position=>openHeaderFooter(editor,position)}
+          chart={()=>setExcelModalOpen(true)}
+          shared={shared}
           comment={()=>{setWordPanel('Comments'); if(host && editor?.state.hasSelection) comments.begin(host)}}
         /> : wordPanel==='Comments' ?
           <MobileComments comments={comments} host={host} /> :
@@ -550,7 +554,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onClose={() => {
           setFindOpen(false)
           search.clear()
-          editorRef.current?.focus()
+          if(import.meta.env.VITE_MOBILE!=='1') editorRef.current?.focus()
         }}
         onQuery={(q) => search.setQuery(q)}
         onNext={() => search.next()}
@@ -690,7 +694,7 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
 
 function MobileComments({comments,host}:{comments:CommentStore;host:CommentEditor|null}) {
   const hasSelection = useHasSelectedText()
-  return <CommentsSection store={comments} editor={host} canAdd={hasSelection}><TrackedChanges/></CommentsSection>
+  return <CommentsSection store={comments} editor={host} canAdd={hasSelection}>{!comments.threads.length && !comments.draft && <p>{hasSelection?'Tap + to add a comment.':'Select text to add a comment.'}</p>}</CommentsSection>
 }
 
 function Inspector({
