@@ -87,7 +87,7 @@ try {
           case 'take_pending_opens': {
             if (opened) return []
             opened = true
-            return ['/docs/three.pdf']
+            return [{ path: '/docs/three.pdf' }]
           }
           case 'plugin:dialog|save':
             return window.__fake.saveAnswer
