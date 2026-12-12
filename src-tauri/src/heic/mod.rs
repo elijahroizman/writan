@@ -19,9 +19,10 @@ const DAMAGED: &str = "Couldn’t decode this HEIC photo.";
 /// The biggest picture a web view's canvas holds (Chromium's limit), 268 million pixels.
 const MAX_PIXELS: u64 = 1 << 28;
 
-/// Two photos at a time: each holds its pixels (48 MB for an iPhone's 12 megapixels) until the
-/// web view has them, and a document with many photos asks for them all at once.
-static BUSY: Semaphore = Semaphore::const_new(2);
+/// One photo at a time, as libheif's worker does: a document with many photos asks for them all
+/// at once, and ImageIO needs about 470 MB to decode an iPhone's 12-megapixel photo. Two at a
+/// time were 35% faster and needed 640 MB.
+static BUSY: Semaphore = Semaphore::const_new(1);
 
 /// Upright sRGB pixels, RGBA with straight alpha, top row first.
 pub struct Picture {
@@ -54,7 +55,7 @@ fn pixels(width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 /// The size of a stored width × height picture once turned upright by EXIF `orientation`.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn upright_size(width: u32, height: u32, orientation: u16) -> (u32, u32) {
     if (5..=8).contains(&orientation) {
         (height, width)
@@ -66,7 +67,7 @@ fn upright_size(width: u32, height: u32, orientation: u16) -> (u32, u32) {
 /// The stored picture (RGBA, `width` × `height`) turned upright by EXIF `orientation`:
 /// 2 mirrors it, 3 turns it half way, 4 flips it, 5 mirrors it along its diagonal, 6 turns it a
 /// quarter clockwise, 7 mirrors it along the other diagonal and 8 turns it a quarter anticlockwise.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn upright(stored: &[u8], width: u32, height: u32, orientation: u16) -> Result<Vec<u8>, String> {
     let (w, h) = (width as usize, height as usize);
     let (out_w, out_h) = upright_size(width, height, orientation);
@@ -260,47 +261,6 @@ mod tests {
         let at = (8 * 16 + 8) * 4;
         assert!(near(&p, 8, 8, [251, 31, 13]), "{:?}", &p.rgba[at..at + 4]);
         assert_eq!(p.rgba[at + 3], 255);
-    }
-
-    // TEMPORARY (removed before merge): decodes every HEIC in $HEIC_BENCH_DIR two at a time, as
-    // decode_heic does, and prints the time.
-    #[cfg(any(target_os = "macos", windows))]
-    #[test]
-    #[ignore]
-    fn heic_bench() {
-        let dir = std::env::var("HEIC_BENCH_DIR").unwrap();
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        let at_once: usize = std::env::var("HEIC_BENCH_AT_ONCE").map_or(2, |n| n.parse().unwrap());
-        let start = std::time::Instant::now();
-        for pair in files.chunks(at_once) {
-            std::thread::scope(|s| {
-                for path in pair {
-                    s.spawn(move || {
-                        let t = std::time::Instant::now();
-                        let bytes = std::fs::read(path).unwrap();
-                        match decode(&bytes) {
-                            Ok(p) => eprintln!(
-                                "{} {}x{} {} ms",
-                                path.display(),
-                                p.width,
-                                p.height,
-                                t.elapsed().as_millis()
-                            ),
-                            Err(e) => eprintln!("{}: {e}", path.display()),
-                        }
-                    });
-                }
-            });
-        }
-        eprintln!(
-            "system: {} photos, {at_once} at a time, in {} ms",
-            files.len(),
-            start.elapsed().as_millis()
-        );
     }
 
     #[cfg(any(target_os = "macos", windows))]
