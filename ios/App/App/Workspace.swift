@@ -60,7 +60,7 @@ struct EditorState: Decodable {
 }
 
 enum Panel: String, Identifiable {
-    case create, settings, more, save, share, welcome, pair, folders, join
+    case create, settings, more, save, share, welcome, pair, folders, join, format, insert
     var id: String { rawValue }
 }
 
@@ -75,6 +75,10 @@ final class Workspace: ObservableObject {
     @Published var remote: Machine?
     @Published var joining = false
     @Published var joinError = ""
+    @Published var word: WordState?
+    @Published var camera = false
+    @Published var scannedCode = ""
+    var resumeWord = false
     @Published var picker = false
     @Published var loading = false
     @Published var error: String?
@@ -110,11 +114,16 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func importFiles(_ urls: [URL]) {
+    func importFiles(_ urls: [URL], temporary: Bool = false) {
         guard !urls.isEmpty else { return }
         loading = true
         Task {
             let result = await Task.detached(priority: .userInitiated) { LibraryFiles.receive(urls) }.value
+            if temporary {
+                for file in urls where file.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL {
+                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                }
+            }
             if !result.1.isEmpty { error = result.1.joined(separator: "\n") }
             guard !result.0.isEmpty else { loading = false; return }
             refresh()
@@ -135,9 +144,11 @@ final class Workspace: ObservableObject {
     }
 
     private func dispatch(_ command: [String: Any]) {
-        web?.callAsyncJavaScript("await window.writan(command)", arguments: ["command": command],
-                                 in: nil, in: .page) { [weak self] result in
-            if case .failure(let error) = result {
+        // evaluateJavaScript preserves the user gesture needed by WebKit to show the keyboard.
+        guard let data = try? JSONSerialization.data(withJSONObject: command) else { return }
+        let json = String(decoding: data, as: UTF8.self)
+        web?.evaluateJavaScript("void window.writan(\(json))") { [weak self] _, error in
+            if let error {
                 self?.loading = false
                 self?.error = error.localizedDescription
             }
@@ -167,6 +178,8 @@ final class Workspace: ObservableObject {
             guard data["id"] as? String == editor.active else { return }
             tools = try decode([Tool].self, data["tools"] ?? [])
             sheets = try decode([Tool].self, data["sheets"] ?? [])
+        case "wordState":
+            if data["id"] as? String == editor.active { word = try decode(WordState.self, data) }
         case "joined":
             joining = false
             panel = nil

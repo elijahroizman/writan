@@ -30,7 +30,7 @@ jobs:
       # build), and the collaboration client from ci.yml / main, so warm web deploys skip Rust.
       - name: Restore the document engines
         id: engine
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: |
             src/engine/wasm
@@ -39,7 +39,7 @@ jobs:
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Restore the collaboration client
         id: collab
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: src/collab/wasm
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}

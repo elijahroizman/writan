@@ -1,3 +1,4 @@
+import { WordInspector } from '../../mobile/WordInspector'
 import { WordBar, Format, Insert, Review, type WordPanel } from '../../mobile/WordTools'
 import { Capture, Row } from '../../mobile/Controls'
 import { insertImageFile } from '../../engine/word/Pages'
@@ -459,6 +460,17 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const words = useWordCount(editor)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter((f): f is string => !!f)
 
+  function togglePaper() {
+    if (!editor) return
+    const width = stageRef.current?.clientWidth || innerWidth
+    editor.readingWidth = paper ? readingWidth(width) : 0
+    editor.doc.setReadingWidth(editor.readingWidth)
+    editor.refresh(true)
+    const pageWidth = editor.sizes[0]?.[0] || width
+    zoom.fitPage(width, pageWidth)
+    setPaper(!paper)
+  }
+
   return (
     <Workbench
       tab={tab}
@@ -474,17 +486,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         /> : wordPanel==='Comments' ?
           <MobileComments comments={comments} host={host} /> :
           <Format page={<>
-            <div className="m-group"><Row icon={paper?<Smartphone/>:<FileText/>} onClick={()=>{
-              if (!editor) return
-              const width = stageRef.current?.clientWidth || innerWidth
-              editor.readingWidth = paper ? readingWidth(width) : 0
-              editor.doc.setReadingWidth(editor.readingWidth)
-              editor.refresh(true)
-              const pageWidth = editor.sizes[0]?.[0] || width
-              zoom.fitPage(width, pageWidth)
-              setPaper(!paper)
-
-            }}>{paper?'Mobile view':'Print layout'}</Row></div>
+            <div className="m-group"><Row icon={paper?<Smartphone/>:<FileText/>} onClick={togglePaper}>{paper?'Mobile view':'Print layout'}</Row></div>
             <PageSection/>
           </>} />
       ) : <Inspector
@@ -570,6 +572,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onReplace={(text) => search.replaceCurrent(text)}
         onReplaceAll={(text) => search.replaceAll(text)}
       />
+      {import.meta.env.VITE_MOBILE==='1' && active && <WordInspector id={tab.id} paper={paper} togglePaper={togglePaper}
+        shared={shared} chart={()=>setExcelModalOpen(true)} comment={()=>{
+          setWordPanel('Comments')
+          if(host && editor?.state.hasSelection) comments.begin(host)
+          useWorkspace.getState().toggleRight()
+        }} />}
       <CanvasBar>
         {import.meta.env.VITE_MOBILE === '1' ?
           <WordBar typing={typing} open={panel=>{

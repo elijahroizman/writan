@@ -103,6 +103,9 @@ struct ConnectSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
         .presentationDetents([.height(joining ? 510 : 450), .large])
+        .onAppear {
+            if joining { code = model.scannedCode; model.scannedCode = "" }
+        }
         .onDisappear {
             attempt?.cancel()
             if model.joining { model.send("cancelJoin"); model.joining = false }
