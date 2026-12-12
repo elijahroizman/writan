@@ -57,6 +57,7 @@ final class Workspace: ObservableObject {
     @Published var joinError = ""
     @Published var word: WordState?
     @Published var camera = false
+    var capture: ((Data?) -> Void)?
     @Published var scannedCode = ""
     var resumeWord = false
     var findOnDismiss = false
@@ -66,13 +67,17 @@ final class Workspace: ObservableObject {
     @Published var pickingFolder = false
     @Published var welcome = !UserDefaults.standard.bool(forKey: "completedSetup")
     @Published var picker = false
+    @Published var imports = 0
+    private var retryCommand: [String: Any]?
+    private var backgroundSave: UIBackgroundTaskIdentifier = .invalid
+    var needsReload = false
     @Published var loading = false {
         didSet { if loading != oldValue { monitorOpening() } }
     }
     @Published var canvasID = UUID()
     private var watchdog: Task<Void, Never>?
     private var opening: [String: Any]?
-    var canRetry: Bool { opening != nil && !loading && !started }
+    var canRetry: Bool { retryCommand != nil && !loading && !started }
     private func monitorOpening() {
         watchdog?.cancel()
         guard loading || (started && !ready) else { return }
@@ -81,6 +86,7 @@ final class Workspace: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             if !ready { startupFailed("The editor didn’t start. Try again.") }
             else {
+                opening = nil
                 loading = false
                 error = "Opening is taking longer than expected. You can keep browsing while it finishes."
             }
@@ -90,6 +96,8 @@ final class Workspace: ObservableObject {
     func startupFailed(_ message: String) {
         guard !ready else { return }
         watchdog?.cancel()
+        retryCommand = opening
+        opening = nil
         pending.removeAll()
         started = false
         web = nil
@@ -101,7 +109,7 @@ final class Workspace: ObservableObject {
     }
 
     func retryOpen() {
-        guard let command = opening, let action = command["action"] as? String else { return }
+        guard let command = retryCommand, let action = command["action"] as? String else { return }
         send(action, command["value"] ?? "")
     }
 
@@ -122,6 +130,7 @@ final class Workspace: ObservableObject {
     @Published var accent = Color.blue
     @Published var background = Color(uiColor: .systemBackground)
     private var pending = [[String: Any]]()
+    weak var assets: Assets?
     weak var web: WKWebView?
     var home: Bool { editor.current == nil && !editor.covered }
     var visible: [Document] {
@@ -132,7 +141,10 @@ final class Workspace: ObservableObject {
     init() {
         theme = UserDefaults.standard.string(forKey: "appearance") ?? "system"
         if let data = UserDefaults.standard.data(forKey: "mobileColors"),
-           let preferences = try? JSONDecoder().decode(ThemeChoices.self, from: data) { apply(preferences) }
+           var preferences = try? JSONDecoder().decode(ThemeChoices.self, from: data) {
+            preferences.choices = preferences.choices.filter(\.custom) + ThemeChoices.builtIn.choices
+            apply(preferences)
+        }
         name = UserDefaults.standard.string(forKey: "mobileName") ?? ""
         detect = UserDefaults.standard.object(forKey: "mobileDetect") as? Bool ?? true
         autosave = UserDefaults.standard.object(forKey: "mobileAutosave") as? Bool ?? true
@@ -148,7 +160,9 @@ final class Workspace: ObservableObject {
         defaults.set(name, forKey: "mobileName")
         defaults.set(detect, forKey: "mobileDetect")
         defaults.set(autosave, forKey: "mobileAutosave")
-        defaults.set(try? JSONEncoder().encode(colors), forKey: "mobileColors")
+        var saved = colors
+        saved.choices.removeAll { !$0.custom }
+        defaults.set(try? JSONEncoder().encode(saved), forKey: "mobileColors")
         apply(colors)
         if ready { syncPreferences() }
     }
@@ -191,18 +205,22 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func importFiles(_ urls: [URL], temporary: Bool = false) {
+    func importFiles(_ urls: [URL], temporary: Bool = false, from folder: SavedFolder? = nil) {
         guard !urls.isEmpty else { return }
-        loading = true
+        imports += 1
         Task {
-            let result = await Task.detached(priority: .userInitiated) { LibraryFiles.receive(urls) }.value
+            defer { imports -= 1 }
+            let result = await Task.detached(priority: .userInitiated) {
+                if let folder { return folder.receive(urls) }
+                return LibraryFiles.receive(urls, move: temporary)
+            }.value
             if temporary {
                 for file in urls where file.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL {
                     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
                 }
             }
             if !result.1.isEmpty { error = result.1.joined(separator: "\n") }
-            guard !result.0.isEmpty else { loading = false; return }
+            guard !result.0.isEmpty else { return }
             refresh()
             send("open", result.0)
         }
@@ -211,7 +229,8 @@ final class Workspace: ObservableObject {
     func send(_ action: String, _ value: Any = "") {
         let command: [String: Any] = ["action": action, "value": value, "id": editor.active]
         if ["open", "new", "activate"].contains(action) {
-            guard opening == nil || !loading else { return }
+            if let previous = opening, action == "open", previous["value"] as? [String] == value as? [String] { return }
+            retryCommand = nil
             opening = command
             loading = true
             searching = false
@@ -225,12 +244,34 @@ final class Workspace: ObservableObject {
         else { pending.append(command) }
     }
 
+    func saveForBackground() {
+        guard ready, backgroundSave == .invalid, editor.tabs.contains(where: { $0.dirty }) else { return }
+        backgroundSave = UIApplication.shared.beginBackgroundTask { [weak self] in self?.endBackgroundSave() }
+        send("flush", "background")
+    }
+
+    func endBackgroundSave() {
+        if backgroundSave != .invalid { UIApplication.shared.endBackgroundTask(backgroundSave) }
+        backgroundSave = .invalid
+    }
+
+    func resumeCanvas() {
+        if needsReload {
+            needsReload = false
+            monitorOpening()
+            web?.reload()
+        }
+    }
+
     func restartCanvas() {
+        endBackgroundSave()
         ready = false
         editor = EditorState()
         loading = false
         if let opening { pending = [opening]; loading = true }
-        monitorOpening()
+        needsReload = true
+        if UIApplication.shared.applicationState == .active { resumeCanvas() }
+        else { watchdog?.cancel() }
     }
 
     func releaseIdleCanvas() {
@@ -250,6 +291,7 @@ final class Workspace: ObservableObject {
         let json = String(decoding: data, as: UTF8.self)
         web?.evaluateJavaScript("void window.writan(\(json))") { [weak self] _, error in
             if let error {
+                self?.opening = nil
                 self?.loading = false
                 self?.error = error.localizedDescription
             }
@@ -285,7 +327,12 @@ final class Workspace: ObservableObject {
                 opening = nil
                 loading = false
             }
+        case "openFailed":
+            opening = nil
+            loading = false
+            if !editor.covered { error = "This document is unavailable. Try opening it from Browse." }
         case "flushed":
+            if data["background"] as? Bool == true { endBackgroundSave() }
             if data["closing"] as? Bool == true { releaseIdleCanvas() }
         case "tools":
             guard data["id"] as? String == editor.active else { return }
@@ -337,6 +384,17 @@ enum LibraryFiles {
         return extensions[ext] ?? (UTType(filenameExtension: ext)?.conforms(to: .image) == true ? "image" : nil)
     }
 
+    static func local(_ name: String) throws -> URL {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\"),
+              !name.contains("\0") else { throw CocoaError(.fileReadInvalidFileName) }
+        let file = directory.appendingPathComponent(name)
+        guard file.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path,
+              (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return file
+    }
+
     static func touch(_ path: String) {
         var times = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
         times[path] = Date().timeIntervalSince1970
@@ -356,7 +414,7 @@ enum LibraryFiles {
         }.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
     }
 
-    static func receive(_ urls: [URL]) -> ([String], [String]) {
+    static func receive(_ urls: [URL], move: Bool = false) -> ([String], [String]) {
         var paths = [String](), errors = [String]()
         for url in urls {
             guard url.isFileURL, kind(url) != nil, !url.lastPathComponent.hasPrefix(".") else {
@@ -378,7 +436,8 @@ enum LibraryFiles {
                             target = directory.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent) \(index).\(url.pathExtension)")
                             index += 1
                         }
-                        try FileManager.default.copyItem(at: source, to: target)
+                        if move { try FileManager.default.moveItem(at: source, to: target) }
+                        else { try FileManager.default.copyItem(at: source, to: target) }
                     } catch { copyError = error }
                 }
                 if let error = copyError ?? failure {

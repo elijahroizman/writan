@@ -40,6 +40,7 @@ function systemOcrBuild(): Plugin {
     },
   }
 }
+const ios = process.env.VITE_IOS === '1' && process.env.VITE_MOBILE === '1'
 
 // Scope relay URL handling to the generated bindings. Never override the
 // browser's global WebSocket or Request constructors.
@@ -280,13 +281,13 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), systemOcrBuild(), ...(web ? [relayTransport()] : []), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  plugins: [react(), systemOcrBuild(), ...(web && !ios ? [relayTransport()] : []), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
     alias: {
       // Joining over the internet from a browser: iroh in WebAssembly, built only for the web build.
-      'virtual:collab-wasm': resolve(import.meta.dirname, web ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
+      'virtual:collab-wasm': resolve(import.meta.dirname, web && !ios ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
       // The web build has its own shell, so desktop App.tsx is never bundled into dist-web.
       'virtual:app-shell': resolve(import.meta.dirname, process.env.VITE_MOBILE === '1' ? 'src/mobile/MobileApp.tsx' : web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
     },

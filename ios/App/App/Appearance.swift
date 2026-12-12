@@ -18,7 +18,7 @@ struct Palette: Codable, Identifiable, Equatable {
         // Evaluate only the bundled desktop parser. Imported JSON is passed as an argument.
         context.evaluateScript(try String(contentsOf: path, encoding: .utf8))
         guard let reader = context.objectForKeyedSubscript("WritanThemes"),
-              let parsed = reader.invokeMethod("parseThemeFile", withArguments: [source,name]),
+              let parsed = reader.invokeMethod("parseThemeFile", withArguments: [String(source.drop(while: { $0 == "\u{feff}" })), name]),
               var result = parsed.toDictionary() as? [String:Any] else { throw CocoaError(.fileReadCorruptFile) }
         result["id"] = "custom-" + UUID().uuidString
         result["custom"] = true
@@ -243,7 +243,7 @@ private struct IconPicker: View {
             ForEach(["Light","Colour","Dark"], id: \.self) { style in
                 let name = icon(style)
                 let selected = name == (current ?? "AppIcon")
-                Button { select(name) } label: {
+                Button { if !selected { select(name) } } label: {
                     VStack(spacing: 8) {
                         Image(name + "-preview").resizable().frame(width: 44, height: 44)
                             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -252,7 +252,7 @@ private struct IconPicker: View {
                             .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
                         Text(style).font(.footnote.weight(.medium))
                     }.frame(maxWidth: .infinity).contentShape(Rectangle())
-                }.disabled(changing || selected).accessibilityLabel(style + " app icon")
+                }.disabled(changing).accessibilityLabel(style + " app icon")
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }.buttonStyle(.plain).padding(.vertical, 4)

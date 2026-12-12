@@ -12,14 +12,15 @@ try {
   const messages = []
   const files = new Map([['Library Update.docx', await readFile('scripts/tour/Library Update.docx', 'base64')]])
   files.set('Photo.png', await readFile('src-tauri/icons/128x128.png', 'base64'))
+  const writes = new Map()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.setDefaultTimeout(8000)
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
     if (url.protocol === 'blob:') return route.continue()
-    if (url.pathname.startsWith('/read/')) {
-      const data = files.get(decodeURIComponent(url.pathname.slice(6)))
+    if (url.pathname.startsWith('/document/')) {
+      const data = files.get(decodeURIComponent(url.pathname.slice(10)))
       return data ? route.fulfill({ body: Buffer.from(data, 'base64') }) : route.abort()
     }
     const file = resolve(root, '.' + (url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)))
@@ -31,12 +32,15 @@ try {
     switch (data.event) {
       case 'list':
         return Array.from(files.keys(), (name) => 'local:/' + name)
-      case 'read':
-        return '/read/' + encodeURIComponent(data.name)
       case 'exists':
         return files.has(data.name) ? 'yes' : 'no'
       case 'write':
-        files.set(data.name, data.data)
+        assert.ok(data.data.length <= 1024 * 1024)
+        writes.set(data.transfer, (writes.get(data.transfer) ?? '') + data.data)
+        if (data.last) {
+          files.set(data.name, writes.get(data.transfer))
+          writes.delete(data.transfer)
+        }
         break
       case 'check':
         return { words: [] }
@@ -76,7 +80,9 @@ try {
   assert.deepEqual(choices, JSON.parse(JSON.stringify(last('settings').colors.choices)))
   const prefs = { name: '', detect: true, autosave: true, theme: 'dark', colors: { choices: [...choices,draft], selected: draft.id, realPages: true } }
   await send('preferences', prefs)
-  await waitFor(() => last('settings').colors.selected === draft.id && last('settings').theme === 'dark' && last('settings').colors.realPages, 'Select imported theme')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).dark), draft.id)
+  await send('preferences', { ...prefs, colors: { ...prefs.colors, darkSelection: 'clay' } })
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).dark), 'clay')
   await send('open', ['local:/Library Update.docx'])
   await page.locator('.docx-page-content span').filter({ hasText: 'Harbour' }).first().waitFor()
   await tool('Edit')
@@ -157,7 +163,8 @@ try {
   await waitFor(() => last('ready'), 'Reload')
   assert.equal(last('settings').colors.selected, draft.id)
   await send('preferences', { ...prefs, theme: 'light', colors: {choices, selected: 'workspace', realPages: false} })
-  await waitFor(() => last('settings').colors.selected === 'workspace', 'Reset theme')
+  assert.equal(last('settings').colors.darkSelection, 'clay')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).light), 'workspace')
   const recovered = last('state').tabs.find((t) => t.kind === 'docx' && !t.path && t.dirty)
   assert.ok(recovered, 'Restore unsaved tab')
   await send('activate', recovered.id)

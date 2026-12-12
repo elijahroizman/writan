@@ -1,5 +1,16 @@
 import AVFoundation
 import SwiftUI
+import ImageIO
+
+func photoPreview(_ bytes: Data) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2560
+          ] as CFDictionary) else { return nil }
+    return UIImage(cgImage: preview)
+}
 
 private final class CaptureSession: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate, AVCaptureMetadataOutputObjectsDelegate {
     let session = AVCaptureSession()
@@ -8,6 +19,7 @@ private final class CaptureSession: NSObject, ObservableObject, AVCapturePhotoCa
     @Published var ready = false
     @Published var error = ""
     @Published var photo: UIImage?
+    var original: Data?
     @Published var code = ""
     private var visible = false
     private var lastCode = Date.distantPast
@@ -15,6 +27,7 @@ private final class CaptureSession: NSObject, ObservableObject, AVCapturePhotoCa
     func start(detect: Bool) {
         visible = true
         photo = nil
+        original = nil
         code = ""
         error = ""
         AVCaptureDevice.requestAccess(for: .video) { granted in
@@ -60,13 +73,15 @@ private final class CaptureSession: NSObject, ObservableObject, AVCapturePhotoCa
     func capture() {
         guard ready else { return }
         ready = false
-        queue.async { self.output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self) }
+        queue.async { self.output.capturePhoto(with: AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg]), delegate: self) }
     }
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        let image = photo.fileDataRepresentation().flatMap { UIImage(data: $0) }
+        let bytes = photo.fileDataRepresentation()
+        let image = bytes.flatMap(photoPreview)
         DispatchQueue.main.async {
             guard self.visible else { return }
             guard let image else { self.error = "Couldn’t take the photo. Try again."; self.ready = true; return }
+            self.original = bytes
             self.photo = image
             self.stop()
         }
@@ -176,6 +191,7 @@ struct CameraScreen: View {
     }
 
     private func usePhoto(_ image: UIImage, action: String) {
+        let original = camera.original
         busy = true
         Task {
             defer { busy = false }
@@ -186,7 +202,7 @@ struct CameraScreen: View {
                         let rect = CGRect(x: 0, y: 0, width: width, height: width * image.size.height / image.size.width)
                         return UIGraphicsPDFRenderer(bounds: rect).pdfData { ctx in ctx.beginPage(); image.draw(in: rect) }
                     }
-                    guard let jpeg = image.jpegData(compressionQuality: 0.93) else { throw CocoaError(.fileWriteUnknown) }
+                    guard let jpeg = original else { throw CocoaError(.fileWriteUnknown) }
                     return jpeg
                 }.value
                 if let insert { dismiss(); insert(data); return }

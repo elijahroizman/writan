@@ -36,6 +36,20 @@ struct SavedFolder: Codable, Identifiable {
         var id: URL { url }
     }
 
+    // Keep the grant for the selected directory alive throughout coordinated reads,
+    // even when a provider returns child URLs without their own security scope.
+    func receive(_ urls: [URL]) -> ([String], [String]) {
+        do {
+            var stale = false
+            let root = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+            let access = root.startAccessingSecurityScopedResource()
+            defer { if access { root.stopAccessingSecurityScopedResource() } }
+            let base = root.resolvingSymlinksInPath().path + "/"
+            guard urls.allSatisfy({ $0.resolvingSymlinksInPath().path.hasPrefix(base) }) else { throw CocoaError(.fileReadNoPermission) }
+            return LibraryFiles.receive(urls)
+        } catch { return ([], [error.localizedDescription]) }
+    }
+
     func list(_ components: [String]) throws -> (SavedFolder, [Entry]) {
         var stale = false
         let root = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
@@ -104,7 +118,7 @@ struct FolderContents: View {
                                 if entry.kind == nil { components.append(entry.url.lastPathComponent) }
                                 else {
                                     model.panel = nil
-                                    model.importFiles([entry.url])
+                                    model.importFiles([entry.url], from: folder)
                                 }
                             } label: {
                                 Label {

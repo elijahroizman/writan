@@ -36,7 +36,7 @@ function browserFile<T>(operation: (store: IDBObjectStore) => IDBRequest<T>, mod
 export async function read(path: string) {
   const name = local(path)
   if (native) {
-    const route = await request<string>('read', { name })
+    const route = '/document/' + encodeURIComponent(name)
     const response = await fetch(route, { cache: 'no-store' })
     if (!response.ok) throw Error('Couldn’t read ' + name)
     return new Uint8Array(await response.arrayBuffer())
@@ -45,9 +45,21 @@ export async function read(path: string) {
   if (!file) throw Error('File not found.')
   return file.bytes
 }
+// Bound each WKScriptMessage, including the base64 expansion. Commit only the final chunk.
+async function transfer(event: 'write' | 'share', name: string, bytes: Uint8Array) {
+  const transfer = crypto.randomUUID()
+  const size = 768 * 1024
+  let offset = 0
+  do {
+    const data = encode(bytes.subarray(offset, offset + size))
+    offset += size
+    await request(event, { name, data, transfer, last: offset >= bytes.length })
+  } while (offset < bytes.length)
+}
+
 export async function write(path: string, bytes: Uint8Array) {
   const name = local(path)
-  if (native) return request('write', { name, data: encode(bytes) })
+  if (native) return transfer('write', name, bytes)
   await browserFile((s) => s.put({ name, bytes, date: Date.now() }), 'readwrite')
 }
 export async function exists(path: string) {
@@ -78,5 +90,5 @@ export async function importFile(name: string, bytes: Uint8Array) {
 }
 export async function send(name: string, bytes: Uint8Array) {
   if (!native) return download(name, bytes)
-  await request('share', { name: fileName(name), data: encode(bytes) })
+  await transfer('share', fileName(name), bytes)
 }

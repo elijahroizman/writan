@@ -160,41 +160,71 @@ pub async fn open_computer(key: Vec<u8>, record: String) -> Result<Arc<Computer>
     }))
 }
 
+impl Computer {
+    async fn response(&self, request: wire::Request) -> Result<(Value, RecvStream), Failure> {
+        let (mut send, mut recv) = open(&self.connection).await?;
+        let data = serde_json::to_vec(&request).map_err(|_| "Invalid request.")?;
+        if data.len() > wire::MAX_REQUEST {
+            return Err("Path is too long.".into());
+        }
+        write_frame(&mut send, &data).await?;
+        let _ = send.finish();
+        let reply: wire::Response = read_json(&mut recv, wire::MAX_ANSWER).await?;
+        if let Some(error) = reply.error {
+            return Err(error.into());
+        }
+        Ok((reply.value, recv))
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl Computer {
     pub async fn request(&self, operation: String, path: String) -> Result<Vec<u8>, Failure> {
         let request = match operation.as_str() {
             "hello" => wire::Request::Hello,
             "list" => wire::Request::List { path },
-            "read" => wire::Request::Read { path },
             _ => return Err("Unknown operation.".into()),
         };
+        let (answer, _) = timeout(Duration::from_secs(90), self.response(request))
+            .await
+            .map_err(|_| "Transfer timed out.")??;
+        Ok(answer.to_string().into_bytes())
+    }
+
+    // The Swift caller owns a unique temporary directory, removed on error or cancellation.
+    pub async fn read_to_file(&self, path: String, destination: String) -> Result<(), Failure> {
+        use tokio::io::AsyncWriteExt;
         timeout(Duration::from_secs(90), async {
-            let (mut send, mut recv) = open(&self.connection).await?;
-            let data = serde_json::to_vec(&request).map_err(|_| "Invalid request.")?;
-            if data.len() > wire::MAX_REQUEST {
-                return Err(Failure::from("Path is too long."));
-            }
-            write_frame(&mut send, &data).await?;
-            let _ = send.finish();
-            let reply: wire::Response = read_json(&mut recv, wire::MAX_ANSWER).await?;
-            if let Some(error) = reply.error {
-                return Err(error.into());
-            }
-            if operation != "read" {
-                return Ok(reply.value.to_string().into_bytes());
-            }
-            let size = reply.value.as_u64().ok_or("Invalid file size.")?;
+            let (size, mut recv) = self.response(wire::Request::Read { path }).await?;
+            let size = size.as_u64().ok_or("Invalid file size.")?;
             if size > LIMIT as u64 {
                 return Err("Choose a file under 64 MB.".into());
             }
-            let bytes = read_frame(&mut recv, size as usize)
-                .await?
-                .ok_or("Transfer interrupted.")?;
-            if bytes.len() as u64 != size {
-                return Err("Incomplete transfer.".into());
+            let mut header = [0; 4];
+            recv.read_exact(&mut header)
+                .await
+                .map_err(|_| "Transfer interrupted.")?;
+            if u32::from_be_bytes(header) as u64 != size {
+                return Err("Incorrect file size.".into());
             }
-            Ok(bytes)
+            let mut file = tokio::fs::File::create_new(destination)
+                .await
+                .map_err(|_| "Could not create a local copy.")?;
+            let mut left = size as usize;
+            let mut buffer = vec![0; left.min(64 * 1024)];
+            while left > 0 {
+                let count = left.min(buffer.len());
+                recv.read_exact(&mut buffer[..count])
+                    .await
+                    .map_err(|_| "Incomplete transfer.")?;
+                file.write_all(&buffer[..count])
+                    .await
+                    .map_err(|_| "Could not save a local copy.")?;
+                left -= count;
+            }
+            file.flush()
+                .await
+                .map_err(|_| Failure::from("Could not finish saving."))
         })
         .await
         .map_err(|_| "Transfer timed out.")?
@@ -381,8 +411,10 @@ mod tests {
             let (mut send, mut recv) = second.accept_bi().await.unwrap();
             let op: wire::Request = read_json(&mut recv, wire::MAX_REQUEST).await.unwrap();
             assert!(matches!(op,wire::Request::Read{path} if path=="/Demo.txt"));
-            write_json(&mut send, &json!({"value":5})).await.unwrap();
-            write_frame(&mut send, b"hello").await.unwrap();
+            write_json(&mut send, &json!({"value":150_000}))
+                .await
+                .unwrap();
+            write_frame(&mut send, &vec![7u8; 150_000]).await.unwrap();
             send.finish().unwrap();
             let _ = send.stopped().await;
         });
@@ -395,13 +427,13 @@ mod tests {
         drop(pending);
         let client = open_computer(key, record).await.unwrap();
         assert!(client.request("write".into(), "".into()).await.is_err());
-        assert_eq!(
-            client
-                .request("read".into(), "/Demo.txt".into())
-                .await
-                .unwrap(),
-            b"hello"
-        );
+        let dest = std::env::temp_dir().join(format!("writan-ios-{}-test", std::process::id()));
+        client
+            .read_to_file("/Demo.txt".into(), dest.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), vec![7u8; 150_000]);
+        std::fs::remove_file(dest).unwrap();
         serve.await.unwrap();
     }
 }

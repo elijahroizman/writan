@@ -18,6 +18,11 @@ struct EditorCanvas: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(context.coordinator.assets, forURLScheme: "capacitor")
         let failureHandler = WKUserScript(source: """
+            window.addEventListener("unhandledrejection", () => {
+                if (typeof window.writan !== "function") {
+                    window.webkit.messageHandlers.writan.postMessage({event:"startupError",message:"The editor could not initialize."});
+                }
+            });
             window.addEventListener("error", e => {
                 if (typeof window.writan === "function") return;
                 if (e.target instanceof HTMLScriptElement || e.message) {
@@ -36,65 +41,135 @@ struct EditorCanvas: UIViewRepresentable {
         web.scrollView.isScrollEnabled = false
         web.isOpaque = false
         web.backgroundColor = .clear
+        model.assets = context.coordinator.assets
         model.web = web
         web.load(URLRequest(url: origin))
         return web
     }
     func updateUIView(_ view: WKWebView, context: Context) {}
     static func dismantleUIView(_ web: WKWebView, coordinator: CanvasBridge) {
+        coordinator.shutdown()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "writan", contentWorld: .page)
         web.navigationDelegate = nil
     }
 }
 
 @MainActor
-fileprivate final class Assets: NSObject, WKURLSchemeHandler {
-    // A single-use path keeps the file out of JS strings and the response cache.
-    var reads = [String:URL]()
+final class Assets: NSObject, WKURLSchemeHandler {
+    // Foundation can collapse /private/var to /var on a phone. Normalize both sides.
+    private let base = Bundle.main.resourceURL!.appendingPathComponent("public").standardizedFileURL
+    private var transfers = [String:Data]()
+    private var pending = [ObjectIdentifier: Task<Void,Never>]()
+
+    func publish(_ data: Data) -> String {
+        let route = "/transfer/" + UUID().uuidString
+        transfers[route] = data
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            self?.transfers.removeValue(forKey: route)
+        }
+        return route
+    }
+
+    func reset() {
+        for job in pending.values { job.cancel() }
+        pending.removeAll()
+        transfers.removeAll()
+    }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, url.host == origin.host,
-              let root = Bundle.main.resourceURL?.appendingPathComponent("public") else {
+        guard let url = task.request.url, url.host == origin.host else {
             task.didFailWithError(URLError(.badURL))
             return
         }
+        let id = ObjectIdentifier(task)
         let path = url.path == "/" ? "index.html" : url.path
-        if let source = reads.removeValue(forKey: path) {
+        let transfer = transfers.removeValue(forKey: path)
+        let root = base
+        pending[id] = Task { [weak self] in
+            defer { self?.pending[id] = nil }
             do {
-                let bytes = try Data(contentsOf: source, options: .mappedIfSafe)
-                task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type":"application/octet-stream", "Cache-Control":"no-store"])!)
-                task.didReceive(bytes)
+                let (data, mime) = try await Task.detached(priority: .userInitiated) { () -> (Data,String) in
+                    if let transfer { return (transfer, "application/octet-stream") }
+                    if path.hasPrefix("/document/") {
+                        let name = String(path.dropFirst("/document/".count))
+                        let file = try LibraryFiles.local(name)
+                        return (try Data(contentsOf: file, options: .mappedIfSafe), "application/octet-stream")
+                    }
+                    let file = root.appendingPathComponent(path).standardizedFileURL
+                    guard file.path.hasPrefix(root.path + "/") else { throw URLError(.noPermissionsToReadFile) }
+                    let ext = file.pathExtension.lowercased()
+                    let mime = ["js":"text/javascript", "mjs":"text/javascript", "css":"text/css",
+                                "html":"text/html", "wasm":"application/wasm", "woff2":"font/woff2"][ext]
+                        ?? UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                    return (try Data(contentsOf: file, options: .mappedIfSafe), mime)
+                }.value
+                guard !Task.isCancelled else { return }
+                let headers = ["Content-Type":mime, "Content-Length":String(data.count), "Cache-Control":"no-store"]
+                task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
+                if !data.isEmpty { task.didReceive(data) }
                 task.didFinish()
-            } catch { task.didFailWithError(error) }
-            return
+            } catch { if !Task.isCancelled { task.didFailWithError(error) } }
         }
-        // Foundation may collapse /private/var into /var on physical devices. Compare
-        // like with like, including the bundle root, and reject traversal components.
-        let base = root.standardizedFileURL
-        let file = base.appendingPathComponent(path).standardizedFileURL
-        guard file.path.hasPrefix(base.path + "/") else {
-            task.didFailWithError(URLError(.noPermissionsToReadFile))
-            return
-        }
-        do {
-            let data = try Data(contentsOf: file, options: .mappedIfSafe)
-            let mime = ["js":"text/javascript", "mjs":"text/javascript", "css":"text/css",
-                        "html":"text/html", "wasm":"application/wasm", "woff2":"font/woff2"][file.pathExtension]
-                ?? UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                                         headerFields: ["Content-Type":mime, "Content-Length":"\(data.count)"])!)
-            task.didReceive(data)
-            task.didFinish()
-        } catch { task.didFailWithError(error) }
     }
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        pending.removeValue(forKey: ObjectIdentifier(task))?.cancel()
+    }
+}
+
+// Each transaction owns one staging directory. An interrupted transfer never replaces the original.
+private actor OutputFiles {
+    struct Output {
+        let file: URL
+        let handle: FileHandle
+        let sharing: Bool
+    }
+    private var active = [String:Output]()
+
+    func abort(_ id: String) {
+        if let output = active.removeValue(forKey: id) {
+            try? output.handle.close()
+            try? FileManager.default.removeItem(at: output.file.deletingLastPathComponent())
+        }
+    }
+
+    func reset() { for id in Array(active.keys) { abort(id) } }
+
+    func append(_ id: String, name: String, encoded: String, sharing: Bool, last: Bool) throws -> URL? {
+        let manager = FileManager.default
+        let target = try LibraryFiles.local(name)
+        guard encoded.utf8.count <= 1_048_576, let bytes = Data(base64Encoded: encoded) else { throw CocoaError(.fileReadCorruptFile) }
+        if active[id] == nil {
+            let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+            let file = directory.appendingPathComponent(name)
+            do {
+                guard manager.createFile(atPath: file.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+                active[id] = Output(file: file, handle: try FileHandle(forWritingTo: file), sharing: sharing)
+            } catch { try? manager.removeItem(at: directory); throw error }
+        }
+        guard let output = active[id], output.file.lastPathComponent == name, output.sharing == sharing else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try output.handle.write(contentsOf: bytes)
+        guard last else { return nil }
+        try output.handle.close()
+        if !sharing {
+            if manager.fileExists(atPath: target.path) { _ = try manager.replaceItemAt(target, withItemAt: output.file) }
+            else { try manager.moveItem(at: output.file, to: target) }
+            try? manager.removeItem(at: output.file.deletingLastPathComponent())
+        }
+        active.removeValue(forKey: id)
+        return sharing ? output.file : target
+    }
 }
 
 @MainActor
 final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private let model: Workspace
-    fileprivate let assets = Assets()
+    let assets = Assets()
+    private let outputs = OutputFiles()
     private var guests = [String: Guest]()
     private var connecting = [String: Task<Void, Never>]()
     private lazy var checker = UITextChecker()
@@ -118,14 +193,24 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         if webView === model.web { model.startupFailed(error.localizedDescription) }
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    func shutdown() {
         for pending in connecting.values { pending.cancel() }
         connecting.removeAll()
+        for guest in guests.values { Task { await guest.close() } }
         guests.removeAll()
-        assets.reads.removeAll()
+        assets.reset()
+        Task { [outputs] in await outputs.reset() }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === model.web else { return }
+        shutdown()
+        if model.editor.tabs.isEmpty && model.home && model.ready && !model.loading && model.panel == nil && !model.joining {
+            model.releaseIdleCanvas()
+            return
+        }
         model.restartCanvas()
         model.error = "The editor restarted. Check your open tabs for recovered edits."
-        webView.reload()
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -185,7 +270,7 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                             reply(nil, nil)
                         } else {
                             let data = try await guest.next(first: body["first"] as? Bool == true)
-                            if data.first == 1 { reply(["binary":data.base64EncodedString()], nil) }
+                            if data.first == 1 { reply(["binary":assets.publish(data)], nil) }
                             else { reply(["text":String(decoding: data, as: UTF8.self)], nil) }
                         }
                     } catch { guests[id] = nil; reply(nil, userMessage(error)) }
@@ -210,36 +295,37 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                     reply(files.map { $0.id }, nil)
                 }
                 return
-            case "read", "write", "exists", "share":
-                guard let name = body["name"] as? String, !name.isEmpty, !name.hasPrefix("."),
-                      !name.contains("/"), !name.contains("\\") else { return reply(nil, "Invalid file name.") }
-                let encoded = body["data"] as? String
+            case "capture":
+                guard !model.camera else { return reply("", nil) }
+                model.capture = { [weak self] data in
+                    if let self, let data { reply(self.assets.publish(data), nil) }
+                    else { reply("", nil) }
+                }
+                model.camera = true
+                return
+            case "exists":
+                guard let name = body["name"] as? String else { return reply(nil, "Missing name.") }
                 Task {
                     do {
-                        let value = try await Task.detached(priority: .userInitiated) { () -> String in
-                            let directory = event == "share" ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) : LibraryFiles.directory
-                            if event == "share" { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
-                            let file = directory.appendingPathComponent(name)
-                            guard file.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path else {
-                                throw CocoaError(.fileReadNoPermission)
-                            }
-                            switch event {
-                            case "exists": return FileManager.default.fileExists(atPath: file.path) ? "yes" : "no"
-                            case "read": return file.path
-                            default:
-                                guard let encoded, let data = Data(base64Encoded: encoded) else { throw CocoaError(.fileReadCorruptFile) }
-                                try data.write(to: file, options: .atomic)
-                                return file.path
-                            }
-                        }.value
-                        if event == "read" {
-                            let path = "/read/" + UUID().uuidString
-                            assets.reads[path] = URL(fileURLWithPath: value)
-                            return reply(path, nil)
-                        }
-                        if event == "share" { share(URL(fileURLWithPath: value)) }
-                        reply(value, nil)
+                        let exists = try await Task.detached { try FileManager.default.fileExists(atPath: LibraryFiles.local(name).path) }.value
+                        reply(exists ? "yes" : "no", nil)
                     } catch { reply(nil, error.localizedDescription) }
+                }
+                return
+            case "write", "share":
+                guard let name = body["name"] as? String, let encoded = body["data"] as? String,
+                      let id = body["transfer"] as? String, let last = body["last"] as? Bool else {
+                    return reply(nil, "Invalid file transfer.")
+                }
+                Task {
+                    do {
+                        let file = try await outputs.append(id, name: name, encoded: encoded, sharing: event == "share", last: last)
+                        if event == "share", let file { share(file) }
+                        reply(file?.path, nil)
+                    } catch {
+                        await outputs.abort(id)
+                        reply(nil, error.localizedDescription)
+                    }
                 }
                 return
             default: try model.receive(event, data: body)

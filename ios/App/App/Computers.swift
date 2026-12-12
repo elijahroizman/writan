@@ -213,17 +213,16 @@ struct RemoteFolders: View {
             if connection == nil { connection = try await openComputer(key: pairingKey(), record: machine.record) }
             guard let connection, !Task.isCancelled else { return }
             if let pending {
-                let data = try await connection.request(operation: "read", path: pending.path)
                 try Task.checkCancellation()
                 let filename = (pending.name as NSString).lastPathComponent
                 guard !filename.isEmpty, !filename.hasPrefix("."), filename == pending.name else { throw CocoaError(.fileReadInvalidFileName) }
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(filename)
-                let files = try await Task.detached {
-                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-                    try data.write(to: url)
-                    return LibraryFiles.receive([url])
-                }.value
+                let folder = url.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try await connection.readToFile(path: pending.path, destination: url.path)
+                try Task.checkCancellation()
+                let files = await Task.detached { LibraryFiles.receive([url], move: true) }.value
                 guard !Task.isCancelled else { return }
                 if let failure = files.1.first { error = failure; return }
                 model.panel = nil
