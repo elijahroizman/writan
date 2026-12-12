@@ -1,4 +1,5 @@
 // Exercise the packaged canvas through the same message boundary as the iPhone app.
+import { runInNewContext } from 'node:vm'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
@@ -17,6 +18,10 @@ try {
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
     if (url.protocol === 'blob:') return route.continue()
+    if (url.pathname.startsWith('/read/')) {
+      const data = files.get(decodeURIComponent(url.pathname.slice(6)))
+      return data ? route.fulfill({ body: Buffer.from(data, 'base64') }) : route.abort()
+    }
     const file = resolve(root, '.' + (url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)))
     if (url.origin !== 'http://localhost' || !file.startsWith(root + sep)) return route.abort()
     return route.fulfill({ path: file })
@@ -27,7 +32,7 @@ try {
       case 'list':
         return Array.from(files.keys(), (name) => 'local:/' + name)
       case 'read':
-        return files.get(data.name)
+        return '/read/' + encodeURIComponent(data.name)
       case 'exists':
         return files.has(data.name) ? 'yes' : 'no'
       case 'write':
@@ -64,14 +69,14 @@ try {
   await page.goto('http://localhost/')
   await waitFor(() => last('ready'), 'Ready')
   assert.equal(await page.locator('.m-dock,.m-head').count(), 0)
-  await send('readTheme', ['', 'Blocked', 'https://example.org/secret.json'])
-  await waitFor(() => last('themeError'), 'Refuse non-GitHub URL')
+  const parser = runInNewContext((await readFile(resolve(root, 'theme-reader.js'), 'utf8')) + ';WritanThemes')
   const json = JSON.stringify({ name: 'Sea', accent: '#174565', light: '#deebff', dark: '#122347' })
-  await send('readTheme', [json, 'Sea', ''])
-  await waitFor(() => last('themeDraft'), 'Read theme')
-  const draft = last('themeDraft')
-  await send('saveTheme', [draft.id, draft.name, draft.accent, draft.light, draft.dark])
-  await waitFor(() => last('settings').colors.selected === draft.id, 'Select imported theme')
+  const draft = { ...parser.parseThemeFile(json), id: 'custom-sea', custom: true }
+  const choices = JSON.parse(await readFile(resolve(root, 'palettes.json'), 'utf8'))
+  assert.deepEqual(choices, JSON.parse(JSON.stringify(last('settings').colors.choices)))
+  const prefs = { name: '', detect: true, autosave: true, theme: 'dark', colors: { choices: [...choices,draft], selected: draft.id, realPages: true } }
+  await send('preferences', prefs)
+  await waitFor(() => last('settings').colors.selected === draft.id && last('settings').theme === 'dark' && last('settings').colors.realPages, 'Select imported theme')
   await send('open', ['local:/Library Update.docx'])
   await page.locator('.docx-page-content span').filter({ hasText: 'Harbour' }).first().waitFor()
   await tool('Edit')
@@ -151,7 +156,7 @@ try {
   await page.reload()
   await waitFor(() => last('ready'), 'Reload')
   assert.equal(last('settings').colors.selected, draft.id)
-  await send('deleteTheme', draft.id)
+  await send('preferences', { ...prefs, theme: 'light', colors: {choices, selected: 'workspace', realPages: false} })
   await waitFor(() => last('settings').colors.selected === 'workspace', 'Reset theme')
   const recovered = last('state').tabs.find((t) => t.kind === 'docx' && !t.path && t.dirty)
   assert.ok(recovered, 'Restore unsaved tab')

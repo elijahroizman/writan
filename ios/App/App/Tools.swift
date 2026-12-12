@@ -167,11 +167,11 @@ struct LibraryPanel: View {
         NavigationStack {
             Form {
                 switch panel {
-                case .join, .pair, .folders, .format, .insert: EmptyView()
+                case .join, .pair, .location, .folders, .format, .insert: EmptyView()
                 case .create:
                     ForEach(Document.kinds) { doc in
                         Button { perform("new", doc.id) } label: {
-                            Label { Text(doc.title).foregroundStyle(Color.primary) } icon: { Image(systemName: doc.symbol).foregroundStyle(doc.color) }
+                            Label { Text(doc.title).foregroundStyle(Color.primary) } icon: { doc.icon }
                         }
                     }
                 case .settings:
@@ -185,26 +185,21 @@ struct LibraryPanel: View {
                                 Text(model.theme.capitalized).foregroundStyle(.secondary)
                             }
                         }
-                        Toggle(isOn: Binding(get: { model.autosave }, set: { model.autosave = $0; model.send("autosave", $0) })) {
+                        Toggle(isOn: Binding(get: { model.autosave }, set: { model.autosave = $0; model.persistPreferences() })) {
                             Label("Autosave", systemImage: "clock")
                         }
                     }
                     Section("Sharing") {
                         Label {
-                            TextField("Display name", text: $model.name).onChange(of: model.name) { model.send("name", $0) }
+                            TextField("Display name", text: $model.name).onChange(of: model.name) { _ in model.persistPreferences() }
                         } icon: { Image(systemName: "person") }
                     }
                     Section("Camera") {
-                        Toggle(isOn: Binding(get: { model.detect }, set: { model.detect = $0; model.send("detect", $0) })) {
+                        Toggle(isOn: Binding(get: { model.detect }, set: { model.detect = $0; model.persistPreferences() })) {
                             Label("Detect handoff codes", systemImage: "viewfinder")
                         }
                     }
-                    Button { model.panel = .welcome } label: { Label("Welcome to Writan", systemImage: "hand.wave") }
-                case .welcome:
-                    Brand()
-                    Button("Create a document") { model.panel = .create }
-                    Button("Open a file") { model.panel = nil; model.picker = true }
-                    Button("Join with a code") { model.panel = .join }
+                    Section("Privacy") { UsageChoice() }
                 case .more:
                     if let doc = model.editor.current {
                         Section {
@@ -253,6 +248,8 @@ struct LibraryPanel: View {
                 }
             }
         }
+        .preferredColorScheme(model.theme == "system" ? nil : model.theme == "dark" ? .dark : .light)
+        .tint(model.accent)
         .presentationDetents(panel == .settings ? [.large] : [.height(height), .large])
         .modifier(SheetBackground())
     }
@@ -271,7 +268,6 @@ struct LibraryPanel: View {
         case .more: return model.editor.current?.title ?? "Document"
         case .create: return "New"
         case .share: return "Send a copy"
-        case .welcome: return "Welcome"
         default: return panel.rawValue.capitalized
         }
     }

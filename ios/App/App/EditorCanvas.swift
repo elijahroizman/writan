@@ -16,7 +16,17 @@ struct EditorCanvas: UIViewRepresentable {
     func makeCoordinator() -> CanvasBridge { CanvasBridge(model: model) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(Assets(), forURLScheme: "capacitor")
+        config.setURLSchemeHandler(context.coordinator.assets, forURLScheme: "capacitor")
+        let failureHandler = WKUserScript(source: """
+            window.addEventListener("error", e => {
+                if (typeof window.writan === "function") return;
+                if (e.target instanceof HTMLScriptElement || e.message) {
+                    window.webkit.messageHandlers.writan.postMessage({event:"startupError",message:
+                        e.target instanceof HTMLScriptElement ? "A bundled script could not be read." : "The editor could not initialize."});
+                }
+            }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        config.userContentController.addUserScript(failureHandler)
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "writan")
         config.allowsInlineMediaPlayback = true
         let web = DocumentWebView(frame: .zero, configuration: config)
@@ -37,7 +47,11 @@ struct EditorCanvas: UIViewRepresentable {
     }
 }
 
-private final class Assets: NSObject, WKURLSchemeHandler {
+@MainActor
+fileprivate final class Assets: NSObject, WKURLSchemeHandler {
+    // A single-use path keeps the file out of JS strings and the response cache.
+    var reads = [String:URL]()
+
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url, url.host == origin.host,
               let root = Bundle.main.resourceURL?.appendingPathComponent("public") else {
@@ -45,8 +59,21 @@ private final class Assets: NSObject, WKURLSchemeHandler {
             return
         }
         let path = url.path == "/" ? "index.html" : url.path
-        let file = root.appendingPathComponent(path).standardizedFileURL
-        guard file.path.hasPrefix(root.path + "/") else {
+        if let source = reads.removeValue(forKey: path) {
+            do {
+                let bytes = try Data(contentsOf: source, options: .mappedIfSafe)
+                task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type":"application/octet-stream", "Cache-Control":"no-store"])!)
+                task.didReceive(bytes)
+                task.didFinish()
+            } catch { task.didFailWithError(error) }
+            return
+        }
+        // Foundation may collapse /private/var into /var on physical devices. Compare
+        // like with like, including the bundle root, and reject traversal components.
+        let base = root.standardizedFileURL
+        let file = base.appendingPathComponent(path).standardizedFileURL
+        guard file.path.hasPrefix(base.path + "/") else {
             task.didFailWithError(URLError(.noPermissionsToReadFile))
             return
         }
@@ -67,6 +94,7 @@ private final class Assets: NSObject, WKURLSchemeHandler {
 @MainActor
 final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private let model: Workspace
+    fileprivate let assets = Assets()
     private var guests = [String: Guest]()
     private var connecting = [String: Task<Void, Never>]()
     private lazy var checker = UITextChecker()
@@ -82,13 +110,20 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         }
     }
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if webView === model.web { model.startupFailed(error.localizedDescription) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === model.web { model.startupFailed(error.localizedDescription) }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         for pending in connecting.values { pending.cancel() }
         connecting.removeAll()
         guests.removeAll()
-        model.ready = false
-        model.editor = EditorState()
-        model.loading = false
+        assets.reads.removeAll()
+        model.restartCanvas()
         model.error = "The editor restarted. Check your open tabs for recovered edits."
         webView.reload()
     }
@@ -190,13 +225,18 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                             }
                             switch event {
                             case "exists": return FileManager.default.fileExists(atPath: file.path) ? "yes" : "no"
-                            case "read": return try Data(contentsOf: file, options: .mappedIfSafe).base64EncodedString()
+                            case "read": return file.path
                             default:
                                 guard let encoded, let data = Data(base64Encoded: encoded) else { throw CocoaError(.fileReadCorruptFile) }
                                 try data.write(to: file, options: .atomic)
                                 return file.path
                             }
                         }.value
+                        if event == "read" {
+                            let path = "/read/" + UUID().uuidString
+                            assets.reads[path] = URL(fileURLWithPath: value)
+                            return reply(path, nil)
+                        }
                         if event == "share" { share(URL(fileURLWithPath: value)) }
                         reply(value, nil)
                     } catch { reply(nil, error.localizedDescription) }
