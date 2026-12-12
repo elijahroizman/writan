@@ -10,6 +10,7 @@ mod defaults;
 mod files;
 mod frontend;
 mod headless;
+mod heic;
 mod history;
 mod icon;
 // Helpers below are called from the macOS launch path. Other targets still
@@ -408,6 +409,7 @@ pub fn run() {
             perf_report_startup,
             analytics::analytics_send,
             render_report::render_report_send,
+            heic::decode_heic,
             snapshot::window_snapshot,
             headless::headless_job,
             headless::headless_print,

@@ -63,6 +63,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"
+# HEIC photos through ImageIO (heic/macos.rs), the same versions wry uses.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -74,16 +78,19 @@ webview2-com = "0.39"
 windows-core = "0.62"
 # Registers Writan's file types with Windows' Default Apps settings.
 windows-registry = "0.6"
-# The open dialog's "Open folder" button, and title and menu bars in the app's colors.
+# The open dialog's "Open folder" button, title and menu bars in the app's colors, and HEIC
+# photos through WIC (heic/windows.rs).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_SystemServices",
+    "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
