@@ -56,7 +56,8 @@ try {
   }
   const tool = async (label) => {
     const find = () =>
-      last('tools')?.id === last('state')?.active && [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label && !t.disabled)
+      last('tools')?.id === last('state')?.active &&
+      [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label && !t.disabled)
     await waitFor(find, label)
     await send('tool', find().id)
   }
@@ -120,7 +121,11 @@ try {
       await page.locator('.notes-pane').waitFor()
       await tool('Present')
       await waitFor(() => last('state').covered, 'Hide presentation chrome')
+      await page.setViewportSize({ width: 832, height: 420 })
+      await page.getByRole('button', { name: 'Next slide' }).click()
+      await page.locator('.m-present-top strong').filter({ hasText: '2 / 2' }).waitFor()
       await page.getByRole('button', { name: 'Exit presentation' }).click()
+      await page.setViewportSize({ width: 430, height: 770 })
       await waitFor(() => !last('state').covered, 'Return from presentation')
     }
     if (kind === 'md') {

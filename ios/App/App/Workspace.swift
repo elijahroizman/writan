@@ -80,6 +80,8 @@ final class Workspace: ObservableObject {
     @Published var camera = false
     @Published var scannedCode = ""
     var resumeWord = false
+    var findOnDismiss = false
+    @Published var readingLibrary = true
     @Published var picker = false
     @Published var loading = false
     @Published var error: String?
@@ -141,6 +143,7 @@ final class Workspace: ObservableObject {
         Task {
             let files = await Task.detached(priority: .userInitiated) { LibraryFiles.list() }.value
             self.files = files
+            readingLibrary = false
         }
     }
 
