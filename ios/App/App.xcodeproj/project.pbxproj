@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DD201D7AC945482CA99B92E /* Appearance.swift */; };
 		B181EC518C4E09B054448760 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCBEB14221D6EEE55A96413E /* Camera.swift */; };
 		F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */; };
 		5F4A812C008E8EE7AE40F416 /* Computers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A11AB07E692B2357B7F0D30 /* Computers.swift */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		4DD201D7AC945482CA99B92E /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		BCBEB14221D6EEE55A96413E /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordInspector.swift; sourceTree = "<group>"; };
 		1A11AB07E692B2357B7F0D30 /* Computers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Computers.swift; sourceTree = "<group>"; };
@@ -70,6 +72,7 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				4DD201D7AC945482CA99B92E /* Appearance.swift */,
 				BCBEB14221D6EEE55A96413E /* Camera.swift */,
 				0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */,
 				1A11AB07E692B2357B7F0D30 /* Computers.swift */,
@@ -165,6 +168,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */,
 				B181EC518C4E09B054448760 /* Camera.swift in Sources */,
 				F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */,
 				5F4A812C008E8EE7AE40F416 /* Computers.swift in Sources */,

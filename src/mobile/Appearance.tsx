@@ -11,7 +11,7 @@ const maxBytes = 1024 * 1024
 const newId = () => 'custom-' + crypto.randomUUID()
 
 // Resolve only public GitHub files, never send a token or load remote stylesheets.
-async function fromGitHub(link: string) {
+export async function fromGitHub(link: string) {
   const url = new URL(link)
   if (url.protocol !== 'https:' || url.username || url.password || url.port) throw Error('Use an HTTPS link to a public theme on GitHub.')
   if (url.hostname === 'github.com' && /^\/[^/]+\/[^/]+\/blob\//.test(url.pathname)) {

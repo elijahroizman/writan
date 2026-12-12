@@ -179,7 +179,11 @@ export function PresentMode({
 
   useEffect(() => {
     // The native window already occupies the screen. WKWebView cannot present a second fullscreen view here.
-    if (import.meta.env.VITE_MOBILE === '1') return
+    if (import.meta.env.VITE_MOBILE === '1') {
+      const setPresenting = (detail: boolean) => window.dispatchEvent(new CustomEvent('writanPresent', { detail }))
+      setPresenting(true)
+      return () => { setPresenting(false) }
+    }
     void platform.setFullscreen(true)
     return () => {
       void platform.setFullscreen(false)

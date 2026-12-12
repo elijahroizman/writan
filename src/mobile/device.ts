@@ -2,7 +2,10 @@ interface Handler {
   postMessage(message: Record<string, unknown>): Promise<unknown>
 }
 
-const handler = (window as Window & { webkit?: { messageHandlers?: { writan?: Handler } } }).webkit?.messageHandlers?.writan
+const handler =
+  typeof window === 'undefined'
+    ? undefined
+    : (window as Window & { webkit?: { messageHandlers?: { writan?: Handler } } }).webkit?.messageHandlers?.writan
 export const native = !!handler
 
 export async function request<T = void>(event: string, data: Record<string, unknown> = {}): Promise<T> {
