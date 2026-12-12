@@ -1,7 +1,10 @@
+import { WordBar, Format, Insert, type WordPanel } from '../../mobile/WordTools'
+import { Capture, Row } from '../../mobile/Controls'
+import { insertImageFile } from '../../engine/word/Pages'
 import {
   FileText,
   Smartphone,
-  MessageCirclePlus,
+
   AlignCenter,
   AlignJustify,
   AlignLeft,
@@ -41,7 +44,7 @@ import {
   Underline,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContext, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
@@ -87,7 +90,7 @@ import {
 import { usePinchZoom } from '../../lib/pinch'
 import { isMac, openExternal, shortcut } from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
+import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { useCollab } from '../../collab/state'
@@ -174,6 +177,9 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }, [shared, editor, tab.id])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
   const zoom = useZoom()
+  const [wordPanel, setWordPanel] = useState<WordPanel>('Format')
+  const [typing, setTyping] = useState(false)
+  const camera = useContext(Capture)
   const [paper, setPaper] = useState(() => innerWidth >= 740)
   const search = useDocumentSearch()
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -324,6 +330,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           'docx.comment': () => {
             const h = hostRef.current
             if (!h || !comments.begin(h)) return false
+            if (import.meta.env.VITE_MOBILE === '1') setWordPanel('Comments')
             // The comment is written in the inspector.
             if (!rightOpenRef.current) useWorkspace.getState().toggleRight('docx', tab.id)
           },
@@ -446,9 +453,31 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     <Workbench
       tab={tab}
       left={<Outline />}
+      mobileTitle={wordPanel}
       leftFooter={footer.length ? footer.map((f) => <span key={f}>{f}</span>) : undefined}
-      right={
-        <Inspector
+      right={import.meta.env.VITE_MOBILE === '1' ? (
+        wordPanel==='Insert' ? <Insert close={()=>useWorkspace.getState().toggleRight()}
+          camera={()=>{if(editor){useWorkspace.getState().toggleRight();camera(file=>insertImageFile(editor,file))}}}
+          math={()=>openMathModal(false)}
+          headerFooter={position=>openHeaderFooter(editor,position)}
+          comment={()=>{setWordPanel('Comments'); if(host && editor?.state.hasSelection) comments.begin(host)}}
+        /> : wordPanel==='Comments' ?
+          <MobileComments comments={comments} host={host} /> :
+          <Format page={<>
+            <div className="m-group"><Row icon={paper?<Smartphone/>:<FileText/>} onClick={()=>{
+              if (!editor) return
+              const width = stageRef.current?.clientWidth || innerWidth
+              editor.readingWidth = paper ? Math.min(680, Math.round(width / 1.22)) : 0
+              editor.doc.setReadingWidth(editor.readingWidth)
+              editor.refresh(true)
+              const pageWidth = editor.sizes[0]?.[0] || width
+              zoom.fitPage(width, pageWidth)
+              setPaper(!paper)
+
+            }}>{paper?'Mobile view':'Print layout'}</Row></div>
+            <PageSection/>
+          </>} />
+      ) : <Inspector
           tab={tab}
           comments={comments}
           host={host}
@@ -465,6 +494,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       <div
         className={`docx-stage ${crop ? 'cropping' : ''}`}
         ref={stageRef}
+        onFocus={import.meta.env.VITE_MOBILE==='1' ? e=>{if(e.target.matches('.wp-input')) setTyping(true)}:undefined}
+        onBlur={import.meta.env.VITE_MOBILE==='1' ? ()=>setTyping(false):undefined}
         onMouseMove={hover}
         onMouseLeave={() => {
           window.clearTimeout(peekTimer.current)
@@ -530,24 +561,14 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onReplaceAll={(text) => search.replaceAll(text)}
       />
       <CanvasBar>
+        {import.meta.env.VITE_MOBILE === '1' ?
+          <WordBar typing={typing} open={panel=>{
+            (document.activeElement as HTMLElement)?.blur()
+            setWordPanel(panel)
+            useWorkspace.getState().toggleRight()
+          }}/> : (
+          <>
         <UndoRedo />
-        {import.meta.env.VITE_MOBILE === '1' ? (
-          <>
-            <ImageInsertTrigger><ImageIcon size={21} /><span className="sr-label">Insert image</span></ImageInsertTrigger>
-            <IconButton label="Add comment" onClick={() => getEditor(tab.id)?.actions?.['docx.comment']?.()}><MessageCirclePlus /></IconButton>
-            <IconButton label={paper ? 'Mobile view' : 'Print layout'} onClick={() => {
-              if (!editor) return
-              const width = stageRef.current?.clientWidth || innerWidth
-              editor.readingWidth = paper ? Math.min(680, Math.round(width / 1.22)) : 0
-              editor.doc.setReadingWidth(editor.readingWidth)
-              editor.refresh(true)
-              const pageWidth = editor.sizes[0]?.[0] || width
-              zoom.fitPage(width, pageWidth)
-              setPaper(!paper)
-            }}>{paper ? <Smartphone/> : <FileText/>}</IconButton>
-          </>
-        ) : (
-          <>
         <span className="sep" />
         <PageReadout total={totalPages} />
         <PageColorsButton />
@@ -666,6 +687,11 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'magenta', name: 'Pink', color: '#ff00ff' },
   { value: 'red', name: 'Red', color: '#ff4d4d' },
 ]
+
+function MobileComments({comments,host}:{comments:CommentStore;host:CommentEditor|null}) {
+  const hasSelection = useHasSelectedText()
+  return <CommentsSection store={comments} editor={host} canAdd={hasSelection}><TrackedChanges/></CommentsSection>
+}
 
 function Inspector({
   tab,

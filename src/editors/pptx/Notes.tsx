@@ -37,11 +37,11 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
   return (
     <div className="notes-pane">
       <div className="notes-head" aria-hidden>
-        Notes
+        {import.meta.env.VITE_MOBILE==='1'?'Speaker notes':'Notes'}
       </div>
       <textarea
         aria-label="Speaker notes"
-        placeholder="Click to add speaker notes"
+        placeholder={import.meta.env.VITE_MOBILE==='1'?'Tap to add notes':'Click to add speaker notes'}
         value={text}
         spellCheck
         onChange={(e) => {

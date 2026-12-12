@@ -5,7 +5,8 @@ import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { BookOpen, CodeXml, Copy, Printer } from 'lucide-react'
+import { BookOpen, Code, SquarePen, Eye, Copy, Printer } from 'lucide-react'
+import { flushSync } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
@@ -103,6 +104,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
+  const editSource = (focus:boolean)=>{
+    flushSync(()=>setMode('write'))
+    if (focus) viewRef.current?.focus()
+  }
   const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes ? 'write' : initialView(!!tab.bytes))
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
@@ -801,10 +806,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       />
       <CanvasBar>
         {import.meta.env.VITE_MOBILE === '1' ? (
-          <>
-            <button aria-label="Read" aria-pressed={mode === 'read'} onClick={() => setMode('read')}><BookOpen /></button>
-            <button aria-label="Edit source" aria-pressed={mode === 'write'} onClick={() => setMode('write')}><CodeXml /></button>
-          </>
+          mode==='read'?<>
+            <button aria-label="Read" aria-pressed="true" onClick={()=>previewRef.current?.scrollTo({top:0,behavior:'smooth'})}><BookOpen /></button>
+            <button aria-label="Source" onClick={() => editSource(false)}><Code /></button>
+            <button aria-label="Edit" onClick={() => editSource(true)}><SquarePen /></button>
+          </> : <div className="m-quick" onMouseDown={e=>e.preventDefault()}>
+            {['#','**','[]','- [ ]','>','`'].map(token=><button key={token} onClick={()=>{
+              const v=viewRef.current
+              if(v){v.dispatch(v.state.replaceSelection(token));v.focus()}
+            }}>{token}</button>)}
+            <button aria-label="Read" onClick={()=>setMode('read')}><Eye/></button>
+          </div>
         ) : <ViewSwitch mode={mode} setMode={setMode} />}
       </CanvasBar>
     </Workbench>
