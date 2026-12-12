@@ -1,5 +1,5 @@
 import {
-  Check,SquarePen,Undo2,ArrowDownUp,Sigma,AlignCenter,
+  X,Check,SquarePen,Undo2,ArrowDownUp,Sigma,AlignCenter,
   AlignLeft,
   AlignRight,
   AlignVerticalJustifyCenter,
@@ -939,6 +939,12 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
           e.stopPropagation()
         }}
       />
+      {import.meta.env.VITE_MOBILE === '1' && editing !== null && (
+        <button aria-label="Cancel edit" onMouseDown={(e) => e.preventDefault()} onClick={() => {
+          onEdit(null)
+          formulaInput.current?.blur()
+        }}><X /></button>
+      )}
       {import.meta.env.VITE_MOBILE==='1' && <button aria-label={editing===null?'Edit cell':'Confirm cell'} onMouseDown={e=>e.preventDefault()} onClick={()=>{
         if(editing===null)formulaInput.current?.focus()
         else {onCommit(editing,'down');formulaInput.current?.blur()}

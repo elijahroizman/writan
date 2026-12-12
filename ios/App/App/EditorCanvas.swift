@@ -31,6 +31,10 @@ struct EditorCanvas: UIViewRepresentable {
         return web
     }
     func updateUIView(_ view: WKWebView, context: Context) {}
+    static func dismantleUIView(_ web: WKWebView, coordinator: CanvasBridge) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "writan", contentWorld: .page)
+        web.navigationDelegate = nil
+    }
 }
 
 private final class Assets: NSObject, WKURLSchemeHandler {
@@ -85,13 +89,13 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         model.ready = false
         model.editor = EditorState()
         model.loading = false
-        model.error = "The editor stopped. Reopen your document to continue from its last save."
+        model.error = "The editor restarted. Check your open tabs for recovered edits."
         webView.reload()
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler reply: @escaping (Any?, String?) -> Void) {
-        guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == origin.host,
+        guard message.webView === model.web, message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == origin.host,
               message.frameInfo.request.url?.scheme == origin.scheme,
               let body = message.body as? [String: Any], let event = body["event"] as? String else {
             reply(nil, "Invalid editor request.")

@@ -285,13 +285,15 @@ export function FindBar({
   }
   if(import.meta.env.VITE_MOBILE==='1')return <div className="m-find" role="search">
     <div className="m-search">
+      {canReplace && <button aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace}
+        onMouseDown={e=>e.preventDefault()} onClick={()=>setShowReplace(v=>!v)}>{showReplace?<ChevronDown/>:<ChevronRight/>}</button>}
       <input ref={input} aria-label="Find" placeholder={placeholder} value={query} onChange={e=>{setQuery(e.target.value);onQuery(e.target.value)}} onKeyDown={e=>{if(e.key==='Enter')onNext();else escape(e)}}/>
       {query&&count!=null&&<small>{count?(current??0)+1:0} of {count}</small>}
       <button aria-label="Previous match" disabled={!count} onClick={onPrev}><ChevronLeft/></button>
       <button aria-label="Next match" disabled={!count} onClick={onNext}><ChevronRight/></button>
       <button aria-label="Close search" onClick={onClose}><X/></button>
     </div>
-    {canReplace&&<>
+    {canReplace&&showReplace&&<>
       <label className="m-search"><input aria-label="Replace with" placeholder="Replace with" value={replacement} onChange={e=>setReplacement(e.target.value)}/></label>
       <div className="m-pair">
         <button className="m-apply" disabled={!count} onClick={()=>onReplace(replacement)}>Replace</button>
