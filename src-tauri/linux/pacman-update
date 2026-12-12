@@ -1,0 +1,96 @@
+#!/bin/sh
+# Writan's Update button on Arch Linux and Omarchy: installs a newer Writan package, as root.
+#
+#   pkexec /usr/lib/writan/pacman-update stable <x.y.z>
+#   pkexec /usr/lib/writan/pacman-update nightly <x.y.z>-nightly-<yyyy>-<mm>-<dd>-<hhmm>
+#
+# The Arch package installs this root-owned at /usr/lib/writan/pacman-update, with a polkit action
+# for it (com.eliroizman.writan.update in scripts/arch-package.sh). The action asks for an
+# administrator's password. On Omarchy the package also adds a polkit rule that lets the active
+# local session run it without a password, the way Omarchy's own curated installs work, so it
+# has to be safe for any such user to call with any arguments:
+#
+# - The caller names a version, never a URL or a file. This builds the URL itself, from Writan's
+#   pacman repository for a stable release or the nightly's GitHub pre-release.
+# - It downloads the package and its detached signature into a directory only root can write and
+#   checks them with gpgv against Writan's key alone, the one the package installed. pacman's own
+#   check would follow pacman.conf's RemoteFileSigLevel, which can be Optional, and trust any key
+#   in pacman's keyring. A missing signature fails like a wrong one.
+# - The package has to be Writan and newer than the installed one, so an old signed release with
+#   a fixed bug can't be put back.
+#
+# Then `pacman -U` installs that file. pacman checks the signature beside it again against its
+# own keyring, at LocalFileSigLevel. scripts/check-linux-packages.sh runs this on a real pacman,
+# with the three settings below pointed at a local test repository and key.
+set -eu
+REPO=https://github.com/elijahroizman/writan/releases/download/arch
+DOWNLOADS=https://github.com/elijahroizman/writan/releases/download
+KEYRING=/usr/share/pacman/keyrings/writan.gpg
+PATH=/usr/bin:/bin
+export PATH
+
+if [ "$#" -ne 2 ]; then
+  echo "usage: pacman-update stable <version> | nightly <name>" >&2
+  exit 2
+fi
+arch="$(uname -m)"
+case "$arch" in
+  x86_64 | aarch64) ;;
+  *)
+    echo "Writan has no package for $arch." >&2
+    exit 1
+    ;;
+esac
+num='[0-9][0-9]*'
+case "$1" in
+  stable)
+    if ! printf '%s\n' "$2" | grep -Eqx "$num\.$num\.$num"; then
+      echo "That isn't a Writan version." >&2
+      exit 2
+    fi
+    url="$REPO/$arch/writan-$2-1-$arch.pkg.tar.zst"
+    ;;
+  nightly)
+    if ! printf '%s\n' "$2" | grep -Eqx "$num\.$num\.$num-nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}"; then
+      echo "That isn't a Writan nightly." >&2
+      exit 2
+    fi
+    url="$DOWNLOADS/v$2/Writan_$2_$arch.pkg.tar.zst"
+    ;;
+  *)
+    echo "usage: pacman-update stable <version> | nightly <name>" >&2
+    exit 2
+    ;;
+esac
+
+name="${url##*/}"
+d="$(mktemp -d)"
+trap 'rm -rf "$d"' EXIT
+chmod 700 "$d"
+mkdir -m 700 "$d/gnupg"
+if ! curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$d/$name" "$url" || ! curl -fsSL --proto '=https,file' --proto-redir '=https' -o "$d/$name.sig" "$url.sig"; then
+  echo "Couldn't download the update or its signature. Check your connection and try again." >&2
+  exit 1
+fi
+# The keyring is an armored key (a copy of RPM-GPG-KEY-writan), which gpgv can't read.
+if ! gpg --homedir "$d/gnupg" --batch --quiet --dearmor < "$KEYRING" > "$d/writan.keyring"; then
+  echo "Couldn't read Writan's signing key in $KEYRING. Reinstall Writan." >&2
+  exit 1
+fi
+if ! gpgv --homedir "$d/gnupg" --keyring "$d/writan.keyring" "$d/$name.sig" "$d/$name" 2> "$d/gpgv.log"; then
+  echo "The update's signature doesn't match Writan's key. It wasn't installed." >&2
+  exit 1
+fi
+info="$(bsdtar -xOf "$d/$name" .PKGINFO 2> /dev/null || true)"
+pkgname="$(printf '%s\n' "$info" | sed -n 's/^pkgname = //p')"
+pkgver="$(printf '%s\n' "$info" | sed -n 's/^pkgver = //p')"
+if [ "$pkgname" != writan ] || [ -z "$pkgver" ]; then
+  echo "The download isn't a Writan package. It wasn't installed." >&2
+  exit 1
+fi
+installed="$(pacman -Q writan 2> /dev/null | sed -n 's/^writan //p')"
+if [ -n "$installed" ] && [ "$(vercmp "$pkgver" "$installed")" -le 0 ]; then
+  echo "Writan $installed is already as new as this update." >&2
+  exit 1
+fi
+pacman -U --noconfirm "$d/$name"
