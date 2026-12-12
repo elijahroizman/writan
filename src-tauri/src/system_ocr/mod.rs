@@ -124,6 +124,31 @@ fn pick_languages(wanted: &[String], available: &[String]) -> Vec<String> {
     picked
 }
 
+/// Whether `text` reads as a word or a number: letters, or digits, with punctuation only at its
+/// ends. A page read the wrong way up gives words like `910Jeq` and `e6P!1q`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn looks_like_a_word(text: &str) -> bool {
+    let core = text
+        .trim_start_matches(|c: char| "([{\"'“‘«¿¡".contains(c))
+        .trim_end_matches(|c: char| ".,;:!?)]}\"'”’»…".contains(c));
+    let Some(first) = core.chars().next() else {
+        return false;
+    };
+    if first.is_alphabetic() {
+        // Hyphens and apostrophes join words (well-known, don't); accents and vowel points ride on letters.
+        core.chars().all(|c| {
+            c.is_alphabetic()
+                || "-'’·".contains(c)
+                || matches!(c as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x064B..=0x065F)
+        })
+    } else if first.is_ascii_digit() {
+        core.chars()
+            .all(|c| c.is_ascii_digit() || ".,:/-%".contains(c))
+    } else {
+        false
+    }
+}
+
 /// A word the engine read. `confidence` is 0 to 100.
 pub struct RawWord {
     pub text: String,
@@ -808,6 +833,26 @@ mod tests {
             pick_languages(&wanted, &available),
             ["en-US", "zh-Hans", "fr-FR"]
         );
+    }
+
+    #[test]
+    fn words_upside_down_dont_look_like_words() {
+        for word in [
+            "dog.",
+            "(lazy",
+            "well-known",
+            "don’t",
+            "שלום",
+            "مرحبا",
+            "2026",
+            "3.5%",
+            "“Hi,”",
+        ] {
+            assert!(looks_like_a_word(word), "{word}");
+        }
+        for word in ["910Jeq", "e6P!1q", "•uounl", "pe)ilem", "", "."] {
+            assert!(!looks_like_a_word(word), "{word}");
+        }
     }
 
     #[test]
