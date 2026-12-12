@@ -1380,6 +1380,7 @@
 .mobile .m-present-nav {
   position: absolute;
   inset: env(safe-area-inset-top) 0 auto;
+  z-index: 50;
   color: white;
 }
 .mobile .m-present-nav {
@@ -1767,7 +1768,16 @@ body:has(.app.mobile) > .menu .menu-item {
   bottom: 0;
 }
 
+.mobile[data-ios] .m-present-top strong {
+  padding: 5px 12px;
+  border-radius: 100px;
+  background: #0009;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: normal;
+}
 .mobile[data-ios] .m-present-nav {
+  min-height: 50px;
   inset: auto auto 6px 50%;
   transform: translateX(-50%);
   border-radius: 100px;
