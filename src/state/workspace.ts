@@ -8,6 +8,7 @@ import { useFolder } from './folder'
 import { kindEnabled, usePlugins } from './plugins'
 import { useSettings } from './settings'
 import { track } from './analytics'
+import { showHidden } from './tileFit'
 import { isEngineCold, openClock, openFailed, openRead } from '../lib/analytics/documents'
 import { kindOf as usageKind } from '../lib/analytics/events'
 import { warmEditor } from '../components/editorLoader'
@@ -1145,6 +1146,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (toggleSplitPanel('left', tabId)) return
       const k = kind ?? activeDoc()?.kind
       if (!k) return
+      if (showHidden('left', tabId ?? get().activeId)) return
       set({ leftOpen: { ...get().leftOpen, [k]: !get().leftOpen[k] } })
       persistPanels()
     },
@@ -1153,6 +1155,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (toggleSplitPanel('right', tabId)) return
       const k = kind ?? activeDoc()?.kind
       if (!k) return
+      if (showHidden('right', tabId ?? get().activeId)) return
       set({ rightOpen: { ...get().rightOpen, [k]: !get().rightOpen[k] } })
       persistPanels()
     },

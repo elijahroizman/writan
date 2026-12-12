@@ -37,6 +37,7 @@ const all = [
   'tests/stress/native/pdf-flatten.mjs',
   'tests/stress/ui/render-report.mjs',
   'tests/stress/ui/layout-check.mjs',
+  'tests/stress/ui/omarchy-tiling.mjs',
   'tests/stress/ui/pdf-selection.mjs',
   'tests/stress/ui/pdf-text-select.mjs',
   'tests/stress/ui/track-changes-recording.mjs',
