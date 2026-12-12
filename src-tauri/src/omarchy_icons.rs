@@ -14,7 +14,9 @@
 //! a set on that list doesn't get the file back.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 /// The desktop entry's `Icon=` (Tauri names it after `mainBinaryName`).
 const FILE: &str = "writan.svg.tpl";
