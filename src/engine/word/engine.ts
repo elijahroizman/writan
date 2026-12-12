@@ -106,6 +106,7 @@ const EMPTY_STATE: WordState = {
 }
 
 export class WordEngine extends OfficeEngineBase<WordDoc> {
+  readingWidth = 0
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
   state: WordState = EMPTY_STATE
@@ -171,8 +172,13 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       // layout. Without it they show as text, and the next layout asks again.
       await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null])
       t('doc fonts')
-      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       const e = track(new WordEngine(doc, release, engine))
+      // Exports, printing and other consumers always use the original paper size.
+      if (import.meta.env.VITE_MOBILE === '1' && progressive && innerWidth < 740) {
+        e.readingWidth = Math.round(innerWidth / 1.22)
+        doc.setReadingWidth(e.readingWidth)
+      }
+      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')

@@ -286,6 +286,12 @@ impl WordDoc {
         Ok(WordDoc { view, host, matches: Vec::new(), drawn: Default::default(), progressive: false })
     }
 
+    #[wasm_bindgen(js_name = setReadingWidth)]
+    pub fn set_reading_width(&mut self, width: u32) {
+        self.view.set_reading_width(width);
+        self.drawn.clear();
+    }
+
     /// Finishes a progressive layout, if one is in progress.
     fn complete_layout(&mut self) {
         if !self.progressive {

@@ -24,13 +24,14 @@
     "plugins:bundled": "vite build --config plugins/images/vite.config.ts",
     "perf": "node scripts/perf.mjs",
     "frontend": "node scripts/frontend.mjs",
-    "build:mobile": "node scripts/engine.mjs --web --fast && node scripts/licenses.mjs && VITE_MOBILE=1 VITE_WEB=1 vite build --outDir dist-mobile"
+    "build:mobile": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_MOBILE=1 VITE_WEB=1 vite build --outDir dist-mobile"
   },
   "dependencies": {
     "@capacitor/app": "^9.0.2",
     "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/ios": "^9.2.0",
+    "@capacitor/keyboard": "^9.0.0",
     "@capacitor/share": "^9.0.2",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-markdown": "^6.5.2",
