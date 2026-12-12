@@ -9,8 +9,8 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo,
 };
 use objc2_image_io::{
-    kCGImagePropertyOrientation, kCGImageSourceCreateThumbnailFromImageAlways,
-    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCache, CGImageSource,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceShouldCache, CGImageSource,
 };
 
 pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
