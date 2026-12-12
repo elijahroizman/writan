@@ -1,0 +1,6 @@
+{
+  "appId": "com.eliroizman.writan",
+  "appName": "Writan",
+  "webDir": "dist-mobile",
+  "ios": { "contentInset": "never" }
+}

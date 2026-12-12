@@ -266,7 +266,7 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), systemOcrBuild(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  plugins: [react(), systemOcrBuild(), ...(process.env.VITE_MOBILE === "1" ? [{ name: "mobile-viewport", transformIndexHtml: (html: string) => html.replace("initial-scale=1.0", "initial-scale=1.0, viewport-fit=cover") }] : []), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
@@ -274,7 +274,7 @@ export default defineConfig({
       // Joining over the internet from a browser: iroh in WebAssembly, built only for the web build.
       'virtual:collab-wasm': resolve(import.meta.dirname, web ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
       // The web build has its own shell, so desktop App.tsx is never bundled into dist-web.
-      'virtual:app-shell': resolve(import.meta.dirname, web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
+      'virtual:app-shell': resolve(import.meta.dirname, process.env.VITE_MOBILE === '1' ? 'src/mobile/MobileApp.tsx' : web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
     },
   },
   server: {

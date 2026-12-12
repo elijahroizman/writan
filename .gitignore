@@ -17,3 +17,4 @@ src/lib/images/wasm
 src/collab/wasm
 dist-web
 dist-frontend
+/dist-mobile/
