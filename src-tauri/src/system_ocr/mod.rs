@@ -584,7 +584,12 @@ fn read_turned(
         let lines = read(&rotate(gray, rotation))?;
         let lines_score = score(&lines);
         if lines_score > best.2 * 1.5 {
+            let good = lines_score >= GOOD_CHARS && mean_confidence(&lines) >= good_confidence;
             best = (lines, rotation, lines_score);
+            // A turn that reads well is the one.
+            if good {
+                break;
+            }
         }
     }
     Ok((best.0, best.1))
@@ -949,17 +954,18 @@ mod tests {
             Ok(if g.width == 200 && seen.len() == 2 {
                 vec![line(vec![
                     word("Sideways", 10.0, 20.0, 80.0, 10.0),
-                    word("text", 100.0, 20.0, 40.0, 10.0),
-                    word("here", 150.0, 20.0, 40.0, 10.0),
+                    word("writing", 100.0, 20.0, 40.0, 10.0),
+                    word("everywhere", 150.0, 20.0, 40.0, 10.0),
                 ])]
             } else {
                 vec![line(vec![word("x", 0.0, 0.0, 5.0, 5.0)])]
             })
         })
         .unwrap();
-        assert_eq!(seen, [(100, 200), (200, 100), (200, 100), (100, 200)]);
+        // The first turn reads well, so the others aren't tried.
+        assert_eq!(seen, [(100, 200), (200, 100)]);
         assert_eq!(page.detected_rotation, 90);
-        assert_eq!(page.text, "Sideways text here");
+        assert_eq!(page.text, "Sideways writing everywhere");
         let word = &page.blocks[0].paragraphs[0].lines[0].words[0];
         // Turned back, the word runs down the page's left side.
         assert_eq!(
