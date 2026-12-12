@@ -59,6 +59,11 @@ jobs:
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - run: npm ci --no-audit --no-fund
+      - name: Optimize WebAssembly for distribution
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: false
       - run: npm run build:mobile
       - uses: actions/upload-artifact@v4
         with:
@@ -115,3 +120,13 @@ jobs:
           VERSION: ${{ steps.train.outputs.version }}
           DESTINATION: >-
             ${{ (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload')) && 'upload' || 'export' }}
+      - name: Verify the uploaded build in TestFlight
+        if: >-
+          steps.train.outcome == 'success' && (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload'))
+        run: node scripts/ios/testflight.mjs
+        env:
+          ASC_KEY: ${{ secrets.ASC_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          VERIFY_BUILD: ${{ steps.train.outputs.build }}
+          VERSION: ${{ steps.train.outputs.version }}
