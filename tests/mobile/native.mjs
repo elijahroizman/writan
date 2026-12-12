@@ -169,6 +169,19 @@ try {
   assert.ok(recovered, 'Restore unsaved tab')
   await send('activate', recovered.id)
   await page.locator('.docx-page-content').filter({ hasText: 'Recovered words' }).first().waitFor()
+  // A blocked recovery store must not strand Home. An old Swift tab identifier
+  // must fail cleanly without changing the active tab or swallowing the next open.
+  await page.addInitScript(() => {
+    indexedDB.open = () => ({})
+  })
+  messages.length = 0
+  await page.reload()
+  await waitFor(() => last('ready'), 'Startup with unresponsive recovery storage')
+  await send('activate', 'missing-tab')
+  await waitFor(() => last('openFailed'), 'Missing tab signal')
+  assert.equal(last('state').active, 'home')
+  await send('open', ['local:/Library Update.docx'])
+  await page.locator('.docx-page-content').filter({ hasText: 'Hello Writan' }).first().waitFor()
   assert.deepEqual(errors, [])
   console.log('Native canvas commands, DOCX edit and round trip, keyboard, worksheets, notes, Markdown and text passed.')
 } finally {

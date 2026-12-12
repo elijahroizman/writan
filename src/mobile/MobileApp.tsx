@@ -682,6 +682,10 @@ export default function MobileApp() {
               s.newDocument(text)
               break
             case 'activate':
+              if (!s.tabs.some((t) => t.id === text)) {
+                await request('openFailed')
+                return
+              }
               s.activate(text)
               break
             case 'close':
