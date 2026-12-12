@@ -22,7 +22,7 @@ final class WritanController: CAPBridgeViewController {
 final class WritanDevice: CAPPlugin, CAPBridgedPlugin {
     let identifier = "WritanDevice"
     let jsName = "WritanDevice"
-    let pluginMethods = ["check", "suggest", "learn", "pairingKey"].map {
+    let pluginMethods = ["check", "suggest", "learn", "pairingKey"].compactMap {
         CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)
     }
 
