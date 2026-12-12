@@ -44,7 +44,7 @@ export function Camera({ close, join }: { close: () => void; join: (code: string
         if (stopped) return
         if (!document.hidden && v.readyState >= 2 && v.videoWidth) {
           const size = Math.min(v.videoWidth, v.videoHeight)
-          canvas.width = canvas.height = Math.min(size, 480)
+          if (canvas.width !== Math.min(size, 480)) canvas.width = canvas.height = Math.min(size, 480)
           ctx.drawImage(v, (v.videoWidth - size) / 2, (v.videoHeight - size) / 2, size, size, 0, 0, canvas.width, canvas.height)
           const frame = ctx.getImageData(0, 0, canvas.width, canvas.height)
           const match = handoffCode(decode(frame.data, frame.width, frame.height, { inversionAttempts: 'dontInvert' })?.data ?? '')
@@ -58,6 +58,7 @@ export function Camera({ close, join }: { close: () => void; join: (code: string
       detect()
     }
     start().catch(() => {
+      stop()
       if (!stopped) setError('Camera unavailable. Check camera access in Settings or import a photo from Files.')
     })
     return () => {

@@ -12,12 +12,12 @@ import {
   House,
   LayoutGrid,
   List,
-  PanelsTopLeft,
+  ChevronDown,
+  ChevronRight,
   Plus,
   Search,
   Settings,
   Share as ShareIcon,
-  SlidersHorizontal,
   UsersRound,
   X,
 } from 'lucide-react'
@@ -65,15 +65,18 @@ function Library({ open }: { open: (sheet: Sheet) => void }) {
   }, [browse, recents])
   const shown = (browse ? files : recents).filter((f) => basename(f.path).toLowerCase().includes(search.toLowerCase()))
   const shots = usePreviews(shown)
+  const first = !browse && !recents.length && !search
   const pick = () => void store().openDialog().catch(fail)
   return (
     <div className="m-library">
       <header>
         <Logo size={40} variant="mark" />
         <h1>Writan</h1>
-        <button className="m-circle" aria-label="Open documents" onClick={() => open('tabs')}>
-          <b>{tabs.length}</b>
-        </button>
+        {tabs.length > 0 && (
+          <button className="m-circle" aria-label="Open documents" onClick={() => open('tabs')}>
+            <b>{tabs.length}</b>
+          </button>
+        )}
         <button className="m-circle" aria-label="Appearance" onClick={() => open('settings')}>
           <Settings size={22} />
         </button>
@@ -83,10 +86,12 @@ function Library({ open }: { open: (sheet: Sheet) => void }) {
         <input type="search" placeholder="Search files" value={search} onChange={(e) => filter(e.target.value)} />
       </label>
       <div className="m-heading">
-        <h2>{browse ? 'On this device' : 'Recent'}</h2>
-        <button aria-label={rows ? 'Grid' : 'List'} onClick={() => layout(!rows)}>
-          {rows ? <LayoutGrid /> : <List />}
-        </button>
+        <h2>{first ? 'Create' : browse ? 'On this device' : 'Recent'}</h2>
+        {!first && (
+          <button aria-label={rows ? 'Grid' : 'List'} onClick={() => layout(!rows)}>
+            {rows ? <LayoutGrid /> : <List />}
+          </button>
+        )}
       </div>
       {browse && (
         <button className="m-row" onClick={pick}>
@@ -121,22 +126,37 @@ function Library({ open }: { open: (sheet: Sheet) => void }) {
         <p>No matching files</p>
       ) : (
         !browse && (
-          <div className="m-empty">
-            <div aria-hidden="true">
-              {['xlsx', 'docx', 'pptx'].map((k) => (
-                <span key={k} style={{ color: KINDS[k].color }}>
-                  <KindIcon kind={k} size={34} />
-                </span>
+          <>
+            <div className="m-grid">
+              {['docx', 'pptx', 'xlsx', 'md'].map((kind) => (
+                <button key={kind} onClick={() => store().newDocument(kind)}>
+                  <div aria-hidden="true" className={'m-thumb m-template m-' + kind}>
+                    <div>
+                      <i />
+                      <i />
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                  </div>
+                  <div>
+                    <span style={{ color: KINDS[kind].color }}>
+                      <KindIcon kind={kind} size={18} />
+                    </span>
+                    <span>
+                      {KINDS[kind].short}
+                      <small>{KINDS[kind].extensions[0].toUpperCase()}</small>
+                    </span>
+                  </div>
+                </button>
               ))}
             </div>
-            <h2>Your first document</h2>
-            <p>Open a copy from Files or start with a blank page.</p>
-            <button className="m-primary" onClick={pick}>
-              <FolderOpen size={21} />
+            <button className="m-row m-import" onClick={pick}>
+              <FolderOpen />
               Import from Files
+              <ChevronRight size={18} />
             </button>
-            <button onClick={() => open('create')}>Create new</button>
-          </div>
+          </>
         )
       )}
       <div className="m-dock">
@@ -267,14 +287,7 @@ function Save({ tab, close }: { tab: DocTab; close: () => void }) {
         void save()
       }}
     >
-      <input
-        autoFocus
-        aria-label="File name"
-        required
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onFocus={(e) => e.target.select()}
-      />
+      <input autoFocus aria-label="File name" required value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} />
       <p>Save a new .{ext} file in Writan on this device.</p>
       <button className="m-primary" disabled={!name.trim() || busy}>
         Save
@@ -361,7 +374,8 @@ export default function MobileApp() {
             </button>
             <button className="m-title" onClick={() => open('tabs')}>
               <span>{tab.title}</span>
-              <small>{session ? session.status : tab.dirty ? 'Unsaved' : tab.path ? 'On this device' : KINDS[tab.kind].short}</small>
+              <ChevronDown size={16} />
+              {session && <small>{session.status}</small>}
             </button>
             {session ? (
               <button aria-label="People" onClick={() => open('people')}>
@@ -374,12 +388,14 @@ export default function MobileApp() {
                 </button>
               )
             )}
-            <button aria-label="Share a copy" onClick={() => void share(tab).catch(fail)}>
-              <ShareIcon size={21} />
-            </button>
-            <button aria-label="More" onClick={() => open('actions')}>
-              <Ellipsis />
-            </button>
+            <div className="m-more">
+              <button aria-label="Share a copy" onClick={() => void share(tab).catch(fail)}>
+                <ShareIcon size={21} />
+              </button>
+              <button aria-label="More" onClick={() => open('actions')}>
+                <Ellipsis />
+              </button>
+            </div>
           </header>
         ) : (
           <Library open={open} />
@@ -390,34 +406,6 @@ export default function MobileApp() {
           ))}
           {(panels?.leftOpen || panels?.rightOpen) && <button className="m-dismiss" aria-label="Dismiss panel" onClick={dismissPanel} />}
         </div>
-        {tab && (panels?.left || panels?.right) && (
-          <div className="m-tools">
-            {panels.left && (
-              <button
-                aria-pressed={!!panels.leftOpen}
-                onClick={() => {
-                  if (panels.rightOpen) store().toggleRight()
-                  store().toggleLeft()
-                }}
-              >
-                <PanelsTopLeft size={20} />
-                Navigate
-              </button>
-            )}
-            {panels.right && (
-              <button
-                aria-pressed={!!panels.rightOpen}
-                onClick={() => {
-                  if (panels.leftOpen) store().toggleLeft()
-                  store().toggleRight()
-                }}
-              >
-                <SlidersHorizontal size={20} />
-                Tools
-              </button>
-            )}
-          </div>
-        )}
       </div>
       {sheet === 'camera' ? (
         <Suspense fallback={<button onClick={close}>Cancel</button>}>
