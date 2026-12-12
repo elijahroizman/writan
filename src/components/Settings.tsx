@@ -317,35 +317,34 @@ function UsageDataRow() {
 /** macOS and Windows read scans with their own recognition, in the languages chosen here. */
 function SystemOcr() {
   const { selectedLangs, setSelectedLangs } = useOcrPacks()
-  const system = isMac ? 'macOS' : 'Windows'
-  // Undefined until the system answers, and outside the app, where every language shows.
+  // Only the languages the system reads. Every language shows outside the app, which has no system to ask.
   const [tags, setTags] = useState<string[]>()
   useEffect(() => {
     if (isTauri) void systemLanguages().then(setTags, () => {})
   }, [])
+  const packs = tags ? OCR_PACK_CATALOG.filter((pack) => systemReads(pack.code, tags)) : isTauri ? [] : OCR_PACK_CATALOG
+  const shown = selectedLangs.filter((code) => packs.some((pack) => pack.code === code))
   return (
     <SettingsSection
       title="Languages"
-      hint={`Writan reads the text of scanned pages with the text recognition built into ${system}.`}
+      hint={`Writan reads the text of scanned pages with the text recognition built into ${isMac ? 'macOS' : 'Windows'}.`}
       data-testid="settings-ocr-packs"
       aria-label="Text in scanned PDFs"
     >
-      {OCR_PACK_CATALOG.map((pack) => {
+      {packs.map((pack) => {
         const selected = selectedLangs.includes(pack.code)
-        const reads = !tags || systemReads(pack.code, tags)
-        const native = pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>
         return (
           <SettingsRow
             key={pack.code}
             label={
               <Checkbox
                 checked={selected}
-                disabled={(selected && selectedLangs.length === 1) || (!reads && !selected)}
+                disabled={selected && shown.length === 1}
                 label={pack.name}
                 onChange={(on) => setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))}
               />
             }
-            hint={reads ? native : <>{native}{native && ', '}{isMac ? `not in ${system}` : `add it in ${system} Settings`}</>}
+            hint={pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>}
           />
         )
       })}

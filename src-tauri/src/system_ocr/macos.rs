@@ -1,7 +1,7 @@
 //! Vision's text recognition (VNRecognizeTextRequest), in the languages asked for that it has.
 
-use super::{lerp, pick_languages, Gray, Pt, Quad, RawLine, RawWord};
-use objc2::rc::autoreleasepool;
+use super::{lerp, pick_languages, Gray, Plan, Pt, Quad, RawLine, RawWord};
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::AnyThread;
 use objc2_core_foundation::{CFData, CGPoint};
 use objc2_core_graphics::{
@@ -12,38 +12,122 @@ use objc2_vision::{
     VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRectangleObservation,
     VNRequest, VNRequestTextRecognitionLevel,
 };
+use std::cell::RefCell;
+use std::sync::OnceLock;
 
 const FAILED: &str = "macOS couldn't read the page.";
 
-/// How sure a reading of the upright page has to be to keep it (mod.rs `read_turned`).
-pub const GOOD_CONFIDENCE: f64 = 45.0;
-
-/// Vision scales big pictures down itself; this only keeps a huge photo's copy in bounds.
-pub fn max_side() -> u32 {
-    6000
+/// How Vision reads a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Options {
+    /// The fast level instead of the accurate one.
+    pub fast: bool,
+    /// Vision's language correction, which fixes words against a dictionary.
+    pub correction: bool,
+    /// One request kept for every page, rather than a new one each time.
+    pub reuse: bool,
 }
 
-fn supported(request: &VNRecognizeTextRequest) -> Vec<String> {
-    // SAFETY: a plain method call on a request.
-    unsafe { request.supportedRecognitionLanguagesAndReturnError() }
-        .map(|list| list.iter().map(|tag| tag.to_string()).collect())
-        .unwrap_or_default()
+/// The first reading of a page.
+pub const QUICK: Options = Options {
+    fast: false,
+    correction: true,
+    reuse: true,
+};
+
+/// The second reading of a page the first wasn't sure of (`Plan::careful_below`).
+pub const CAREFUL: Options = Options {
+    fast: false,
+    correction: true,
+    reuse: true,
+};
+
+pub fn plan() -> Plan {
+    Plan {
+        // Vision scales big pictures down itself; this keeps a huge photo's copy in bounds.
+        max_side: 6000,
+        good_confidence: 45.0,
+        careful_below: None,
+    }
+}
+
+fn level(fast: bool) -> VNRequestTextRecognitionLevel {
+    if fast {
+        VNRequestTextRecognitionLevel::Fast
+    } else {
+        VNRequestTextRecognitionLevel::Accurate
+    }
+}
+
+/// The languages each level reads, asked once.
+fn supported(fast: bool) -> &'static [String] {
+    static LISTS: [OnceLock<Vec<String>>; 2] = [OnceLock::new(), OnceLock::new()];
+    LISTS[usize::from(fast)].get_or_init(|| {
+        autoreleasepool(|_| {
+            let request = VNRecognizeTextRequest::new();
+            request.setRecognitionLevel(level(fast));
+            // SAFETY: a plain method call on a fresh request.
+            unsafe { request.supportedRecognitionLanguagesAndReturnError() }
+                .map(|list| list.iter().map(|tag| tag.to_string()).collect())
+                .unwrap_or_default()
+        })
+    })
 }
 
 /// The languages Vision reads, as BCP 47 tags.
 pub fn languages() -> Vec<String> {
-    autoreleasepool(|_| {
+    supported(false).to_vec()
+}
+
+pub fn read(gray: &Gray, langs: &[String], careful: bool) -> Result<Vec<RawLine>, String> {
+    read_with(gray, langs, if careful { CAREFUL } else { QUICK })
+}
+
+/// Requests kept for reuse, by how they read and in which languages.
+type Kept = Vec<(Options, Vec<String>, Retained<VNRecognizeTextRequest>)>;
+
+thread_local! {
+    static REQUESTS: RefCell<Kept> = const { RefCell::new(Vec::new()) };
+}
+
+fn request(options: Options, picked: &[String]) -> Retained<VNRecognizeTextRequest> {
+    let make = || {
         let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        supported(&request)
+        request.setRecognitionLevel(level(options.fast));
+        request.setUsesLanguageCorrection(options.correction);
+        if !picked.is_empty() {
+            let tags: Vec<_> = picked.iter().map(|tag| NSString::from_str(tag)).collect();
+            request.setRecognitionLanguages(&NSArray::from_retained_slice(&tags));
+        }
+        // One language is read as that language; with more, Vision works out which each line
+        // is in.
+        request.setAutomaticallyDetectsLanguage(picked.len() != 1);
+        request
+    };
+    if !options.reuse {
+        return make();
+    }
+    REQUESTS.with_borrow_mut(|kept| {
+        if let Some((_, _, request)) = kept.iter().find(|(o, p, _)| *o == options && p == picked) {
+            return request.clone();
+        }
+        let request = make();
+        kept.push((options, picked.to_vec(), request.clone()));
+        request
     })
 }
 
-pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
-    autoreleasepool(|_| read(gray, langs))
+pub fn read_with(gray: &Gray, langs: &[String], options: Options) -> Result<Vec<RawLine>, String> {
+    autoreleasepool(|_| read_image(gray, langs, options))
 }
 
-fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
+fn read_image(gray: &Gray, langs: &[String], mut options: Options) -> Result<Vec<RawLine>, String> {
+    let mut picked = pick_languages(langs, supported(options.fast));
+    // The fast level reads fewer languages; the others are read at the accurate one.
+    if options.fast && picked.is_empty() && !pick_languages(langs, supported(false)).is_empty() {
+        options.fast = false;
+        picked = pick_languages(langs, supported(false));
+    }
     let (width, height) = (gray.width as usize, gray.height as usize);
     let data = CFData::from_bytes(&gray.pixels);
     let provider = CGDataProvider::with_cf_data(Some(&data)).ok_or(FAILED)?;
@@ -67,20 +151,9 @@ fn read(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
     }
     .ok_or(FAILED)?;
 
-    let request = VNRecognizeTextRequest::new();
-    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-    request.setUsesLanguageCorrection(true);
+    let request = request(options, &picked);
     // Text a few pixels tall still counts; the default skips text under 1/32 of the height.
     request.setMinimumTextHeight((6.0 / height as f32).min(1.0));
-    let supported = supported(&request);
-    let picked = pick_languages(langs, &supported);
-    if !picked.is_empty() {
-        let tags: Vec<_> = picked.iter().map(|tag| NSString::from_str(tag)).collect();
-        request.setRecognitionLanguages(&NSArray::from_retained_slice(&tags));
-    }
-    // One language is read as that language; with more, Vision works out which each line is in.
-    request.setAutomaticallyDetectsLanguage(picked.len() != 1);
-
     // SAFETY: the options dictionary is empty.
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(

@@ -1,7 +1,7 @@
 //! Windows' text recognition (Windows.Media.Ocr). It reads one language at a time: the first one
 //! asked for that Windows has, or else the languages of the person's Windows settings.
 
-use super::{logical_order, looks_like_a_word, pick_languages, Gray, Quad, RawLine, RawWord};
+use super::{logical_order, looks_like_a_word, pick_languages, Gray, Plan, Quad, RawLine, RawWord};
 use windows::core::HSTRING;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -22,12 +22,15 @@ fn failed(error: windows::core::Error) -> String {
     format!("Windows couldn't read the page: {}", error.message())
 }
 
-/// Most of an upright page's words look like words; a page upside down still reads as half
-/// words (`eul`, `ssone`), so it takes more than half to keep the upright reading.
-pub const GOOD_CONFIDENCE: f64 = 75.0;
-
-pub fn max_side() -> u32 {
-    OcrEngine::MaxImageDimension().unwrap_or(2600)
+/// Windows reads at one speed. Most of an upright page's words look like words; a page upside
+/// down still reads as half words (`eul`, `ssone`), so it takes more than half to keep the
+/// upright reading.
+pub fn plan() -> Plan {
+    Plan {
+        max_side: OcrEngine::MaxImageDimension().unwrap_or(2600),
+        good_confidence: 75.0,
+        careful_below: None,
+    }
 }
 
 /// The languages Windows has text recognition for, as BCP 47 tags.
@@ -54,7 +57,7 @@ fn engine(langs: &[String]) -> Result<OcrEngine, String> {
     })
 }
 
-pub fn recognize(gray: &Gray, langs: &[String]) -> Result<Vec<RawLine>, String> {
+pub fn read(gray: &Gray, langs: &[String], _careful: bool) -> Result<Vec<RawLine>, String> {
     let engine = engine(langs)?;
     let buffer = CryptographicBuffer::CreateFromByteArray(&gray.pixels).map_err(failed)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
