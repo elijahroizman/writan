@@ -19,6 +19,8 @@ mod launch_services;
 mod menu;
 pub mod ocr;
 mod omarchy;
+#[cfg(any(target_os = "linux", test))]
+mod omarchy_icons;
 mod open_dialog;
 mod plugins;
 #[cfg(test)]
@@ -333,6 +335,12 @@ pub fn run() {
             }
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
+            }
+            // On Omarchy, Writan's icon in Omarchy's icon sets. A run from source has no desktop
+            // entry to draw it for.
+            #[cfg(target_os = "linux")]
+            if !perf_for_setup && !tauri::is_dev() {
+                omarchy_icons::install_in_background(app.handle());
             }
             // A second Writan.app (an old install, a target/ build, a mounted
             // disk image) shows up in Open With as another version. Unregister
