@@ -7,6 +7,8 @@
 //! which the host's endpoint is reachable through anyway. The bytes on the stream are the same as
 //! the app's, so a host needs nothing new for a guest in a browser.
 
+mod computers;
+
 use std::time::Duration;
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};

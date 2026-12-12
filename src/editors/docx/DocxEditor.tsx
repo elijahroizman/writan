@@ -54,7 +54,7 @@ import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '..
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
-import type { WordEngine } from '../../engine/word/engine'
+import { readingWidth, type WordEngine } from '../../engine/word/engine'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
@@ -217,6 +217,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const openLinkRef = useRef(openAtCaret)
   openLinkRef.current = openAtCaret
   const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen.docx))
+  const resumeTyping = useRef(false)
+  useLayoutEffect(() => {
+    if (rightOpen || !resumeTyping.current) return
+    resumeTyping.current = false
+    if (useWorkspace.getState().activeId === tab.id) editorRef.current?.focus()
+  }, [rightOpen, tab.id])
   const rightOpenRef = useRef(rightOpen)
   rightOpenRef.current = rightOpen
   const markDirty = useWorkspace((s) => s.markDirty)
@@ -471,7 +477,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
             <div className="m-group"><Row icon={paper?<Smartphone/>:<FileText/>} onClick={()=>{
               if (!editor) return
               const width = stageRef.current?.clientWidth || innerWidth
-              editor.readingWidth = paper ? Math.min(680, Math.round(width / 1.22)) : 0
+              editor.readingWidth = paper ? readingWidth(width) : 0
               editor.doc.setReadingWidth(editor.readingWidth)
               editor.refresh(true)
               const pageWidth = editor.sizes[0]?.[0] || width
@@ -567,7 +573,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       <CanvasBar>
         {import.meta.env.VITE_MOBILE === '1' ?
           <WordBar typing={typing} open={panel=>{
-            (document.activeElement as HTMLElement)?.blur()
+            resumeTyping.current = typing
+            ;(document.activeElement as HTMLElement)?.blur()
             setWordPanel(panel)
             useWorkspace.getState().toggleRight()
           }}/> : (

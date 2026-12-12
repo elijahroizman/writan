@@ -9,16 +9,20 @@ export function Heading({
   action,
 }: {
   title: string
-  close: () => void
+  close?: () => void
   back?: boolean
   apply?: boolean
   action?: ReactNode
 }) {
   return (
     <header className="m-top">
-      <button className="m-circle" aria-label={back ? 'Back' : 'Close'} onClick={close}>
-        {back ? <ChevronLeft /> : <X size={22} />}
-      </button>
+      {close ? (
+        <button data-dismiss className="m-circle" aria-label={back ? 'Back' : 'Close'} onClick={close}>
+          {back ? <ChevronLeft /> : <X size={22} />}
+        </button>
+      ) : (
+        <span />
+      )}
       <strong>{title}</strong>
       {action ??
         (apply ? (
