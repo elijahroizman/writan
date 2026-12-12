@@ -273,6 +273,7 @@ writan check deck.pptx         # the layout check's problems, one a line
 writan check deck.pptx --json  # the same, for scripts and agents
 writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
 writan render report.docx --out pages --width 1600   # each page, 1600 pixels wide, in pages/
+writan --as docx report.pdf # the PDF as a Word document, in a new tab
 writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
@@ -281,6 +282,16 @@ writan --default-frontend   # start with Writan's own interface, not a changed o
 `writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp`, `status`, `check` or `render`, write `writan ./mcp`.
 
 On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
+
+## Right-click a file or folder
+
+Right-click a file or folder outside Writan and pick **Open in Writan**, or **Open as Word document in Writan** on a PDF. The PDF opens as a Word document the way **Edit as Word document** makes one. The PDF's tab shows the progress and closes when the Word copy opens, unless the PDF was already open. Both work while Writan is closed: they open it. Scripts get the same with `writan --as docx report.pdf`.
+
+- **Mac:** in Finder, under **Quick Actions** or **Services**. If they don't show, open Writan from Applications once.
+- **Windows:** in File Explorer. On Windows 11 they're under **Show more options**. **Open in Writan** is also on the empty part of a folder's window, for that folder.
+- **Linux:** in Dolphin and Nemo. GNOME Files shows them when nautilus-python is installed (`python3-nautilus` on Debian and Ubuntu, `nautilus-python` on Fedora and Arch). In other file managers, use **Open With › Writan**.
+
+**Open in Writan** shows on folders and on the file types Writan opens. On a Mac, in Dolphin and in Nemo it leaves out text files, because those menus would also show it on source code.
 
 ## Default apps
 

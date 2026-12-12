@@ -27,6 +27,7 @@ mod quit;
 /// Opening files on the person's other computers (`writan serve`, pairing).
 pub mod remote;
 mod render_report;
+mod services;
 mod snapshot;
 mod spelling;
 mod tex;
@@ -91,21 +92,21 @@ fn perf_report_startup(
     Ok(())
 }
 
-/// Paths the OS asked us to open (Finder "Open With", double-click, CLI args)
-/// that the frontend hasn't picked up yet. The frontend drains this on startup
+/// Paths the OS asked us to open (Finder "Open With", double-click, CLI args, the file
+/// manager's right-click actions) that the frontend hasn't picked up yet. The frontend drains this on startup
 /// and whenever it receives an `open-requested` event, so nothing is lost if a
 /// file arrives before the webview has finished loading.
 #[derive(Default)]
-pub struct PendingOpens(pub Mutex<Vec<String>>);
+pub struct PendingOpens(pub Mutex<Vec<cli::OpenRequest>>);
 
 impl PendingOpens {
-    fn push(&self, paths: impl IntoIterator<Item = String>) {
+    fn push(&self, paths: impl IntoIterator<Item = cli::OpenRequest>) {
         self.0.lock().unwrap().extend(paths);
     }
 }
 
 #[tauri::command]
-fn take_pending_opens(state: tauri::State<'_, PendingOpens>) -> Vec<String> {
+fn take_pending_opens(state: tauri::State<'_, PendingOpens>) -> Vec<cli::OpenRequest> {
     std::mem::take(&mut *state.0.lock().unwrap())
 }
 
@@ -115,7 +116,7 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-fn queue_open(app: &tauri::AppHandle, paths: Vec<String>) {
+pub(crate) fn queue_open(app: &tauri::AppHandle, paths: Vec<cli::OpenRequest>) {
     if !paths.is_empty() {
         app.state::<PendingOpens>().push(paths);
         let _ = app.emit("open-requested", ());
@@ -232,7 +233,7 @@ pub fn run() {
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
     let args: Vec<String> = std::env::args().collect();
-    let cli_paths = cli::paths_from_args(&args, &cwd);
+    let cli_paths = cli::opens_from_args(&args, &cwd);
     let default_frontend = args.iter().any(|a| a == frontend::FLAG);
 
     let builder = tauri::Builder::default();
@@ -245,7 +246,7 @@ pub fn run() {
             if args.iter().any(|a| a == frontend::FLAG) {
                 frontend::back_to_own(app);
             }
-            queue_open(app, cli::paths_from_args(&args, &cwd));
+            queue_open(app, cli::opens_from_args(&args, &cwd));
         }))
     } else {
         builder
@@ -346,6 +347,7 @@ pub fn run() {
                         .spawn(move || launch_services::claim_single_open_with_entry(&bundle_id));
                 }
                 quit::install(app.handle());
+                services::install(app.handle());
             }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
@@ -485,13 +487,18 @@ pub fn run() {
         .expect("error while building Writan");
 
     app.run(|app, event| match event {
-        // Finder: double-click, "Open With", or dropping files on the Dock icon.
+        // Finder: double-click, "Open With", or dropping files on the Dock icon. The `writan`
+        // command opens a request file for `--as docx` (`cli::read_request`).
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         RunEvent::Opened { urls } => {
             let paths = urls
                 .into_iter()
                 .filter_map(|url| url.to_file_path().ok())
-                .map(|p| p.to_string_lossy().into_owned())
+                .flat_map(|p| {
+                    cli::read_request(&p).unwrap_or_else(|| {
+                        vec![cli::OpenRequest::plain(p.to_string_lossy().into_owned())]
+                    })
+                })
                 .collect();
             queue_open(app, paths);
         }
