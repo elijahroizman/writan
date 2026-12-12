@@ -7,6 +7,7 @@ import { focusActiveEditorIfIdle } from '../lib/editorFocus'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
+import { SYSTEM_OCR } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
 import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
@@ -239,7 +240,7 @@ export default function SettingsPanel() {
               {page === 'autosave' && <AutosavePage />}
               {page === 'history' && <HistoryPage />}
               {page === 'sidebars' && <SidebarsPage />}
-              {page === 'ocr' && <OfflineOcr />}
+              {page === 'ocr' && (SYSTEM_OCR ? <SystemOcr /> : <OfflineOcr />)}
               {page === 'ai' && <AiPage />}
               {page === 'computers' && (
                 <Suspense fallback={<Spinner />}>
@@ -310,6 +311,37 @@ function UsageDataRow() {
     >
       <Switch checked={on} onChange={setAnalytics} label="Help make Writan better" />
     </SettingsRow>
+  )
+}
+
+/** macOS and Windows read scans with their own recognition, in the languages chosen here. */
+function SystemOcr() {
+  const { selectedLangs, setSelectedLangs } = useOcrPacks()
+  return (
+    <SettingsSection
+      title="Languages"
+      hint={`Writan reads the text of scanned pages with the text recognition built into ${isMac ? 'macOS' : 'Windows'}.`}
+      data-testid="settings-ocr-packs"
+      aria-label="Text in scanned PDFs"
+    >
+      {OCR_PACK_CATALOG.map((pack) => {
+        const selected = selectedLangs.includes(pack.code)
+        return (
+          <SettingsRow
+            key={pack.code}
+            label={
+              <Checkbox
+                checked={selected}
+                disabled={selected && selectedLangs.length === 1}
+                label={pack.name}
+                onChange={(on) => setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))}
+              />
+            }
+            hint={pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>}
+          />
+        )
+      })}
+    </SettingsSection>
   )
 }
 
