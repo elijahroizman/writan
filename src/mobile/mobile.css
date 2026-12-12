@@ -1540,6 +1540,11 @@
   -webkit-touch-callout: none;
   touch-action: manipulation;
 }
+/* Blending individual runs can lose the highlight after WebKit scrolls. */
+.mobile .wp-sel {
+  mix-blend-mode: normal;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
 .mobile .wp-grip {
   position: absolute;
   border-left: 2px solid var(--accent);
