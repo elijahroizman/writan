@@ -62,6 +62,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"
+# Text recognition in scanned pages and pictures (system_ocr/macos.rs): Vision, with a CGImage of the page.
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGDataProvider"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -88,6 +92,12 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
+    # Text recognition in scanned pages and pictures (system_ocr/windows.rs).
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
 ] }
 
 # ⌘O's dialog, with an Open Folder button.
@@ -103,6 +113,8 @@ png = "0.17"
 
 [dev-dependencies]
 proptest = "1"
+# Reads the scans the system text recognition is measured on (system_ocr/accuracy.rs).
+png = "0.17"
 
 # No LTO across crates, and the default codegen units: the app compiles in 40s instead of 106s
 # with thin LTO (measured on Linux, and the Mac release compiles it once per architecture), for a

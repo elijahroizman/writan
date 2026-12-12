@@ -20,6 +20,27 @@ const { version: mathjaxVersion } = JSON.parse(readFileSync(new URL('./node_modu
 const host = process.env.TAURI_DEV_HOST
 /** The web build for guests of a shared document (`npm run build:web`, docs/internals/web.md). */
 const web = process.env.VITE_WEB === '1'
+/** A build for macOS or Windows: Tauri passes the platform to `npm run build` (src/lib/ocr/system.ts). */
+const systemOcr = !web && ['darwin', 'windows'].includes(process.env.TAURI_ENV_PLATFORM ?? '')
+
+/**
+ * macOS and Windows read scans with the system's own text recognition (src/lib/ocr/system.ts), so
+ * their builds get tesseractStub.ts wherever tesseract.ts is imported, and carry neither
+ * Tesseract's engine nor its English data.
+ */
+function systemOcrBuild(): Plugin {
+  const tesseract = resolve(import.meta.dirname, 'src/lib/ocr/tesseract.ts')
+  const stub = resolve(import.meta.dirname, 'src/lib/ocr/tesseractStub.ts')
+  return {
+    name: 'writan:system-ocr',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!systemOcr || !/[/\\]tesseract(\.ts)?$/.test(source)) return null
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
+      return resolved && normalize(resolved.id) === tesseract ? stub : null
+    },
+  }
+}
 
 /**
  * Plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist).
@@ -246,8 +267,8 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
-  define: { __APP_VERSION__: JSON.stringify(version), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
+  plugins: [react(), systemOcrBuild(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr), PACKAGE_VERSION: JSON.stringify(mathjaxVersion) },
   clearScreen: false,
   resolve: {
     alias: {
