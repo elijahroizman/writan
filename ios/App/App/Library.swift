@@ -6,7 +6,6 @@ struct WorkspaceView: View {
     @ObservedObject var model: Workspace
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var searchActive: Bool
 
     var body: some View {
         ZStack {
@@ -38,8 +37,14 @@ struct WorkspaceView: View {
         .preferredColorScheme(model.theme == "system" ? nil : model.theme == "dark" ? .dark : .light)
         .tint(model.accent)
         .sheet(item: $model.panel) { panel in
-            LibraryPanel(model: model, panel: panel)
-                .presentationDragIndicator(.visible)
+            switch panel {
+            case .join, .pair:
+                ConnectSheet(model: model, joining: panel == .join)
+            case .folders:
+                if let machine = model.remote { RemoteFolders(model: model, machine: machine) }
+            default:
+                LibraryPanel(model: model, panel: panel).presentationDragIndicator(.visible)
+            }
         }
         .fileImporter(isPresented: $model.picker, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
@@ -116,7 +121,7 @@ struct Library: View {
                 if model.page == "Home" { Brand() }
                 else { Text(model.page).font(.title2.bold()) }
                 Spacer()
-                Button { model.panel = .settings } label: {
+                Button { model.send("preferences"); model.panel = .settings } label: {
                     Image(systemName: "gearshape").roundSymbol()
                 }.accessibilityLabel("Settings")
             }
@@ -146,7 +151,7 @@ struct Library: View {
                         homeContent
                     } else {
                         if model.page == "Shared" {
-                            action("Join with a code", "person.2") { model.send("join") }
+                            action("Join with a code", "person.2") { model.panel = .join }
                             section("Editing together")
                             let joined = model.editor.tabs.filter(\.shared)
                             if joined.isEmpty {
@@ -160,7 +165,10 @@ struct Library: View {
                             action("Open in Files", "folder") { model.picker = true }
                         }
                         section("Computers")
-                        action("Pair a computer", "laptopcomputer") { model.send("computers") }
+                        ForEach(model.machines) { machine in
+                            action(machine.name, "laptopcomputer") { model.remote = machine; model.panel = .folders }
+                        }
+                        action("Pair a computer", "plus") { model.panel = .pair }
                     }
                 }
                 .padding(.horizontal, 18).padding(.bottom, 98)
@@ -168,7 +176,11 @@ struct Library: View {
             .scrollDismissesKeyboard(.interactively)
             .id(model.page)
             .overlay(alignment: .bottom) {
-                if !model.searching { dock.padding(.horizontal, 16).padding(.bottom, 7) }
+                if !model.searching {
+                    dock.padding(.horizontal, 16).padding(.bottom, 7).padding(.top, 22)
+                        .background(LinearGradient(colors: [model.background.opacity(0), model.background.opacity(0.92), model.background],
+                                                   startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom))
+                }
             }
         }.buttonStyle(.plain)
     }
@@ -178,7 +190,7 @@ struct Library: View {
             section("Actions")
             if matches("Open in Files") { action("Open in Files", "folder") { model.picker = true } }
             if matches("New document") { action("New document", "plus") { model.panel = .create } }
-            if matches("Join with a code") { action("Join with a code", "person.2") { model.send("join") } }
+            if matches("Join with a code") { action("Join with a code", "person.2") { model.panel = .join } }
         } else if !model.editor.tabs.isEmpty {
             section("Open tabs")
             ForEach(model.editor.tabs) { doc in
@@ -291,7 +303,7 @@ struct RecentRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(doc.title).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 if let time = doc.date {
-                    Text(Date(timeIntervalSince1970: time), style: .relative).font(.subheadline).foregroundStyle(.secondary)
+                    Text(Date(timeIntervalSince1970: time).formatted(.relative(presentation: .numeric))).font(.subheadline).foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

@@ -763,6 +763,7 @@ export const Grid = memo(function Grid({
         <textarea
           ref={inputRef}
           className="sg-input"
+          inputMode={import.meta.env.VITE_MOBILE === '1' ? 'none' : undefined}
           data-engine-input=""
           aria-label="Cells"
           style={{ left: curX + HEAD_W, top: curY + HEAD_H }}

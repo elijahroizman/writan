@@ -87,6 +87,13 @@ export function onWebWaiting(f: () => void): () => void {
 export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
   if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
   const entry = fromBase64Url(url.slice(P2P.length))
+  if (import.meta.env.VITE_MOBILE === '1') {
+    const { native, joinNative } = await import('../mobile/device')
+    if (native) {
+      waitingListeners.forEach((f) => f())
+      return joinNative(entry, name, events, as?.seat, as?.resume)
+    }
+  }
   const m = await loadGuestEngine()
   let done = false
   const guest = await m.join(

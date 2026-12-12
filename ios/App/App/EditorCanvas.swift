@@ -6,6 +6,11 @@ import Security
 // Retain the old origin so upgrades can read the existing theme, name and pairing records.
 private let origin = URL(string: "capacitor://localhost/")!
 
+// The toolbar is already hosted by SwiftUI. Suppress WebKit's additional form navigation row.
+private final class DocumentWebView: WKWebView {
+    override var inputAccessoryView: UIView? { nil }
+}
+
 struct EditorCanvas: UIViewRepresentable {
     let model: Workspace
     func makeCoordinator() -> CanvasBridge { CanvasBridge(model: model) }
@@ -14,7 +19,7 @@ struct EditorCanvas: UIViewRepresentable {
         config.setURLSchemeHandler(Assets(), forURLScheme: "capacitor")
         config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "writan")
         config.allowsInlineMediaPlayback = true
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = DocumentWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.scrollView.delaysContentTouches = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
@@ -58,6 +63,8 @@ private final class Assets: NSObject, WKURLSchemeHandler {
 @MainActor
 final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private let model: Workspace
+    private var guests = [String: Guest]()
+    private var connecting = [String: Task<Void, Never>]()
     private lazy var checker = UITextChecker()
     init(model: Workspace) { self.model = model }
 
@@ -72,6 +79,9 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        for pending in connecting.values { pending.cancel() }
+        connecting.removeAll()
+        guests.removeAll()
         model.ready = false
         model.editor = EditorState()
         model.loading = false
@@ -108,7 +118,40 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             case "suggest":
                 let guesses = checker.guesses(forWordRange: NSRange(location: 0, length: word.utf16.count), in: word, language: language)
                 return reply(["words": Array((guesses ?? []).prefix(6))], nil)
-            case "pairingKey": return reply(["key": try pairingKey().base64EncodedString()], nil)
+            case "joinRoom":
+                guard let id = body["id"] as? String, let entry = body["entry"] as? String,
+                      let name = body["name"] as? String else { return reply(nil, "Missing invitation.") }
+                connecting[id] = Task {
+                    defer { connecting[id] = nil }
+                    do {
+                        let guest = try await joinRoom(entry: entry, name: name, seat: body["seat"] as? String, resume: body["resume"] as? Bool ?? false)
+                        try Task.checkCancellation()
+                        guests[id] = guest
+                        reply(["token":guest.token(), "seat":guest.seat()], nil)
+                    } catch { reply(nil, userMessage(error)) }
+                }
+                return
+            case "guestNext", "guestWrite", "guestClose":
+                guard let id = body["id"] as? String else { return reply(nil, "Missing session.") }
+                if event == "guestClose" {
+                    connecting[id]?.cancel()
+                    if let guest = guests.removeValue(forKey: id) { Task { await guest.close() } }
+                    return reply(nil, nil)
+                }
+                guard let guest = guests[id] else { return reply(nil, "Connection closed.") }
+                Task {
+                    do {
+                        if event == "guestWrite" {
+                            try await guest.write(text: body["text"] as? String ?? "")
+                            reply(nil, nil)
+                        } else {
+                            let data = try await guest.next(first: body["first"] as? Bool == true)
+                            if data.first == 1 { reply(["binary":data.base64EncodedString()], nil) }
+                            else { reply(["text":String(decoding: data, as: UTF8.self)], nil) }
+                        }
+                    } catch { guests[id] = nil; reply(nil, userMessage(error)) }
+                }
+                return
             case "lookup":
                 guard let code = body["code"] as? String, code.range(of: "^[0-9]{6}$", options: .regularExpression) != nil,
                       let url = URL(string: "https://writan-join.floral-bird-5f7a.workers.dev/rooms/" + code) else {
@@ -179,24 +222,4 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         return languages.first(where: { $0.hasPrefix(String(code.prefix(2)) + "_") }) ?? "en_US"
     }
 
-    private func pairingKey() throws -> Data {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.eliroizman.writan.pairing",
-            kSecAttrAccount as String: "client",
-            kSecReturnData as String: true
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let key = item as? Data { return key }
-        guard status == errSecItemNotFound else { throw CocoaError(.fileReadNoPermission) }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { throw CocoaError(.fileWriteUnknown) }
-        let key = Data(bytes)
-        query.removeValue(forKey: kSecReturnData as String)
-        query[kSecValueData as String] = key
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw CocoaError(.fileWriteNoPermission) }
-        return key
-    }
 }

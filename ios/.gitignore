@@ -11,3 +11,8 @@ capacitor-cordova-ios-plugins
 # Generated Config files
 App/App/capacitor.config.json
 App/App/config.xml
+/core/target/
+/core/bindings/target/
+/App/App/writan_ios.swift
+/App/App/writan_iosFFI.h
+/App/App/writan_iosFFI.modulemap
