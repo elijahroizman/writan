@@ -75,6 +75,10 @@ Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘].
 
 The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
 
+## Small windows
+
+Writan's layout follows the window's size on every system, down to its smallest, 480 by 360 pixels. When the window is too narrow for the document and both side panels, a panel gives way so the document keeps at least 560 pixels, the inspector first. Show a hidden panel with its button in the tab bar, and the other one gives way instead. Which panels are on for each kind of document doesn't change, so a wider window brings them back. Below 600 pixels wide, the tab in front keeps room for its name, and the autosave status hides (a tab's dot still shows unsaved changes). On Linux, File, View and Help also fold into one menu button. Settings takes the whole of a small window. In a window under 720 pixels tall, a presentation's speaker notes hide so the slide gets the room. Show them with the notes button under the slide.
+
 ## Command palette
 
 ⌘K opens a search box for everything: commands (with their shortcuts), open tabs and recent files. Type a few letters of what you want (“dark”, “new markdown”, “zoom”) and press return. Commands that need a document, such as Find or Zoom in, are greyed out on Home. Start with `>` to search commands only. Commands for the document in front of you, such as Word's Add comment or PowerPoint's Play from start, are listed while that tab is active. It's also in the View menu.
@@ -217,6 +221,10 @@ The file never changes. Saving, printing, exporting, sharing and what others see
 
 On [Omarchy](https://omarchy.org), Settings lists an **Omarchy** theme after the built-in ones. It takes the colors of the Omarchy theme in use from its `colors.toml`, Omarchy's monospace font, and Hyprland's corner radius. If you haven't picked a theme in Writan, Writan uses it. Switching theme in Omarchy changes Writan's colors at once. A change to the corners shows on the next theme switch or the next time Writan opens. On other systems the Omarchy theme isn't listed.
 
+While Writan uses the Omarchy theme, its icon in Omarchy's launcher and dock is drawn like Omarchy's own apps. Under the Papercraft icon set it's the W on its own in the theme's colors, and under Arcade it's the W in pixels. With any other Writan theme, the launcher and dock show Writan's own icon. Switching theme in Writan swaps the icon straight away. For the Omarchy-style icon, Writan adds `~/.config/omarchy/icons/papercraft/writan.svg.tpl` and `~/.config/omarchy/icons/arcade/writan.svg.tpl`, and Omarchy draws them again on every theme switch. Another theme takes those files out again. Writan never changes or deletes a file there it didn't write. The Original icon set always shows Writan's own icon. To keep Writan's own icon under Papercraft or Arcade with the Omarchy theme too, delete that set's file, and Writan won't add it again. To draw your own, edit the file and delete the comment at its top, so Writan leaves it alone. Omarchy 3 has no icon sets and keeps Writan's own icon.
+
+Hyprland tiles windows on Omarchy, so Writan draws no window buttons or title bar area there, and its window can be as small as 360 by 240 pixels. Close it with Hyprland's keys (Super+W by default). The layout fits any tile, as it fits any small window (see [Small windows](#small-windows)).
+
 ### Your own themes
 
 **Create theme** opens the theme editor beside the app, starting from the theme you're using, and the whole window shows your changes as you make them. A theme is an accent and two tones, one for light and one for dark, that tint every panel, border and piece of text. Turn on **Every color** to set any single color for one appearance, like the sidebars or the selection. The pointer button picks a color from the app: click anything in Writan and the editor jumps to the color that paints it. **Custom CSS** changes what colors can't, after Writan's own styles. It can't load files: `@import`, `image-set()` and `url()` other than `data:` are left out, so a theme someone sends you can't send what's on your screen anywhere.
@@ -273,6 +281,7 @@ writan check deck.pptx         # the layout check's problems, one a line
 writan check deck.pptx --json  # the same, for scripts and agents
 writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
 writan render report.docx --out pages --width 1600   # each page, 1600 pixels wide, in pages/
+writan --as docx report.pdf # the PDF as a Word document, in a new tab
 writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
@@ -281,6 +290,16 @@ writan --default-frontend   # start with Writan's own interface, not a changed o
 `writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp`, `status`, `check` or `render`, write `writan ./mcp`.
 
 On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
+
+## Right-click a file or folder
+
+Right-click a file or folder outside Writan and pick **Open in Writan**, or **Open as Word document in Writan** on a PDF. The PDF opens as a Word document the way **Edit as Word document** makes one. The PDF's tab shows the progress and closes when the Word copy opens, unless the PDF was already open. Both work while Writan is closed: they open it. Scripts get the same with `writan --as docx report.pdf`.
+
+- **Mac:** in Finder, under **Quick Actions** or **Services**. If they don't show, open Writan from Applications once.
+- **Windows:** in File Explorer. On Windows 11 they're under **Show more options**. **Open in Writan** is also on the empty part of a folder's window, for that folder.
+- **Linux:** in Dolphin and Nemo. GNOME Files shows them when nautilus-python is installed (`python3-nautilus` on Debian and Ubuntu, `nautilus-python` on Fedora and Arch). In other file managers, use **Open With › Writan**.
+
+**Open in Writan** shows on folders and on the file types Writan opens. On a Mac, in Dolphin and in Nemo it leaves out text files, because those menus would also show it on source code.
 
 ## Default apps
 

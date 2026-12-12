@@ -38,6 +38,7 @@ import { shrinkPicture } from '../../lib/pictures'
 import { usePinchZoom } from '../../lib/pinch'
 import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
+import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
@@ -542,8 +543,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     toggleText(engine, key)
   }
 
-  // ── Speaker notes
-  const [notesOpen, setNotesOpen] = useState(true)
+  // ── Speaker notes. In a short window they give way to the slide, until they're asked for there
+  // (state/tileFit.ts). Hiding them there leaves them on for a taller window.
+  const [notesOn, setNotesOn] = useState(true)
+  const short = useTileFit((s) => s.height < SHORT_WINDOW)
+  const [notesWhenShort, setNotesWhenShort] = useState(false)
+  const notesOpen = notesOn && (!short || notesWhenShort)
+  const toggleNotes = () => {
+    if (!short) return setNotesOn((on) => !on)
+    setNotesWhenShort(!notesOpen)
+    if (!notesOpen) setNotesOn(true)
+  }
+  const toggleNotesRef = useRef(toggleNotes)
+  toggleNotesRef.current = toggleNotes
 
   // ── Find across every slide's text.
   const findQuery = useRef('')
@@ -620,7 +632,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
-          'pptx.notes': () => setNotesOpen((open) => !open),
+          'pptx.notes': () => toggleNotesRef.current(),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
           'pptx.math': () => openMathModalRef.current(),
@@ -710,13 +722,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const barCbRef = useRef({
     go,
     zoomStep,
-    toggleNotes: () => setNotesOpen((o) => !o),
+    toggleNotes,
     present: (index: number) => present(index),
   })
   barCbRef.current = {
     go,
     zoomStep,
-    toggleNotes: () => setNotesOpen((o) => !o),
+    toggleNotes,
     present: (index: number) => present(index),
   }
   const barCb = useMemo<DeckCanvasBarCallbacks>(

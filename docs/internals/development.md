@@ -91,6 +91,7 @@ Non-obvious locations and design docs:
 - `src/components/ui.tsx`: design system; `src/lib/platform.ts`: native I/O with browser fallbacks.
 - `plugins/<id>/`: optional plugins (`images` ships in the app; `latex` is downloaded).
 - `src-tauri/windows/hooks.nsh`: NSIS install/uninstall hooks; `src-tauri/linux/`: `.deb`/`.rpm`/Arch scripts and signing keys.
+- `src-tauri/src/services.rs`: the right-click menus in Finder, File Explorer, Dolphin, Nemo and GNOME Files. [file-manager-menus.md](file-manager-menus.md) says how each one reaches the app.
 - Design docs in this folder: [analytics.md](analytics.md), [render-reports.md](render-reports.md), [collaboration.md](collaboration.md), [web.md](web.md), [office-compiler.md](office-compiler.md), [office-engine.md](office-engine.md).
 
 ## The icon

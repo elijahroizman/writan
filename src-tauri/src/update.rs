@@ -401,31 +401,12 @@ const DNF_REPO_OLD: &str = "/etc/yum.repos.d/workspace.repo";
 #[cfg(target_os = "linux")]
 const PACMAN_CONF: &str = "/etc/pacman.conf";
 
-/// The pacman repository: one release per architecture, holding the newest package and its signature.
+/// The Update button's root helper, which the Arch package installs with a polkit action
+/// (src-tauri/linux/pacman-update). Given a version, it downloads that Writan package, checks it
+/// against Writan's key with gpgv and installs it with `pacman -U`. On Omarchy the active local
+/// session runs it without a password.
 #[cfg(target_os = "linux")]
-const PACMAN_REPO: &str = "https://github.com/elijahroizman/writan/releases/download/arch";
-
-/// Writan's signing key as the Arch package installs it (scripts/arch-package.sh), for
-/// `pacman-key --populate`. pacman-install.sh checks every package against this key alone.
-#[cfg(target_os = "linux")]
-const PACMAN_KEYRING: &str = "/usr/share/pacman/keyrings/writan.gpg";
-
-/// The root shell script that downloads an Arch package and its signature, checks them against
-/// Writan's key with gpgv, and installs the file with `pacman -U`.
-#[cfg(any(target_os = "linux", test))]
-const PACMAN_INSTALL: &str = include_str!("../linux/pacman-install.sh");
-
-/// The command pkexec runs to install the Arch package at `url`, checked against `keyring`.
-/// `pacman -U <url>` checks a download's signature at pacman.conf's RemoteFileSigLevel, which can
-/// be Optional, and against any key pacman trusts, so the script checks it itself first.
-#[cfg(any(target_os = "linux", test))]
-fn pacman_install_line(url: &str, keyring: &std::path::Path) -> String {
-    format!(
-        "set -- {} {}\n{PACMAN_INSTALL}",
-        sh_quote(std::path::Path::new(url)),
-        sh_quote(keyring)
-    )
-}
+const PACMAN_UPDATE: &str = "/usr/lib/writan/pacman-update";
 
 /// Prefer the renamed repository file, while accepting an installation not yet migrated.
 #[cfg(target_os = "linux")]
@@ -514,13 +495,27 @@ fn pacman_repo_enabled(conf: &str) -> bool {
     conf.lines().any(|line| line.trim() == "[writan]")
 }
 
-/// The nightly's package file on its pre-release, for this format and machine, named like the
-/// rest of its files after its tag: `Writan_1.1.0-nightly-2026-11-28-0930_amd64.deb`,
-/// `Writan_1.1.0-nightly-2026-11-28-0930_x86_64.rpm` or
-/// `Writan_1.1.0-nightly-2026-11-28-0930_x86_64.pkg.tar.zst` (.github/workflows/nightly.yml). The
-/// versions inside the packages differ, since dpkg, rpm and pacman each order pre-releases their
-/// own way, and each sorts the nightly before the stable 1.1.0 (docs/internals/releasing.md).
-/// `None` for anything that isn't a nightly version on x86_64 or aarch64.
+/// Whether Writan's repository is on for the Update button. Omarchy writes pacman.conf anew from
+/// its own template when it switches channel or runs `omarchy-refresh-pacman`, which drops the
+/// section without anyone turning updates off. So on Omarchy a section that's gone altogether
+/// still counts as on: the Update button installs from Writan's repository by URL, and the
+/// package's install script puts the section back. A commented-out section is off everywhere.
+#[cfg(target_os = "linux")]
+fn pacman_repo_on(conf: &str, omarchy: bool) -> bool {
+    pacman_repo_enabled(conf)
+        || (omarchy
+            && !conf
+                .lines()
+                .any(|line| line.trim().trim_start_matches('#').trim() == "[writan]"))
+}
+
+/// The nightly's .deb or .rpm on its pre-release, for this machine, named like the rest of its
+/// files after its tag: `Writan_1.1.0-nightly-2026-11-28-0930_amd64.deb` or
+/// `Writan_1.1.0-nightly-2026-11-28-0930_x86_64.rpm` (.github/workflows/nightly.yml). The Arch
+/// package's helper builds its own URL (src-tauri/linux/pacman-update). The versions inside the
+/// packages differ, since dpkg, rpm and pacman each order pre-releases their own way, and each
+/// sorts the nightly before the stable 1.1.0 (docs/internals/releasing.md). `None` for anything
+/// that isn't a nightly version on x86_64 or aarch64.
 #[cfg(any(target_os = "linux", test))]
 fn nightly_package_url(version: &str, format: &str, arch: &str) -> Option<String> {
     let tag = nightly_tag(version)?;
@@ -528,33 +523,27 @@ fn nightly_package_url(version: &str, format: &str, arch: &str) -> Option<String
     let file = match (format, arch) {
         ("deb", "x86_64") => format!("Writan_{name}_amd64.deb"),
         ("deb", "aarch64") => format!("Writan_{name}_arm64.deb"),
-        ("rpm" | "pacman", "x86_64" | "aarch64") => {
-            let ext = if format == "rpm" {
-                "rpm"
-            } else {
-                "pkg.tar.zst"
-            };
-            format!("Writan_{name}_{arch}.{ext}")
-        }
+        ("rpm", "x86_64" | "aarch64") => format!("Writan_{name}_{arch}.rpm"),
         _ => return None,
     };
     Some(format!("{DOWNLOADS}/{tag}/{file}"))
 }
 
-/// The Arch package file for a release, in the pacman repository. Only plain `x.y.z` versions:
-/// the version goes into the command pkexec runs, and pre-releases aren't published there.
-#[cfg(target_os = "linux")]
-fn pacman_package_url(version: &str, arch: &str) -> Option<String> {
+/// What the Arch package's update helper (src-tauri/linux/pacman-update) is told to install: a
+/// stable `x.y.z` from Writan's pacman repository, or a nightly by its release name
+/// (`1.1.0-nightly-2026-11-28-0930`, from its tag). The helper checks the version again and
+/// builds the URL itself.
+#[cfg(any(target_os = "linux", test))]
+fn pacman_update_args(version: &str) -> Option<[String; 2]> {
+    if let Some(tag) = nightly_tag(version) {
+        return Some(["nightly".into(), tag[1..].to_string()]);
+    }
     let parts: Vec<&str> = version.split('.').collect();
     let plain = parts.len() == 3
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    let arch = match arch {
-        "x86_64" | "aarch64" => arch,
-        _ => return None,
-    };
-    plain.then(|| format!("{PACMAN_REPO}/{arch}/writan-{version}-1-{arch}.pkg.tar.zst"))
+    plain.then(|| ["stable".into(), version.to_string()])
 }
 
 #[cfg(target_os = "linux")]
@@ -590,8 +579,9 @@ fn linux_package_now() -> LinuxPackage {
             repo: repo && manager,
         }
     } else if owned_by("pacman", &["-Qqo"]) {
+        let omarchy = crate::omarchy::current_dir().is_some();
         let repo =
-            std::fs::read_to_string(PACMAN_CONF).is_ok_and(|conf| pacman_repo_enabled(&conf));
+            std::fs::read_to_string(PACMAN_CONF).is_ok_and(|conf| pacman_repo_on(&conf, omarchy));
         let manager = Path::new("/usr/bin/pacman").is_file();
         LinuxPackage {
             format: Some("pacman"),
@@ -618,19 +608,20 @@ pub async fn linux_package() -> LinuxPackage {
     }
 }
 
-/// Installs `version` through apt, dnf or pacman, after polkit asks for the password.
+/// Installs `version` through apt, dnf or pacman, after polkit asks for the password (on Omarchy,
+/// pacman's helper runs without one).
 ///
 /// A stable version comes from Writan's APT, dnf or pacman repository. Only Writan's own
 /// repository is read, so a broken or slow mirror elsewhere can't stop it. pacman has no way to
 /// refresh one repository, and `pacman -Sy writan` would leave the rest of an Arch system partly
-/// upgraded, so it installs `version`'s package file from Writan's repository with `pacman -U`.
-/// The root shell downloads the package and its signature first and checks them against Writan's
-/// key alone (linux/pacman-install.sh), since pacman's own check of a URL follows
+/// upgraded, so the package's root helper (linux/pacman-update) installs `version`'s package file
+/// from Writan's repository with `pacman -U`. It downloads the package and its signature first and
+/// checks them against Writan's key alone, since pacman's own check of a URL follows
 /// RemoteFileSigLevel, which can be Optional. `pacman -Syu` brings the same package with the
 /// system's other updates.
 ///
 /// A nightly comes from its pre-release, since the repositories only hold stable releases.
-/// pacman installs it the same way, from beside its signature. For a .deb or .rpm
+/// pacman's helper installs it the same way, from beside its signature. For a .deb or .rpm
 /// this downloads the package and checks its signature against the updater key (the one Mac and
 /// Windows updates are checked against). The root shell copies the file somewhere only root can
 /// write and checks its SHA-256 again before apt or dnf installs it, so nothing can swap it on
@@ -641,6 +632,17 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
     {
         let pubkey = crate::plugins::updater_pubkey(&app)
             .map_err(|_| "This build can't check update signatures.".to_string())?;
+        // apt and dnf run as a root shell line. pacman runs the package's own helper, which
+        // takes only a version, so polkit can let it run without a password on Omarchy.
+        let shell = |line: String| vec!["/bin/sh".to_string(), "-c".into(), line];
+        let pacman_update = |version: &str| {
+            if !std::path::Path::new(PACMAN_UPDATE).is_file() {
+                return Err("Writan's update helper is missing. Reinstall Writan.".to_string());
+            }
+            let [kind, name] = pacman_update_args(version)
+                .ok_or("pacman can't install this version from Writan's repository.")?;
+            Ok(vec![PACMAN_UPDATE.to_string(), kind, name])
+        };
         tauri::async_runtime::spawn_blocking(move || {
             let package = linux_package_now();
             let arch = std::env::consts::ARCH;
@@ -648,7 +650,7 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
             // The download stays until the install is done.
             let mut _download = None;
             // `stale` is the error when the package manager succeeds but the version didn't change.
-            let (format, line, stale) = match (package.format, nightly) {
+            let (format, command, stale): (_, Vec<String>, _) = match (package.format, nightly) {
                 (Some(format @ ("deb" | "rpm")), Some(version)) if package.manager => {
                     let url = nightly_package_url(version, format, arch)
                         .ok_or("There's no nightly package for this machine.")?;
@@ -662,30 +664,26 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                     };
                     (
                         format,
-                        format!(
+                        shell(format!(
                             "set -e; name={}; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; chmod 755 \"$d\"; cp -- {} \"$d/$name\"; echo \"{sha256}  $d/$name\" | sha256sum -c --quiet; {install}",
                             sh_quote(std::path::Path::new(name)),
                             sh_quote(&path),
-                        ),
+                        )),
                         "The nightly didn't install. Try again in a few minutes.",
                     )
                 }
-                (Some("pacman"), Some(version)) if package.manager => {
-                    let url = nightly_package_url(version, "pacman", arch)
-                        .ok_or("There's no nightly package for this machine.")?;
-                    (
-                        "pacman",
-                        pacman_install_line(&url, std::path::Path::new(PACMAN_KEYRING)),
-                        "The nightly didn't install. Try again in a few minutes.",
-                    )
-                }
+                (Some("pacman"), Some(version)) if package.manager => (
+                    "pacman",
+                    pacman_update(version)?,
+                    "The nightly didn't install. Try again in a few minutes.",
+                ),
                 (Some("deb"), None) if package.repo => {
                     let sources = existing_file(APT_SOURCES, APT_SOURCES_OLD);
                     (
                         "deb",
-                        format!(
+                        shell(format!(
                             "export DEBIAN_FRONTEND=noninteractive; apt-get update -o Dir::Etc::sourcelist={sources} -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && apt-get install -y writan"
-                        ),
+                        )),
                         "The new version isn't in Writan's APT repository yet. Try again in a few minutes.",
                     )
                 }
@@ -693,19 +691,18 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
                 // The section id was `workspace` before the rename. The file that is on disk decides it.
                 (Some("rpm"), None) if package.repo => {
                     let repo_id = if std::path::Path::new(DNF_REPO).is_file() { "writan" } else { "workspace" };
-                    ("rpm", format!("dnf -y --refresh --repo={repo_id} upgrade writan"), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
+                    ("rpm", shell(format!("dnf -y --refresh --repo={repo_id} upgrade writan")), "The new version isn't in Writan's dnf repository yet. Try again in a few minutes.")
                 }
-                (Some("pacman"), None) if package.repo => {
-                    let url = version
-                        .as_deref()
-                        .and_then(|v| pacman_package_url(v, arch))
-                        .ok_or("pacman can't install this version from Writan's repository.")?;
-                    ("pacman", pacman_install_line(&url, std::path::Path::new(PACMAN_KEYRING)), "The new version isn't in Writan's pacman repository yet. Try again in a few minutes.")
-                }
+                (Some("pacman"), None) if package.repo => (
+                    "pacman",
+                    pacman_update(version.as_deref().unwrap_or_default())?,
+                    "The new version isn't in Writan's pacman repository yet. Try again in a few minutes.",
+                ),
                 _ => return Err("This copy of Writan didn't come with its update repository.".into()),
             };
             let before = installed_version(format);
-            crate::tex::pkexec(&line, "Updating Writan")?;
+            let command: Vec<&str> = command.iter().map(String::as_str).collect();
+            crate::tex::pkexec_program(&command, "Updating Writan")?;
             // apt and dnf succeed without doing anything when the repository hasn't got the
             // release yet (the Linux build finishes after the Mac and Windows ones).
             if before.is_some() && installed_version(format) == before {
@@ -931,16 +928,38 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn builds_the_pacman_package_url() {
+    fn counts_a_section_omarchy_dropped_as_on_only_on_omarchy() {
+        // What `omarchy-refresh-pacman` leaves: Omarchy's template, without Writan's section.
+        let refreshed = "[options]\nLocalFileSigLevel = Optional\n\n[omarchy]\nServer = https://pkgs.omarchy.org/stable/$arch\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n";
+        assert!(pacman_repo_on(refreshed, true));
+        assert!(!pacman_repo_on(refreshed, false));
+        // Commented out is how updates are turned off, on Omarchy too.
+        let off = format!("{refreshed}\n# Writan updates\n#[writan]\n#SigLevel = Required\n");
+        assert!(!pacman_repo_on(&off, true));
+        assert!(!pacman_repo_on(&off, false));
+        assert!(!pacman_repo_on("# [writan]\n", true));
+        let on = format!("{refreshed}\n[writan]\nSigLevel = Required\n");
+        assert!(pacman_repo_on(&on, true));
+        assert!(pacman_repo_on(&on, false));
+    }
+
+    #[test]
+    fn builds_the_pacman_update_arguments() {
         assert_eq!(
-            pacman_package_url("0.10.11", "aarch64").as_deref(),
-            Some("https://github.com/elijahroizman/writan/releases/download/arch/aarch64/writan-0.10.11-1-aarch64.pkg.tar.zst")
+            pacman_update_args("0.10.11"),
+            Some(["stable".to_string(), "0.10.11".to_string()])
         );
-        assert!(pacman_package_url("0.10.11", "x86_64").is_some());
-        assert!(pacman_package_url("0.11.0-beta.1", "x86_64").is_none());
-        assert!(pacman_package_url("1.2.3; rm -rf /", "x86_64").is_none());
-        assert!(pacman_package_url("1..3", "x86_64").is_none());
-        assert!(pacman_package_url("1.2.3", "riscv64").is_none());
+        assert_eq!(
+            pacman_update_args("1.1.0-nightly.202611280930"),
+            Some([
+                "nightly".to_string(),
+                "1.1.0-nightly-2026-11-28-0930".to_string()
+            ])
+        );
+        assert!(pacman_update_args("0.11.0-beta.1").is_none());
+        assert!(pacman_update_args("1.2.3; rm -rf /").is_none());
+        assert!(pacman_update_args("1..3").is_none());
+        assert!(pacman_update_args("").is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -1067,191 +1086,10 @@ mod tests {
             nightly_package_url(v, "rpm", "aarch64").unwrap(),
             format!("{base}/Writan_1.1.0-nightly-2026-11-28-0930_aarch64.rpm")
         );
-        assert_eq!(
-            nightly_package_url(v, "pacman", "x86_64").unwrap(),
-            format!("{base}/Writan_1.1.0-nightly-2026-11-28-0930_x86_64.pkg.tar.zst")
-        );
-        assert_eq!(
-            nightly_package_url(v, "pacman", "aarch64").unwrap(),
-            format!("{base}/Writan_1.1.0-nightly-2026-11-28-0930_aarch64.pkg.tar.zst")
-        );
+        assert!(nightly_package_url(v, "pacman", "x86_64").is_none());
         assert!(nightly_package_url("1.1.0", "deb", "x86_64").is_none());
         assert!(nightly_package_url(v, "deb", "riscv64").is_none());
         assert!(nightly_package_url(v, "snap", "x86_64").is_none());
-    }
-
-    #[test]
-    fn builds_the_pacman_install_command() {
-        let line = pacman_install_line(
-            "https://example.com/it's/writan-1.0.0-1-x86_64.pkg.tar.zst",
-            std::path::Path::new("/usr/share/pacman/keyrings/writan.gpg"),
-        );
-        let (args, script) = line.split_once('\n').unwrap();
-        assert_eq!(
-            args,
-            "set -- 'https://example.com/it'\\''s/writan-1.0.0-1-x86_64.pkg.tar.zst' '/usr/share/pacman/keyrings/writan.gpg'"
-        );
-        assert_eq!(script, PACMAN_INSTALL);
-        // Never a URL straight to pacman, which would check it at RemoteFileSigLevel.
-        assert!(!line.contains("pacman -U --noconfirm \"$url\""));
-        assert!(line.contains("gpgv --homedir"));
-    }
-
-    /// Runs linux/pacman-install.sh with a stand-in for pacman, a throwaway Writan key and
-    /// file:// URLs: it installs a package signed with that key, and refuses one with no
-    /// signature, a signature of another file, or a good signature from a key that isn't Writan's.
-    /// scripts/check-linux-packages.sh runs the same script on a real pacman. Needs gpg and curl.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn pacman_install_checks_the_signature_against_writans_key() {
-        use std::path::Path;
-        use std::process::Command;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let home = root.join("gnupg");
-        std::fs::create_dir(&home).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let gpg = |args: &[&str]| {
-            let status = Command::new("gpg")
-                .arg("--homedir")
-                .arg(&home)
-                .args(["--batch", "--quiet", "--passphrase", ""])
-                .args(args)
-                .status()
-                .expect("this test needs gpg");
-            assert!(status.success(), "gpg {args:?} failed");
-        };
-        gpg(&[
-            "--quick-gen-key",
-            "Writan test <writan@example.com>",
-            "ed25519",
-            "sign",
-            "never",
-        ]);
-        gpg(&[
-            "--quick-gen-key",
-            "Someone else <other@example.com>",
-            "ed25519",
-            "sign",
-            "never",
-        ]);
-        let keyring = root.join("writan.gpg");
-        gpg(&[
-            "--armor",
-            "--output",
-            keyring.to_str().unwrap(),
-            "--export",
-            "writan@example.com",
-        ]);
-        let name = "writan-1.0.0-1-x86_64.pkg.tar.zst";
-        let make = |case: &str, signer: Option<&str>, signed: &[u8]| {
-            let case_dir = root.join(case);
-            std::fs::create_dir(&case_dir).unwrap();
-            let package = case_dir.join(name);
-            std::fs::write(&package, b"the package").unwrap();
-            if let Some(signer) = signer {
-                let other = case_dir.join("signed");
-                std::fs::write(&other, signed).unwrap();
-                let sig = case_dir.join(format!("{name}.sig"));
-                gpg(&[
-                    "--local-user",
-                    signer,
-                    "--output",
-                    sig.to_str().unwrap(),
-                    "--detach-sign",
-                    other.to_str().unwrap(),
-                ]);
-            }
-            format!("file://{}", package.display())
-        };
-        let good = make("good", Some("writan@example.com"), b"the package");
-        let unsigned = make("unsigned", None, b"");
-        let wrong = make("wrong", Some("writan@example.com"), b"another package");
-        let stranger = make("stranger", Some("other@example.com"), b"the package");
-        let _ = Command::new("gpgconf")
-            .arg("--homedir")
-            .arg(&home)
-            .args(["--kill", "gpg-agent"])
-            .status();
-
-        // pacman, standing in: it notes what it was asked to install.
-        let bin = root.join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let log = root.join("pacman.log");
-        std::fs::write(
-            bin.join("pacman"),
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PACMAN_LOG\"\ncmp -s \"$3\" \"$PACKAGE\"\n",
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(bin.join("pacman"), std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-        }
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let run = |url: &str| {
-            let _ = std::fs::remove_file(&log);
-            let output = Command::new("sh")
-                .arg("-c")
-                .arg(pacman_install_line(url, &keyring))
-                .env("PATH", &path)
-                .env("PACMAN_LOG", &log)
-                .env("PACKAGE", root.join("good").join(name))
-                .output()
-                .unwrap();
-            let installed = std::fs::read_to_string(&log).ok();
-            (
-                output.status.success(),
-                installed,
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            )
-        };
-
-        let (ok, installed, err) = run(&good);
-        assert!(ok, "the signed package didn't install: {err}");
-        let installed = installed.unwrap();
-        assert!(installed.starts_with("-U --noconfirm /"), "{installed}");
-        assert!(
-            installed.trim_end().ends_with(&format!("/{name}")),
-            "{installed}"
-        );
-        assert!(
-            !installed.contains("file://"),
-            "pacman got the URL: {installed}"
-        );
-        // The download's directory is gone afterwards.
-        let downloaded = installed.trim_end().trim_start_matches("-U --noconfirm ");
-        assert!(!Path::new(downloaded).exists());
-
-        for (case, url, says) in [
-            (
-                "no signature",
-                &unsigned,
-                "Couldn't download the update or its signature",
-            ),
-            (
-                "a signature of another file",
-                &wrong,
-                "doesn't match Writan's key",
-            ),
-            (
-                "another key's signature",
-                &stranger,
-                "doesn't match Writan's key",
-            ),
-        ] {
-            let (ok, installed, err) = run(url);
-            assert!(!ok, "a package with {case} installed");
-            assert_eq!(installed, None, "pacman ran for a package with {case}");
-            assert!(err.contains(says), "{case}: {err}");
-        }
     }
 
     #[test]

@@ -219,7 +219,7 @@ jobs:
       - name: Sign the Arch packages
         if: steps.state.outputs.draft == 'true'
         # With the repositories' key, which the Arch package installs. The app downloads <file>.sig
-        # with the package and checks it against that key (src-tauri/linux/pacman-install.sh).
+        # with the package and checks it against that key (src-tauri/linux/pacman-update).
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: |

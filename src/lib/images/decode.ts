@@ -1,8 +1,9 @@
 // Opening any picture Writan knows, whatever the web view it runs in can show itself. The web
 // view comes first: Safari's engine on a Mac reads HEIC and TIFF, and every engine reads PNG,
-// JPEG, GIF, WebP, BMP, icons and SVG. What it can't read falls back to a decoder of our own,
-// each a chunk that loads the first time it's needed: libheif for HEIC, UTIF.js for TIFF and
-// emf-converter for Windows metafiles (EMF and WMF), which no web view draws.
+// JPEG, GIF, WebP, BMP, icons and SVG. A HEIC it can't read goes to the system's decoder on macOS
+// and Windows, then to libheif (heic.ts). The rest falls back to a decoder of our own, each a
+// chunk that loads the first time it's needed: UTIF.js for TIFF and emf-converter for Windows
+// metafiles (EMF and WMF), which no web view draws.
 
 import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from './formats'
 
