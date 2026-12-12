@@ -158,9 +158,15 @@ final class Workspace: ObservableObject {
         send("preferences", ["colors":json, "theme":theme, "autosave":autosave, "name":name, "detect":detect] as [String:Any])
     }
 
+    var systemDark = false
+    func updateScheme(_ scheme: ColorScheme) {
+        systemDark = scheme == .dark
+        apply(colors)
+    }
+
     private func apply(_ preferences: ThemeChoices) {
         colors = preferences
-        guard let palette = preferences.current, palette.id != "workspace" else {
+        guard let palette = preferences.current(dark: theme == "dark" || (theme == "system" && systemDark)), palette.id != "workspace" else {
             accent = .blue
             background = Color(uiColor: .systemBackground)
             return

@@ -315,6 +315,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Writan-workspace-Light Writan-workspace-Colour Writan-clay-Light Writan-clay-Colour Writan-clay-Dark Writan-saffron-Light Writan-saffron-Colour Writan-saffron-Dark Writan-fern-Light Writan-fern-Colour Writan-fern-Dark Writan-tide-Light Writan-tide-Colour Writan-tide-Dark Writan-lilac-Light Writan-lilac-Colour Writan-lilac-Dark";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
@@ -341,6 +342,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "Writan-workspace-Light Writan-workspace-Colour Writan-clay-Light Writan-clay-Colour Writan-clay-Dark Writan-saffron-Light Writan-saffron-Colour Writan-saffron-Dark Writan-fern-Light Writan-fern-Colour Writan-fern-Dark Writan-tide-Light Writan-tide-Colour Writan-tide-Dark Writan-lilac-Light Writan-lilac-Colour Writan-lilac-Dark";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				INFOPLIST_FILE = App/Info.plist;
