@@ -329,7 +329,7 @@ const pluginNpm = Object.entries(PLUGIN_PACKAGES).flatMap(([plugin, names]) => n
 const [nativeCrates, engineCrates] = await Promise.all([nativeCratesPromise, engineCratesPromise])
 
 const packages = [
-  // libheif-js decodes HEIC in the Images viewer, which ships inside the app.
+  // libheif-js decodes HEIC the system can't, in the Images viewer, which ships inside the app.
   ...appNpm,
   ...pluginNpm,
   ...nativeCrates.sort(byName),
