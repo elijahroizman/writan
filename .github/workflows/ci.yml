@@ -72,6 +72,7 @@ jobs:
             app:
               - '.cargo/**'
               - 'src-tauri/**'
+              - 'tests/fixtures/ocr/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
             packaging:
@@ -468,7 +469,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   app-macos-test:
-    name: App collab test on macOS
+    name: App collab and OCR test on macOS
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
@@ -488,6 +489,8 @@ jobs:
           key: app-macos-test-debug0
       # And HEIC photos through ImageIO (src/heic).
       - run: cargo test --lib -- collab heic
+      # Vision reads the scans in tests/fixtures/ocr, and prints how well and how fast.
+      - run: cargo test --lib system_ocr -- --nocapture
 
   app-windows-lint:
     name: App lint on Windows
@@ -520,7 +523,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   app-windows-test:
-    name: App collab test on Windows
+    name: App collab and OCR test on Windows
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: windows-latest
@@ -549,6 +552,8 @@ jobs:
       # original, which once kept shared documents from connecting at all. And HEIC photos
       # through WIC (src/heic), when the runner has the HEIF and HEVC extensions.
       - run: cargo test --lib -- collab heic
+      # Windows' OCR reads the scans in tests/fixtures/ocr, and prints how well and how fast.
+      - run: cargo test --lib system_ocr -- --nocapture
 
   windows-hooks:
     name: Windows installer hooks
