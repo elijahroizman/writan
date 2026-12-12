@@ -25,13 +25,14 @@ use windows as engine;
 mod engine {
     use super::{Gray, Plan, RawLine};
 
-    pub fn read(_: &Gray, _: &[String]) -> Result<Vec<RawLine>, String> {
+    pub fn read(_: &Gray, _: &[String], _careful: bool) -> Result<Vec<RawLine>, String> {
         Err("This system has no text recognition of its own.".into())
     }
     pub fn plan() -> Plan {
         Plan {
             max_side: u32::MAX,
             good_confidence: 45.0,
+            careful: false,
         }
     }
     pub fn languages() -> Vec<String> {
@@ -46,6 +47,9 @@ pub struct Plan {
     pub max_side: u32,
     /// How sure a reading of the upright page has to be to keep it without trying it turned.
     pub good_confidence: f64,
+    /// A page the quick reading finds next to nothing on, either way up, is read again
+    /// carefully: `read`'s last argument is true.
+    pub careful: bool,
 }
 
 /// An 8-bit grayscale picture, one byte per pixel, rows top to bottom.
@@ -413,6 +417,28 @@ fn stretch_contrast(gray: &Gray) -> Option<Gray> {
     })
 }
 
+/// Specks of dust taken out: each pixel the middle of the nine around it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn despeckle(gray: &Gray) -> Gray {
+    let (w, h) = (gray.width as usize, gray.height as usize);
+    let mut pixels = gray.pixels.clone();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let mut around = [0u8; 9];
+            for (i, value) in around.iter_mut().enumerate() {
+                *value = gray.pixels[(y + i / 3 - 1) * w + x + i % 3 - 1];
+            }
+            around.sort_unstable();
+            pixels[y * w + x] = around[4];
+        }
+    }
+    Gray {
+        width: gray.width,
+        height: gray.height,
+        pixels,
+    }
+}
+
 /// The typical height of the lines, in pixels.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn line_height(lines: &[RawLine]) -> Option<f64> {
@@ -697,7 +723,7 @@ fn recognize_gray(
     gray: &Gray,
     langs: &[String],
     plan: Plan,
-    read: &mut impl FnMut(&Gray, &[String]) -> Result<Vec<RawLine>, String>,
+    read: &mut impl FnMut(&Gray, &[String], bool) -> Result<Vec<RawLine>, String>,
 ) -> Result<Page, String> {
     let start = Instant::now();
     let (width, height) = (gray.width, gray.height);
@@ -712,7 +738,14 @@ fn recognize_gray(
     };
     if has_ink(gray) {
         let (small, scale) = shrink(gray, plan.max_side);
-        let (lines, rotation) = read_turned(&small, plan.good_confidence, &mut |g| read(g, langs))?;
+        let (mut lines, mut rotation) =
+            read_turned(&small, plan.good_confidence, &mut |g| read(g, langs, false))?;
+        if plan.careful && score(&lines) < GOOD_CHARS {
+            let careful = read(&small, langs, true)?;
+            if score(&careful) > score(&lines) {
+                (lines, rotation) = (careful, 0);
+            }
+        }
         page.mean_confidence = mean_confidence(&lines);
         let (w, h) = (small.width as f64, small.height as f64);
         let (blocks, text) = layout(lines, |p| {
@@ -778,6 +811,7 @@ mod tests {
     const PLAN: Plan = Plan {
         max_side: 1000,
         good_confidence: 45.0,
+        careful: false,
     };
 
     fn word(text: &str, x: f64, y: f64, w: f64, h: f64) -> RawWord {
@@ -895,7 +929,7 @@ mod tests {
             pixels: vec![0; 20_000],
         };
         let mut seen = Vec::new();
-        let page = recognize_gray(&gray, &[], PLAN, &mut |g, _| {
+        let page = recognize_gray(&gray, &[], PLAN, &mut |g, _, _| {
             seen.push((g.width, g.height));
             Ok(if g.width == 200 && seen.len() == 2 {
                 vec![line(vec![
@@ -936,7 +970,7 @@ mod tests {
             pixels: vec![0; 30_000],
         };
         let calls = std::cell::Cell::new(0);
-        let mut read = |_: &Gray, _: &[String]| {
+        let mut read = |_: &Gray, _: &[String], _: bool| {
             calls.set(calls.get() + 1);
             Ok(vec![line(vec![word(
                 "Plenty of readable text on this page",
@@ -991,6 +1025,16 @@ mod tests {
             pixels,
         };
         assert!(stretch_contrast(&black).is_none());
+        // A lone speck goes; a thick line stays.
+        let mut pixels = vec![255u8; 100];
+        pixels[33] = 0;
+        pixels[60..90].fill(0);
+        let clean = despeckle(&Gray {
+            width: 10,
+            height: 10,
+            pixels,
+        });
+        assert_eq!((clean.pixels[33], clean.pixels[74]), (255, 0));
     }
 
     #[test]
