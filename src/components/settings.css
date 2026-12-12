@@ -1283,43 +1283,44 @@
   white-space: nowrap;
 }
 
-/* A Hyprland tile on Omarchy can be a quarter of the screen: the sheet takes the tile, the list of
-   pages narrows and then goes on top, and a row's control wraps under its label. */
+/* A small window, or a Hyprland tile on Omarchy down to a quarter of the screen: the sheet takes
+   the window, the list of pages narrows and then goes on top, and a row's control wraps under its
+   label. */
 @media (max-width: 860px), (max-height: 600px) {
-  :root.tiled .settings {
+  .settings {
     width: calc(100vw - 16px);
     height: calc(100vh - 16px);
   }
 }
 
 @media (max-width: 860px) {
-  :root.tiled .settings {
+  .settings {
     grid-template-columns: 184px minmax(0, 1fr);
   }
 
-  :root.tiled .settings-row {
+  .settings-row {
     flex-wrap: wrap;
     gap: 10px 20px;
   }
 
   /* The label keeps a readable width and the control goes under it when both don't fit. */
-  :root.tiled .settings-row-text {
+  .settings-row-text {
     flex: 1 1 220px;
   }
 
-  :root.tiled .settings-row-control {
+  .settings-row-control {
     flex-wrap: wrap;
     max-width: 100%;
   }
 }
 
 @media (max-width: 560px) {
-  :root.tiled .settings {
+  .settings {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  :root.tiled .settings-nav {
+  .settings-nav {
     max-height: 30vh;
     border-right: 0;
     border-bottom: 1px solid var(--line);

@@ -216,7 +216,7 @@ export function TitleBar() {
   const [appMenu, setAppMenu] = useState<{ kind: 'file' | 'view' | 'help'; x: number; y: number } | null>(null)
   // In a narrow Hyprland tile, File, View and Help fold into one button.
   const [menuMenu, setMenuMenu] = useState<{ x: number; y: number } | null>(null)
-  const narrow = useTileFit((s) => isOmarchy && s.width < NARROW_TITLEBAR)
+  const narrow = useTileFit((s) => s.width < NARROW_TITLEBAR)
   const plugins = usePlugins((s) => s.enabled)
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
