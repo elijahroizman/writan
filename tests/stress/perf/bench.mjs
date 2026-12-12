@@ -138,7 +138,7 @@ const init =
         localStorage.setItem('workspace.recents', JSON.stringify([{ path: '/notes/Ideas.md', kind: 'md', openedAt: Date.now() }]))
       }
     : () => localStorage.setItem('workspace.engineTiming', '1')
-const { browser, page, logs } = await launch({ tauri: true, init })
+const { browser, page, logs } = await launch({ tauri: type !== 'mobile', init, viewport: type === 'mobile' ? { width: 440, height: 956 } : undefined })
 await page.addInitScript(installPerfProbe)
 page.on('crash', () => console.error('The page crashed.'))
 const infos = []
@@ -151,9 +151,70 @@ try {
   await page.goto(process.env.WRITAN_URL ?? 'http://localhost:4173/', { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.app', { timeout: 15000 })
   const appMs = performance.now() - t0
-  await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
+  if (type !== 'mobile') await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
 
-  if (type === 'startup') {
+  if (type === 'mobile') {
+    // Exercise a production mobile bundle through the same controls as the phone.
+    const button = (name) => page.getByRole('button', { name, exact: true }).first()
+    const tap = (name) => button(name).click()
+    await tap('Create a document')
+    await tap('Close')
+    await tap('Settings')
+    await page.getByRole('switch', { name: 'Autosave' }).click()
+    const elapsed = async (run) => {
+      const start = performance.now()
+      await run()
+      return Math.round(performance.now() - start)
+    }
+    const appearanceMs = await elapsed(async () => {
+      await page.getByText('Appearance').first().click()
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('.m-sheet button')).some(b => b.textContent === 'Add theme' || b.ariaLabel === 'Add theme'))
+    })
+    await tap('Back')
+    await tap('Back')
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), tap('Open a file')])
+    const openMs = await elapsed(async () => {
+      await chooser.setFiles(target ?? root + '../../../scripts/tour/Library Update.docx')
+      await page.waitForFunction(() => document.querySelector('.docx-page-content span'))
+    })
+    await tap('Edit')
+    await button('Hide keyboard').waitFor()
+    await page.evaluate(() => {
+      let start
+      window.keySamples = []
+      document.addEventListener('beforeinput', () => { start = performance.now() }, true)
+      new MutationObserver(() => {
+        if (start == null) return
+        document.querySelector('.wp-caret')?.getBoundingClientRect()
+        window.keySamples.push(performance.now() - start)
+        start = null
+      }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
+    })
+    await page.keyboard.type('A new mobile document for the library. ', { delay: 26 })
+    const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
+    if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+    await tap('Hide keyboard')
+    const scrollMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const view = document.querySelector('.docx-viewport')
+      for (let i = 0; i <= 12; i++) {
+        view.scrollTop = (i / 12) * view.scrollHeight
+        await new Promise(requestAnimationFrame)
+      }
+      return Math.round(performance.now() - start)
+    })
+    const saveMs = await elapsed(async () => {
+      await tap('Save')
+      await button('Save').waitFor({ state: 'hidden' })
+    })
+    const exportMs = await elapsed(async () => {
+      await tap('More')
+      const [download] = await Promise.all([page.waitForEvent('download'), tap('Share as PDF')])
+      await download.path()
+    })
+    console.log(JSON.stringify({ type, appMs, appearanceMs, openMs, medianKeyMs: keys[Math.floor(keys.length / 2)],
+      p95KeyMs: keys[Math.floor(keys.length * .95)], scrollMs, saveMs, exportMs, errors: logs }))
+  } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
     const resources = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => ({ encoded: r.encodedBodySize, transfer: r.transferSize })))
