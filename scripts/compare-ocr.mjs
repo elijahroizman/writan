@@ -9,9 +9,13 @@
 // .cache/tessdata (see tests/stress/ui/offline-ocr.mjs). Vision and Windows' OCR read the same
 // scans in `cargo test --lib system_ocr::accuracy -- --nocapture` (src-tauri/src/system_ocr).
 
+import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { chromium } from 'playwright'
+
+const run = promisify(execFile)
 
 const root = path.resolve(import.meta.dirname, '..')
 const dir = path.join(root, 'tests/fixtures/ocr')
@@ -174,15 +178,47 @@ function errorRates(expected, actual) {
   }
 }
 
+/** The memory the test browser holds, in bytes: every process Playwright started. */
+async function browserMemory() {
+  if (process.platform === 'win32') {
+    const { stdout } = await run('powershell', ['-NoProfile', '-Command',
+      "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*ms-playwright*' } | Measure-Object WorkingSetSize -Sum).Sum"])
+    return Number(stdout.trim()) || 0
+  }
+  const { stdout } = await run('ps', ['-axo', 'rss=,command='], { maxBuffer: 1 << 24 })
+  return stdout.split('\n').filter((line) => line.includes('ms-playwright'))
+    .reduce((sum, line) => sum + Number(line.trim().split(/\s+/)[0]) * 1024, 0)
+}
+
+/** Samples `browserMemory` until stopped; resolves to the most it saw. */
+function samplePeak() {
+  let peak = 0
+  let running = true
+  const done = (async () => {
+    while (running) {
+      peak = Math.max(peak, await browserMemory())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    return Math.max(peak, await browserMemory())
+  })()
+  return () => {
+    running = false
+    return done
+  }
+}
+
 async function read() {
   const { downloadPacks, requirePacks, withOcrBrowser } = await import('../tests/stress/ui/offline-ocr.mjs')
+  // --langs=eng,ara keeps only the scans in those languages, to match what a system reads.
+  const only = process.argv.find((arg) => arg.startsWith('--langs='))?.slice(8).split(',')
   const scans = JSON.parse(readFileSync(path.join(dir, 'scans.json'), 'utf8'))
+    .filter((scan) => !only || scan.langs.every((code) => only.includes(code)))
   const langs = [...new Set(scans.flatMap((scan) => scan.langs))].filter((code) => code !== 'eng')
   requirePacks(langs)
   await withOcrBrowser(async ({ page }) => {
     await downloadPacks(page, langs)
     const images = scans.map((scan) => readFileSync(path.join(dir, scan.file)).toString('base64'))
-    const results = await page.evaluate(async ({ scans, images }) => {
+    await page.evaluate(async (images) => {
       const pixels = async (base64) => {
         const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
         const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
@@ -191,14 +227,21 @@ async function read() {
         ctx.drawImage(bitmap, 0, 0)
         return ctx.getImageData(0, 0, bitmap.width, bitmap.height)
       }
+      window.ocrPixels = await Promise.all(images.map(pixels))
+    }, images)
+    // Settle, then measure what reading adds: the engine, its data and its work.
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    const before = await browserMemory()
+    const stop = samplePeak()
+    const results = await page.evaluate(async (scans) => {
       const client = new window.ocrApi.ocrClient.OcrClient()
       const out = []
       try {
-        // The first page also starts the engine; it isn't counted.
-        const warm = await pixels(images[0])
-        await client.recognize({ data: warm.data, width: warm.width, height: warm.height }, { langs: ['eng'] })
+        // The first page also starts the engine; it isn't timed.
+        const warm = window.ocrPixels[0]
+        await client.recognize({ data: warm.data, width: warm.width, height: warm.height }, { langs: scans[0].langs })
         for (const [index, scan] of scans.entries()) {
-          const { data, width, height } = await pixels(images[index])
+          const { data, width, height } = window.ocrPixels[index]
           const times = []
           let text = ''
           for (let run = 0; run < 3; run++) {
@@ -213,13 +256,15 @@ async function read() {
         client.dispose()
       }
       return out
-    }, { scans, images })
+    }, scans)
+    const peak = await stop()
     console.log('| Scan | CER | WER | ms per page |')
     console.log('| --- | ---: | ---: | ---: |')
     for (const [index, scan] of scans.entries()) {
       const { cer, wer } = errorRates(scan.text, results[index].text)
       console.log(`| ${scan.name} | ${(100 * cer).toFixed(1)}% | ${(100 * wer).toFixed(1)}% | ${Math.round(results[index].ms)} |`)
     }
+    console.log(`Peak memory added: ${Math.round((peak - before) / 1e6)} MB`)
   })
 }
 

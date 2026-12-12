@@ -7196,6 +7196,7 @@ dependencies = [
  "gtk",
  "httparse",
  "iroh",
+ "libc",
  "minisign-verify",
  "notify",
  "objc2",

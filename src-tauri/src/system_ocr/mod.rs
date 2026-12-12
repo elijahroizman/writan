@@ -23,16 +23,32 @@ use windows as engine;
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod engine {
-    pub fn recognize(_: &super::Gray, _: &[String]) -> Result<Vec<super::RawLine>, String> {
+    use super::{Gray, Plan, RawLine};
+
+    pub fn read(_: &Gray, _: &[String], _careful: bool) -> Result<Vec<RawLine>, String> {
         Err("This system has no text recognition of its own.".into())
     }
-    pub const GOOD_CONFIDENCE: f64 = 45.0;
+    pub fn plan() -> Plan {
+        Plan {
+            max_side: u32::MAX,
+            good_confidence: 45.0,
+            careful_below: None,
+        }
+    }
     pub fn languages() -> Vec<String> {
         Vec::new()
     }
-    pub fn max_side() -> u32 {
-        u32::MAX
-    }
+}
+
+/// How an engine reads a page.
+#[derive(Clone, Copy, Debug)]
+pub struct Plan {
+    /// The longest side of the picture the engine is given; bigger pages are averaged down.
+    pub max_side: u32,
+    /// How sure a reading of the upright page has to be to keep it without trying it turned.
+    pub good_confidence: f64,
+    /// Pages are read quickly first, and again carefully when that's less sure than this.
+    pub careful_below: Option<f64>,
 }
 
 /// An 8-bit grayscale picture, one byte per pixel, rows top to bottom.
@@ -436,17 +452,18 @@ fn mean_confidence(lines: &[RawLine]) -> f64 {
 }
 
 /// A reading of the page upright is kept when it has at least this much text, as sure as the
-/// engine's `GOOD_CONFIDENCE`.
+/// plan's `good_confidence`.
 const GOOD_CHARS: f64 = 20.0;
 
 /// Reads `gray` upright, and turned when that reads little, keeping the turn that reads most.
 fn read_turned(
     gray: &Gray,
+    good_confidence: f64,
     read: &mut impl FnMut(&Gray) -> Result<Vec<RawLine>, String>,
 ) -> Result<(Vec<RawLine>, u32), String> {
     let upright = read(gray)?;
     let upright_score = score(&upright);
-    if upright_score >= GOOD_CHARS && mean_confidence(&upright) >= engine::GOOD_CONFIDENCE {
+    if upright_score >= GOOD_CHARS && mean_confidence(&upright) >= good_confidence {
         return Ok((upright, 0));
     }
     let mut best = (upright, 0, upright_score);
@@ -588,11 +605,12 @@ fn layout(lines: Vec<RawLine>, to_page: impl Fn(Pt) -> Pt) -> (Vec<Block>, Strin
     (blocks, text)
 }
 
+/// Reads a page with `read`, which reads carefully when its last argument is true.
 fn recognize_gray(
     gray: &Gray,
     langs: &[String],
-    max_side: u32,
-    read: &mut impl FnMut(&Gray, &[String]) -> Result<Vec<RawLine>, String>,
+    plan: Plan,
+    read: &mut impl FnMut(&Gray, &[String], bool) -> Result<Vec<RawLine>, String>,
 ) -> Result<Page, String> {
     let start = Instant::now();
     let (width, height) = (gray.width, gray.height);
@@ -606,8 +624,18 @@ fn recognize_gray(
         blocks: Vec::new(),
     };
     if has_ink(gray) {
-        let (small, scale) = shrink(gray, max_side);
-        let (lines, rotation) = read_turned(&small, &mut |g| read(g, langs))?;
+        let (small, scale) = shrink(gray, plan.max_side);
+        let (mut lines, rotation) =
+            read_turned(&small, plan.good_confidence, &mut |g| read(g, langs, false))?;
+        if plan
+            .careful_below
+            .is_some_and(|below| mean_confidence(&lines) < below)
+        {
+            let careful = read(&rotate(&small, rotation), langs, true)?;
+            if score(&careful) >= score(&lines) {
+                lines = careful;
+            }
+        }
         page.mean_confidence = mean_confidence(&lines);
         let (w, h) = (small.width as f64, small.height as f64);
         let (blocks, text) = layout(lines, |p| {
@@ -657,7 +685,7 @@ pub fn ocr_recognize(request: Request<'_>) -> Result<Page, String> {
         bytes,
     )?;
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-    recognize_gray(&gray, &langs, engine::max_side(), &mut engine::recognize)
+    recognize_gray(&gray, &langs, engine::plan(), &mut engine::read)
 }
 
 /// The languages the system reads, as BCP 47 tags; none on Linux.
@@ -669,6 +697,12 @@ pub fn ocr_languages() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PLAN: Plan = Plan {
+        max_side: 1000,
+        good_confidence: 45.0,
+        careful_below: None,
+    };
 
     fn word(text: &str, x: f64, y: f64, w: f64, h: f64) -> RawWord {
         RawWord {
@@ -785,7 +819,7 @@ mod tests {
             pixels: vec![0; 20_000],
         };
         let mut seen = Vec::new();
-        let page = recognize_gray(&gray, &[], 1000, &mut |g, _| {
+        let page = recognize_gray(&gray, &[], PLAN, &mut |g, _, _| {
             seen.push((g.width, g.height));
             Ok(if g.width == 200 && seen.len() == 2 {
                 vec![line(vec![
@@ -826,7 +860,7 @@ mod tests {
             pixels: vec![0; 30_000],
         };
         let calls = std::cell::Cell::new(0);
-        let mut read = |_: &Gray, _: &[String]| {
+        let mut read = |_: &Gray, _: &[String], _: bool| {
             calls.set(calls.get() + 1);
             Ok(vec![line(vec![word(
                 "Plenty of readable text on this page",
@@ -836,7 +870,7 @@ mod tests {
                 20.0,
             )])])
         };
-        let page = recognize_gray(&gray, &[], 1000, &mut read).unwrap();
+        let page = recognize_gray(&gray, &[], PLAN, &mut read).unwrap();
         assert_eq!(page.detected_rotation, 0);
         assert_eq!(calls.get(), 1);
         let blank = Gray {
@@ -844,9 +878,38 @@ mod tests {
             height: 100,
             pixels: vec![255; 30_000],
         };
-        let page = recognize_gray(&blank, &[], 1000, &mut read).unwrap();
+        let page = recognize_gray(&blank, &[], PLAN, &mut read).unwrap();
         assert!(page.blocks.is_empty());
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn unsure_pages_are_read_again_carefully() {
+        let gray = Gray {
+            width: 300,
+            height: 100,
+            pixels: vec![0; 30_000],
+        };
+        let mut passes = Vec::new();
+        let plan = Plan {
+            careful_below: Some(80.0),
+            ..PLAN
+        };
+        let page = recognize_gray(&gray, &[], plan, &mut |_, _, careful| {
+            passes.push(careful);
+            let mut words = vec![word(
+                "Plenty of readable text on this page for everyone",
+                0.0,
+                0.0,
+                200.0,
+                20.0,
+            )];
+            words[0].confidence = if careful { 95.0 } else { 60.0 };
+            Ok(vec![line(words)])
+        })
+        .unwrap();
+        assert_eq!(passes, [false, true]);
+        assert_eq!(page.mean_confidence, 95.0);
     }
 
     #[test]
