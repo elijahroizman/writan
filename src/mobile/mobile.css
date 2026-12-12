@@ -1575,15 +1575,37 @@
     scale: 0.96;
     transition-duration: 40ms;
   }
-  .mobile .m-sheet:not(.m-page),
   .mobile .workbench .pane,
   .m-review-photo {
     animation: m-rise 190ms cubic-bezier(0.16, 0.9, 0.3, 1);
   }
+  .mobile .m-sheet:not(.m-page) {
+    animation: m-unfold 175ms cubic-bezier(0.16, 0.9, 0.3, 1);
+  }
+  .mobile .m-backdrop {
+    animation: m-veil 140ms ease-out;
+  }
   .mobile .m-page,
+  .mobile .m-page .m-scroll,
+  .mobile .m-segment + .m-group,
   .m-library .m-scroll,
   .m-camera img {
     animation: m-appear 135ms ease-out;
+  }
+}
+@keyframes m-veil {
+  from {
+    background-color: transparent;
+  }
+}
+@keyframes m-unfold {
+  from {
+    opacity: 0.4;
+    clip-path: inset(35px 8px 0 round 44px 44px 0 0);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 round 42px 42px 0 0);
   }
 }
 @keyframes m-rise {
@@ -1645,4 +1667,19 @@
 .mobile .img-viewer .img-status {
   top: 12px;
   bottom: auto;
+}
+
+.mobile :is(.m-top, .m-quick, .m-camera) {
+  touch-action: none;
+}
+body:has(.app.mobile) > .menu {
+  max-height: calc(var(--mobile-h, 100dvh) - 16px);
+  border-radius: 20px;
+  backdrop-filter: blur(18px) saturate(160%);
+  background: color-mix(in srgb, var(--raised) 90%, transparent);
+}
+body:has(.app.mobile) > .menu .menu-item {
+  height: 44px;
+  font-size: 16px;
+  border-radius: 14px;
 }

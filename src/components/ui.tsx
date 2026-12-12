@@ -515,11 +515,13 @@ export function PopoverMenu({
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const { innerWidth, innerHeight } = window
+    const { innerWidth } = window
+    const viewport = import.meta.env.VITE_MOBILE === '1' ? document.querySelector('.app.mobile')?.getBoundingClientRect() : undefined
+    const bottom = viewport?.bottom ?? window.innerHeight
     const rect = el.getBoundingClientRect()
     setPos({
       x: Math.max(8, Math.min(anchor.align === 'end' ? anchor.x - rect.width : anchor.x, innerWidth - rect.width - 8)),
-      y: anchor.y + rect.height > innerHeight - 8 ? Math.max(8, anchor.y - rect.height) : anchor.y,
+      y: anchor.y + rect.height > bottom - 8 ? Math.max((viewport?.top ?? 0) + 8, anchor.y - rect.height) : anchor.y,
     })
   }, [anchor])
 
