@@ -103,7 +103,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes && innerWidth < 700 ? 'write' : initialView(!!tab.bytes))
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
