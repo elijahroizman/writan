@@ -1813,3 +1813,19 @@ body:has(.app.mobile) > .menu .menu-item {
   border-radius: 100px;
   min-height: 44px;
 }
+.mobile[data-ios] .img-viewer .img-toolbar {
+  display: none;
+}
+.mobile[data-ios] .img-viewer .img-stage {
+  padding: 12px 8px;
+}
+.mobile[data-ios] .img-viewer .img-menu {
+  left: auto !important;
+  right: 14px;
+  bottom: 6px;
+  transform: none;
+}
+.mobile[data-ios] .signature-dialog .m-apply {
+  min-height: 50px;
+  border-radius: 100px;
+}
