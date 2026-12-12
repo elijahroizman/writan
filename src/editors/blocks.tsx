@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { Fragment } from 'react'
+import { Segments } from '../mobile/Controls'
+import { Fragment, useState } from 'react'
 import { normalizeHex } from '../components/ui'
 import type { SidebarKind } from '../state/settings'
 import { useSettings } from '../state/settings'
@@ -8,6 +9,7 @@ import './blocks.css'
 /** Renders an editor's inspector sections in the configured order, skipping hidden blocks. */
 export function InspectorBlocks({ kind, blocks }: { kind: SidebarKind; blocks: Partial<Record<string, ReactNode>> }) {
   const config = useSettings((s) => s.sidebars[kind])
+  if (import.meta.env.VITE_MOBILE === '1') return <MobileBlocks kind={kind} blocks={blocks}/>
   const hidden = new Set(config.hidden)
   return (
     <>
@@ -130,4 +132,20 @@ export function ColorButton({ value, onChange, label, icon, disabled }: { value:
       <input type="color" aria-label={label} disabled={disabled} value={`#${hex ?? '000000'}`} onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())} />
     </label>
   )
+}
+
+// Only mount the controls for the tab being viewed. Expensive inspectors stay closed.
+function MobileBlocks({kind,blocks}:{kind:SidebarKind;blocks:Partial<Record<string,ReactNode>>}){
+  const [selected,select]=useState('')
+  const groups: Record<string,string> = kind==='pptx' ? {
+    Theme:'design',Layout:'slide',Transition:'transition',Text:'text',Fill:'fill',Object:'object',Table:'table',Insert:'insert'
+  } : kind==='xlsx' ? {
+    Cells:'cells',Alignment:'alignment',Grid:'rows-columns',Chart:'chart',Axes:'chart-axes',Series:'chart-series'
+  } : {Annotate:'annotate',Sign:'sign',Form:'form',Page:'page',Edit:'edit'}
+  const names=Object.keys(groups).filter(name=>blocks[groups[name]])
+  const current=names.includes(selected)?selected:names[0]
+  return <>
+    {names.length>1 && <Segments options={names} value={current} change={select}/>}
+    {blocks[groups[current]]}
+  </>
 }

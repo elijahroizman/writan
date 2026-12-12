@@ -10,8 +10,8 @@ export type Shot = { url: string; width: number; height: number; at: number }
  * lazily, off the startup path) and again when a preview changes while Home is in front; a
  * preview is never drawn here. URLs are revoked when replaced and when Home goes.
  */
-export function usePreviews(shown: RecentFile[]): Map<string, Shot> {
-  const front = useWorkspace((s) => s.activeId === HOME_TAB_ID)
+export function usePreviews(shown: RecentFile[], visible = false): Map<string, Shot> {
+  const front = useWorkspace((s) => visible || s.activeId === HOME_TAB_ID)
   const [shots, setShots] = useState<Map<string, Shot>>(() => new Map())
   const [stale, setStale] = useState(0)
   const key = shown

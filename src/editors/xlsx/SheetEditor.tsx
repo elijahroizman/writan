@@ -1,5 +1,5 @@
 import {
-  AlignCenter,
+  Check,SquarePen,Undo2,ArrowDownUp,Sigma,AlignCenter,
   AlignLeft,
   AlignRight,
   AlignVerticalJustifyCenter,
@@ -152,6 +152,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     { sheet: 0, revision: 0 },
   )
   const markDirty = useWorkspace((s) => s.markDirty)
+  const [gridTools, setGridTools]=useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
   const [zoom, setZoom] = useState(import.meta.env.VITE_MOBILE === '1' ? 1.35 : 1)
@@ -685,8 +686,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       tab={tab}
       left={left}
       leftFooter={<SheetFooterCount engine={engine} />}
+      mobileTitle={gridTools?'Rows and columns':chart?'Chart':'Format'}
       right={
-        chart ? (
+        import.meta.env.VITE_MOBILE==='1' && gridTools ? <SheetGridSizeSection engine={engine} onRun={stableInspector.onRun}/> : chart ? (
           <ChartPanel
             key={`${sheet}-${chartSel}`}
             chart={chart}
@@ -741,12 +743,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             workbookSource={workbookSource}
           />
         </div>
-        {import.meta.env.VITE_MOBILE === '1' && tab.kind === 'xlsx' && (
+        {import.meta.env.VITE_MOBILE === '1' && (
           <nav className="m-sheets" aria-label="Worksheets">
             {engine.sheets.map((s, i) => !s.hidden && (
               <button key={i} aria-current={sheet === i} onClick={() => stableSidebar.onOpenSheet(i)}>{s.name}</button>
             ))}
-            <button aria-label="New sheet" onClick={stableSidebar.onAddSheet}><Plus size={20} /></button>
+            {tab.kind==='xlsx' && <button aria-label="New sheet" onClick={stableSidebar.onAddSheet}><Plus size={20} /></button>}
           </nav>
         )}
       </div>
@@ -769,7 +771,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         current={matchIndex}
         placeholder="Find in cells"
       />
-      <SheetCanvasBar engine={engine} zoom={zoom} onRun={run} onZoomStep={stableZoomStep} />
+      {import.meta.env.VITE_MOBILE==='1'?<CanvasBar>
+        <button aria-label="Undo" onClick={()=>run({cmd:'undo'})}><Undo2/></button>
+        <button aria-label="Number format" onClick={()=>{setGridTools(false);setChartSel(null);useWorkspace.getState().toggleRight()}}>Aa</button>
+        <button aria-label="Rows and columns" onClick={()=>{setGridTools(true);useWorkspace.getState().toggleRight()}}><ArrowDownUp/></button>
+        <button aria-label="Formula" onClick={()=>{formulaInput.current?.focus();formulaInput.current?.select()}}><Sigma/></button>
+        {tab.kind==='csv'?<button aria-label="New row" onClick={()=>run({cmd:'shiftRows',sheet,at:engine.range.r1+1,n:1})}><Plus/></button>:
+          <button aria-label="Chart" onClick={e=>{
+            setGridTools(false)
+            if(chart)useWorkspace.getState().toggleRight()
+            else {const r=e.currentTarget.getBoundingClientRect();chartTypeMenu(r.left,r.top)}
+          }}><ChartColumn/></button>}
+      </CanvasBar>:<SheetCanvasBar engine={engine} zoom={zoom} onRun={run} onZoomStep={stableZoomStep} />}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
@@ -926,6 +939,10 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
           e.stopPropagation()
         }}
       />
+      {import.meta.env.VITE_MOBILE==='1' && <button aria-label={editing===null?'Edit cell':'Confirm cell'} onMouseDown={e=>e.preventDefault()} onClick={()=>{
+        if(editing===null)formulaInput.current?.focus()
+        else {onCommit(editing,'down');formulaInput.current?.blur()}
+      }}>{editing===null?<SquarePen/>:<Check/>}</button>}
     </div>
   )
 })

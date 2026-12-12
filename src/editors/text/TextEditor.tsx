@@ -1,3 +1,4 @@
+import {Check} from 'lucide-react'
 import { redo, undo } from '@codemirror/commands'
 import { openSearchPanel } from '@codemirror/search'
 import type { Text } from '@codemirror/state'
@@ -109,11 +110,18 @@ export default function TextEditor({ tab, active }: EditorProps) {
     <Workbench tab={tab}>
       <div className="txt-editor" ref={host} />
       <CanvasBar>
+        {import.meta.env.VITE_MOBILE === '1'?<div className="m-quick" onMouseDown={e=>e.preventDefault()}>
+          {['↹','—','“','”','•'].map(token=><button key={token} onClick={()=>run(view=>{
+            view.dispatch(view.state.replaceSelection(token==='↹'?'\t':token));return true
+          })}>{token}</button>)}
+          <button aria-label="Done" onClick={()=>viewRef.current?.contentDOM.blur()}><Check/></button>
+        </div>:<>
         <UndoRedoButtons keepFocus onUndo={() => run(undo)} onRedo={() => run(redo)} />
         <span className="sep" />
         <span className="readout">
           Line {cursor.line}, column {cursor.col}
         </span>
+      </>}
       </CanvasBar>
     </Workbench>
   )
