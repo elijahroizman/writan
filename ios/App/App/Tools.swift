@@ -51,12 +51,27 @@ struct EditorTools: View {
         "Chart":"chart.bar", "Add slide":"plus", "New row":"plus", "Add text":"textformat", "Add photo":"photo",
         "Design":"paintpalette", "Present":"play.fill", "Speaker notes":"note.text", "Read":"book",
         "Source":"chevron.left.forwardslash.chevron.right", "Preview":"eye", "Done":"checkmark",
+        "Pan":"hand.raised", "Select crop":"crop", "Crop":"checkmark", "Cancel":"xmark",
+        "Box":"rectangle", "Line":"line.diagonal", "Arrow":"arrow.up.right", "Redo":"arrow.uturn.forward",
+        "Turn left":"rotate.left", "Turn right":"rotate.right", "Copy":"doc.on.doc", "More":"ellipsis",
         "Highlight":"highlighter", "Draw":"pencil.tip", "Text":"textformat", "Sign":"signature"
     ]
+    private var image: Bool { model.tools.contains { $0.label == "Pan" } }
+    private var primary: [Tool] {
+        if !image { return model.tools }
+        let labels = model.tools.contains { $0.label == "Crop" } ? ["Cancel","Crop"] : ["Pan","Highlight","Draw","Select crop","Undo"]
+        return labels.compactMap { label in model.tools.first { $0.label == label } }
+    }
+    private var palette: [Tool] { model.tools.filter { $0.color != nil } }
+    private var overflow: [Tool] {
+        guard image else { return [] }
+        return model.tools.filter { $0.color == nil && !primary.contains($0) }
+    }
+
     private var sheetTitle: String { model.sheets.first(where: \.selected)?.label ?? "Sheets" }
 
     var body: some View {
-        let width = CGFloat(model.tools.count) * 44 + (model.sheets.isEmpty ? 0 : 90)
+        let width = CGFloat(primary.count + (overflow.isEmpty ? 0 : 1) + (palette.isEmpty ? 0 : 1)) * 44 + (model.sheets.isEmpty ? 0 : 90)
         ViewThatFits(in: .horizontal) {
             buttons.frame(minWidth: width)
             ScrollView(.horizontal, showsIndicators: false) { buttons.frame(width: width) }.frame(height: 44)
@@ -82,7 +97,7 @@ struct EditorTools: View {
                     }.frame(width: 86, height: 44)
                 }.accessibilityLabel("Worksheets").accessibilityValue(sheetTitle)
             }
-            ForEach(model.tools) { tool in
+            ForEach(primary) { tool in
                 Button {
                     if model.editor.current?.kind == "docx", ["Format","Insert"].contains(tool.label) {
                         model.resumeWord = model.editor.typing
@@ -105,6 +120,30 @@ struct EditorTools: View {
                     .contentShape(Rectangle())
                 }.disabled(tool.disabled).opacity(tool.disabled ? 0.35 : 1)
                     .accessibilityLabel(tool.label).accessibilityAddTraits(tool.selected ? .isSelected : [])
+            }
+            if !palette.isEmpty {
+                Menu {
+                    ForEach(palette) { tool in
+                        Button { model.send("tool", tool.id) } label: {
+                            Label(tool.label, systemImage: tool.selected ? "checkmark" : "circle.fill")
+                        }
+                    }
+                } label: {
+                    Circle().fill(Color(hex: palette.first(where: \.selected)?.color ?? "#aaaaaa"))
+                        .frame(width: 22, height: 22).overlay(Circle().stroke(.secondary, lineWidth: 0.5))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.accessibilityLabel("Ink colour")
+            }
+            if !overflow.isEmpty {
+                Menu {
+                    ForEach(overflow) { tool in
+                        Button { model.send("tool", tool.id) } label: {
+                            Label(tool.label, systemImage: tool.selected ? "checkmark" : symbols[tool.label] ?? "ellipsis")
+                        }.disabled(tool.disabled)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 44)
+                }.accessibilityLabel("More image tools")
             }
         }.buttonStyle(.plain)
     }

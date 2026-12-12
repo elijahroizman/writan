@@ -106,7 +106,7 @@ export function WordBar({ open, typing }: { open: (panel: WordPanel) => void; ty
       <button aria-label="Comments" onClick={() => open('Comments')}>
         <MessageCircle />
       </button>
-      <button className="m-blue m-edit" aria-label="Edit" onClick={() => editor?.focus()}>
+      <button className="m-blue m-edit" aria-label="Edit" disabled={!editor} onClick={() => editor?.focus()}>
         <SquarePen />
       </button>
     </>
