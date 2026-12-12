@@ -178,6 +178,8 @@ export function PresentMode({
   }, [advanceAfter, video, pos, order.length, go, build.done, steps.length, settling])
 
   useEffect(() => {
+    // The native window already occupies the screen. WKWebView cannot present a second fullscreen view here.
+    if (import.meta.env.VITE_MOBILE === '1') return
     void platform.setFullscreen(true)
     return () => {
       void platform.setFullscreen(false)
@@ -215,7 +217,8 @@ export function PresentMode({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [go, jump, finish, order.length, video])
 
-  const scale = Math.min(box.width / engine.width, box.height / engine.height)
+  const stageWidth = import.meta.env.VITE_MOBILE === '1' ? Math.max(1, box.width - 24) : box.width
+  const scale = Math.min(stageWidth / engine.width, box.height / engine.height)
   const width = engine.width * scale
   const height = engine.height * scale
   const left = (box.width - width) / 2
