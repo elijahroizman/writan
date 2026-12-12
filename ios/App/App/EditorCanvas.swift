@@ -1,0 +1,202 @@
+import SwiftUI
+import WebKit
+import UniformTypeIdentifiers
+import Security
+
+// Retain the old origin so upgrades can read the existing theme, name and pairing records.
+private let origin = URL(string: "capacitor://localhost/")!
+
+struct EditorCanvas: UIViewRepresentable {
+    let model: Workspace
+    func makeCoordinator() -> CanvasBridge { CanvasBridge(model: model) }
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(Assets(), forURLScheme: "capacitor")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "writan")
+        config.allowsInlineMediaPlayback = true
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = context.coordinator
+        web.scrollView.delaysContentTouches = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.isScrollEnabled = false
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        model.web = web
+        web.load(URLRequest(url: origin))
+        return web
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+
+private final class Assets: NSObject, WKURLSchemeHandler {
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url, url.host == origin.host,
+              let root = Bundle.main.resourceURL?.appendingPathComponent("public") else {
+            task.didFailWithError(URLError(.badURL))
+            return
+        }
+        let path = url.path == "/" ? "index.html" : url.path
+        let file = root.appendingPathComponent(path).standardizedFileURL
+        guard file.path.hasPrefix(root.path + "/") else {
+            task.didFailWithError(URLError(.noPermissionsToReadFile))
+            return
+        }
+        do {
+            let data = try Data(contentsOf: file, options: .mappedIfSafe)
+            let mime = ["js":"text/javascript", "mjs":"text/javascript", "css":"text/css",
+                        "html":"text/html", "wasm":"application/wasm", "woff2":"font/woff2"][file.pathExtension]
+                ?? UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                         headerFields: ["Content-Type":mime, "Content-Length":"\(data.count)"])!)
+            task.didReceive(data)
+            task.didFinish()
+        } catch { task.didFailWithError(error) }
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+@MainActor
+final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+    private let model: Workspace
+    private lazy var checker = UITextChecker()
+    init(model: Workspace) { self.model = model }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if url.scheme == origin.scheme && url.host == origin.host { decisionHandler(.allow); return }
+        decisionHandler(.cancel)
+        if action.navigationType == .linkActivated && ["https","http","mailto"].contains(url.scheme) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        model.ready = false
+        model.editor = EditorState()
+        model.loading = false
+        model.error = "The editor stopped. Reopen your document to continue from its last save."
+        webView.reload()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler reply: @escaping (Any?, String?) -> Void) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == origin.host,
+              message.frameInfo.request.url?.scheme == origin.scheme,
+              let body = message.body as? [String: Any], let event = body["event"] as? String else {
+            reply(nil, "Invalid editor request.")
+            return
+        }
+        let word = body["word"] as? String ?? ""
+        do {
+            switch event {
+            case "learn": UITextChecker.learnWord(word)
+            case "check":
+                let text = (body["words"] as? [String] ?? []).joined(separator: "\n") as NSString
+                let lang = language
+                var index = 0
+                var errors = [String]()
+                while index < text.length {
+                    let range = checker.rangeOfMisspelledWord(in: text as String,
+                        range: NSRange(location: index, length: text.length - index),
+                        startingAt: index, wrap: false, language: lang)
+                    if range.location == NSNotFound || range.length == 0 { break }
+                    errors.append(text.substring(with: range))
+                    index = NSMaxRange(range)
+                }
+                return reply(["words": errors], nil)
+            case "suggest":
+                let guesses = checker.guesses(forWordRange: NSRange(location: 0, length: word.utf16.count), in: word, language: language)
+                return reply(["words": Array((guesses ?? []).prefix(6))], nil)
+            case "pairingKey": return reply(["key": try pairingKey().base64EncodedString()], nil)
+            case "lookup":
+                guard let code = body["code"] as? String, code.range(of: "^[0-9]{6}$", options: .regularExpression) != nil,
+                      let url = URL(string: "https://writan-join.floral-bird-5f7a.workers.dev/rooms/" + code) else {
+                    return reply(nil, "Invalid code.")
+                }
+                Task {
+                    do {
+                        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8))
+                        reply(["status": (response as? HTTPURLResponse)?.statusCode ?? 500,
+                               "body": String(decoding: data, as: UTF8.self)], nil)
+                    } catch { reply(nil, error.localizedDescription) }
+                }
+                return
+            case "list":
+                Task {
+                    let files = await Task.detached { LibraryFiles.list() }.value
+                    reply(files.map { $0.id }, nil)
+                }
+                return
+            case "read", "write", "exists", "share":
+                guard let name = body["name"] as? String, !name.isEmpty, !name.hasPrefix("."),
+                      !name.contains("/"), !name.contains("\\") else { return reply(nil, "Invalid file name.") }
+                let encoded = body["data"] as? String
+                Task {
+                    do {
+                        let value = try await Task.detached(priority: .userInitiated) { () -> String in
+                            let directory = event == "share" ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) : LibraryFiles.directory
+                            if event == "share" { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false) }
+                            let file = directory.appendingPathComponent(name)
+                            guard file.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path else {
+                                throw CocoaError(.fileReadNoPermission)
+                            }
+                            switch event {
+                            case "exists": return FileManager.default.fileExists(atPath: file.path) ? "yes" : "no"
+                            case "read": return try Data(contentsOf: file, options: .mappedIfSafe).base64EncodedString()
+                            default:
+                                guard let encoded, let data = Data(base64Encoded: encoded) else { throw CocoaError(.fileReadCorruptFile) }
+                                try data.write(to: file, options: .atomic)
+                                return file.path
+                            }
+                        }.value
+                        if event == "share" { share(URL(fileURLWithPath: value)) }
+                        reply(value, nil)
+                    } catch { reply(nil, error.localizedDescription) }
+                }
+                return
+            default: try model.receive(event, data: body)
+            }
+            reply(nil, nil)
+        } catch { reply(nil, error.localizedDescription) }
+    }
+
+    private func share(_ file: URL) {
+        guard var controller = model.web?.window?.rootViewController else { return }
+        while let presented = controller.presentedViewController, !presented.isBeingDismissed { controller = presented }
+        let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        activity.popoverPresentationController?.sourceView = controller.view
+        activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
+        activity.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        controller.present(activity, animated: true)
+    }
+
+    private var language: String {
+        let languages = UITextChecker.availableLanguages
+        let preferred = model.web?.textInputMode?.primaryLanguage ?? Locale.preferredLanguages.first ?? "en-US"
+        let code = preferred.replacingOccurrences(of: "-", with: "_")
+        if languages.contains(code) { return code }
+        return languages.first(where: { $0.hasPrefix(String(code.prefix(2)) + "_") }) ?? "en_US"
+    }
+
+    private func pairingKey() throws -> Data {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.eliroizman.writan.pairing",
+            kSecAttrAccount as String: "client",
+            kSecReturnData as String: true
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess, let key = item as? Data { return key }
+        guard status == errSecItemNotFound else { throw CocoaError(.fileReadNoPermission) }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { throw CocoaError(.fileWriteUnknown) }
+        let key = Data(bytes)
+        query.removeValue(forKey: kSecReturnData as String)
+        query[kSecValueData as String] = key
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw CocoaError(.fileWriteNoPermission) }
+        return key
+    }
+}

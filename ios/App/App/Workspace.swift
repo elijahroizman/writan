@@ -1,0 +1,245 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import WebKit
+
+struct Document: Identifiable, Codable, Equatable {
+    let id: String
+    let kind: String
+    let title: String
+    var path: String?
+    var dirty = false
+    var shared = false
+    var date: Double?
+    var symbol: String {
+        switch kind {
+        case "docx": return "doc.richtext"
+        case "pptx": return "rectangle.on.rectangle"
+        case "xlsx", "csv": return "tablecells"
+        case "md": return "doc.text"
+        case "txt": return "doc.plaintext"
+        case "pdf": return "doc.text"
+        default: return "photo"
+        }
+    }
+    var color: Color {
+        switch kind {
+        case "pptx": return .orange
+        case "xlsx", "csv": return .green
+        case "pdf": return .red
+        case "md": return .purple
+        case "image": return .teal
+        case "txt": return .secondary
+        default: return .blue
+        }
+    }
+    static let kinds = [
+        Document(id: "docx", kind: "docx", title: "Word document"),
+        Document(id: "xlsx", kind: "xlsx", title: "Spreadsheet"),
+        Document(id: "pptx", kind: "pptx", title: "Presentation"),
+        Document(id: "md", kind: "md", title: "Markdown"),
+        Document(id: "txt", kind: "txt", title: "Plain text")
+    ]
+}
+
+struct Tool: Identifiable, Decodable, Equatable {
+    let id: String
+    let label: String
+    let selected: Bool
+    let disabled: Bool
+}
+
+struct EditorState: Decodable {
+    var tabs: [Document] = []
+    var active: String = "home"
+    var covered = false
+    var typing = false
+    var focus = false
+    var status = ""
+    var canFind = false
+    var current: Document? { tabs.first { $0.id == active } }
+}
+
+enum Panel: String, Identifiable {
+    case create, settings, more, save, share, welcome
+    var id: String { rawValue }
+}
+
+@MainActor
+final class Workspace: ObservableObject {
+    @Published var editor = EditorState()
+    @Published var tools: [Tool] = []
+    @Published var sheets: [Tool] = []
+    @Published var files = [Document]()
+    @Published var panel: Panel?
+    @Published var picker = false
+    @Published var loading = false
+    @Published var error: String?
+    @Published var started = false
+    @Published var search = ""
+    @Published var page = "Home"
+    @Published var searching = false
+    @Published var keyboard = false
+    @Published var name = ""
+    @Published var ready = false
+    @Published var autosave = true
+    @Published var detect = true
+    @Published var theme = "system"
+    @Published var accent = Color.blue
+    @Published var background = Color(uiColor: .systemBackground)
+    private var pending = [[String: Any]]()
+    weak var web: WKWebView?
+    var home: Bool { editor.current == nil && !editor.covered }
+    var visible: [Document] {
+        let active = Set(editor.tabs.compactMap(\.path))
+        return files.filter { searching ? $0.title.localizedCaseInsensitiveContains(search) : !active.contains($0.id) }
+    }
+
+    init() {
+        theme = UserDefaults.standard.string(forKey: "appearance") ?? "system"
+        refresh()
+    }
+
+    func refresh() {
+        Task {
+            let files = await Task.detached(priority: .userInitiated) { LibraryFiles.list() }.value
+            self.files = files
+        }
+    }
+
+    func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        loading = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { LibraryFiles.receive(urls) }.value
+            if !result.1.isEmpty { error = result.1.joined(separator: "\n") }
+            guard !result.0.isEmpty else { loading = false; return }
+            refresh()
+            send("open", result.0)
+        }
+    }
+
+    func send(_ action: String, _ value: Any = "") {
+        let command: [String: Any] = ["action": action, "value": value, "id": editor.active]
+        if ["open", "new", "activate", "join", "computers", "appearance", "camera"].contains(action) {
+            loading = true
+            searching = false
+            search = ""
+        }
+        started = true
+        if ready { dispatch(command) }
+        else { pending.append(command) }
+    }
+
+    private func dispatch(_ command: [String: Any]) {
+        web?.callAsyncJavaScript("await window.writan(command)", arguments: ["command": command],
+                                 in: nil, in: .page) { [weak self] result in
+            if case .failure(let error) = result {
+                self?.loading = false
+                self?.error = error.localizedDescription
+            }
+        }
+    }
+
+    func receive(_ event: String, data: [String: Any]) throws {
+        func decode<T: Decodable>(_ type: T.Type, _ json: Any) throws -> T {
+            try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: json))
+        }
+        switch event {
+        case "ready":
+            ready = true
+            pending.forEach(dispatch)
+            pending.removeAll()
+        case "state":
+            let next = try decode(EditorState.self, data)
+            if next.active != editor.active {
+                tools = []
+                sheets = []
+                if let path = next.current?.path { LibraryFiles.touch(path) }
+            }
+            if next.current == nil && !next.covered && !home { refresh() }
+            editor = next
+            if !home || ready { loading = false }
+        case "tools":
+            guard data["id"] as? String == editor.active else { return }
+            tools = try decode([Tool].self, data["tools"] ?? [])
+            sheets = try decode([Tool].self, data["sheets"] ?? [])
+        case "settings":
+            name = data["name"] as? String ?? ""
+            autosave = data["autosave"] as? Bool ?? true
+            detect = data["detect"] as? Bool ?? true
+            theme = data["theme"] as? String ?? "system"
+            UserDefaults.standard.set(theme, forKey: "appearance")
+            if let hex = data["accent"] as? String, let rgb = Int(hex.dropFirst(), radix: 16) {
+                accent = Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8)&255)/255, blue: Double(rgb&255)/255)
+            }
+        case "error":
+            loading = false
+            error = data["message"] as? String
+        default: break
+        }
+    }
+}
+
+enum LibraryFiles {
+    static let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    static let extensions = ["docx":"docx", "pptx":"pptx", "ppt":"pptx", "xlsx":"xlsx", "xlsm":"xlsx",
+                             "pdf":"pdf", "txt":"txt", "md":"md", "markdown":"md", "csv":"csv", "tsv":"csv"]
+    static func kind(_ url: URL) -> String? {
+        let ext = url.pathExtension.lowercased()
+        return extensions[ext] ?? (UTType(filenameExtension: ext)?.conforms(to: .image) == true ? "image" : nil)
+    }
+
+    static func touch(_ path: String) {
+        var times = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
+        times[path] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: times.sorted { $0.value > $1.value }.prefix(100).map { ($0.key, $0.value) }), forKey: "opened")
+    }
+
+    static func list() -> [Document] {
+        let times = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .isSymbolicLinkKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
+        return urls.compactMap { url -> Document? in
+            guard let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
+                  info.isSymbolicLink != true, let kind = kind(url) else { return nil }
+            let path = "local:/" + url.lastPathComponent
+            return Document(id: path, kind: kind, title: url.deletingPathExtension().lastPathComponent,
+                            path: path, date: times[path] ?? info.contentModificationDate?.timeIntervalSince1970)
+        }.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
+    }
+
+    static func receive(_ urls: [URL]) -> ([String], [String]) {
+        var paths = [String](), errors = [String]()
+        for url in urls {
+            guard url.isFileURL, kind(url) != nil, !url.lastPathComponent.hasPrefix(".") else {
+                errors.append("Unsupported file “\(url.lastPathComponent)”.")
+                continue
+            }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            var target = directory.appendingPathComponent(url.lastPathComponent)
+            if url.resolvingSymlinksInPath() != target.resolvingSymlinksInPath() {
+                var failure: NSError?
+                var copyError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &failure) { source in
+                    do {
+                        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                        guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
+                        var index = 2
+                        while FileManager.default.fileExists(atPath: target.path) {
+                            target = directory.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent) \(index).\(url.pathExtension)")
+                            index += 1
+                        }
+                        try FileManager.default.copyItem(at: source, to: target)
+                    } catch { copyError = error }
+                }
+                if let error = copyError ?? failure {
+                    errors.append(error.localizedDescription)
+                    continue
+                }
+            }
+            paths.append("local:/" + target.lastPathComponent)
+        }
+        return (paths, errors)
+    }
+}

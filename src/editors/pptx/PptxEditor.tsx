@@ -1,3 +1,4 @@
+import { MessageSquare } from 'lucide-react'
 import {
   Image, Type, Palette, ArrowDown,
   ArrowUp,
@@ -544,7 +545,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   // ── Speaker notes
-  const [notesOpen, setNotesOpen] = useState(true)
+  const [notesOpen, setNotesOpen] = useState(import.meta.env.VITE_MOBILE !== '1')
 
   // ── Find across every slide's text.
   const findQuery = useRef('')
@@ -791,6 +792,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         <button aria-label="Add text" onClick={()=>engine.run({cmd:'insertTextBox'})}><Type/></button>
         <button aria-label="Add photo" onClick={()=>void insertImage()}><Image/></button>
         <button aria-label="Design" onClick={()=>useWorkspace.getState().toggleRight()}><Palette/></button>
+        <button aria-label="Speaker notes" aria-pressed={notesOpen} onClick={()=>setNotesOpen(!notesOpen)}><MessageSquare/></button>
         <button className="m-selected" aria-label="Present" onClick={()=>present(engine.state.active)}><Play/></button>
       </CanvasBar>:<DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}

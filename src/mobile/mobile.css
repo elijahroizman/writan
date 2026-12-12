@@ -2,16 +2,19 @@
   position: fixed;
   inset: var(--mobile-y, 0) 0 auto;
   height: var(--mobile-h, 100dvh);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0
+    env(safe-area-inset-left);
   --bottom: max(31px, env(safe-area-inset-bottom));
   --pad: clamp(16px, 5.23vw, 32px);
   --row: 44px;
   --glass: color-mix(in srgb, var(--raised) 73%, transparent);
-  --lift: inset 0 1px 1px #ffffffa8, inset 0 -1px 1px #ffffff35, 0 0 0 0.5px #78788035, 0 3px 12px #10162010, 0 10px 30px #1016200a;
+  --lift:
+    inset 0 1px 1px #ffffffa8, inset 0 -1px 1px #ffffff35,
+    0 0 0 0.5px #78788035, 0 3px 12px #10162010, 0 10px 30px #1016200a;
   background: var(--panel);
   -webkit-tap-highlight-color: transparent;
 }
-:root[data-theme='light'] .mobile[data-default='true'] {
+:root[data-theme="light"] .mobile[data-default="true"] {
   --panel: #f6f6f8;
   --field: #eaeaee;
   --raised: #fff;
@@ -76,7 +79,9 @@
 .mobile button:disabled {
   opacity: 0.4;
 }
-.mobile :is(.m-library, .m-head, .m-sheet, .m-camera, .pane, .panel-foot) svg:not(.logo) {
+.mobile
+  :is(.m-library, .m-head, .m-sheet, .m-camera, .pane, .panel-foot)
+  svg:not(.logo) {
   flex: none;
   stroke-width: 1.8;
 }
@@ -104,7 +109,15 @@
 .mobile .m-more,
 .m-dock nav,
 .mobile .panel-foot .canvas-bar {
-  background: linear-gradient(125deg, #ffffff26, transparent 40%, #ffffff0c 75%, #ffffff22), var(--glass);
+  background:
+    linear-gradient(
+      125deg,
+      #ffffff26,
+      transparent 40%,
+      #ffffff0c 75%,
+      #ffffff22
+    ),
+    var(--glass);
   backdrop-filter: blur(20px) saturate(170%);
   -webkit-backdrop-filter: blur(20px) saturate(170%);
   border-radius: 60px;
@@ -136,7 +149,9 @@
     0 4px 12px #1453aa2a;
 }
 .mobile :is(.m-sheet, .m-library) button.m-quiet,
-.mobile :is(.m-choices, .m-dock, .m-segment, .panel-foot, .m-sheets) button:is([aria-pressed='true'], .m-selected, [aria-current='true']) {
+.mobile
+  :is(.m-choices, .m-dock, .m-segment, .panel-foot, .m-sheets)
+  button:is([aria-pressed="true"], .m-selected, [aria-current="true"]) {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
@@ -210,12 +225,12 @@
   flex: 1;
   width: 0;
 }
-.mobile .m-row input[type='color'] {
+.mobile .m-row input[type="color"] {
   margin-left: auto;
   width: 52px;
   flex: none;
 }
-.mobile .m-row input[type='checkbox'] {
+.mobile .m-row input[type="checkbox"] {
   flex: none;
   appearance: none;
   -webkit-appearance: none;
@@ -226,11 +241,11 @@
   background: var(--field);
   padding: 3px;
 }
-.mobile .m-row input[type='checkbox']:checked {
+.mobile .m-row input[type="checkbox"]:checked {
   background: #2dca70;
 }
-.mobile .m-row input[type='checkbox']:before {
-  content: '';
+.mobile .m-row input[type="checkbox"]:before {
+  content: "";
   display: block;
   height: 26px;
   width: 26px;
@@ -238,7 +253,7 @@
   border-radius: 50%;
   box-shadow: 0 1px 3px #0002;
 }
-.mobile .m-row input[type='checkbox']:checked:before {
+.mobile .m-row input[type="checkbox"]:checked:before {
   transform: translateX(18px);
 }
 .mobile .m-row select {
@@ -562,7 +577,7 @@
 }
 .m-dock:before,
 .mobile .panel-foot:before {
-  content: '';
+  content: "";
   position: absolute;
   inset: -28px 0 calc(-1 * var(--bottom));
   z-index: -1;
@@ -628,7 +643,7 @@
 }
 .mobile .m-sheet:not(.m-page):before,
 .mobile .workbench .pane:before {
-  content: '';
+  content: "";
   width: 45px;
   height: 5px;
   background: var(--fg-muted);
@@ -642,7 +657,8 @@
   width: 100%;
   height: 100%;
   max-height: none;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0
+    env(safe-area-inset-left);
 }
 .mobile .m-page > .m-scroll,
 .mobile .m-page > .m-top,
@@ -802,7 +818,7 @@
 }
 .m-pptx:before,
 .m-pptx:after {
-  content: '';
+  content: "";
   position: absolute;
   z-index: -1;
 }
@@ -834,8 +850,15 @@
   height: 68%;
   border-top: 13px solid #217363;
   background:
-    repeating-linear-gradient(#0000 0 calc(25% - 1px), #d9e5e4 calc(25% - 1px) 25%),
-    repeating-linear-gradient(90deg, #0000 0 calc(25% - 1px), #d9e5e4 calc(25% - 1px) 25%);
+    repeating-linear-gradient(
+      #0000 0 calc(25% - 1px),
+      #d9e5e4 calc(25% - 1px) 25%
+    ),
+    repeating-linear-gradient(
+      90deg,
+      #0000 0 calc(25% - 1px),
+      #d9e5e4 calc(25% - 1px) 25%
+    );
 }
 .m-xlsx i {
   display: none;
@@ -875,7 +898,8 @@
 }
 .m-camera img {
   object-fit: contain;
-  padding: calc(env(safe-area-inset-top) + 66px) 0 calc(env(safe-area-inset-bottom) + 100px);
+  padding: calc(env(safe-area-inset-top) + 66px) 0
+    calc(env(safe-area-inset-bottom) + 100px);
 }
 .mobile .m-camera .m-circle {
   position: absolute;
@@ -935,7 +959,7 @@
   border-radius: 28px;
   min-height: 50px;
 }
-.m-camera [role='alert'] {
+.m-camera [role="alert"] {
   position: absolute;
   top: 30%;
   width: 75%;
@@ -1075,14 +1099,14 @@
   width: 23px;
   height: 23px;
 }
-.mobile .workbench[data-kind='docx'] .canvas-bar:not(:has(.m-quick)) {
+.mobile .workbench[data-kind="docx"] .canvas-bar:not(:has(.m-quick)) {
   margin-right: 74px;
   position: relative;
 }
-.mobile .workbench[data-kind='docx'] .canvas-bar button {
+.mobile .workbench[data-kind="docx"] .canvas-bar button {
   width: clamp(45px, 15.23vw, 67px);
 }
-.mobile .workbench[data-kind='docx'] .canvas-bar button.m-edit {
+.mobile .workbench[data-kind="docx"] .canvas-bar button.m-edit {
   position: absolute;
   left: calc(100% + 10px);
   width: 64px;
@@ -1095,7 +1119,10 @@
 :root[data-software-keyboard] .mobile .panel-foot:has(.m-quick):before {
   display: none;
 }
-:root[data-software-keyboard] .mobile .panel-foot:has(.m-quick) :is(.canvas-bar, .panel-foot-end, .m-quick) {
+:root[data-software-keyboard]
+  .mobile
+  .panel-foot:has(.m-quick)
+  :is(.canvas-bar, .panel-foot-end, .m-quick) {
   width: 100%;
   padding: 0;
 }
@@ -1191,7 +1218,7 @@
 .mobile .md-body li + li {
   margin-top: 10px;
 }
-.mobile .md-body input[type='checkbox'] {
+.mobile .md-body input[type="checkbox"] {
   width: 20px;
   height: 20px;
   accent-color: var(--accent);
@@ -1285,11 +1312,11 @@
   border-radius: 4px;
   box-shadow: 0 2px 5px #0001;
 }
-.mobile .m-slides button[aria-current='true'] .slide-preview {
+.mobile .m-slides button[aria-current="true"] .slide-preview {
   outline: 2.5px solid var(--accent);
   outline-offset: 2px;
 }
-.mobile .workbench[data-kind='pptx'] .notes-pane {
+.mobile .workbench[data-kind="pptx"] .notes-pane {
   margin: 0;
   border-radius: 0;
   padding: 18px 22px 110px;
@@ -1355,11 +1382,11 @@
   }
 }
 @media (max-height: 590px) {
-  .mobile .workbench[data-kind='pptx'] .notes-pane {
+  .mobile .workbench[data-kind="pptx"] .notes-pane {
     height: 85px;
     padding: 4px 12px;
   }
-  .mobile .workbench[data-kind='pptx'] .m-slides {
+  .mobile .workbench[data-kind="pptx"] .m-slides {
     display: none;
   }
   .mobile .m-head {
@@ -1372,8 +1399,12 @@
 }
 
 /* Source is usable with a hardware keyboard. Only show the shortcut row above software keys. */
-:root:not([data-software-keyboard]) .mobile .workbench[data-kind='md'] .m-quick,
-:root[data-software-keyboard] .mobile .workbench[data-kind='md'] .canvas-bar:has(.m-quick) > button {
+:root:not([data-software-keyboard]) .mobile .workbench[data-kind="md"] .m-quick,
+:root[data-software-keyboard]
+  .mobile
+  .workbench[data-kind="md"]
+  .canvas-bar:has(.m-quick)
+  > button {
   display: none;
 }
 .mobile .m-present-top,
@@ -1423,7 +1454,7 @@
     19px Georgia,
     serif;
 }
-.mobile .m-design button[aria-pressed='true'] span {
+.mobile .m-design button[aria-pressed="true"] span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1469,7 +1500,7 @@
   font-size: inherit;
   font-weight: 400;
 }
-.mobile[data-focus='true'] :is(.m-head, .panel-foot),
+.mobile[data-focus="true"] :is(.m-head, .panel-foot),
 .mobile .workbench:has(.m-find) .panel-foot {
   display: none;
 }
@@ -1553,12 +1584,12 @@
   z-index: 2;
 }
 .mobile .wp-grip:before {
-  content: '';
+  content: "";
   position: absolute;
   inset: -17px -16px;
 }
 .mobile .wp-grip:after {
-  content: '';
+  content: "";
   position: absolute;
   left: -6px;
   top: -9px;
@@ -1571,12 +1602,16 @@
   top: calc(100% - 1px);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .mobile :is(.m-library, .m-head, .m-sheet, .m-camera, .panel-foot, .pane) button {
+  .mobile
+    :is(.m-library, .m-head, .m-sheet, .m-camera, .panel-foot, .pane)
+    button {
     transition:
       scale 130ms ease-out,
       opacity 120ms ease-out;
   }
-  .mobile :is(.m-library, .m-head, .m-sheet, .m-camera, .panel-foot, .pane) button:active {
+  .mobile
+    :is(.m-library, .m-head, .m-sheet, .m-camera, .panel-foot, .pane)
+    button:active {
     scale: 0.96;
     transition-duration: 40ms;
   }
@@ -1687,4 +1722,81 @@ body:has(.app.mobile) > .menu .menu-item {
   height: 44px;
   font-size: 16px;
   border-radius: 14px;
+}
+
+/* The native host already occupies the usable area between the header and keyboard. */
+.mobile[data-ios] {
+  padding: 0;
+  --bottom: 0px;
+  --pad: 18px;
+  --font-ui: -apple-system, system-ui, sans-serif;
+  background: var(--raised);
+}
+.mobile[data-ios] :is(.m-sheet, .m-library, .pane) {
+  font-size: 17px;
+  letter-spacing: normal;
+}
+.mobile[data-ios] :is(.panel-foot, .m-sheets) {
+  display: none;
+}
+.mobile[data-ios] .sheet-stage {
+  padding: 0;
+}
+.mobile[data-ios] .formula-bar {
+  height: 44px;
+}
+.mobile[data-ios] .m-row {
+  min-height: 50px;
+  padding: 11px 15px;
+}
+.mobile[data-ios] .m-options button {
+  min-height: 70px;
+  gap: 5px;
+  font-size: 14px;
+}
+.mobile[data-ios] .m-intro {
+  padding: 22px 0;
+}
+.mobile[data-ios] .m-intro h2 {
+  font-size: 23px;
+  letter-spacing: normal;
+}
+.mobile[data-ios] .m-intro svg {
+  height: 42px;
+  width: 42px;
+}
+.mobile[data-ios] .m-intro p {
+  font-size: 16px;
+}
+.mobile[data-ios] .m-digits {
+  max-width: 304px;
+  margin: 16px auto;
+  width: calc(100% - 20px);
+}
+.mobile[data-ios] .m-digits span {
+  height: auto;
+  aspect-ratio: 4 / 5;
+  font-size: 24px;
+}
+.mobile[data-ios] .m-primary {
+  min-height: 50px;
+  border-radius: 25px;
+}
+.mobile[data-ios] .m-page {
+  padding: 0;
+}
+.mobile[data-ios] .m-subpage {
+  position: absolute;
+  inset: 0;
+  background: var(--panel);
+}
+.mobile[data-ios] .workbench[data-kind="pptx"] .notes-pane {
+  height: clamp(100px, 25vh, 190px);
+  padding: 10px 16px;
+}
+.mobile[data-ios] .m-slides {
+  padding: 8px 14px;
+}
+.mobile[data-ios] .m-find {
+  bottom: 0;
 }
