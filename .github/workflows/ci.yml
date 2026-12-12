@@ -79,6 +79,7 @@ jobs:
               - 'scripts/pacman-repo.sh'
               - 'scripts/debian-repack.sh'
               - 'scripts/check-linux-packages.sh'
+              - 'scripts/fake-logind.c'
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
               - '.github/workflows/ci.yml'

@@ -15,6 +15,10 @@
 # - on Omarchy, the install adds the polkit rule that lets the active session update without a
 #   password, and the helper works through Omarchy's guard against direct `pacman -Syu` and after
 #   Omarchy writes pacman.conf anew without Writan's section, which the update puts back;
+# - the aarch64 package carries the same helper, polkit action and Omarchy rule as the x86_64 one;
+# - in a second container, a real polkitd lets the person at the machine run the helper without a
+#   password with the rule in place, and asks everyone else, and everyone without it (plain Arch).
+#   scripts/fake-logind.c stands in for logind's sessions, which a container hasn't got;
 # - removing Writan takes its lines out of pacman.conf and leaves the rest as it was;
 # - a nightly's package (arch-package.sh turns 0.11.0~nightly.<stamp> into 0.11.0nightly.<stamp>),
 #   under the name the nightly workflow publishes it with, upgrades the stable release before it,
@@ -34,12 +38,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 fake_deb() {
-  local version="$1" root="$work/deb-$1"
+  local version="$1" arch="${2:-amd64}" root="$work/deb-$1-${2:-amd64}"
   mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/keyrings"
   cat > "$root/DEBIAN/control" <<CONTROL
 Package: writan
 Version: $version
-Architecture: amd64
+Architecture: $arch
 Maintainer: Writan <writan@example.com>
 Description: Writan test package
 CONTROL
@@ -48,7 +52,7 @@ CONTROL
   printf '#!/bin/sh\nexec writan "$@"\n' > "$root/usr/bin/workspace"
   printf '[Desktop Entry]\nName=Writan\nExec=writan\nType=Application\n' > "$root/usr/share/applications/Writan.desktop"
   : > "$root/usr/share/keyrings/writan-archive-keyring.gpg"
-  dpkg-deb --root-owner-group -b "$root" "$work/Writan_${version}_amd64.deb" > /dev/null
+  dpkg-deb --root-owner-group -b "$root" "$work/Writan_${version}_${arch}.deb" > /dev/null
 }
 fake_deb 0.10.11
 fake_deb 0.10.12
@@ -63,6 +67,23 @@ new="$("$scripts/arch-package.sh" "$work/Writan_0.10.12_amd64.deb" "$repo")"
 for f in usr/share/pacman/keyrings/writan.gpg usr/lib/writan/pacman-update usr/share/polkit-1/actions/com.eliroizman.writan.update.policy; do
   tar --zstd -tf "$new" | grep -x "$f" > /dev/null
 done
+# The ARM package (Arch Linux ARM, Omarchy on Apple silicon) carries the same helper, policy and
+# install script, with the Omarchy rule, as the x86_64 one.
+fake_deb 0.10.12 arm64
+arm="$("$scripts/arch-package.sh" "$work/Writan_0.10.12_arm64.deb" "$work/arm")"
+if [ "$(basename "$arm")" != writan-0.10.12-1-aarch64.pkg.tar.zst ] || ! tar --zstd -xOf "$arm" .PKGINFO | grep -qx 'arch = aarch64'; then
+  echo "the ARM package is $(basename "$arm"), not an aarch64 one" >&2
+  exit 1
+fi
+for f in .INSTALL usr/lib/writan/pacman-update usr/share/polkit-1/actions/com.eliroizman.writan.update.policy usr/share/pacman/keyrings/writan.gpg; do
+  if ! cmp -s <(tar --zstd -xOf "$arm" "$f") <(tar --zstd -xOf "$new" "$f"); then
+    echo "the aarch64 package's $f differs from the x86_64 one's" >&2
+    exit 1
+  fi
+done
+[ "$(tar --zstd -tvf "$arm" usr/lib/writan/pacman-update | cut -c1-10)" = -rwxr-xr-x ]
+tar --zstd -xOf "$arm" .INSTALL | grep -q 'action.id == "com.eliroizman.writan.update" && subject.local && subject.active'
+echo "the aarch64 package has the update helper, its polkit action and the Omarchy rule"
 nightly="$("$scripts/arch-package.sh" "$work/Writan_0.11.0~nightly.202611280930_amd64.deb" "$work/nightly")"
 stable="$("$scripts/arch-package.sh" "$work/Writan_0.11.0_amd64.deb" "$work/stable")"
 if [ "$(basename "$nightly")" != writan-0.11.0nightly.202611280930-1-x86_64.pkg.tar.zst ]; then
@@ -311,5 +332,63 @@ GUARD
     [ ! -e /etc/polkit-1/rules.d/49-writan-update.rules ]
     echo "the rule goes when the system isn'\''t Omarchy any more, and when Writan goes"
   '
+
+# polkit, for real: polkitd in a fresh container, with the package installed on an Omarchy-like
+# pacman.conf. polkitd, its policy and rules, users and pkcheck are all real; only logind's
+# answers about sessions come from scripts/fake-logind.c, since a container has no logind.
+cc -shared -fPIC -O2 -o "$work/fake-logind.so" "$scripts/fake-logind.c"
+cp "$new" "$work/polkit-test.pkg.tar.zst"
+chmod -R a+rX "$work"
+docker run --rm -v "$work:/work:ro" ghcr.io/archlinux/archlinux:latest bash -euo pipefail -c '
+  pacman-key --init > /dev/null 2>&1
+  pacman-key --populate archlinux > /dev/null 2>&1
+  grep -q "^DisableSandbox" /etc/pacman.conf || sed -i "/^\[options\]/a DisableSandbox" /etc/pacman.conf
+  pacman -Sy --noconfirm --needed polkit dbus > /dev/null 2>&1
+  printf "\n[omarchy]\nServer = file:///nonexistent/\$arch\n" >> /etc/pacman.conf
+  pacman -U --noconfirm -dd /work/polkit-test.pkg.tar.zst > /dev/null 2>&1
+  [ -e /etc/polkit-1/rules.d/49-writan-update.rules ]
+  useradd -m -u 1000 person
+  useradd -m -u 1001 away
+  mkdir -p /run/dbus
+  dbus-daemon --system --fork
+  G_MESSAGES_DEBUG=all LD_PRELOAD=/work/fake-logind.so /usr/lib/polkit-1/polkitd > /tmp/polkitd.log 2>&1 &
+  # Wait for this polkitd to hold its name. Asking polkit first would have D-Bus start another,
+  # without the stand-in.
+  for _ in $(seq 100); do
+    dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:org.freedesktop.PolicyKit1 2> /dev/null | grep -q "boolean true" && break
+    sleep 0.2
+  done
+  pkaction --action-id com.eliroizman.writan.update --verbose | grep -q "org.freedesktop.policykit.exec.path -> /usr/lib/writan/pacman-update"
+  # A process of user $1, named after the session it stands for.
+  as_user() {
+    cp /usr/bin/sleep "/tmp/$2"
+    su "$1" -s /bin/bash -c "\"/tmp/$2\" 300 > /dev/null 2>&1 & echo \$!"
+  }
+  check() { set +e; pkcheck --action-id "$1" --process "$2" > /dev/null 2>&1; echo $?; set -e; }
+  at_machine="$(as_user person s-local-active)"
+  switched_away="$(as_user away s-local-idle)"
+  over_ssh="$(as_user person s-remote)"
+  no_session="$(as_user person s-none)"
+  # pkcheck: 0 is allowed, 2 needs a password.
+  results="$(check com.eliroizman.writan.update "$at_machine") $(check com.eliroizman.writan.update "$switched_away") $(check com.eliroizman.writan.update "$over_ssh") $(check com.eliroizman.writan.update "$no_session") $(check org.freedesktop.policykit.exec "$at_machine")"
+  echo "polkit: at the machine, switched away, over SSH, no session, other pkexec: $results"
+  if [ "$results" != "0 2 2 2 2" ]; then
+    tail -n 80 /tmp/polkitd.log >&2
+    ps -o pid,user,comm -p "$at_machine,$switched_away,$over_ssh,$no_session" >&2 || true
+    echo "polkit didn'\''t apply the Omarchy rule as it should" >&2
+    exit 1
+  fi
+  echo "polkit lets the person at the machine run the update helper without a password, and asks everyone else"
+
+  # Plain Arch: no rule, so the action'\''s own default, a password, applies at the machine too.
+  rm /etc/polkit-1/rules.d/49-writan-update.rules
+  sleep 2
+  without="$(check com.eliroizman.writan.update "$at_machine")"
+  if [ "$without" != 2 ]; then
+    echo "without the rule, polkit gave $without for the person at the machine" >&2
+    exit 1
+  fi
+  echo "without the rule, as on plain Arch, polkit asks for a password"
+'
 
 python3 "$scripts/check-debian-repack.py"
