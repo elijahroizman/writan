@@ -122,7 +122,10 @@ export async function writeFile(
   bytes: Uint8Array,
   opts: { history?: boolean; label?: string; noClobber?: boolean; expectedSha256?: string } = {},
 ): Promise<string | undefined> {
-  if (mobile) return (await import('../mobile/files')).write(path, bytes).then(() => undefined)
+  if (mobile) {
+    await (await import('../mobile/files')).write(path, bytes)
+    return undefined
+  }
   if (!isTauri) {
     if (opts.history) browserHistory(path, bytes, opts.label)
     browserFiles.set(path, bytes)

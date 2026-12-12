@@ -107,6 +107,7 @@ const EMPTY_STATE: WordState = {
 }
 
 export class WordEngine extends OfficeEngineBase<WordDoc> {
+  readingWidth = 0
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
   state: WordState = EMPTY_STATE
@@ -160,8 +161,13 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       if (fonts.length) await preloadFonts(fonts)
       t('doc fonts')
-      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       const e = track(new WordEngine(doc, release))
+      // Exports, printing and other consumers always use the original paper size.
+      if (import.meta.env.VITE_MOBILE === '1' && progressive && innerWidth < 740) {
+        e.readingWidth = Math.round(innerWidth / 1.22)
+        doc.setReadingWidth(e.readingWidth)
+      }
+      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')

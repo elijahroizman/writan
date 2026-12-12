@@ -22,9 +22,9 @@ import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
 
 /** Space above the first page and between pages, before zoom. */
-const TOP = 24
+const TOP = import.meta.env.VITE_MOBILE === '1' ? 0 : 24
 const GAP = 16
-const SIDE = 24
+const SIDE = import.meta.env.VITE_MOBILE === '1' ? 0 : 24
 /** Pages this far beyond the screen stay drawn; further ones are dropped. */
 const KEEP = 3
 
@@ -280,7 +280,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     input.style.left = pageX(page, x)
     input.style.top = `${(tops[page] ?? 0) + cy * zoom}px`
     input.style.height = `${h * zoom}px`
-    input.style.fontSize = `${Math.max(10, h * zoom * 0.75)}px`
+    input.style.fontSize = `${Math.max(import.meta.env.VITE_MOBILE === '1' ? 16 : 10, h * zoom * 0.75)}px`
   }
 
   /** Scrolls the caret into view. */

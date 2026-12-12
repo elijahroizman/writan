@@ -1,4 +1,4 @@
-import { Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
+import { List, SlidersHorizontal, Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -128,6 +128,7 @@ export function Workbench({
   const history = usePartHistoryShown(tab.id)
   const leftOpen = left != null && (split ? split.left : leftShown)
   const rightOpen = history || agents || (right != null && (split ? split.right : rightShown))
+  const mobile = import.meta.env.VITE_MOBILE === '1'
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -143,9 +144,10 @@ export function Workbench({
   )
 
   return (
-    <div className="workbench">
+    <div className="workbench" data-kind={mobile ? tab.kind : undefined}>
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
+          {mobile && <button className="m-sheet-close" aria-label="Close navigation" onClick={() => useWorkspace.getState().toggleLeft()}><X /></button>}
           <div className="sidebar-scroll">{left}</div>
           <Resizer side="left" />
         </aside>
@@ -157,11 +159,16 @@ export function Workbench({
         </div>
         <footer className="panel-foot">
           {leftFooter && <div className="panel-foot-status">{leftFooter}</div>}
+          {mobile && left != null && <button aria-label="Navigate" onClick={() => useWorkspace.getState().toggleLeft()}><List /></button>}
           <div className="panel-foot-end" ref={setFoot} />
+          {mobile && right != null && <button aria-label="Tools" onClick={() => useWorkspace.getState().toggleRight()}>
+            {tab.kind === 'docx' || tab.kind === 'md' ? 'Aa' : <SlidersHorizontal />}
+          </button>}
         </footer>
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
+          {mobile && <button className="m-sheet-close" aria-label="Close tools" onClick={() => useWorkspace.getState().toggleRight()}><X /></button>}
           <div className="sidebar-scroll">
             {history ? (
               <Suspense fallback={null}>
@@ -415,6 +422,7 @@ export function ZoomControls({
   onReset: () => void
   resetLabel?: string
 }) {
+  if (import.meta.env.VITE_MOBILE === '1') return null
   return (
     <>
       <IconButton label={shortcut('Zoom out (⌘−)')} size="sm" onClick={onZoomOut} disabled={!canZoomOut}>

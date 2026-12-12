@@ -5,7 +5,7 @@ import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { Copy, Printer } from 'lucide-react'
+import { BookOpen, CodeXml, Copy, Printer } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
@@ -103,7 +103,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes && innerWidth < 700 ? 'write' : initialView(!!tab.bytes))
+  const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes ? 'write' : initialView(!!tab.bytes))
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -656,7 +656,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         markSaved: () => {
           if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
-        viewMode: (next) => setMode((m) => nextView(m, next)),
+        viewMode: (next) => setMode((m) => {
+          const target = nextView(m, next)
+          return import.meta.env.VITE_MOBILE === '1' && target === 'split' ? 'write' : target
+        }),
         preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
@@ -666,7 +669,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         replace: () => {
           const view = viewRef.current
           if (!view) return
-          if (mode === 'read') setMode('split')
+          if (mode === 'read') setMode(import.meta.env.VITE_MOBILE === '1' ? 'write' : 'split')
           setFindOpen(false)
           requestAnimationFrame(() => focusReplace(view))
         },
@@ -797,7 +800,12 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         current={findState?.current ?? null}
       />
       <CanvasBar>
-        <ViewSwitch mode={mode} setMode={setMode} />
+        {import.meta.env.VITE_MOBILE === '1' ? (
+          <>
+            <button aria-label="Read" aria-pressed={mode === 'read'} onClick={() => setMode('read')}><BookOpen /></button>
+            <button aria-label="Edit source" aria-pressed={mode === 'write'} onClick={() => setMode('write')}><CodeXml /></button>
+          </>
+        ) : <ViewSwitch mode={mode} setMode={setMode} />}
       </CanvasBar>
     </Workbench>
   )

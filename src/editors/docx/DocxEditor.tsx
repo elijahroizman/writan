@@ -1,4 +1,7 @@
 import {
+  FileText,
+  Smartphone,
+  MessageCirclePlus,
   AlignCenter,
   AlignJustify,
   AlignLeft,
@@ -84,7 +87,7 @@ import {
 import { usePinchZoom } from '../../lib/pinch'
 import { isMac, openExternal, shortcut } from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { useCollab } from '../../collab/state'
@@ -171,6 +174,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }, [shared, editor, tab.id])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
   const zoom = useZoom()
+  const [paper, setPaper] = useState(() => innerWidth >= 740)
   const search = useDocumentSearch()
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; initialSpec: LatexMathSpec } | null>(null)
@@ -527,10 +531,29 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       />
       <CanvasBar>
         <UndoRedo />
+        {import.meta.env.VITE_MOBILE === '1' ? (
+          <>
+            <ImageInsertTrigger><ImageIcon size={21} /><span className="sr-label">Insert image</span></ImageInsertTrigger>
+            <IconButton label="Add comment" onClick={() => getEditor(tab.id)?.actions?.['docx.comment']?.()}><MessageCirclePlus /></IconButton>
+            <IconButton label={paper ? 'Mobile view' : 'Print layout'} onClick={() => {
+              if (!editor) return
+              const width = stageRef.current?.clientWidth || innerWidth
+              editor.readingWidth = paper ? Math.min(680, Math.round(width / 1.22)) : 0
+              editor.doc.setReadingWidth(editor.readingWidth)
+              editor.refresh(true)
+              const pageWidth = editor.sizes[0]?.[0] || width
+              zoom.fitPage(width, pageWidth)
+              setPaper(!paper)
+            }}>{paper ? <Smartphone/> : <FileText/>}</IconButton>
+          </>
+        ) : (
+          <>
         <span className="sep" />
         <PageReadout total={totalPages} />
         <PageColorsButton />
         <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
+          </>
+        )}
       </CanvasBar>
     </Workbench>
   )

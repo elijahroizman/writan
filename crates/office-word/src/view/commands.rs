@@ -2225,6 +2225,9 @@ impl WordView {
     /// The page setup of the caret's section.
     pub fn page_setup(&self) -> crate::sections::Section {
         let i = self.sections.iter().position(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last).unwrap_or(0);
+        if self.reading_width.is_some() {
+            return crate::sections(&self.doc).into_iter().nth(i).unwrap_or_default();
+        }
         self.sections.get(i).map(|s| s.section.clone()).unwrap_or_default()
     }
 

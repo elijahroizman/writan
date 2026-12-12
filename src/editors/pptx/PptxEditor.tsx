@@ -53,6 +53,7 @@ import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
+import { SlideImage } from '../../engine/slides/SlideImage'
 import { SlideStrip } from './SlideStrip'
 import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
 import type { Deck } from './types'
@@ -760,7 +761,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         <SlideCanvas
           engine={engine}
           scale={scale}
-          padding={40}
+          padding={import.meta.env.VITE_MOBILE === '1' ? 16 : 40}
           active={active}
           onContextMenu={canvasCb.onContextMenu}
           viewportRef={viewportRef}
@@ -770,6 +771,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           frameOverlay={frameOverlay}
         />
       </div>
+      {import.meta.env.VITE_MOBILE === '1' && <MobileSlides engine={engine} go={barCb.go}/>}
       {notesOpen && <DeckNotesPane engine={engine} />}
       <FindBar
         open={!!findOpen}
@@ -819,6 +821,21 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       )}
     </Workbench>
   )
+}
+
+function MobileSlides({ engine, go }: { engine: SlidesEngine; go: (index: number) => void }) {
+  const { slides, active } = useEngineSelector(engine, e => ({ slides: e.slides, active: e.state.active }), null)!
+  const current = useRef<HTMLButtonElement>(null)
+  useEffect(() => current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active])
+  return <nav className="m-slides" aria-label="Slides">
+    {slides.map((s, i) => (
+      <button key={s.id} ref={active === i ? current : undefined} aria-current={active === i} onClick={() => go(i)}>
+        <SlideImage engine={engine} index={i} revision={s.revision} width={86} />
+        {i + 1}
+      </button>
+    ))}
+    <button aria-label="Add slide" onClick={() => engine.run({ cmd: 'addSlide', after: active, layout: null })}><Plus /></button>
+  </nav>
 }
 
 const DeckSidebar = memo(function DeckSidebar({

@@ -149,6 +149,8 @@ pub struct WordView {
     pub(crate) cache: Cache,
     pub(crate) specs: resolve::SpecCache,
     pub(crate) sections: Vec<SectionFlow>,
+    /// Display width for phone editing. Never written into a document section.
+    reading_width: Option<u32>,
     pub(crate) pages: Vec<Page>,
     pub(crate) pagination_cache: paginate::PaginationCache,
     pub(crate) labels: HashMap<Path, String>,
@@ -463,6 +465,7 @@ impl WordView {
             cache: Cache::new(),
             specs: Default::default(),
             sections: Vec::new(),
+            reading_width: None,
             pages: Vec::new(),
             pagination_cache: paginate::PaginationCache::default(),
             labels: HashMap::new(),
@@ -567,6 +570,15 @@ impl WordView {
     /// How many page sections the document declares.
     pub fn section_count(&self) -> usize {
         crate::sections(&self.doc).len()
+    }
+
+    /// Rewrap the page for a narrow viewport. Zero restores the document's own paper.
+    pub fn set_reading_width(&mut self, width: u32) {
+        let next = (width != 0).then(|| width.clamp(240, 720));
+        if next != self.reading_width {
+            self.reading_width = next;
+            self.fonts_changed();
+        }
     }
 
     /// Lays the document out again where it changed.
@@ -689,7 +701,7 @@ impl WordView {
                 let hi = (end as usize).saturating_add(1).min(body.len());
                 body[lo..hi].iter().all(|b| !matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some()))
             });
-        let (sections, places) = if single_section_fast {
+        let (mut sections, places) = if single_section_fast {
             (vec![self.sections[0].section.clone()], vec![None])
         } else {
             let places = section_ends(&self.doc);
@@ -708,6 +720,19 @@ impl WordView {
                 .collect();
             (sections, places)
         };
+        if let Some(width) = self.reading_width {
+            use office_core::units::Emu;
+            for section in &mut sections {
+                section.page_width = Emu::from_pixels(width as f64);
+                section.margin_left = Emu::from_pixels(18.0);
+                section.margin_right = section.margin_left;
+                section.margin_top = Emu::from_pixels(24.0);
+                section.margin_bottom = section.margin_top;
+                section.header = Emu::from_pixels(4.0);
+                section.footer = section.header;
+                section.columns = 1;
+            }
+        }
         let mut ranges = Vec::with_capacity(sections.len());
         let mut first = 0u32;
         for i in 0..sections.len() {

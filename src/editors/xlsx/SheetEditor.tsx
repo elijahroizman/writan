@@ -154,7 +154,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const markDirty = useWorkspace((s) => s.markDirty)
   const [editing, setEditing] = useState<string | null>(null)
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
-  const [zoom, setZoom] = useState(1)
+  const [zoom, setZoom] = useState(import.meta.env.VITE_MOBILE === '1' ? 1.35 : 1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
@@ -741,6 +741,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             workbookSource={workbookSource}
           />
         </div>
+        {import.meta.env.VITE_MOBILE === '1' && tab.kind === 'xlsx' && (
+          <nav className="m-sheets" aria-label="Worksheets">
+            {engine.sheets.map((s, i) => !s.hidden && (
+              <button key={i} aria-current={sheet === i} onClick={() => stableSidebar.onOpenSheet(i)}>{s.name}</button>
+            ))}
+            <button aria-label="New sheet" onClick={stableSidebar.onAddSheet}><Plus size={20} /></button>
+          </nav>
+        )}
       </div>
       <FindBar
         open={!!findOpen}
