@@ -24,7 +24,7 @@ const { data, included } = await get('builds?filter[app]=' + apps[0].id + '&sort
 const ios = new Map(included.filter((t) => t.attributes.platform === 'IOS').map((t) => [t.id, t.attributes.version]))
 const train = (b) => ios.get(b.relationships.preReleaseVersion.data?.id)
 const version = train(data.find(train))
-const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version))) + 1
+const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version.split(".")[0]))) + 1
 if (!Number.isSafeInteger(build) || !/^\d+(\.\d+){1,2}$/.test(version)) throw Error('Expected an existing iOS train with integer builds')
 console.log('Preparing', bundle, version, 'build', build)
 appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nbuild=' + build + '\n')
