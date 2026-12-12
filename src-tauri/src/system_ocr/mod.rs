@@ -25,14 +25,13 @@ use windows as engine;
 mod engine {
     use super::{Gray, Plan, RawLine};
 
-    pub fn read(_: &Gray, _: &[String], _careful: bool) -> Result<Vec<RawLine>, String> {
+    pub fn read(_: &Gray, _: &[String]) -> Result<Vec<RawLine>, String> {
         Err("This system has no text recognition of its own.".into())
     }
     pub fn plan() -> Plan {
         Plan {
             max_side: u32::MAX,
             good_confidence: 45.0,
-            careful_below: None,
         }
     }
     pub fn languages() -> Vec<String> {
@@ -47,8 +46,6 @@ pub struct Plan {
     pub max_side: u32,
     /// How sure a reading of the upright page has to be to keep it without trying it turned.
     pub good_confidence: f64,
-    /// Pages are read quickly first, and again carefully when that's less sure than this.
-    pub careful_below: Option<f64>,
 }
 
 /// An 8-bit grayscale picture, one byte per pixel, rows top to bottom.
@@ -357,6 +354,97 @@ fn shrink(gray: &Gray, max_side: u32) -> (Gray, f64) {
     )
 }
 
+/// A copy `factor` times the size, each pixel blended from the four nearest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resize(gray: &Gray, factor: f64) -> Gray {
+    let width = ((gray.width as f64 * factor).round() as u32).max(1);
+    let height = ((gray.height as f64 * factor).round() as u32).max(1);
+    let (sw, sh) = (gray.width as usize, gray.height as usize);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..height {
+        let sy = ((y as f64 + 0.5) / factor - 0.5).clamp(0.0, (sh - 1) as f64);
+        let (y0, fy) = (sy as usize, sy.fract());
+        let y1 = (y0 + 1).min(sh - 1);
+        for x in 0..width {
+            let sx = ((x as f64 + 0.5) / factor - 0.5).clamp(0.0, (sw - 1) as f64);
+            let (x0, fx) = (sx as usize, sx.fract());
+            let x1 = (x0 + 1).min(sw - 1);
+            let p = |x: usize, y: usize| gray.pixels[y * sw + x] as f64;
+            let top = p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx;
+            let bottom = p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx;
+            pixels.push((top * (1.0 - fy) + bottom * fy).round() as u8);
+        }
+    }
+    Gray {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Faint text made dark: the paper (the most common shade, when it's light) becomes white and
+/// the darkest hundredth of the page black.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn stretch_contrast(gray: &Gray) -> Option<Gray> {
+    let mut counts = [0usize; 256];
+    for &p in &gray.pixels {
+        counts[p as usize] += 1;
+    }
+    let paper = (0..256).max_by_key(|&v| counts[v]).unwrap_or(255);
+    let mut seen = 0;
+    let dark = (0..256)
+        .find(|&v| {
+            seen += counts[v];
+            seen * 100 >= gray.pixels.len()
+        })
+        .unwrap_or(0);
+    // Dark paper, or text that's dark already.
+    if paper < 128 || dark < 64 || paper <= dark + 16 {
+        return None;
+    }
+    let (dark, paper) = (dark as f64, paper as f64);
+    let map: Vec<u8> = (0..256)
+        .map(|v| ((v as f64 - dark) / (paper - dark) * 255.0).clamp(0.0, 255.0) as u8)
+        .collect();
+    Some(Gray {
+        width: gray.width,
+        height: gray.height,
+        pixels: gray.pixels.iter().map(|&p| map[p as usize]).collect(),
+    })
+}
+
+/// The typical height of the lines, in pixels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn line_height(lines: &[RawLine]) -> Option<f64> {
+    let mut heights: Vec<f64> = lines.iter().map(|l| l.quad.height()).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.get(heights.len() / 2).copied()
+}
+
+/// Lines read from a copy `factor` times the size, boxed on the original.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn unscale(lines: Vec<RawLine>, factor: f64) -> Vec<RawLine> {
+    let back = |p: Pt| Pt {
+        x: p.x / factor,
+        y: p.y / factor,
+    };
+    lines
+        .into_iter()
+        .map(|line| RawLine {
+            quad: line.quad.map(back),
+            words: line
+                .words
+                .into_iter()
+                .map(|word| RawWord {
+                    quad: word.quad.map(back),
+                    ..word
+                })
+                .collect(),
+            ..line
+        })
+        .collect()
+}
+
 /// `gray` turned `rotation` degrees clockwise.
 fn rotate(gray: &Gray, rotation: u32) -> Gray {
     let (w, h) = (gray.width as usize, gray.height as usize);
@@ -605,12 +693,11 @@ fn layout(lines: Vec<RawLine>, to_page: impl Fn(Pt) -> Pt) -> (Vec<Block>, Strin
     (blocks, text)
 }
 
-/// Reads a page with `read`, which reads carefully when its last argument is true.
 fn recognize_gray(
     gray: &Gray,
     langs: &[String],
     plan: Plan,
-    read: &mut impl FnMut(&Gray, &[String], bool) -> Result<Vec<RawLine>, String>,
+    read: &mut impl FnMut(&Gray, &[String]) -> Result<Vec<RawLine>, String>,
 ) -> Result<Page, String> {
     let start = Instant::now();
     let (width, height) = (gray.width, gray.height);
@@ -625,17 +712,7 @@ fn recognize_gray(
     };
     if has_ink(gray) {
         let (small, scale) = shrink(gray, plan.max_side);
-        let (mut lines, rotation) =
-            read_turned(&small, plan.good_confidence, &mut |g| read(g, langs, false))?;
-        if plan
-            .careful_below
-            .is_some_and(|below| mean_confidence(&lines) < below)
-        {
-            let careful = read(&rotate(&small, rotation), langs, true)?;
-            if score(&careful) >= score(&lines) {
-                lines = careful;
-            }
-        }
+        let (lines, rotation) = read_turned(&small, plan.good_confidence, &mut |g| read(g, langs))?;
         page.mean_confidence = mean_confidence(&lines);
         let (w, h) = (small.width as f64, small.height as f64);
         let (blocks, text) = layout(lines, |p| {
@@ -701,7 +778,6 @@ mod tests {
     const PLAN: Plan = Plan {
         max_side: 1000,
         good_confidence: 45.0,
-        careful_below: None,
     };
 
     fn word(text: &str, x: f64, y: f64, w: f64, h: f64) -> RawWord {
@@ -819,7 +895,7 @@ mod tests {
             pixels: vec![0; 20_000],
         };
         let mut seen = Vec::new();
-        let page = recognize_gray(&gray, &[], PLAN, &mut |g, _, _| {
+        let page = recognize_gray(&gray, &[], PLAN, &mut |g, _| {
             seen.push((g.width, g.height));
             Ok(if g.width == 200 && seen.len() == 2 {
                 vec![line(vec![
@@ -860,7 +936,7 @@ mod tests {
             pixels: vec![0; 30_000],
         };
         let calls = std::cell::Cell::new(0);
-        let mut read = |_: &Gray, _: &[String], _: bool| {
+        let mut read = |_: &Gray, _: &[String]| {
             calls.set(calls.get() + 1);
             Ok(vec![line(vec![word(
                 "Plenty of readable text on this page",
@@ -884,32 +960,37 @@ mod tests {
     }
 
     #[test]
-    fn unsure_pages_are_read_again_carefully() {
+    fn resizing_and_faint_text() {
         let gray = Gray {
-            width: 300,
-            height: 100,
-            pixels: vec![0; 30_000],
+            width: 4,
+            height: 2,
+            pixels: vec![0, 100, 200, 250, 0, 100, 200, 250],
         };
-        let mut passes = Vec::new();
-        let plan = Plan {
-            careful_below: Some(80.0),
-            ..PLAN
+        let big = resize(&gray, 2.0);
+        assert_eq!((big.width, big.height), (8, 4));
+        assert_eq!((big.pixels[0], big.pixels[7]), (0, 250));
+        let small = resize(&gray, 0.5);
+        assert_eq!((small.width, small.height), (2, 1));
+
+        // Gray ink on gray paper.
+        let mut pixels = vec![236u8; 1000];
+        pixels[..50].fill(168);
+        let faint = Gray {
+            width: 100,
+            height: 10,
+            pixels,
         };
-        let page = recognize_gray(&gray, &[], plan, &mut |_, _, careful| {
-            passes.push(careful);
-            let mut words = vec![word(
-                "Plenty of readable text on this page for everyone",
-                0.0,
-                0.0,
-                200.0,
-                20.0,
-            )];
-            words[0].confidence = if careful { 95.0 } else { 60.0 };
-            Ok(vec![line(words)])
-        })
-        .unwrap();
-        assert_eq!(passes, [false, true]);
-        assert_eq!(page.mean_confidence, 95.0);
+        let dark = stretch_contrast(&faint).unwrap();
+        assert_eq!((dark.pixels[0], dark.pixels[999]), (0, 255));
+        // Black text needs nothing.
+        let mut pixels = vec![255u8; 1000];
+        pixels[..50].fill(0);
+        let black = Gray {
+            width: 100,
+            height: 10,
+            pixels,
+        };
+        assert!(stretch_contrast(&black).is_none());
     }
 
     #[test]

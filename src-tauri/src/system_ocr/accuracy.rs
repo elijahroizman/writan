@@ -120,7 +120,7 @@ fn peak_memory() -> f64 {
 fn measure(
     scans: &[(Scan, Gray, Vec<String>)],
     plan: Plan,
-    read: &mut impl FnMut(&Gray, &[String], bool) -> Result<Vec<RawLine>, String>,
+    read: &mut impl FnMut(&Gray, &[String]) -> Result<Vec<RawLine>, String>,
 ) -> Vec<(Page, f64)> {
     recognize_gray(&scans[0].1, &scans[0].2, plan, read).unwrap();
     scans
@@ -179,72 +179,58 @@ fn system_ocr_reads_the_fixture_scans() {
 #[test]
 #[ignore]
 fn vision_variants() {
-    use super::macos::{read_with, Options};
+    use super::macos::{read_with, read_with_strategy, Options, Strategy, STRATEGY};
     let scans = scans();
-    let o = |fast, correction, reuse| Options {
-        fast,
-        correction,
-        reuse,
+    let plan = super::macos::plan();
+    let accurate = Options {
+        fast: false,
+        correction: true,
+        reuse: true,
     };
-    let plan = |max_side, careful_below| Plan {
-        max_side,
-        good_confidence: 45.0,
-        careful_below,
+    let uncorrected = Options {
+        correction: false,
+        ..accurate
     };
-    let accurate = o(false, true, true);
-    let variants = [
-        ("accurate", plan(6000, None), accurate, accurate),
+    let with = |change: &dyn Fn(&mut Strategy)| {
+        let mut strategy = STRATEGY;
+        change(&mut strategy);
+        strategy
+    };
+    let variants: Vec<(&str, Option<Strategy>)> = vec![
+        ("accurate only", None),
+        ("strategy", Some(STRATEGY)),
+        ("no contrast", Some(with(&|s| s.contrast = false))),
+        ("small text 20 px", Some(with(&|s| s.small_text_px = 20.0))),
+        ("small text 32 px", Some(with(&|s| s.small_text_px = 32.0))),
         (
-            "accurate, new request",
-            plan(6000, None),
-            o(false, true, false),
-            o(false, true, false),
+            "fast without correction",
+            Some(with(&|s| s.fast.correction = false)),
         ),
         (
-            "accurate, no correction",
-            plan(6000, None),
-            o(false, false, true),
-            o(false, false, true),
-        ),
-        ("accurate, 2000 px", plan(2000, None), accurate, accurate),
-        ("accurate, 1600 px", plan(1600, None), accurate, accurate),
-        ("accurate, 1200 px", plan(1200, None), accurate, accurate),
-        ("fast", plan(6000, None), o(true, true, true), accurate),
-        (
-            "fast, no correction",
-            plan(6000, None),
-            o(true, false, true),
-            accurate,
+            "accurate at 24 px lines",
+            Some(with(&|s| s.accurate_line_px = 24.0)),
         ),
         (
-            "fast, 1600 px",
-            plan(1600, None),
-            o(true, true, true),
-            accurate,
+            "accurate at 32 px lines",
+            Some(with(&|s| s.accurate_line_px = 32.0)),
         ),
         (
-            "fast, then accurate < 60",
-            plan(6000, Some(60.0)),
-            o(true, true, true),
-            accurate,
+            "accurate at 40 px lines",
+            Some(with(&|s| s.accurate_line_px = 40.0)),
         ),
         (
-            "fast, then accurate < 80",
-            plan(6000, Some(80.0)),
-            o(true, true, true),
-            accurate,
+            "accurate uncorrected, 32 px lines",
+            Some(with(&|s| {
+                s.accurate = uncorrected;
+                s.accurate_line_px = 32.0;
+            })),
         ),
         (
-            "fast, then accurate < 60, 1600 px",
-            plan(1600, Some(60.0)),
-            o(true, true, true),
-            accurate,
-        ),
-        (
-            "fast no correction, then accurate < 60",
-            plan(6000, Some(60.0)),
-            o(true, false, true),
-            accurate,
+            "accurate uncorrected, 24 px lines",
+            Some(with(&|s| {
+                s.accurate = uncorrected;
+                s.accurate_line_px = 24.0;
+            })),
         ),
     ];
     let mut header = "| Variant | Total ms | Worst CER |".to_owned();
@@ -254,9 +240,10 @@ fn vision_variants() {
         rule += " ---: |";
     }
     let mut rows = vec![header, rule];
-    for (name, plan, quick, careful) in variants {
-        let results = measure(&scans, plan, &mut |g, l, c| {
-            read_with(g, l, if c { careful } else { quick })
+    for (name, strategy) in variants {
+        let results = measure(&scans, plan, &mut |g, l| match strategy {
+            Some(strategy) => read_with_strategy(g, l, strategy),
+            None => read_with(g, l, accurate),
         });
         let mut row = String::new();
         let (mut total, mut worst) = (0.0, 0.0f64);
@@ -264,11 +251,7 @@ fn vision_variants() {
             let (cer, _) = error_rates(&scan.text, &page.text);
             total += ms;
             worst = worst.max(cer);
-            row += &format!(
-                " {ms:.0} ms, {:.1}%, {:.0} |",
-                cer * 100.0,
-                page.mean_confidence
-            );
+            row += &format!(" {ms:.0} ms, {:.1}% |", cer * 100.0);
         }
         rows.push(format!(
             "| {name} | {total:.0} | {:.1}% |{row}",
@@ -277,4 +260,27 @@ fn vision_variants() {
         println!("{}", rows.last().unwrap());
     }
     println!("{}", rows.join("\n"));
+
+    // Pages read side by side: the time per page when several are read at once.
+    for threads in [1, 2, 3, 4] {
+        let start = std::time::Instant::now();
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let next = pages.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, gray, langs)) = scans.get(next % scans.len()) else {
+                        break;
+                    };
+                    if next >= scans.len() * 2 {
+                        break;
+                    }
+                    recognize_gray(gray, langs, plan, &mut |g, l| read_with(g, l, accurate))
+                        .unwrap();
+                });
+            }
+        });
+        let per_page = start.elapsed().as_secs_f64() * 1000.0 / (scans.len() * 2) as f64;
+        println!("Accurate, {threads} at once: {per_page:.0} ms per page");
+    }
 }
