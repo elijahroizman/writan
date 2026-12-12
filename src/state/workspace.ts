@@ -936,7 +936,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             }
             const history = useSettings.getState().history
             let writtenDigest: string | undefined
-            if (platform.isTauri && savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
+            if (savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
               const known = disk.get(tab.id)!
               const expectedSha256 = 'digest' in known ? known.digest : await digest(known.bytes)
               try {

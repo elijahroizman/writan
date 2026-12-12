@@ -107,6 +107,7 @@ export async function readFile(path: string): Promise<Uint8Array> {
 let casWriteSupported: boolean | null = null
 
 export async function supportsCasWrite(): Promise<boolean> {
+  if (mobile) return (await import('../mobile/device')).native
   if (!isTauri) return false
   if (casWriteSupported !== null) return casWriteSupported
   try {
@@ -127,10 +128,7 @@ export async function writeFile(
   bytes: Uint8Array,
   opts: { history?: boolean; label?: string; noClobber?: boolean; expectedSha256?: string } = {},
 ): Promise<string | undefined> {
-  if (mobile) {
-    await (await import('../mobile/files')).write(path, bytes)
-    return undefined
-  }
+  if (mobile) return (await import('../mobile/files')).write(path, bytes, opts.expectedSha256)
   if (!isTauri) {
     if (opts.history) browserHistory(path, bytes, opts.label)
     browserFiles.set(path, bytes)

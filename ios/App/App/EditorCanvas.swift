@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import UniformTypeIdentifiers
 import Security
+import CryptoKit
 
 // Retain the old origin so upgrades can read the existing theme, name and pairing records.
 private let origin = URL(string: "capacitor://localhost/")!
@@ -124,6 +125,7 @@ private actor OutputFiles {
         let file: URL
         let handle: FileHandle
         let sharing: Bool
+        var digest = SHA256()
     }
     private var active = [String:Output]()
 
@@ -136,11 +138,27 @@ private actor OutputFiles {
 
     func reset() { for id in Array(active.keys) { abort(id) } }
 
-    func append(_ id: String, name: String, encoded: String, sharing: Bool, last: Bool) throws -> URL? {
+    private static func hex(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // Check the current file here so autosave never has to send it back through WebKit.
+    private static func matches(_ url: URL, _ expected: String) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 256 * 1024), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        return hex(hash.finalize()) == expected
+    }
+
+    func append(_ id: String, name: String, encoded: String, sharing: Bool, last: Bool, expected: String?) throws -> (URL?, String?) {
         let manager = FileManager.default
-        let target = try LibraryFiles.local(name)
         guard encoded.utf8.count <= 1_048_576, let bytes = Data(base64Encoded: encoded) else { throw CocoaError(.fileReadCorruptFile) }
         if active[id] == nil {
+            _ = try LibraryFiles.local(name)
             let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try manager.createDirectory(at: directory, withIntermediateDirectories: false)
             let file = directory.appendingPathComponent(name)
@@ -153,15 +171,29 @@ private actor OutputFiles {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         try output.handle.write(contentsOf: bytes)
-        guard last else { return nil }
+        if !sharing { active[id]?.digest.update(data: bytes) }
+        guard last else { return (nil, nil) }
         try output.handle.close()
+        var saved: String?
         if !sharing {
-            if manager.fileExists(atPath: target.path) { _ = try manager.replaceItemAt(target, withItemAt: output.file) }
-            else { try manager.moveItem(at: output.file, to: target) }
+            let target = try LibraryFiles.local(name)
+            var failure: NSError?
+            var writeError: Error?
+            NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &failure) { url in
+                do {
+                    if let expected, try !Self.matches(url, expected) {
+                        throw NSError(domain: "Writan", code: 1, userInfo: [NSLocalizedDescriptionKey: "__WRITAN_CONFLICT__"])
+                    }
+                    if manager.fileExists(atPath: url.path) { _ = try manager.replaceItemAt(url, withItemAt: output.file) }
+                    else { try manager.moveItem(at: output.file, to: url) }
+                } catch { writeError = error }
+            }
+            if let error = writeError ?? failure { throw error }
+            if let digest = active[id]?.digest { saved = Self.hex(digest.finalize()) }
             try? manager.removeItem(at: output.file.deletingLastPathComponent())
         }
         active.removeValue(forKey: id)
-        return sharing ? output.file : target
+        return (sharing ? output.file : nil, saved)
     }
 }
 
@@ -319,9 +351,10 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                 }
                 Task {
                     do {
-                        let file = try await outputs.append(id, name: name, encoded: encoded, sharing: event == "share", last: last)
-                        if event == "share", let file { share(file) }
-                        reply(file?.path, nil)
+                        let (file, digest) = try await outputs.append(id, name: name, encoded: encoded,
+                            sharing: event == "share", last: last, expected: body["expectedSha256"] as? String)
+                        if let file { share(file) }
+                        reply(digest, nil)
                     } catch {
                         await outputs.abort(id)
                         reply(nil, error.localizedDescription)

@@ -44,7 +44,7 @@ struct DocumentHeader: View {
 
 struct EditorTools: View {
     @ObservedObject var model: Workspace
-    private let symbols = [
+    private static let symbols = [
         "Undo":"arrow.uturn.backward", "Outline":"list.bullet.indent", "Insert":"plus", "Comments":"bubble.left",
         "Edit":"square.and.pencil", "Hide keyboard":"keyboard.chevron.compact.down", "Bold":"bold",
         "Italic":"italic", "Underline":"underline", "Formula":"sum", "Rows and columns":"arrow.up.arrow.down",
@@ -110,7 +110,7 @@ struct EditorTools: View {
                     }
                 } label: {
                     Group {
-                        if let symbol = symbols[tool.label] { Image(systemName: symbol) }
+                        if let symbol = Self.symbols[tool.label] { Image(systemName: symbol) }
                         else { Text(["Format","Number format"].contains(tool.label) ? "Aa" : tool.label).lineLimit(1).minimumScaleFactor(0.75) }
                     }
                     .font(.system(size: 18, weight: .medium))
@@ -138,7 +138,7 @@ struct EditorTools: View {
                 Menu {
                     ForEach(overflow) { tool in
                         Button { model.send("tool", tool.id) } label: {
-                            Label(tool.label, systemImage: tool.selected ? "checkmark" : symbols[tool.label] ?? "ellipsis")
+                            Label(tool.label, systemImage: tool.selected ? "checkmark" : Self.symbols[tool.label] ?? "ellipsis")
                         }.disabled(tool.disabled)
                     }
                 } label: {

@@ -28,7 +28,7 @@ struct Tool: Identifiable, Decodable, Equatable {
     let color: String?
 }
 
-struct EditorState: Decodable {
+struct EditorState: Decodable, Equatable {
     var tabs: [Document] = []
     var active: String = "home"
     var covered = false
@@ -200,8 +200,8 @@ final class Workspace: ObservableObject {
     func refresh() {
         Task {
             let files = await Task.detached(priority: .userInitiated) { LibraryFiles.list() }.value
-            self.files = files
-            readingLibrary = false
+            if self.files != files { self.files = files }
+            if readingLibrary { readingLibrary = false }
         }
     }
 
@@ -233,8 +233,8 @@ final class Workspace: ObservableObject {
             retryCommand = nil
             opening = command
             loading = true
-            searching = false
-            search = ""
+            if searching { searching = false }
+            if !search.isEmpty { search = "" }
         }
         if !started {
             started = true
@@ -312,8 +312,8 @@ final class Workspace: ObservableObject {
         case "state":
             let next = try decode(EditorState.self, data)
             if next.active != editor.active {
-                tools = []
-                sheets = []
+                if !tools.isEmpty { tools = [] }
+                if !sheets.isEmpty { sheets = [] }
                 if let path = next.current?.path { LibraryFiles.touch(path) }
             }
             if next.current == nil && !next.covered && !home { refresh() }
@@ -321,11 +321,11 @@ final class Workspace: ObservableObject {
                 UserDefaults.standard.set(!next.tabs.isEmpty, forKey: "hasOpenDocuments")
             }
             let closedLast = !editor.tabs.isEmpty && next.tabs.isEmpty && !next.covered
-            editor = next
+            if editor != next { editor = next }
             if closedLast { send("flush", "close") }
             if !home || (ready && opening == nil) {
                 opening = nil
-                loading = false
+                if loading { loading = false }
             }
         case "openFailed":
             opening = nil
@@ -336,8 +336,10 @@ final class Workspace: ObservableObject {
             if data["closing"] as? Bool == true { releaseIdleCanvas() }
         case "tools":
             guard data["id"] as? String == editor.active else { return }
-            tools = try decode([Tool].self, data["tools"] ?? [])
-            sheets = try decode([Tool].self, data["sheets"] ?? [])
+            let buttons = try decode([Tool].self, data["tools"] ?? [])
+            let worksheets = try decode([Tool].self, data["sheets"] ?? [])
+            if tools != buttons { tools = buttons }
+            if sheets != worksheets { sheets = worksheets }
         case "wordState":
             if data["id"] as? String == editor.active { word = try decode(WordState.self, data) }
         case "joined":
