@@ -2,7 +2,7 @@
 //! `node scripts/compare-ocr.mjs` reads with Tesseract. Run with `--nocapture` for the table.
 //! Scans in a language the system doesn't read are left out, as Writan doesn't offer it there.
 
-use super::{engine, pick_languages, recognize_gray, to_gray, Gray, Page, Plan, RawLine};
+use super::{engine, offered, pick_languages, recognize_gray, to_gray, Gray, Page, Plan, RawLine};
 use std::path::PathBuf;
 
 #[derive(serde::Deserialize)]
@@ -68,8 +68,8 @@ fn scans() -> Vec<(Scan, Gray, Vec<String>)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/ocr");
     let scans: Vec<Scan> =
         serde_json::from_slice(&std::fs::read(dir.join("scans.json")).unwrap()).unwrap();
-    let available = engine::languages();
-    println!("The system reads {}", available.join(", "));
+    let available = offered();
+    println!("Writan offers {}", available.join(", "));
     scans
         .into_iter()
         .filter_map(|scan| {

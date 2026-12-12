@@ -127,7 +127,6 @@ fn lerp(a: Pt, b: Pt, t: f64) -> Pt {
 
 /// The languages of `available` that best match `wanted`, in its order: the same tag, or else
 /// the same language (`en-US` for `en-GB`).
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn pick_languages(wanted: &[String], available: &[String]) -> Vec<String> {
     let primary = |tag: &str| tag.split('-').next().unwrap_or("").to_ascii_lowercase();
     let mut picked: Vec<String> = Vec::new();
@@ -387,7 +386,7 @@ fn resize(gray: &Gray, factor: f64) -> Gray {
 }
 
 /// Faint text made dark: the paper (the most common shade, when it's light) becomes white and
-/// the darkest hundredth of the page black.
+/// the darkest five hundredths of a percent black. A page with any black text is left alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn stretch_contrast(gray: &Gray) -> Option<Gray> {
     let mut counts = [0usize; 256];
@@ -399,7 +398,7 @@ fn stretch_contrast(gray: &Gray) -> Option<Gray> {
     let dark = (0..256)
         .find(|&v| {
             seen += counts[v];
-            seen * 100 >= gray.pixels.len()
+            seen * 2000 >= gray.pixels.len()
         })
         .unwrap_or(0);
     // Dark paper, or text that's dark already.
@@ -795,13 +794,29 @@ pub fn ocr_recognize(request: Request<'_>) -> Result<Page, String> {
         bytes,
     )?;
     let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // Only the languages offered, as the system names them.
+    let langs = pick_languages(&langs, &offered());
     recognize_gray(&gray, &langs, engine::plan(), &mut engine::read)
 }
 
-/// The languages the system reads, as BCP 47 tags; none on Linux.
+/// Languages the system reads that Writan doesn't offer with it: Arabic, which Vision reads only
+/// at its slow accurate level, slower than Tesseract did. Left out on Windows too, to match.
+const NOT_OFFERED: &[&str] = &["ar", "ars"];
+
+/// The languages Writan reads with the system's recognition, as BCP 47 tags; none on Linux.
+fn offered() -> Vec<String> {
+    engine::languages()
+        .into_iter()
+        .filter(|tag| {
+            let primary = tag.split('-').next().unwrap_or("").to_ascii_lowercase();
+            !NOT_OFFERED.contains(&primary.as_str())
+        })
+        .collect()
+}
+
 #[tauri::command(async)]
 pub fn ocr_languages() -> Vec<String> {
-    engine::languages()
+    offered()
 }
 
 #[cfg(test)]
@@ -1025,6 +1040,16 @@ mod tests {
             pixels,
         };
         assert!(stretch_contrast(&black).is_none());
+        // Thin black text: few black pixels, more gray ones at its edges.
+        let mut pixels = vec![255u8; 10_000];
+        pixels[..5].fill(0);
+        pixels[5..200].fill(150);
+        let thin = Gray {
+            width: 100,
+            height: 100,
+            pixels,
+        };
+        assert!(stretch_contrast(&thin).is_none());
         // A lone speck goes; a thick line stays.
         let mut pixels = vec![255u8; 100];
         pixels[33] = 0;
