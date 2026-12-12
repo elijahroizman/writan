@@ -75,6 +75,10 @@ Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘].
 
 The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
 
+## Small windows
+
+Writan's layout follows the window's size on every system, down to its smallest, 480 by 360 pixels. When the window is too narrow for the document and both side panels, a panel gives way so the document keeps at least 560 pixels, the inspector first. Show a hidden panel with its button in the tab bar, and the other one gives way instead. Which panels are on for each kind of document doesn't change, so a wider window brings them back. Below 600 pixels wide, the tab in front keeps room for its name, and the autosave status hides (a tab's dot still shows unsaved changes). On Linux, File, View and Help also fold into one menu button. Settings takes the whole of a small window. In a window under 720 pixels tall, a presentation's speaker notes hide so the slide gets the room. Show them with the notes button under the slide.
+
 ## Command palette
 
 ⌘K opens a search box for everything: commands (with their shortcuts), open tabs and recent files. Type a few letters of what you want (“dark”, “new markdown”, “zoom”) and press return. Commands that need a document, such as Find or Zoom in, are greyed out on Home. Start with `>` to search commands only. Commands for the document in front of you, such as Word's Add comment or PowerPoint's Play from start, are listed while that tab is active. It's also in the View menu.
@@ -219,7 +223,7 @@ On [Omarchy](https://omarchy.org), Settings lists an **Omarchy** theme after the
 
 While Writan uses the Omarchy theme, its icon in Omarchy's launcher and dock is drawn like Omarchy's own apps. Under the Papercraft icon set it's the W on its own in the theme's colors, and under Arcade it's the W in pixels. With any other Writan theme, the launcher and dock show Writan's own icon. Switching theme in Writan swaps the icon straight away. For the Omarchy-style icon, Writan adds `~/.config/omarchy/icons/papercraft/writan.svg.tpl` and `~/.config/omarchy/icons/arcade/writan.svg.tpl`, and Omarchy draws them again on every theme switch. Another theme takes those files out again. Writan never changes or deletes a file there it didn't write. The Original icon set always shows Writan's own icon. To keep Writan's own icon under Papercraft or Arcade with the Omarchy theme too, delete that set's file, and Writan won't add it again. To draw your own, edit the file and delete the comment at its top, so Writan leaves it alone. Omarchy 3 has no icon sets and keeps Writan's own icon.
 
-Hyprland tiles windows on Omarchy, so Writan draws no window buttons or title bar area there. Close it with Hyprland's keys (Super+W by default). Writan fits any tile, down to a quarter of the screen. When a tile is too narrow for the document and both side panels, a panel gives way so the document keeps at least 640 pixels, the inspector first. Show a hidden panel with its button in the tab bar, and the other one gives way instead. Below 600 pixels wide, File, View and Help fold into one menu button. On other systems the window keeps its buttons and its minimum size.
+Hyprland tiles windows on Omarchy, so Writan draws no window buttons or title bar area there, and its window can be as small as 360 by 240 pixels. Close it with Hyprland's keys (Super+W by default). The layout fits any tile, as it fits any small window (see [Small windows](#small-windows)).
 
 ### Your own themes
 

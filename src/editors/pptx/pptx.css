@@ -295,9 +295,10 @@
   color: var(--fg-faint);
 }
 
-/* A short Hyprland tile on Omarchy: the notes give the slide most of the height. */
-@media (max-height: 600px) {
-  :root.tiled .notes-pane {
+/* Notes asked for in a short window (they're hidden there until then) leave the slide most of
+   the height. */
+@media (max-height: 720px) {
+  .notes-pane {
     max-height: max(72px, 20vh);
   }
 }

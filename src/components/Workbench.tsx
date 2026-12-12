@@ -8,7 +8,7 @@ import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
-import { isOmarchy, shortcut } from '../lib/platform'
+import { shortcut } from '../lib/platform'
 import { fitPanels, useTileFit } from '../state/tileFit'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
 import { usePartHistoryShown } from '../state/partHistory'
@@ -129,10 +129,20 @@ export function Workbench({
   const history = usePartHistoryShown(tab.id)
   const wantLeft = left != null && (split ? split.left : leftShown)
   const wantRight = history || agents || (right != null && (split ? split.right : rightShown))
-  // In a narrow Hyprland tile on Omarchy, a panel gives way to the document (state/tileFit.ts).
-  const width = useTileFit((s) => (isOmarchy && !split ? s.width : 0))
+  // In a narrow window, a panel gives way to the document (state/tileFit.ts). The room is the
+  // workbench's own width, which leaves out an open folder's sidebar. A split view's panes follow
+  // their own settings.
+  const [room, setRoom] = useState(0)
+  const [bench, setBench] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!bench || split) return
+    const seen = new ResizeObserver(([entry]) => setRoom(Math.round(entry.contentRect.width)))
+    seen.observe(bench)
+    return () => seen.disconnect()
+  }, [bench, split])
   const asked = useTileFit((s) => s.asked)
-  const fit = width ? fitPanels({ left: wantLeft, right: wantRight }, width, cssWidth('--left-w'), cssWidth('--right-w'), asked) : null
+  const askedHere = useTileFit((s) => s.width >= s.askedWidth)
+  const fit = room && !split ? fitPanels({ left: wantLeft, right: wantRight }, room, panelWidth('left'), panelWidth('right'), asked, askedHere) : null
   const leftOpen = fit ? fit.left : wantLeft
   const rightOpen = fit ? fit.right : wantRight
   const hiddenLeft = wantLeft && !leftOpen
@@ -143,7 +153,6 @@ export function Workbench({
     usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen } })
   }, [tab.id, left != null, right != null, leftOpen, rightOpen]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!isOmarchy) return
     useTileFit.setState((s) => ({ hidden: { ...s.hidden, [tab.id]: { left: hiddenLeft, right: hiddenRight } } }))
     return () =>
       useTileFit.setState((s) => {
@@ -161,7 +170,7 @@ export function Workbench({
   )
 
   return (
-    <div className="workbench">
+    <div className="workbench" ref={setBench}>
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
           <div className="sidebar-scroll">{left}</div>
@@ -202,8 +211,8 @@ export function Workbench({
 
 const NO_PANELS = { left: false, right: false }
 
-/** A side panel's width as the stylesheet has it, in pixels. */
-const cssWidth = (name: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0
+/** A side panel's width: the one dragged to (Resizer sets it on <html>), else the stylesheet's. */
+const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || (side === 'left' ? 236 : 272)
 
 /** A split view pane's name, over its document; the focused pane's is highlighted. */
 function SplitHead({ tab }: { tab: DocTab }) {
