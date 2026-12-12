@@ -8,7 +8,8 @@ import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
-import { shortcut } from '../lib/platform'
+import { isOmarchy, shortcut } from '../lib/platform'
+import { fitPanels, useTileFit } from '../state/tileFit'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
@@ -126,13 +127,30 @@ export function Workbench({
   const agents = useAgentsShown(tab.id)
   // So does the history of a paragraph, slide or range the person asked for.
   const history = usePartHistoryShown(tab.id)
-  const leftOpen = left != null && (split ? split.left : leftShown)
-  const rightOpen = history || agents || (right != null && (split ? split.right : rightShown))
+  const wantLeft = left != null && (split ? split.left : leftShown)
+  const wantRight = history || agents || (right != null && (split ? split.right : rightShown))
+  // In a narrow Hyprland tile on Omarchy, a panel gives way to the document (state/tileFit.ts).
+  const width = useTileFit((s) => (isOmarchy && !split ? s.width : 0))
+  const asked = useTileFit((s) => s.asked)
+  const fit = width ? fitPanels({ left: wantLeft, right: wantRight }, width, cssWidth('--left-w'), cssWidth('--right-w'), asked) : null
+  const leftOpen = fit ? fit.left : wantLeft
+  const rightOpen = fit ? fit.right : wantRight
+  const hiddenLeft = wantLeft && !leftOpen
+  const hiddenRight = wantRight && !rightOpen
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
     usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen } })
   }, [tab.id, left != null, right != null, leftOpen, rightOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!isOmarchy) return
+    useTileFit.setState((s) => ({ hidden: { ...s.hidden, [tab.id]: { left: hiddenLeft, right: hiddenRight } } }))
+    return () =>
+      useTileFit.setState((s) => {
+        const { [tab.id]: _gone, ...rest } = s.hidden
+        return { hidden: rest }
+      })
+  }, [tab.id, hiddenLeft, hiddenRight])
   useEffect(
     () => () =>
       usePanels.setState((s) => {
@@ -183,6 +201,9 @@ export function Workbench({
 }
 
 const NO_PANELS = { left: false, right: false }
+
+/** A side panel's width as the stylesheet has it, in pixels. */
+const cssWidth = (name: string) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0
 
 /** A split view pane's name, over its document; the focused pane's is highlighted. */
 function SplitHead({ tab }: { tab: DocTab }) {

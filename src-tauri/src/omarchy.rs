@@ -57,6 +57,20 @@ pub fn current_dir() -> Option<PathBuf> {
         .find(|d| d.join("theme/colors.toml").is_file())
 }
 
+/// The smallest window Writan asks for on Omarchy, in logical pixels. Hyprland tiles windows at
+/// any size, a quarter of a laptop screen included, and a window that asks for more than its
+/// tile gets cut off. Writan's own minimum, 720 by 460, stays everywhere else.
+pub const TILED_MIN_SIZE: (f64, f64) = (360.0, 240.0);
+
+/// Tells the page it runs in Hyprland's tiles before any of its scripts run, so the tab strip
+/// never draws window buttons or a drag area, not even for a frame (`isOmarchy` in
+/// src/lib/platform.ts).
+pub fn tiling_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("omarchy-tiling")
+        .js_init_script("window.__writanOmarchy = true;")
+        .build()
+}
+
 /// Top-level string values; tables, arrays and numbers are left out.
 pub fn parse_colors(text: &str) -> Option<BTreeMap<String, String>> {
     let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
