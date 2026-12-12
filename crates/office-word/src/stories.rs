@@ -158,15 +158,50 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
         if changed.is_empty() {
             continue;
         }
-        let Some((_, part)) = pkg.related(&main, rel)?.into_iter().next() else { continue };
-        let mut xml = pkg.xml(&part)?;
-        for note in changed {
-            let els = write_blocks(doc, pkg, &part, &non_empty(&note.blocks))?;
-            if let Some(el) = xml.root.elements_mut().find(|e| e.is(ns::W, local) && e.attr_ns(ns::W, "id") == Some(note.id.as_str())) {
-                el.children = els.into_iter().map(Node::Element).collect();
+        let mut changed = changed;
+        if kind == NoteKind::Footnote && changed.iter().any(|n| !before.iter().any(|old| old.kind == kind && old.id == n.id)) {
+            fn collect(el: &Element, refs: &mut std::collections::HashSet<String>) {
+                if el.is(ns::W, "footnoteReference") {
+                    if let Some(id) = el.attr_ns(ns::W, "id") {
+                        refs.insert(id.to_string());
+                    }
+                }
+                for child in el.elements() {
+                    collect(child, refs);
+                }
+            }
+            let mut refs = std::collections::HashSet::new();
+            collect(&pkg.xml(&main)?.root, &mut refs);
+            changed.retain(|n| refs.contains(&n.id) || before.iter().any(|old| old.kind == kind && old.id == n.id));
+            if changed.is_empty() {
+                continue;
             }
         }
-        let media = pkg.content_type(&part).unwrap_or(types::XML).to_string();
+        let part = match pkg.related(&main, rel)?.into_iter().next() {
+            Some((_, part)) => part,
+            None if kind == NoteKind::Footnote => "word/footnotes.xml".to_string(),
+            None => continue,
+        };
+        let mut xml = if pkg.has(&part) {
+            pkg.xml(&part)?
+        } else {
+            let mut root = Element::new(ns::W, "footnotes");
+            root.declare(Some("w"), ns::W);
+            pkg.relate(&main, FOOTNOTES, &part)?;
+            XmlDoc::new(root)
+        };
+        for note in changed {
+            let els = write_blocks(doc, pkg, &part, &non_empty(&note.blocks))?;
+            let existing = xml.root.elements_mut().find(|e| e.is(ns::W, local) && e.attr_ns(ns::W, "id") == Some(note.id.as_str()));
+            if let Some(el) = existing {
+                el.children = els.into_iter().map(Node::Element).collect();
+            } else {
+                let mut el = Element::new(ns::W, local).with_attr(ns::W, "id", note.id.clone());
+                el.children = els.into_iter().map(Node::Element).collect();
+                xml.root.children.push(Node::Element(el));
+            }
+        }
+        let media = pkg.content_type(&part).unwrap_or("application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml").to_string();
         pkg.put_xml(&part, &xml, &media);
     }
     Ok(())

@@ -1,3 +1,4 @@
+import {useWorkspace} from '../../state/workspace'
 import {
   AlignCenter,
   AlignCenterHorizontal,
@@ -343,6 +344,19 @@ const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: S
   const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
   const [themeError, setThemeError] = useState(false)
   const shared = useCollab((s) => Boolean(s[tabId]))
+  const [choice,choose]=useState(engine.themes[0])
+  if(import.meta.env.VITE_MOBILE==='1')return <>
+    <div className="m-design">
+      {engine.themes.map(name=><button key={name} aria-pressed={name===choice} onClick={()=>choose(name)}><span>{name}</span>{name}</button>)}
+    </div>
+    <button className="m-apply" disabled={shared||!choice} onClick={async()=>{
+      try {
+        await engine.applyTheme(choice)
+        useWorkspace.getState().toggleRight()
+      } catch {setThemeError(true)}
+    }}>Apply to all slides</button>
+    {(themeError||shared)&&<p role="alert">{shared?'Themes can’t be changed while sharing':'Couldn’t apply the theme.'}</p>}
+  </>
   return (
     <Section title="Design">
       <ActGrid columns={1}>
