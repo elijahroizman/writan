@@ -24,7 +24,7 @@
     "plugins:bundled": "vite build --config plugins/images/vite.config.ts",
     "perf": "node scripts/perf.mjs",
     "frontend": "node scripts/frontend.mjs",
-    "build:mobile": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_MOBILE=1 VITE_WEB=1 vite build --outDir dist-mobile"
+    "build:mobile": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_MOBILE=1 VITE_WEB=1 vite build --outDir dist-mobile && node scripts/ios/resources.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

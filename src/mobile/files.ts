@@ -17,12 +17,6 @@ function encode(bytes: Uint8Array) {
   for (let i = 0; i < bytes.length; i += 32768) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 32768)))
   return btoa(chunks.join(''))
 }
-function decode(data: string) {
-  const raw = atob(data)
-  const bytes = new Uint8Array(raw.length)
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-  return bytes
-}
 // The browser harness runs the production editors without a native Files provider.
 type LocalFile = { name: string; bytes: Uint8Array; date: number }
 function browserFile<T>(operation: (store: IDBObjectStore) => IDBRequest<T>, mode: IDBTransactionMode = 'readonly') {
@@ -41,7 +35,12 @@ function browserFile<T>(operation: (store: IDBObjectStore) => IDBRequest<T>, mod
 }
 export async function read(path: string) {
   const name = local(path)
-  if (native) return decode(await request<string>('read', { name }))
+  if (native) {
+    const route = await request<string>('read', { name })
+    const response = await fetch(route, { cache: 'no-store' })
+    if (!response.ok) throw Error('Couldn’t read ' + name)
+    return new Uint8Array(await response.arrayBuffer())
+  }
   const file = await browserFile<LocalFile | undefined>((s) => s.get(name))
   if (!file) throw Error('File not found.')
   return file.bytes

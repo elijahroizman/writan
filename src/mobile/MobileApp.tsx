@@ -36,8 +36,8 @@ import { usePanels } from '../components/Workbench'
 import { useSettings } from '../state/settings'
 import { Heading, Row, Toggle, Capture } from './Controls'
 import { useAppearance } from '../state/appearance'
-import Appearance, { fromGitHub } from './Appearance'
-import { parseThemeFile } from '../lib/themes'
+import Appearance from './Appearance'
+import type { ThemeDef } from '../lib/themeRuntime'
 import { Camera } from './Camera'
 import { ComputerList, Computers, type Machine } from './Computers'
 import { usePreviews } from '../lib/previews/usePreviews'
@@ -604,7 +604,8 @@ export default function MobileApp() {
     }
     void request('settings', {
       colors: {
-        choices: [...appearance.custom, ...PRESET_THEMES].map(({ id, name, light, dark, accent, custom }) => ({
+        choices: [...appearance.custom, ...PRESET_THEMES].map(({ id, name, light, dark, accent, custom, variants }) => ({
+          ...(variants ? { variants } : {}),
           id,
           name,
           light,
@@ -626,7 +627,12 @@ export default function MobileApp() {
   useEffect(() => {
     if (!native) return
     if (!restored) return
-    persistSession()
+    try {
+      persistSession()
+    } catch {
+      // A full storage quota must not keep the editor hidden.
+      void request('error', { message: 'Couldn’t save open tabs for the next launch.' })
+    }
     void request('state', {
       active: id,
       tabs: tabs.map(({ id, title, path, kind, dirty }) => ({
@@ -651,7 +657,6 @@ export default function MobileApp() {
     if (!native) return
     let live = true
     let attempt = 0
-    let imported: import('../lib/themeRuntime').ThemeDef | undefined
     Object.assign(window, {
       writan: async ({ action, value, id }: { action: string; value: string | string[] | boolean; id: string }) => {
         const s = store()
@@ -742,51 +747,28 @@ export default function MobileApp() {
               attempt++
               window.dispatchEvent(new Event('cancelWritanJoin'))
               break
-            case 'name':
-              setDisplayName(text)
-              break
-            case 'autosave':
-              useSettings.getState().setAutosave({ enabled: !!value })
-              break
-            case 'detect':
-              localStorage.setItem('mobile.detect', value ? 'on' : 'off')
-              break
-            case 'mode':
-              if (text === 'system' || text === 'dark' || text === 'light') s.setThemeMode(text)
-              break
-            case 'realPages':
-              useAppearance.getState().setRealPages(!!value)
-              break
-            case 'chooseTheme':
-              useAppearance.getState().use(text)
-              break
-            case 'deleteTheme':
-              useAppearance.getState().remove(text)
-              break
-            case 'readTheme': {
-              if (!Array.isArray(value)) break
-              const [source, name, url] = value
-              try {
-                const theme = parseThemeFile(url ? await fromGitHub(url) : source, name)
-                imported = { ...theme, id: 'custom-' + crypto.randomUUID(), custom: true, css: undefined }
-                const { id, light, dark, accent } = imported
-                await request('themeDraft', { id, light, dark, accent, name: imported.name, custom: true })
-              } catch (e) {
-                await request('themeError', { message: e instanceof Error ? e.message : 'Couldn’t read this theme.' })
+            case 'preferences': {
+              const prefs = value as unknown as {
+                theme: 'light' | 'dark' | 'system'
+                colors: { choices: ThemeDef[]; selected: string; realPages: boolean }
+                autosave: boolean
+                name: string
+                detect: boolean
               }
-              break
-            }
-            case 'saveTheme': {
-              if (!Array.isArray(value)) break
-              const [id, name, accent, light, dark] = value
-              if (!id.startsWith('custom-') || !name.trim() || ![accent, light, dark].every((x) => /^#[\da-f]{6}$/i.test(x)))
-                throw Error('Choose a name and valid colours.')
               const a = useAppearance.getState()
-              const old = imported?.id === id ? imported : a.custom.find((t) => t.id === id)
-              const variants = old && old.accent === accent && old.light === light && old.dark === dark ? old.variants : undefined
-              a.save({ id, name: name.trim().slice(0, 48), accent, light, dark, variants })
-              a.use(id)
-              imported = undefined
+              const { choices, selected, realPages } = prefs.colors
+              const custom = choices.filter((t) => t.custom)
+              for (const t of a.custom) if (!custom.some((x) => x.id === t.id)) a.remove(t.id)
+              for (const t of custom) {
+                const previous = a.custom.find((x) => x.id === t.id)
+                a.save({ ...t, variants: t.variants ?? previous?.variants })
+              }
+              if (a.light !== selected || a.dark !== selected) a.use(selected)
+              if (a.realPages !== realPages) a.setRealPages(realPages)
+              if (s.themeMode !== prefs.theme) s.setThemeMode(prefs.theme)
+              if (useSettings.getState().autosave.enabled !== prefs.autosave) useSettings.getState().setAutosave({ enabled: prefs.autosave })
+              setDisplayName(prefs.name)
+              localStorage.setItem('mobile.detect', prefs.detect ? 'on' : 'off')
               break
             }
             case 'camera':
@@ -808,11 +790,13 @@ export default function MobileApp() {
       stopRecovery = startRecovery()
       try {
         await restoreSession()
-        store().activate(HOME_TAB_ID)
       } catch {
         await request('error', { message: 'Couldn’t restore all open tabs. Your saved files are still available on Home.' })
       }
-      if (live) setRestored(true)
+      if (live) {
+        store().activate(HOME_TAB_ID)
+        setRestored(true)
+      }
     })
     return () => {
       live = false

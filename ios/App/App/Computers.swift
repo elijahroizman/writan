@@ -137,7 +137,7 @@ struct ConnectSheet: View {
                 } catch { try? await pending.confirm(saved: false); throw error }
                 model.machines = updated
                 try await pending.confirm(saved: true)
-                if !Task.isCancelled { model.remote = machine; model.panel = .folders }
+                if !Task.isCancelled { model.page = "Browse"; model.remote = machine; model.panel = .folders }
             } catch { failure = userMessage(error) }
         }
     }
@@ -172,7 +172,12 @@ struct RemoteFolders: View {
                         ForEach(entries) { entry in
                             Button {
                                 if entry.isDir { stack.append(entry) } else { pending = entry }
-                            } label: { Label(entry.name, systemImage: entry.isDir ? "folder" : "doc") }
+                            } label: {
+                                Label { Text(entry.name) } icon: {
+                                    if entry.isDir { Image(systemName: "folder") }
+                                    else { DocumentIcon(kind: LibraryFiles.kind(URL(fileURLWithPath: entry.name)) ?? "txt") }
+                                }
+                            }
                         }
                         if entries.isEmpty { Text("No supported files or folders").foregroundStyle(.secondary) }
                     }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import JavaScriptCore
 
 struct Palette: Codable, Identifiable, Equatable {
     var id: String
@@ -8,38 +9,68 @@ struct Palette: Codable, Identifiable, Equatable {
     var dark: String
     var accent: String
     var custom: Bool
+    var variants: [String:[String:String]]?
+
+    static func read(_ data: Data, name: String) throws -> Palette {
+        guard data.count <= 1_048_576, let source = String(data: data, encoding: .utf8),
+              let path = Bundle.main.url(forResource: "theme-reader", withExtension: "js", subdirectory: "public"),
+              let context = JSContext() else { throw CocoaError(.fileReadCorruptFile) }
+        // Evaluate only the bundled desktop parser. Imported JSON is passed as an argument.
+        context.evaluateScript(try String(contentsOf: path, encoding: .utf8))
+        guard let reader = context.objectForKeyedSubscript("WritanThemes"),
+              let parsed = reader.invokeMethod("parseThemeFile", withArguments: [source,name]),
+              var result = parsed.toDictionary() as? [String:Any] else { throw CocoaError(.fileReadCorruptFile) }
+        result["id"] = "custom-" + UUID().uuidString
+        result["custom"] = true
+        let allowed = result.filter { ["id","name","accent","light","dark","custom","variants"].contains($0.key) && !($0.value is NSNull) }
+        return try JSONDecoder().decode(Palette.self, from: JSONSerialization.data(withJSONObject: allowed))
+    }
+
 }
 
 struct ThemeChoices: Codable {
-    let choices: [Palette]
-    let selected: String
-    let realPages: Bool
+    var choices: [Palette]
+    var selected: String
+    var realPages: Bool
+    static let builtIn: ThemeChoices = {
+        let url = Bundle.main.url(forResource: "palettes", withExtension: "json", subdirectory: "public")
+        let palettes = url.flatMap { try? JSONDecoder().decode([Palette].self, from: Data(contentsOf: $0)) }
+        let standard = Palette(id: "workspace", name: "Writan", light: "#e6e6e6", dark: "#1c1c1c", accent: "#4f8cff", custom: false)
+        return ThemeChoices(choices: palettes ?? [standard], selected: "workspace", realPages: false)
+    }()
     var current: Palette? { choices.first { $0.id == selected } }
+}
+
+struct ModePicker: View {
+    @Binding var mode: String
+    var body: some View {
+        Picker("Appearance", selection: $mode) {
+            Text("System").tag("system")
+            Text("Light").tag("light")
+            Text("Dark").tag("dark")
+        }.pickerStyle(.segmented)
+    }
 }
 
 struct AppearanceSettings: View {
     @ObservedObject var model: Workspace
     @State private var importing = false
-    @State private var github = ""
     @State private var reading = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Form {
             Section {
-                Picker("Appearance", selection: Binding(get: { model.theme }, set: { model.send("mode", $0) })) {
-                    Text("System").tag("system")
-                    Text("Light").tag("light")
-                    Text("Dark").tag("dark")
-                }.pickerStyle(.segmented)
-                Toggle("Dark pages in dark mode", isOn: Binding(get: { model.colors?.realPages == false },
-                                                                 set: { model.send("realPages", !$0) }))
+                ModePicker(mode: Binding(get: { model.theme }, set: { model.theme = $0; model.persistPreferences() }))
+                Toggle("Dark pages in dark mode", isOn: Binding(get: { !model.colors.realPages },
+                    set: { model.colors.realPages = !$0; model.persistPreferences() }))
             }
-            if let colors = model.colors {
+            let colors = model.colors
+            Group {
                 Section("Themes") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 12)], spacing: 14) {
                         ForEach(colors.choices) { choice in
-                            Button { model.send("chooseTheme", choice.id) } label: {
+                            Button { model.colors.selected = choice.id; model.persistPreferences() } label: {
                                 preview(choice, selected: choice.id == colors.selected)
                             }.buttonStyle(.plain)
                                 .accessibilityAddTraits(choice.id == colors.selected ? .isSelected : [])
@@ -58,19 +89,13 @@ struct AppearanceSettings: View {
                         } label: { Label("Create theme", systemImage: "plus") }
                     }
                 }
-            } else { ProgressView() }
+            }
             Section {
+                NavigationLink { GitHubThemes(model: model) } label: {
+                    Label("Search GitHub themes", systemImage: "magnifyingglass")
+                }
                 Button { importing = true } label: { Label("Choose a theme file", systemImage: "folder") }
-                TextField("https://github.com/…", text: $github).keyboardType(.URL)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("GitHub theme URL")
-                Button {
-                    let url = github.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let name = URL(string: url)?.deletingPathExtension().lastPathComponent ?? "Theme"
-                    load(["",name,url])
-                } label: {
-                    if reading { ProgressView() }
-                    else { Label("Import from GitHub", systemImage: "arrow.down.circle") }
-                }.disabled(github.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reading)
+                if reading { ProgressView() }
                 if !model.themeError.isEmpty { Text(model.themeError).foregroundStyle(.red) }
             } header: { Text("Import") } footer: {
                 Text("Choose a Writan, VS Code or T3 Code theme. Only colours are imported.")
@@ -80,26 +105,26 @@ struct AppearanceSettings: View {
         .sheet(item: $model.draft) { theme in
             ThemeEditor(model: model, theme: theme)
         }
-        .onChange(of: model.draft) { if $0 != nil { reading = false; github = "" } }
-        .onChange(of: model.themeError) { if !$0.isEmpty { reading = false } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json, UTType(filenameExtension: "jsonc") ?? .plainText]) { result in
-            do {
-                let url = try result.get()
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let file = try FileHandle(forReadingFrom: url)
-                defer { try? file.close() }
-                let data = try file.read(upToCount: 1048577) ?? Data()
-                guard data.count <= 1048576 else { model.themeError = "Choose a theme under 1 MB."; return }
-                load([String(decoding: data, as: UTF8.self), url.deletingPathExtension().lastPathComponent, ""])
-            } catch { if (error as NSError).code != NSUserCancelledError { model.themeError = error.localizedDescription } }
+            reading = true
+            model.themeError = ""
+            Task {
+                defer { reading = false }
+                do {
+                    let url = try result.get()
+                    model.draft = try await Task.detached {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        let file = try FileHandle(forReadingFrom: url)
+                        defer { try? file.close() }
+                        let data = try file.read(upToCount: 1_048_577) ?? Data()
+                        return try Palette.read(data, name: url.deletingPathExtension().lastPathComponent)
+                    }.value
+                } catch {
+                    if (error as NSError).code != NSUserCancelledError { model.themeError = "Choose a Writan, T3 Code or VS Code theme under 1 MB." }
+                }
+            }
         }
-    }
-
-    private func load(_ input: [String]) {
-        reading = true
-        model.themeError = ""
-        model.send("readTheme", input)
     }
 
     private func preview(_ choice: Palette, selected: Bool) -> some View {
@@ -124,7 +149,7 @@ struct AppearanceSettings: View {
     }
 }
 
-private struct ThemeEditor: View {
+struct ThemeEditor: View {
     @ObservedObject var model: Workspace
     @State var theme: Palette
     @State private var deleting = false
@@ -135,13 +160,14 @@ private struct ThemeEditor: View {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
                 let values = [r,g,b].map { Int((min(1,max(0,$0))*255).rounded()) }
+                theme.variants = nil
                 theme[keyPath: path] = String(format: "#%02x%02x%02x", values[0], values[1], values[2])
             }
         })
     }
 
     var body: some View {
-        let exists = model.colors?.choices.contains { $0.id == theme.id } == true
+        let exists = model.colors.choices.contains { $0.id == theme.id }
         NavigationStack {
             Form {
                 TextField("Theme name", text: $theme.name)
@@ -155,13 +181,22 @@ private struct ThemeEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        model.send("saveTheme", [theme.id, theme.name, theme.accent, theme.light, theme.dark])
+                        theme.name = String(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                        model.colors.choices.removeAll { $0.id == theme.id }
+                        model.colors.choices.insert(theme, at: 0)
+                        model.colors.selected = theme.id
+                        model.persistPreferences()
                         dismiss()
                     }.disabled(theme.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .confirmationDialog("Delete this theme?", isPresented: $deleting) {
-                Button("Delete", role: .destructive) { model.send("deleteTheme",theme.id); dismiss() }
+                Button("Delete", role: .destructive) {
+                    model.colors.choices.removeAll { $0.id == theme.id }
+                    model.colors.selected = "workspace"
+                    model.persistPreferences()
+                    dismiss()
+                }
             }
         }.presentationDetents([.medium,.large])
     }

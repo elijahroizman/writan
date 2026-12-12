@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		804C32CE4BF6E1BBFECA89DC /* Locations.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */; };
+		7FF92935A5C549F0956E3E6A /* GitHubThemes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B81081B5B32460B82D63930 /* GitHubThemes.swift */; };
 		B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DD201D7AC945482CA99B92E /* Appearance.swift */; };
 		B181EC518C4E09B054448760 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCBEB14221D6EEE55A96413E /* Camera.swift */; };
 		F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */; };
@@ -24,6 +26,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Locations.swift; sourceTree = "<group>"; };
+		3B81081B5B32460B82D63930 /* GitHubThemes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubThemes.swift; sourceTree = "<group>"; };
 		4DD201D7AC945482CA99B92E /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		BCBEB14221D6EEE55A96413E /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
 		0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordInspector.swift; sourceTree = "<group>"; };
@@ -72,6 +76,8 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */,
+				3B81081B5B32460B82D63930 /* GitHubThemes.swift */,
 				4DD201D7AC945482CA99B92E /* Appearance.swift */,
 				BCBEB14221D6EEE55A96413E /* Camera.swift */,
 				0B9E7F36E0F05345C2DD7836 /* WordInspector.swift */,
@@ -168,6 +174,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				804C32CE4BF6E1BBFECA89DC /* Locations.swift in Sources */,
+				7FF92935A5C549F0956E3E6A /* GitHubThemes.swift in Sources */,
 				B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */,
 				B181EC518C4E09B054448760 /* Camera.swift in Sources */,
 				F9EEE05DADBB140B353048C0 /* WordInspector.swift in Sources */,
