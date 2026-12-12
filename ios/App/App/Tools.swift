@@ -53,8 +53,10 @@ struct EditorTools: View {
         "Source":"chevron.left.forwardslash.chevron.right", "Preview":"eye", "Done":"checkmark",
         "Highlight":"highlighter", "Draw":"pencil.tip", "Text":"textformat", "Sign":"signature"
     ]
+    private var sheetTitle: String { model.sheets.first(where: \.selected)?.label ?? "Sheets" }
+
     var body: some View {
-        let width = CGFloat(model.tools.count + (model.sheets.isEmpty ? 0 : 1)) * 44 + 12
+        let width = CGFloat(model.tools.count) * 44 + (model.sheets.isEmpty ? 0 : 90)
         ViewThatFits(in: .horizontal) {
             buttons.frame(minWidth: width)
             ScrollView(.horizontal, showsIndicators: false) { buttons.frame(width: width) }.frame(height: 44)
@@ -74,8 +76,11 @@ struct EditorTools: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "square.stack").frame(maxWidth: .infinity, minHeight: 44)
-                }.accessibilityLabel("Worksheets")
+                    HStack(spacing: 4) {
+                        Text(sheetTitle).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.frame(width: 86, height: 44)
+                }.accessibilityLabel("Worksheets").accessibilityValue(sheetTitle)
             }
             ForEach(model.tools) { tool in
                 Button {
@@ -125,14 +130,15 @@ struct LibraryPanel: View {
                     }
                 case .settings:
                     Section {
-                        Button { perform("appearance") } label: {
+                        NavigationLink {
+                            AppearanceSettings(model: model)
+                        } label: {
                             HStack {
                                 Label("Appearance", systemImage: "paintpalette")
                                 Spacer()
                                 Text(model.theme.capitalized).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                             }
-                        }.foregroundStyle(.primary)
+                        }
                         Toggle(isOn: Binding(get: { model.autosave }, set: { model.autosave = $0; model.send("autosave", $0) })) {
                             Label("Autosave", systemImage: "clock")
                         }
@@ -184,6 +190,9 @@ struct LibraryPanel: View {
                     exportButtons
                 }
             }
+            .onChange(of: model.name) { UserDefaults.standard.set($0, forKey: "mobileName") }
+            .onChange(of: model.detect) { UserDefaults.standard.set($0, forKey: "mobileDetect") }
+            .onChange(of: model.autosave) { UserDefaults.standard.set($0, forKey: "mobileAutosave") }
             .environment(\.defaultMinListRowHeight, 48)
             .scrollContentBackground(.hidden)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())

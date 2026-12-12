@@ -1,10 +1,8 @@
 import { native, request } from './device'
-import { Directory, Filesystem } from '@capacitor/filesystem'
 import { kindFromPath } from '../lib/kinds'
 import { basename, download } from '../lib/platform'
 
 // Keep paths relative to the app's Documents directory. Its absolute path changes on iOS updates.
-const directory = Directory.Documents
 const prefix = 'local:/'
 function fileName(name: string) {
   if (!name.trim() || /[\\/:\x00-\x1f]/.test(name) || name.startsWith('.')) throw Error('Choose a valid file name.')
@@ -12,52 +10,58 @@ function fileName(name: string) {
 }
 function local(path: string) {
   if (!path.startsWith(prefix)) throw Error('Choose a file from Writan.')
-  return { directory, path: fileName(path.slice(prefix.length)) }
+  return fileName(path.slice(prefix.length))
 }
 function encode(bytes: Uint8Array) {
   const chunks = []
   for (let i = 0; i < bytes.length; i += 32768) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 32768)))
   return btoa(chunks.join(''))
 }
-async function decode(data: string | Blob) {
-  if (typeof data !== 'string') return new Uint8Array(await data.arrayBuffer())
+function decode(data: string) {
   const raw = atob(data)
   const bytes = new Uint8Array(raw.length)
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
   return bytes
 }
+// The browser harness runs the production editors without a native Files provider.
+type LocalFile = { name: string; bytes: Uint8Array; date: number }
+function browserFile<T>(operation: (store: IDBObjectStore) => IDBRequest<T>, mode: IDBTransactionMode = 'readonly') {
+  return new Promise<T>((resolve, reject) => {
+    const db = indexedDB.open('writan-mobile-files', 1)
+    db.onupgradeneeded = () => db.result.createObjectStore('files', { keyPath: 'name' })
+    db.onerror = () => reject(db.error)
+    db.onsuccess = () => {
+      const tx = db.result.transaction('files', mode)
+      db.result.close()
+      const req = operation(tx.objectStore('files'))
+      tx.oncomplete = () => resolve(req.result)
+      tx.onabort = () => reject(tx.error)
+    }
+  })
+}
 export async function read(path: string) {
-  if (native) return decode(await request<string>('read', { name: local(path).path }))
-  return decode((await Filesystem.readFile(local(path))).data)
+  const name = local(path)
+  if (native) return decode(await request<string>('read', { name }))
+  const file = await browserFile<LocalFile | undefined>((s) => s.get(name))
+  if (!file) throw Error('File not found.')
+  return file.bytes
 }
 export async function write(path: string, bytes: Uint8Array) {
-  if (native) return request('write', { name: local(path).path, data: encode(bytes) })
-  await Filesystem.writeFile({ ...local(path), data: encode(bytes) })
+  const name = local(path)
+  if (native) return request('write', { name, data: encode(bytes) })
+  await browserFile((s) => s.put({ name, bytes, date: Date.now() }), 'readwrite')
 }
 export async function exists(path: string) {
-  if (native) return (await request<string>('exists', { name: local(path).path })) === 'yes'
-  return Filesystem.stat(local(path)).then(
-    () => true,
-    () => false,
-  )
+  const name = local(path)
+  if (native) return (await request<string>('exists', { name })) === 'yes'
+  return !!(await browserFile((s) => s.count(name)))
 }
 export async function list() {
-  if (native)
-    return (await request<string[]>('list')).map((path) => ({
-      path,
-      kind: kindFromPath(path)!,
-      openedAt: 0,
-    }))
-  await Filesystem.mkdir({ directory, path: '', recursive: true }).catch(() => {})
-  const { files } = await Filesystem.readdir({ directory, path: '' })
-  return files
-    .filter((f) => f.type === 'file' && !f.name.startsWith('.') && kindFromPath(f.name))
-    .map((f) => ({
-      path: prefix + f.name,
-      kind: kindFromPath(f.name)!,
-      openedAt: f.mtime,
-    }))
-    .sort((a, b) => b.openedAt - a.openedAt)
+  const paths = native ? await request<string[]>('list') : (await browserFile((s) => s.getAllKeys())).map((key) => prefix + String(key))
+  return paths.flatMap((path) => {
+    const kind = kindFromPath(path)
+    return kind ? [{ path, kind, openedAt: 0 }] : []
+  })
 }
 export async function available(name: string) {
   fileName(name)

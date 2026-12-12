@@ -121,6 +121,7 @@ struct Brand: View {
 
 struct Library: View {
     @ObservedObject var model: Workspace
+    @Namespace private var dockSelection
     @AppStorage("libraryGrid") private var grid = false
     @FocusState private var searchActive: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -267,13 +268,19 @@ struct Library: View {
                 ForEach(["Home", "Browse", "Shared"], id: \.self) { page in
                     let active = page == model.page
                     Button {
+                        if page != "Home" && !UserDefaults.standard.bool(forKey: "computersMigrated") { model.send("preferences") }
                         withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) { model.page = page }
                     } label: {
                         Image(systemName: page == "Home" ? "house" : page == "Browse" ? "folder" : "person.2")
                             .symbolVariant(active ? .fill : .none)
                             .font(.system(size: 20, weight: .medium))
                             .frame(maxWidth: .infinity, minHeight: 46)
-                            .background(active ? Color.primary.opacity(0.085) : .clear, in: Capsule())
+                            .background {
+                                if active {
+                                    Capsule().fill(Color.primary.opacity(0.085))
+                                        .matchedGeometryEffect(id: "tab", in: dockSelection)
+                                }
+                            }
                             .contentShape(Rectangle())
                     }.accessibilityLabel(page).accessibilityAddTraits(active ? .isSelected : [])
                 }

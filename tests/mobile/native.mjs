@@ -61,6 +61,14 @@ try {
   await page.goto('http://localhost/')
   await waitFor(() => last('ready'), 'Ready')
   assert.equal(await page.locator('.m-dock,.m-head').count(), 0)
+  await send('readTheme', ['', 'Blocked', 'https://example.org/secret.json'])
+  await waitFor(() => last('themeError'), 'Refuse non-GitHub URL')
+  const json = JSON.stringify({ name: 'Sea', accent: '#174565', light: '#deebff', dark: '#122347' })
+  await send('readTheme', [json, 'Sea', ''])
+  await waitFor(() => last('themeDraft'), 'Read theme')
+  const draft = last('themeDraft')
+  await send('saveTheme', [draft.id, draft.name, draft.accent, draft.light, draft.dark])
+  await waitFor(() => last('settings').colors.selected === draft.id, 'Select imported theme')
   await send('open', ['local:/Library Update.docx'])
   await page.locator('.docx-page-content span').filter({ hasText: 'Harbour' }).first().waitFor()
   await tool('Edit')
@@ -100,7 +108,13 @@ try {
     await send('new', kind)
     await tool(label)
     if (kind === 'xlsx') await waitFor(() => last('tools').sheets.length === 3, 'Sheet switcher')
-    if (kind === 'pptx') await page.locator('.notes-pane').waitFor()
+    if (kind === 'pptx') {
+      await page.locator('.notes-pane').waitFor()
+      await tool('Present')
+      await waitFor(() => last('state').covered, 'Hide presentation chrome')
+      await page.getByRole('button', { name: 'Exit presentation' }).click()
+      await waitFor(() => !last('state').covered, 'Return from presentation')
+    }
     if (kind === 'md') {
       await send('keyboard', true)
       await tool('#')
@@ -108,6 +122,23 @@ try {
       await waitFor(() => !last('tools').tools.some((t) => t.label === '#'), 'Hide Markdown')
     }
   }
+  await send('new', 'docx')
+  await waitFor(() => last('state').tabs.at(-1)?.kind === 'docx', 'Untitled document')
+  await tool('Edit')
+  await waitFor(() => last('state').typing, 'Editing unsaved file')
+  await page.keyboard.type('Recovered words')
+  await send('flush')
+  await waitFor(() => last('flushed'), 'Checkpoint')
+  messages.length = 0
+  await page.reload()
+  await waitFor(() => last('ready'), 'Reload')
+  assert.equal(last('settings').colors.selected, draft.id)
+  await send('deleteTheme', draft.id)
+  await waitFor(() => last('settings').colors.selected === 'workspace', 'Reset theme')
+  const recovered = last('state').tabs.find((t) => t.kind === 'docx' && !t.path && t.dirty)
+  assert.ok(recovered, 'Restore unsaved tab')
+  await send('activate', recovered.id)
+  await page.locator('.docx-page-content').filter({ hasText: 'Recovered words' }).first().waitFor()
   assert.deepEqual(errors, [])
   console.log('Native canvas commands, DOCX edit and round trip, keyboard, worksheets, notes, Markdown and text passed.')
 } finally {
