@@ -13,6 +13,8 @@ function local(path: string) {
   return fileName(path.slice(prefix.length))
 }
 function encode(bytes: Uint8Array) {
+  const view = bytes as Uint8Array & { toBase64?: () => string }
+  if (view.toBase64) return view.toBase64()
   const chunks = []
   for (let i = 0; i < bytes.length; i += 32768) chunks.push(String.fromCharCode(...bytes.subarray(i, i + 32768)))
   return btoa(chunks.join(''))
@@ -46,20 +48,22 @@ export async function read(path: string) {
   return file.bytes
 }
 // Bound each WKScriptMessage, including the base64 expansion. Commit only the final chunk.
-async function transfer(event: 'write' | 'share', name: string, bytes: Uint8Array) {
+async function transfer(event: 'write' | 'share', name: string, bytes: Uint8Array, expectedSha256?: string) {
   const transfer = crypto.randomUUID()
   const size = 768 * 1024
   let offset = 0
-  do {
+  for (;;) {
     const data = encode(bytes.subarray(offset, offset + size))
     offset += size
-    await request(event, { name, data, transfer, last: offset >= bytes.length })
-  } while (offset < bytes.length)
+    const last = offset >= bytes.length
+    const result = await request<string | undefined>(event, { name, data, transfer, last, ...(expectedSha256 && last ? { expectedSha256 } : {}) })
+    if (last) return result
+  }
 }
 
-export async function write(path: string, bytes: Uint8Array) {
+export async function write(path: string, bytes: Uint8Array, expectedSha256?: string): Promise<string | undefined> {
   const name = local(path)
-  if (native) return transfer('write', name, bytes)
+  if (native) return transfer('write', name, bytes, expectedSha256)
   await browserFile((s) => s.put({ name, bytes, date: Date.now() }), 'readwrite')
 }
 export async function exists(path: string) {
