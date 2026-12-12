@@ -95,7 +95,8 @@ jobs:
           retention-days: 7
       - name: Resolve the existing TestFlight release
         id: train
-        if: github.repository == 'elijahroizman/writan' && github.actor == 'elijahroizman' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'build(ios): sign') || startsWith(github.event.head_commit.message, 'build(ios): upload'))
+        if: >-
+          github.repository == 'elijahroizman/writan' && github.actor == 'elijahroizman' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'build(ios): sign') || startsWith(github.event.head_commit.message, 'build(ios): upload'))
         run: node scripts/ios/testflight.mjs
         env:
           ASC_KEY: ${{ secrets.ASC_KEY }}
@@ -110,4 +111,5 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           BUILD: ${{ steps.train.outputs.build }}
           VERSION: ${{ steps.train.outputs.version }}
-          DESTINATION: ${{ (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload')) && 'upload' || 'export' }}
+          DESTINATION: >-
+            ${{ (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload')) && 'upload' || 'export' }}
