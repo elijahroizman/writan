@@ -60,7 +60,7 @@ struct EditorState: Decodable {
 }
 
 enum Panel: String, Identifiable {
-    case create, settings, more, save, share, welcome
+    case create, settings, more, save, share, welcome, pair, folders, join
     var id: String { rawValue }
 }
 
@@ -71,6 +71,10 @@ final class Workspace: ObservableObject {
     @Published var sheets: [Tool] = []
     @Published var files = [Document]()
     @Published var panel: Panel?
+    @Published var machines = Computers.load()
+    @Published var remote: Machine?
+    @Published var joining = false
+    @Published var joinError = ""
     @Published var picker = false
     @Published var loading = false
     @Published var error: String?
@@ -163,7 +167,18 @@ final class Workspace: ObservableObject {
             guard data["id"] as? String == editor.active else { return }
             tools = try decode([Tool].self, data["tools"] ?? [])
             sheets = try decode([Tool].self, data["sheets"] ?? [])
+        case "joined":
+            joining = false
+            panel = nil
+        case "joinError":
+            joining = false
+            joinError = data["message"] as? String ?? "Couldn’t join this document."
         case "settings":
+            if !FileManager.default.fileExists(atPath: Computers.url.path), let old = data["machines"] as? [[String: Any]] {
+                let records = try old.map { try Machine(String(decoding: JSONSerialization.data(withJSONObject: $0), as: UTF8.self)) }
+                try Computers.save(records)
+                machines = records
+            }
             name = data["name"] as? String ?? ""
             autosave = data["autosave"] as? Bool ?? true
             detect = data["detect"] as? Bool ?? true
