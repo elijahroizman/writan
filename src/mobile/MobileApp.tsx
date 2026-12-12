@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { App } from '@capacitor/app'
 import { Keyboard, KeyboardResize } from '@capacitor/keyboard'
 import { Capacitor } from '@capacitor/core'
@@ -19,8 +19,6 @@ import {
   Hourglass,
   Palette,
   ScanLine,
-  Smartphone,
-  PanelsTopLeft,
   LayoutGrid,
   List,
   ChevronDown,
@@ -38,7 +36,9 @@ import { usePanels } from '../components/Workbench'
 import { useSettings } from '../state/settings'
 import { Heading, Row, Toggle, Capture } from './Controls'
 import { useAppearance } from '../state/appearance'
-const Appearance = lazy(() => import('./Appearance'))
+import Appearance from './Appearance'
+import { Camera } from './Camera'
+import { ComputerList, Computers, type Machine } from './Computers'
 import { usePreviews } from '../lib/previews/usePreviews'
 import { useWorkspace, getEditor, HOME_TAB_ID, type RecentFile, type DocTab } from '../state/workspace'
 import { useCollab, displayName, setDisplayName } from '../collab/state'
@@ -46,9 +46,11 @@ import { KINDS, stripExtension } from '../lib/kinds'
 import { basename, showError } from '../lib/platform'
 import { startAutosave, flushAutosave, autosaveBlocker, useAutosaveStatus } from '../lib/autosave'
 import { available, list, receive, send } from './files'
+import { useDialogs } from '../lib/dialogs'
+import { device } from './device'
+import { installDismissal } from './gestures'
 import './mobile.css'
 
-const Camera = lazy(() => import('./Camera').then((m) => ({ default: m.Camera })))
 const PeerAvatar = lazy(() => import('../collab/cursors').then((m) => ({ default: m.PeerAvatar })))
 const store = useWorkspace.getState
 useWorkspace.setState({ leftOpen: {}, rightOpen: {} })
@@ -56,7 +58,6 @@ const titles = {
   create: 'New',
   settings: 'Settings',
   appearance: 'Appearance',
-  tabs: 'Open tabs',
   actions: 'Document',
   join: 'Join a document',
   people: 'People',
@@ -128,38 +129,82 @@ function Welcome({ open, close }: { open: Open; close: () => void }) {
     </div>
   )
 }
-function Library({ open }: { open: Open }) {
+function Library({ open, covered }: { open: Open; covered: boolean }) {
   const recents = useWorkspace((s) => s.recents)
   const tabs = useWorkspace((s) => s.tabs)
   const sessions = useCollab()
-  const [page, go] = useState<'Home' | 'Browse' | 'Shared' | 'Search' | 'On My iPhone'>('Home')
+  const [page, go] = useState<'Home' | 'Browse' | 'Shared' | 'Search'>('Home')
+  const [remote, showRemote] = useState<{ machine?: Machine }>()
+  const computers = <ComputerList show={(machine) => showRemote({ machine })} />
+  const dialog = useDialogs((s) => !!s.queue.length)
+  const mode = useWorkspace((s) => s.theme)
+  const [nativeDock, setNativeDock] = useState(false)
+  const showDock = !covered && !dialog && !remote && page !== 'Search'
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'ios') return
+    const listener = device.addListener('dockTap', ({ name }) => {
+      if (name === 'Home' || name === 'Browse' || name === 'Shared') go(name)
+      if (name === 'Camera') open('camera')
+      if (name === 'New document') open('create')
+    })
+    return () => {
+      void listener.then((handle) => handle.remove())
+      void device.updateDock({}).catch(() => {})
+    }
+  }, [open])
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'ios') return
+    let live = true
+    const tint = document.querySelector('.m-dock .m-blue')
+    const accent = tint ? getComputedStyle(tint).backgroundColor.match(/\d+/g)?.slice(0, 3).map(Number) : undefined
+    void device
+      .updateDock(showDock ? { page, dark: mode === 'dark', accent } : {})
+      .then((result) => {
+        if (live) setNativeDock(result.native)
+      })
+      .catch(() => {
+        if (live) setNativeDock(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [page, mode, showDock])
   const [files, setFiles] = useState<RecentFile[]>([])
   const [search, filter] = useState('')
   const [rows, layout] = useState(false)
   const home = page === 'Home',
     searching = page === 'Search',
-    folder = page === 'On My iPhone'
+    folder = page === 'Browse'
   useEffect(() => {
     if (folder || searching) void list().then(setFiles).catch(fail)
   }, [folder, searching, recents])
   const hit = (name: string) => name.toLowerCase().includes(search.toLowerCase())
-  const shown = home ? recents : folder ? files : searching ? files.filter((f) => hit(basename(f.path))) : []
+  const shown = home
+    ? recents.filter((f) => !tabs.some((t) => t.path === f.path))
+    : folder
+      ? files
+      : searching
+        ? files.filter((f) => hit(basename(f.path)))
+        : []
   const shots = usePreviews(shown)
   const shared = tabs.filter((t) => sessions[t.id])
+  if (remote)
+    return (
+      <div className="m-library m-subpage">
+        <Computers initial={remote.machine} close={() => showRemote(undefined)} />
+      </div>
+    )
   function searchPage() {
     filter('')
     go('Search')
   }
   return (
-    <div className="m-library">
+    <div className={searching ? 'm-library m-subpage' : 'm-library'}>
       {home ? (
         <>
           <header className="m-brand">
             <Logo size={39} variant="mark" />
             <h1>Writan</h1>
-            <button className="m-circle" aria-label="Open tabs" onClick={() => open('tabs')}>
-              <b>{tabs.length}</b>
-            </button>
             <button className="m-circle" aria-label="Settings" onClick={() => open('settings')}>
               <Settings />
             </button>
@@ -168,26 +213,16 @@ function Library({ open }: { open: Open }) {
             <Search size={22} />
             Search files and actions
           </button>
-          <div className="m-heading">
-            <h2>Recent</h2>
-            <button aria-label={rows ? 'Show grid' : 'Show list'} onClick={() => layout(!rows)}>
-              {rows ? <LayoutGrid /> : <List />}
-            </button>
-          </div>
         </>
       ) : (
         <Heading
           back
-          close={() => go(folder ? 'Browse' : 'Home')}
+          close={searching ? () => go('Home') : undefined}
           title={page}
           action={
             page === 'Browse' ? (
               <button aria-label="Search" className="m-circle" onClick={searchPage}>
                 <Search />
-              </button>
-            ) : folder ? (
-              <button aria-label="New" className="m-circle" onClick={() => open('create')}>
-                <Plus />
               </button>
             ) : undefined
           }
@@ -198,15 +233,14 @@ function Library({ open }: { open: Open }) {
           <>
             <h3>Locations</h3>
             <div className="m-group">
-              <Row icon={<Smartphone />} onClick={() => go('On My iPhone')}>
-                On My iPhone
-              </Row>
               <Row icon={<FolderOpen />} onClick={pick}>
                 Open in Files
               </Row>
             </div>
+            {computers}
           </>
-        ) : page === 'Shared' ? (
+        ) : null}
+        {page === 'Shared' ? (
           <>
             <button className="m-primary" onClick={() => open('join')}>
               <UsersRound />
@@ -221,6 +255,7 @@ function Library({ open }: { open: Open }) {
               ))}
             </div>
             {!shared.length && <p>No shared documents open</p>}
+            {computers}
           </>
         ) : (
           <>
@@ -257,7 +292,34 @@ function Library({ open }: { open: Open }) {
                 <h3>Files</h3>
               </>
             )}
-            {folder && <h3>Documents</h3>}
+            {home && tabs.length > 0 && (
+              <>
+                <h2>Open tabs</h2>
+                <div className="m-open-tabs">
+                  {tabs.map((t) => (
+                    <div key={t.id}>
+                      <button onClick={() => store().activate(t.id)}>
+                        {kindIcon(t.kind)}
+                        <span>{t.title}</span>
+                        {t.dirty && <b aria-label="Unsaved">•</b>}
+                      </button>
+                      <button aria-label={'Close ' + t.title} onClick={() => void store().closeTab(t.id)}>
+                        <X size={16} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            {home && (shown.length > 0 || !tabs.length) && (
+              <div className="m-heading">
+                <h2>Recent</h2>
+                <button aria-label={rows ? 'Show grid' : 'Show list'} onClick={() => layout(!rows)}>
+                  {rows ? <LayoutGrid /> : <List />}
+                </button>
+              </div>
+            )}
+            {folder && !!shown.length && <h3>Documents</h3>}
             <div className={'m-grid' + (rows || !home ? ' m-list' : '')}>
               {shown.map((f) => (
                 <button key={f.path} onClick={() => void store().openPaths([f.path]).catch(fail)}>
@@ -274,7 +336,9 @@ function Library({ open }: { open: Open }) {
                 </button>
               ))}
             </div>
-            {!shown.length &&
+            {!folder &&
+              !shown.length &&
+              (!home || !tabs.length) &&
               (searching ? (
                 <p>No matching files</p>
               ) : (
@@ -285,8 +349,8 @@ function Library({ open }: { open: Open }) {
           </>
         )}
       </div>
-      {!searching && !folder && (
-        <div className="m-dock">
+      {!searching && (
+        <div className="m-dock" style={nativeDock ? { visibility: 'hidden' } : undefined}>
           <nav>
             {(
               [
@@ -367,46 +431,7 @@ function SettingsPage({ open }: { open: Open }) {
     </>
   )
 }
-function OpenTabs({ close, open }: { close: () => void; open: Open }) {
-  const tabs = useWorkspace((s) => s.tabs)
-  const shots = usePreviews(
-    tabs.flatMap((t) => (t.path ? [{ path: t.path, kind: t.kind, openedAt: 0 }] : [])),
-    true,
-  )
-  return (
-    <div className="m-grid m-tabs">
-      {tabs.map((t) => (
-        <div key={t.id}>
-          <button
-            onClick={() => {
-              store().activate(t.id)
-              close()
-            }}
-          >
-            <div className="m-thumb">
-              {t.path && shots.has(t.path) ? <img alt="" src={shots.get(t.path)!.url} /> : <KindIcon kind={t.kind} size={46} />}
-            </div>
-            <div>
-              {kindIcon(t.kind)}
-              <span>
-                {t.title}
-                {t.dirty ? ' •' : ''}
-              </span>
-            </div>
-          </button>
-          <button className="m-circle" aria-label={'Close ' + t.title} onClick={() => void store().closeTab(t.id)}>
-            <X size={17} />
-          </button>
-        </div>
-      ))}
-      <button className="m-add" onClick={() => open('create')}>
-        <Plus />
-        New tab
-      </button>
-    </div>
-  )
-}
-function Join({ initial, close, open }: { open: Open; initial: string; close: () => void }) {
+function Join({ initial, close }: { initial: string; close: () => void }) {
   const [name, setName] = useState(displayName)
   const [code, setCode] = useState(initial)
   const [waiting, setWaiting] = useState(false)
@@ -475,10 +500,6 @@ function Join({ initial, close, open }: { open: Open; initial: string; close: ()
       <button className="m-primary" disabled={!name.trim() || code.length !== 6}>
         Ask to join
       </button>
-      <button className="m-primary m-quiet" type="button" onClick={() => open('camera')}>
-        <ScanLine />
-        Scan a screen
-      </button>
     </form>
   )
 }
@@ -529,6 +550,7 @@ function Save({ tab, close }: { tab: DocTab; close: () => void }) {
 }
 
 export default function MobileApp() {
+  useEffect(installDismissal, [])
   const tabs = useWorkspace((s) => s.tabs)
   const id = useWorkspace((s) => s.activeId)
   const tab = tabs.find((t) => t.id === id)
@@ -543,8 +565,12 @@ export default function MobileApp() {
   const mode = useWorkspace((s) => s.theme)
   const defaultTheme = useAppearance((s) => s[mode] === 'workspace')
   const insert = useRef<((file: File) => Promise<void>) | undefined>(undefined)
+  const capture = useCallback((fn: (file: File) => Promise<void>) => {
+    insert.current = fn
+    open('camera')
+  }, [])
   const [pdf, setPdf] = useState(false)
-  const page = sheet === 'settings' || sheet === 'appearance' || sheet === 'tabs' || sheet === 'join' || sheet === 'welcome'
+  const page = sheet === 'settings' || sheet === 'appearance' || sheet === 'join' || sheet === 'welcome'
   useEffect(() => {
     if (sheet === 'welcome') localStorage.setItem('mobile.welcome', 'seen')
   }, [sheet])
@@ -709,14 +735,9 @@ export default function MobileApp() {
             )}
           </header>
         ) : (
-          <Library open={open} />
+          <Library open={open} covered={!!sheet} />
         )}
-        <Capture.Provider
-          value={(fn) => {
-            insert.current = fn
-            open('camera')
-          }}
-        >
+        <Capture.Provider value={capture}>
           <div className="views">
             {tabs.map((t) => (
               <EditorSlot key={t.id} tab={t} active={t.id === id} />
@@ -726,16 +747,14 @@ export default function MobileApp() {
         </Capture.Provider>
       </div>
       {sheet === 'camera' ? (
-        <Suspense fallback={<button onClick={close}>Cancel</button>}>
-          <Camera
-            insert={insert.current}
-            close={close}
-            join={(c) => {
-              setCode(c)
-              open('join')
-            }}
-          />
-        </Suspense>
+        <Camera
+          insert={insert.current}
+          close={close}
+          join={(c) => {
+            setCode(c)
+            open('join')
+          }}
+        />
       ) : (
         sheet && (
           <div
@@ -746,9 +765,7 @@ export default function MobileApp() {
           >
             <section role="dialog" aria-modal="true" aria-label={titles[sheet]} className={'m-sheet' + (page ? ' m-page' : '')}>
               {sheet === 'appearance' ? (
-                <Suspense>
-                  <Appearance back={() => open('settings')} />
-                </Suspense>
+                <Appearance back={() => open('settings')} />
               ) : sheet === 'welcome' ? (
                 <Welcome open={open} close={close} />
               ) : (
@@ -757,17 +774,10 @@ export default function MobileApp() {
                     back={page}
                     title={sheet === 'actions' ? tab!.title : sheet === 'save' && !tab?.path ? 'Save document' : titles[sheet]}
                     close={close}
-                    action={
-                      sheet === 'tabs' ? (
-                        <button className="m-circle" aria-label="New tab" onClick={() => open('create')}>
-                          <Plus />
-                        </button>
-                      ) : undefined
-                    }
                   />
                   <div className="m-scroll" key={sheet}>
                     {sheet === 'settings' && <SettingsPage open={open} />}
-                    {sheet === 'join' && <Join initial={code} close={close} open={open} />}
+                    {sheet === 'join' && <Join initial={code} close={close} />}
                     {sheet === 'create' && (
                       <>
                         <div className="m-group">
@@ -784,31 +794,8 @@ export default function MobileApp() {
                             </Row>
                           ))}
                         </div>
-                        <div className="m-group">
-                          <Row icon={<ScanLine />} onClick={() => open('camera')}>
-                            Scan to PDF
-                          </Row>
-                          <Row icon={<CameraIcon />} onClick={() => open('camera')}>
-                            Take a photo
-                          </Row>
-                          <Row
-                            icon={<FolderOpen />}
-                            onClick={() => {
-                              close()
-                              pick()
-                            }}
-                          >
-                            Open from Files
-                          </Row>
-                        </div>
-                        <div className="m-group">
-                          <Row icon={<UsersRound />} onClick={() => open('join')}>
-                            Join with a code
-                          </Row>
-                        </div>
                       </>
                     )}
-                    {sheet === 'tabs' && <OpenTabs close={close} open={open} />}
                     {sheet === 'share' && tab && (
                       <>
                         <div className="m-hero">
@@ -940,9 +927,6 @@ export default function MobileApp() {
                           )}
                         </div>
                         <div className="m-group">
-                          <Row icon={<PanelsTopLeft />} onClick={() => open('tabs')}>
-                            Open tabs
-                          </Row>
                           <Row icon={<Settings />} onClick={() => open('settings')}>
                             Settings
                           </Row>

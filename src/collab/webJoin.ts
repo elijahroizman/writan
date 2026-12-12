@@ -24,6 +24,10 @@ function fromBase64Url(text: string) {
 
 /** The `writan-p2p://` invite for `code`, from the directory, as the app's `collab_find` gives it. */
 export async function findWeb(code: string): Promise<string> {
+  return P2P + toBase64Url(await lookupCode(code))
+}
+
+export async function lookupCode(code: string): Promise<string> {
   const unreachable = 'Couldn’t reach Writan’s code directory. Check your connection and try again.'
   // As long as the app gives it (TIMEOUT in src-tauri/src/collab/directory.rs), body included.
   // A timer, not AbortSignal.timeout, which Safari 15 doesn't have.
@@ -47,7 +51,7 @@ export async function findWeb(code: string): Promise<string> {
     if (!res.ok) throw new Error('Writan’s code directory didn’t answer. Try again in a moment.')
     const body = (await res.json().catch(() => null)) as { endpointAddr?: unknown } | null
     if (!body?.endpointAddr) throw new Error(unreachable)
-    return P2P + toBase64Url(JSON.stringify(body.endpointAddr))
+    return JSON.stringify(body.endpointAddr)
   } finally {
     clearTimeout(timer)
   }
@@ -56,7 +60,7 @@ export async function findWeb(code: string): Promise<string> {
 type Wasm = typeof import('virtual:collab-wasm')
 let wasm: Promise<Wasm> | null = null
 
-function load(): Promise<Wasm> {
+export function loadGuestEngine(): Promise<Wasm> {
   wasm ??= import('virtual:collab-wasm')
     .then(async (m) => {
       await m.default()
@@ -83,7 +87,7 @@ export function onWebWaiting(f: () => void): () => void {
 export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
   if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
   const entry = fromBase64Url(url.slice(P2P.length))
-  const m = await load()
+  const m = await loadGuestEngine()
   let done = false
   const guest = await m.join(
     entry,
