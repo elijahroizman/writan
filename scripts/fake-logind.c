@@ -43,8 +43,12 @@ static pid_t pid_of_pidfd(int fd) {
   return pid;
 }
 
+// Each answer goes to stderr, which the check prints when polkit doesn't do what it expects.
+#define TRACE(...) fprintf(stderr, "fake-logind: " __VA_ARGS__)
+
 int sd_pid_get_session(pid_t pid, char **session) {
   const char *s = session_of(pid);
+  TRACE("sd_pid_get_session(%d) = %s\n", (int)pid, s ? s : "none");
   if (!s) return -ENODATA;
   *session = strdup(s);
   return 0;
@@ -53,12 +57,16 @@ int sd_pid_get_session(pid_t pid, char **session) {
 int sd_pidfd_get_session(int fd, char **session) { return sd_pid_get_session(pid_of_pidfd(fd), session); }
 
 int sd_session_get_seat(const char *session, char **seat) {
+  TRACE("sd_session_get_seat(%s)\n", session ? session : "null");
   if (!session || !strcmp(session, "c3")) return -ENODATA;
   *seat = strdup("seat0");
   return 0;
 }
 
-int sd_session_is_active(const char *session) { return session && strcmp(session, "c2") != 0; }
+int sd_session_is_active(const char *session) {
+  TRACE("sd_session_is_active(%s)\n", session ? session : "null");
+  return session && strcmp(session, "c2") != 0;
+}
 
 int sd_session_get_state(const char *session, char **state) {
   *state = strdup(sd_session_is_active(session) ? "active" : "online");

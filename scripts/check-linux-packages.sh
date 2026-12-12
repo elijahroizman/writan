@@ -350,7 +350,7 @@ docker run --rm -v "$work:/work:ro" ghcr.io/archlinux/archlinux:latest bash -euo
   useradd -m -u 1000 person
   mkdir -p /run/dbus
   dbus-daemon --system --fork
-  LD_PRELOAD=/work/fake-logind.so /usr/lib/polkit-1/polkitd > /tmp/polkitd.log 2>&1 &
+  G_MESSAGES_DEBUG=all LD_PRELOAD=/work/fake-logind.so /usr/lib/polkit-1/polkitd > /tmp/polkitd.log 2>&1 &
   # Wait for this polkitd to hold its name. Asking polkit first would have D-Bus start another,
   # without the stand-in.
   for _ in $(seq 100); do
@@ -372,7 +372,8 @@ docker run --rm -v "$work:/work:ro" ghcr.io/archlinux/archlinux:latest bash -euo
   results="$(check com.eliroizman.writan.update "$at_machine") $(check com.eliroizman.writan.update "$switched_away") $(check com.eliroizman.writan.update "$over_ssh") $(check com.eliroizman.writan.update "$no_session") $(check org.freedesktop.policykit.exec "$at_machine")"
   echo "polkit: at the machine, switched away, over SSH, no session, other pkexec: $results"
   if [ "$results" != "0 2 2 2 2" ]; then
-    cat /tmp/polkitd.log >&2
+    tail -n 80 /tmp/polkitd.log >&2
+    ps -o pid,user,comm -p "$at_machine,$switched_away,$over_ssh,$no_session" >&2 || true
     echo "polkit didn'\''t apply the Omarchy rule as it should" >&2
     exit 1
   fi
