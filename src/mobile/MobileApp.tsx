@@ -173,19 +173,16 @@ function Library({ open, covered }: { open: Open; covered: boolean }) {
   const [search, filter] = useState('')
   const [rows, layout] = useState(false)
   const home = page === 'Home',
-    searching = page === 'Search',
-    folder = page === 'Browse'
+    searching = page === 'Search'
   useEffect(() => {
-    if (folder || searching) void list().then(setFiles).catch(fail)
-  }, [folder, searching, recents])
+    if (searching) void list().then(setFiles).catch(fail)
+  }, [searching, recents])
   const hit = (name: string) => name.toLowerCase().includes(search.toLowerCase())
   const shown = home
     ? recents.filter((f) => !tabs.some((t) => t.path === f.path))
-    : folder
-      ? files
-      : searching
-        ? files.filter((f) => hit(basename(f.path)))
-        : []
+    : searching
+      ? files.filter((f) => hit(basename(f.path)))
+      : []
   const shots = usePreviews(shown)
   const shared = tabs.filter((t) => sessions[t.id])
   if (remote)
@@ -239,8 +236,7 @@ function Library({ open, covered }: { open: Open; covered: boolean }) {
             </div>
             {computers}
           </>
-        ) : null}
-        {page === 'Shared' ? (
+        ) : page === 'Shared' ? (
           <>
             <button className="m-primary" onClick={() => open('join')}>
               <UsersRound />
@@ -319,7 +315,6 @@ function Library({ open, covered }: { open: Open; covered: boolean }) {
                 </button>
               </div>
             )}
-            {folder && !!shown.length && <h3>Documents</h3>}
             <div className={'m-grid' + (rows || !home ? ' m-list' : '')}>
               {shown.map((f) => (
                 <button key={f.path} onClick={() => void store().openPaths([f.path]).catch(fail)}>
@@ -336,8 +331,7 @@ function Library({ open, covered }: { open: Open; covered: boolean }) {
                 </button>
               ))}
             </div>
-            {!folder &&
-              !shown.length &&
+            {!shown.length &&
               (!home || !tabs.length) &&
               (searching ? (
                 <p>No matching files</p>

@@ -832,7 +832,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 function MobileSlides({ engine, go }: { engine: SlidesEngine; go: (index: number) => void }) {
   const { slides, active } = useEngineSelector(engine, e => ({ slides: e.slides, active: e.state.active }), null)!
   const current = useRef<HTMLButtonElement>(null)
-  useEffect(() => current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active])
+  useEffect(() => {
+    current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active])
   return <nav className="m-slides" aria-label="Slides">
     {slides.map((s, i) => (
       <button key={s.id} ref={active === i ? current : undefined} aria-current={active === i} onClick={() => go(i)}>
