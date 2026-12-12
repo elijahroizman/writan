@@ -49,6 +49,21 @@ const train = (b) => ios.get(b.relationships.preReleaseVersion.data?.id)
 const version = train(data.find(train))
 const build = Math.max(...data.filter((b) => train(b) === version).map((b) => Number(b.attributes.version.split('.')[0]))) + 1
 if (!Number.isSafeInteger(build) || !/^\d+(\.\d+){1,2}$/.test(version)) throw Error('Expected an existing iOS train with integer builds')
+
+// Build 36 is the first iOS beta with these collaboration and PDF libraries.
+// Revisit this baseline if the app's encryption or distribution changes.
+const previous = data.find((b) => train(b) === version)
+if (
+  version === '1.0.0' &&
+  previous.attributes.version === '36' &&
+  previous.attributes.processingState === 'VALID' &&
+  previous.attributes.usesNonExemptEncryption === false
+) {
+  const detail = await get('builds/' + previous.id + '/buildBetaDetail')
+  if (['READY_FOR_BETA_TESTING', 'IN_BETA_TESTING'].includes(detail.data.attributes.internalBuildState)) {
+    appendFileSync(GITHUB_OUTPUT, 'exempt=true\n')
+  }
+}
 console.log('Preparing', bundle, version, 'build', build)
 appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nbuild=' + build + '\n')
 writeFileSync(path, key, { mode: 0o600 })
