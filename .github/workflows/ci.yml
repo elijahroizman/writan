@@ -80,6 +80,7 @@ jobs:
               - 'scripts/pacman-repo.sh'
               - 'scripts/debian-repack.sh'
               - 'scripts/check-linux-packages.sh'
+              - 'scripts/fake-logind.c'
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
               - '.github/workflows/ci.yml'
@@ -486,7 +487,8 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-macos-test-debug0
-      - run: cargo test --lib collab
+      # And HEIC photos through ImageIO (src/heic).
+      - run: cargo test --lib -- collab heic
       # Vision reads the scans in tests/fixtures/ocr, and prints how well and how fast.
       - run: cargo test --lib system_ocr -- --nocapture
 
@@ -547,8 +549,9 @@ jobs:
           workspaces: src-tauri
           key: app-win-test-debug0
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
-      # original, which once kept shared documents from connecting at all.
-      - run: cargo test --lib collab
+      # original, which once kept shared documents from connecting at all. And HEIC photos
+      # through WIC (src/heic), when the runner has the HEIF and HEVC extensions.
+      - run: cargo test --lib -- collab heic
       # Windows' OCR reads the scans in tests/fixtures/ocr, and prints how well and how fast.
       - run: cargo test --lib system_ocr -- --nocapture
 

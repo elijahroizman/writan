@@ -1778,8 +1778,15 @@ fn apt_packages(variant: &str) -> &'static str {
 /// Runs a shell line as root through polkit's own password prompt.
 #[cfg(target_os = "linux")]
 pub(crate) fn pkexec(line: &str, what: &str) -> Result<(), String> {
+    pkexec_program(&["/bin/sh", "-c", line], what)
+}
+
+/// Runs a program as root through pkexec, which asks for a password unless a polkit action for
+/// that program says otherwise.
+#[cfg(target_os = "linux")]
+pub(crate) fn pkexec_program(args: &[&str], what: &str) -> Result<(), String> {
     let mut cmd = Command::new("pkexec");
-    cmd.args(["/bin/sh", "-c", line]);
+    cmd.args(args);
     let output = cmd.stdin(Stdio::null()).output().map_err(|_| format!("Writan needs pkexec (polkit) to ask for your password. {what} needs doing in a terminal instead."))?;
     match output.status.code() {
         Some(0) => Ok(()),

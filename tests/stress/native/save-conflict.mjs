@@ -54,7 +54,7 @@ await page.addInitScript(() => {
         case 'take_pending_opens': {
           if (opened) return []
           opened = true
-          return ['/docs/notes.md']
+          return [{ path: '/docs/notes.md' }]
         }
         case 'plugin:event|listen': return ++cb
         case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir': return []

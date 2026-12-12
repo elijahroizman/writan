@@ -100,9 +100,10 @@ type LinuxResizeDirection = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'Sout
 const LINUX_RESIZE_EDGES: LinuxResizeDirection[] = ['North', 'East', 'South', 'West']
 const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 'SouthWest', 'NorthWest']
 
-/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it. */
+/** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it.
+ * Not on Omarchy, where Hyprland sizes the tiles. */
 function LinuxResizeHandles() {
-  if (!platform.isTauri || !platform.isLinux) return null
+  if (!platform.isTauri || !platform.isLinux || platform.isOmarchy) return null
   const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
     e.preventDefault()
     void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
@@ -756,14 +757,20 @@ export default function App() {
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {
-      const paths = await platform.takePendingOpens()
-      if (!paths.length) return
+      const opens = await platform.takePendingOpens()
+      if (!opens.length) return
       // Opened from Finder or the command line: show it, not whatever was covering the window.
       useSettings.getState().setOpen(false)
       usePalette.getState().setOpen(false)
       useNewFile.getState().setOpen(false)
       useVersionHistory.getState().show(null)
-      await useWorkspace.getState().openPaths(paths)
+      const plain = opens.filter((o) => !o.as).map((o) => o.path)
+      if (plain.length) await useWorkspace.getState().openPaths(plain)
+      const asWord = opens.filter((o) => o.as === 'docx').map((o) => o.path)
+      if (asWord.length) {
+        const { usePdfToWord } = await import('./state/pdfToWord')
+        void usePdfToWord.getState().openFiles(asWord)
+      }
     }
     // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
     // arrive one by one, the first even before Writan has started: wait for the rest, so they open

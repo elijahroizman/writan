@@ -13,6 +13,11 @@ export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
+/**
+ * Omarchy, where Hyprland tiles the window: no window buttons or drag area, and the layout fits
+ * any tile. The app says so before the page's scripts run (`tiling_plugin` in src-tauri/src/omarchy.rs).
+ */
+export const isOmarchy = isTauri && isLinux && (window as { __writanOmarchy?: boolean }).__writanOmarchy === true
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
@@ -449,10 +454,17 @@ export async function revealInFinder(path: string): Promise<void> {
   await revealItemInDir(path)
 }
 
-export async function takePendingOpens(): Promise<string[]> {
+/** A file or folder the OS asked Writan to open. `as: 'docx'`: a PDF to open as a Word document
+ * (`writan --as docx`, or Open as Word document in the file manager's right-click menu). */
+export interface PendingOpen {
+  path: string
+  as?: 'docx'
+}
+
+export async function takePendingOpens(): Promise<PendingOpen[]> {
   if (!isTauri) return []
   const { invoke } = await core()
-  return invoke<string[]>('take_pending_opens')
+  return invoke<PendingOpen[]>('take_pending_opens')
 }
 
 export interface CliStatus {
