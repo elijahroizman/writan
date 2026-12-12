@@ -756,14 +756,20 @@ export default function App() {
   useEffect(() => {
     const unlisteners: Promise<() => void>[] = []
     const drainPending = async () => {
-      const paths = await platform.takePendingOpens()
-      if (!paths.length) return
+      const opens = await platform.takePendingOpens()
+      if (!opens.length) return
       // Opened from Finder or the command line: show it, not whatever was covering the window.
       useSettings.getState().setOpen(false)
       usePalette.getState().setOpen(false)
       useNewFile.getState().setOpen(false)
       useVersionHistory.getState().show(null)
-      await useWorkspace.getState().openPaths(paths)
+      const plain = opens.filter((o) => !o.as).map((o) => o.path)
+      if (plain.length) await useWorkspace.getState().openPaths(plain)
+      const asWord = opens.filter((o) => o.as === 'docx').map((o) => o.path)
+      if (asWord.length) {
+        const { usePdfToWord } = await import('./state/pdfToWord')
+        void usePdfToWord.getState().openFiles(asWord)
+      }
     }
     // Windows starts Writan once for each file picked in File Explorer, so pictures opened together
     // arrive one by one, the first even before Writan has started: wait for the rest, so they open

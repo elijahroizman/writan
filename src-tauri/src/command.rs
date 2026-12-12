@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! writan [paths]    open files in tabs and a folder in the sidebar
+//! writan --as docx report.pdf   open a PDF's Word copy (the right-click menus run this too)
 //! writan mcp        run the MCP server for agents in the foreground (the login item runs this)
 //! writan status     say whether the app and the server are running, and where
 //! writan serve      share folders with paired computers, on a computer without the app
@@ -54,10 +55,13 @@ Usage:
   writan notes.md      open a file, or create an empty Markdown, text or LaTeX file
   writan a.pdf b.docx  open several files
   writan ./mcp         open a file or folder named like a command
+  writan --as docx report.pdf
+                       convert a PDF to a Word document and open that
 
 Options:
   -h, --help            show this help
   -v, --version         show the version
+  --as docx             open PDFs as Word documents
   --default-frontend    start with Writan's own interface instead of a changed one
 "
     )
@@ -128,12 +132,29 @@ fn open(args: &[String]) -> Option<i32> {
     let mut status = 0;
     let mut paths: Vec<String> = Vec::new();
     let mut default_frontend = false;
+    let mut as_format: Option<String> = None;
     let mut options = true;
-    for arg in args.iter().skip(1) {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
         if options && arg.starts_with('-') {
             match arg.as_str() {
                 "--" => options = false,
                 crate::frontend::FLAG => default_frontend = true,
+                a if a == "--as" || a.starts_with("--as=") => {
+                    let format = match a.strip_prefix("--as=") {
+                        Some(format) => format,
+                        None => rest.next().map(String::as_str).unwrap_or_default(),
+                    };
+                    if format.is_empty() {
+                        fail("--as needs a format, like --as docx");
+                        return Some(2);
+                    }
+                    if !crate::cli::OPEN_AS.contains(&format) {
+                        fail(&format!("can't open files as {format}"));
+                        return Some(2);
+                    }
+                    as_format = Some(format.to_string());
+                }
                 // Old macOS adds a process serial number when Launch Services starts an app.
                 a if a.starts_with("-psn_") => {}
                 _ => {
@@ -144,6 +165,18 @@ fn open(args: &[String]) -> Option<i32> {
             continue;
         }
         let path = Path::new(arg);
+        if let Some(format) = &as_format {
+            if !path.exists() {
+                fail(&format!("{arg}: no such file"));
+                status = 1;
+                continue;
+            }
+            if !path.is_file() || !crate::cli::opens_as(path, format) {
+                fail(&format!("{arg}: only a PDF opens as {format}"));
+                status = 1;
+                continue;
+            }
+        }
         if !path.exists() {
             if creatable(path) {
                 // Never truncates a file that appeared meanwhile.
@@ -172,16 +205,18 @@ fn open(args: &[String]) -> Option<i32> {
         return Some(status);
     }
     if cfg!(target_os = "macos") && std::env::var_os(CLI_ENV).is_some() {
-        return Some(match open_on_mac(&paths, default_frontend) {
-            Ok(()) => status,
-            Err(e) => {
-                fail(&e);
-                1
-            }
-        });
+        return Some(
+            match open_on_mac(&paths, as_format.as_deref(), default_frontend) {
+                Ok(()) => status,
+                Err(e) => {
+                    fail(&e);
+                    1
+                }
+            },
+        );
     }
-    // Windows and Linux: this process is the app. It reads the paths that exist from its
-    // arguments (`cli::paths_from_args`), or hands them to the copy already running.
+    // Windows and Linux: this process is the app. It reads the paths that exist, and `--as`,
+    // from its arguments (`cli::opens_from_args`), or hands them to the copy already running.
     None
 }
 
@@ -194,8 +229,13 @@ fn creatable(path: &Path) -> bool {
 }
 
 /// Hands paths to the app bundle this executable is in, through Launch Services, so they reach
-/// the running app or start it.
-fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
+/// the running app or start it. With `--as`, it hands over a request file that names the format
+/// and the paths (`cli::write_request`).
+fn open_on_mac(
+    paths: &[String],
+    as_format: Option<&str>,
+    default_frontend: bool,
+) -> Result<(), String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
@@ -203,6 +243,18 @@ fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
         .ok_or("this copy of Writan isn't in an app bundle")?;
     let mut cmd = std::process::Command::new("/usr/bin/open");
     cmd.arg("-a").arg(bundle);
+    let request;
+    let paths = match as_format {
+        Some(format) => {
+            request = [
+                crate::cli::write_request(&std::env::temp_dir(), paths, format)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            &request[..]
+        }
+        None => paths,
+    };
     for path in paths {
         // A leading dash would read as an option to open.
         if path.starts_with('-') {
