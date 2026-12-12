@@ -415,6 +415,7 @@ pub fn run() {
             ocr::ocr_remove_pack,
             ocr::ocr_read_pack,
             system_ocr::ocr_recognize,
+            system_ocr::ocr_languages,
             tex::tex_status,
             tex::tex_compile,
             tex::tex_cancel,

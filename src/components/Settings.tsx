@@ -7,7 +7,7 @@ import { focusActiveEditorIfIdle } from '../lib/editorFocus'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
-import { SYSTEM_OCR } from '../lib/ocr/system'
+import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
 import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
@@ -317,27 +317,35 @@ function UsageDataRow() {
 /** macOS and Windows read scans with their own recognition, in the languages chosen here. */
 function SystemOcr() {
   const { selectedLangs, setSelectedLangs } = useOcrPacks()
+  const system = isMac ? 'macOS' : 'Windows'
+  // Undefined until the system answers, and outside the app, where every language shows.
+  const [tags, setTags] = useState<string[]>()
+  useEffect(() => {
+    if (isTauri) void systemLanguages().then(setTags, () => {})
+  }, [])
   return (
     <SettingsSection
       title="Languages"
-      hint={`Writan reads the text of scanned pages with the text recognition built into ${isMac ? 'macOS' : 'Windows'}.`}
+      hint={`Writan reads the text of scanned pages with the text recognition built into ${system}.`}
       data-testid="settings-ocr-packs"
       aria-label="Text in scanned PDFs"
     >
       {OCR_PACK_CATALOG.map((pack) => {
         const selected = selectedLangs.includes(pack.code)
+        const reads = !tags || systemReads(pack.code, tags)
+        const native = pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>
         return (
           <SettingsRow
             key={pack.code}
             label={
               <Checkbox
                 checked={selected}
-                disabled={selected && selectedLangs.length === 1}
+                disabled={(selected && selectedLangs.length === 1) || (!reads && !selected)}
                 label={pack.name}
                 onChange={(on) => setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))}
               />
             }
-            hint={pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>}
+            hint={reads ? native : <>{native}{native && ', '}{isMac ? `not in ${system}` : `add it in ${system} Settings`}</>}
           />
         )
       })}

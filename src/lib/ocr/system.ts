@@ -26,6 +26,19 @@ export function systemTags(langs: readonly string[], preferred: readonly string[
   return tags.map((tag, i) => ({ tag, i })).sort((a, b) => rank(a.tag) - rank(b.tag) || a.i - b.i).map(({ tag }) => tag)
 }
 
+/** Whether the system reads the catalog language `code`, given the tags it reads. */
+export function systemReads(code: string, tags: readonly string[]): boolean {
+  const tag = (TAGS[code] ?? code).toLowerCase()
+  const primary = (t: string) => t.toLowerCase().split('-')[0]
+  return tags.some((t) => t.toLowerCase() === tag || primary(t) === primary(tag))
+}
+
+/** The languages the system reads, as BCP 47 tags. */
+export async function systemLanguages(): Promise<string[]> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return await invoke<string[]>('ocr_languages')
+}
+
 type NativePage = Omit<OcrPageResult, 'pageIndex' | 'widthPt' | 'heightPt'>
 
 export async function recognizeWithSystem(page: OcrPageInput, langs: readonly string[]): Promise<OcrPageResult> {
