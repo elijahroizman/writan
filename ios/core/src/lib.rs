@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pair_reconnect_and_read() {
+    async fn pair_reconnect_browse_and_read() {
         let host = Endpoint::builder(presets::N0)
             .alpns(vec![b"writan/pair/1".to_vec(), wire::ALPN.to_vec()])
             .bind()
@@ -416,7 +416,29 @@ mod tests {
             assert_eq!(first.remote_id(), second.remote_id());
             let (mut send, mut recv) = second.accept_bi().await.unwrap();
             let op: wire::Request = read_json(&mut recv, wire::MAX_REQUEST).await.unwrap();
-            assert!(matches!(op,wire::Request::Read{path} if path=="/Demo.txt"));
+            assert!(matches!(op, wire::Request::Hello));
+            let roots = wire::Hello {
+                name: "Test Mac".into(),
+                folders: vec!["/Projects".into(), "/Reports".into()],
+                version: "1".into(),
+            };
+            write_json(&mut send, &json!({"value": roots}))
+                .await
+                .unwrap();
+            send.finish().unwrap();
+
+            let (mut send, mut recv) = second.accept_bi().await.unwrap();
+            let op: wire::Request = read_json(&mut recv, wire::MAX_REQUEST).await.unwrap();
+            assert!(matches!(op, wire::Request::List { path } if path == "/Projects"));
+            let item = json!({"name":"Demo.txt","path":"/Projects/Demo.txt","isDir":false});
+            write_json(&mut send, &json!({"value": [item]}))
+                .await
+                .unwrap();
+            send.finish().unwrap();
+
+            let (mut send, mut recv) = second.accept_bi().await.unwrap();
+            let op: wire::Request = read_json(&mut recv, wire::MAX_REQUEST).await.unwrap();
+            assert!(matches!(op, wire::Request::Read { path } if path == "/Projects/Demo.txt"));
             write_json(&mut send, &json!({"value":150_000}))
                 .await
                 .unwrap();
@@ -433,9 +455,20 @@ mod tests {
         drop(pending);
         let client = open_computer(key, record).await.unwrap();
         assert!(client.request("write".into(), "".into()).await.is_err());
+        // Browse discovers the roots then uses the same connection for listing and reading.
+        let response = client.request("hello".into(), "".into()).await.unwrap();
+        let hello: wire::Hello = serde_json::from_slice(&response).unwrap();
+        assert_eq!(hello.folders, ["/Projects", "/Reports"]);
+        let response = client
+            .request("list".into(), hello.folders[0].clone())
+            .await
+            .unwrap();
+        let entries: Vec<Value> = serde_json::from_slice(&response).unwrap();
+        assert_eq!(entries[0]["isDir"], false);
+        let path = entries[0]["path"].as_str().unwrap();
         let dest = std::env::temp_dir().join(format!("writan-ios-{}-test", std::process::id()));
         client
-            .read_to_file("/Demo.txt".into(), dest.to_string_lossy().into_owned())
+            .read_to_file(path.into(), dest.to_string_lossy().into_owned())
             .await
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), vec![7u8; 150_000]);

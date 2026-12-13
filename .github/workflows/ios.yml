@@ -1,13 +1,36 @@
 name: Writan iOS
 on:
+  pull_request:
+    paths: &mobile
+      - 'ios/**'
+      - 'src/**'
+      - 'src-tauri/src/remote/proto.rs'
+      - 'src-tauri/icons/128x128.png'
+      - 'crates/**'
+      - '.cargo/**'
+      - 'scripts/**'
+      - 'plugins/**'
+      - 'public/**'
+      - 'assets/third-party/**'
+      - 'tests/mobile/**'
+      - 'package*.json'
+      - 'index.html'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - '.github/workflows/ios.yml'
+      - '.github/actions/install-binaryen/**'
   push:
-    branches: [feature/writan-mobile]
+    branches: [main]
+    paths: *mobile
   workflow_dispatch:
     inputs:
       upload:
         description: Upload to the existing TestFlight app
         type: boolean
         default: false
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -36,10 +59,12 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use restored document engines
         if: steps.engine.outputs.cache-hit == 'true'
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - name: Add wasm32 target
         if: steps.engine.outputs.cache-hit != 'true'
         run: rustup target add wasm32-unknown-unknown
@@ -54,11 +79,30 @@ jobs:
         with:
           save: false
       - run: npm run build:ios
+      - name: Test the packaged iOS editor and native message bridge
+        run: |
+          npx playwright install --with-deps webkit
+          node tests/mobile/native.mjs
+          node tests/mobile/documents.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-web
           path: dist-mobile/
           retention-days: 2
+  sharing:
+    name: iOS pairing and shared documents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ios/core
+      - run: cargo test --locked --manifest-path ios/core/Cargo.toml
+
   core:
     runs-on: macos-26
     steps:
@@ -82,7 +126,7 @@ jobs:
             ios/App/App/writan_iosFFI.h
           retention-days: 2
   ios:
-    needs: [editors, core]
+    needs: [editors, core, sharing]
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -103,29 +147,20 @@ jobs:
           name: ios-core
           path: ios
       - name: Build for the ARM64 simulator
-        if: "!startsWith(github.event.head_commit.message, 'build(ios): sign')"
         run: |
           xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
           ditto -c -k --keepParent "$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator/App.app" Writan.zip
       - uses: actions/upload-artifact@v4
-        if: "!startsWith(github.event.head_commit.message, 'build(ios): sign')"
         with:
           name: Writan-simulator
           path: Writan.zip
           retention-days: 7
-      - name: Verify unsigned iPhone build
-        if: "github.event_name == 'push' && startsWith(github.event.head_commit.message, 'build(ios): verify')"
-        run: |
-          bash scripts/ios/build-core.sh aarch64-apple-ios
-          xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+      # A PR or merge only builds the simulator. Signing requires a manual run.
       - name: Resolve the existing TestFlight release
         id: train
-        if: >-
-          github.repository == 'elijahroizman/writan' && github.actor == 'elijahroizman' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'build(ios): sign') || startsWith(github.event.head_commit.message, 'build(ios): upload'))
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'elijahroizman/writan' && github.actor == 'elijahroizman'
         run: node scripts/ios/testflight.mjs
         env:
           ASC_KEY: ${{ secrets.ASC_KEY }}
@@ -144,10 +179,10 @@ jobs:
           BUILD: ${{ steps.train.outputs.build }}
           VERSION: ${{ steps.train.outputs.version }}
           DESTINATION: >-
-            ${{ (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload')) && 'upload' || 'export' }}
+            ${{ inputs.upload && 'upload' || 'export' }}
       - name: Verify the uploaded build in TestFlight
         if: >-
-          steps.train.outcome == 'success' && (inputs.upload || startsWith(github.event.head_commit.message, 'build(ios): upload'))
+          steps.train.outcome == 'success' && inputs.upload
         run: node scripts/ios/testflight.mjs
         env:
           ASC_KEY: ${{ secrets.ASC_KEY }}
