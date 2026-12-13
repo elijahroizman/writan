@@ -13,6 +13,8 @@ export interface PdfInspection {
 
 export class PdfEngineClient {
   private rpc = createWorkerRpc<PdfWorkerRequest, PdfWorkerResponse>({
+    // Release the PDF engine while the user is in the system share sheet.
+    idleMs: import.meta.env.VITE_IOS === '1' ? 1000 : undefined,
     create: () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'writan-pdf-export' }),
     errorMessage: 'The PDF export worker stopped unexpectedly.',
     unreadableMessage: 'The PDF export worker returned unreadable data.',

@@ -28,6 +28,8 @@ export function hasOpenModal(): boolean {
  * non-modal panel (such as Share, Updates, or Theme Editor) or an open menu.
  */
 export function canAutoFocusEditor(): boolean {
+  // A touch opens the keyboard. Loading a document should leave the page unobscured.
+  if (import.meta.env?.VITE_MOBILE === '1') return false
   if (typeof document === 'undefined' || hasOpenModal()) return false
   const active = document.activeElement
   if (active instanceof Element) {

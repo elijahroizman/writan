@@ -105,7 +105,10 @@ const EMPTY_STATE: WordState = {
   page: { current: 1, total: 1 },
 }
 
+export const readingWidth = (width: number) => Math.min(680, Math.round(width / 1.42))
+
 export class WordEngine extends OfficeEngineBase<WordDoc> {
+  readingWidth = 0
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
   state: WordState = EMPTY_STATE
@@ -162,17 +165,28 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
       expectKind(bytes, 'word')
-      const [engine] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS)])
-      t('engine+fonts')
+      // Parsing the archive doesn't measure text. Let WebKit load fonts during
+      // that work on iPhone, then wait for every required face before layout.
+      const ios = import.meta.env?.VITE_IOS === '1'
+      const loading = loadEngine('word')
+      const base = preloadFonts(BASE_FONTS)
+      const engine = ios ? await loading : (await Promise.all([loading, base]))[0]
+      t(ios ? 'engine' : 'engine+fonts')
       const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first
       // layout. Without it they show as text, and the next layout asks again.
       await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null])
+      if (ios) await base
       t('doc fonts')
-      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       const e = track(new WordEngine(doc, release, engine))
+      // Exports, printing and other consumers always use the original paper size.
+      if (import.meta.env.VITE_MOBILE === '1' && progressive && innerWidth < 740) {
+        e.readingWidth = readingWidth(innerWidth)
+        doc.setReadingWidth(e.readingWidth)
+      }
+      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')

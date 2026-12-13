@@ -1,0 +1,10 @@
+[package]
+name = "writan-bindgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+uniffi = {version = "=0.33.0", features = ["cli"]}
