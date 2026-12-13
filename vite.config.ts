@@ -281,7 +281,24 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), systemOcrBuild(), ...(web && !ios ? [relayTransport()] : []), ...(process.env.VITE_MOBILE === '1' ? [{ name: 'mobile-viewport', transformIndexHtml: (html: string) => html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover') }] : []), servePlugins(), ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  plugins: [
+    react(),
+    systemOcrBuild(),
+    ...(web && !ios ? [relayTransport()] : []),
+    process.env.VITE_MOBILE === '1' && {
+      name: 'mobile-viewport',
+      transformIndexHtml: {
+        order: 'pre',
+        handler(html) {
+          const phone = html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover')
+          return ios ? phone.replace('/src/main.tsx', '/src/mobile/ios.tsx') : phone
+        },
+      },
+    },
+    servePlugins(),
+    ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]),
+    ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
+  ],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
