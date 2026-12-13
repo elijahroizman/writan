@@ -388,32 +388,16 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
     }
 
     private func share(_ file: URL) {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            model.shareFile = ShareFile(url: file)
+            return
+        }
         guard var controller = model.web?.window?.rootViewController else { return }
         while let presented = controller.presentedViewController, !presented.isBeingDismissed { controller = presented }
-        let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        if controller.traitCollection.userInterfaceIdiom == .phone {
-            activity.modalPresentationStyle = .pageSheet
-            if let sheet = activity.sheetPresentationController {
-                sheet.detents = [.large()]
-                sheet.selectedDetentIdentifier = .large
-                sheet.prefersEdgeAttachedInCompactHeight = true
-                sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
-            }
-        } else {
-            activity.popoverPresentationController?.sourceView = controller.view
-            activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
-        }
-        activity.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        controller.present(activity, animated: true) {
-            // The activity controller installs its own detents while presenting.
-            guard controller.traitCollection.userInterfaceIdiom == .phone,
-                  let sheet = activity.sheetPresentationController,
-                  sheet.selectedDetentIdentifier != .large else { return }
-            sheet.animateChanges {
-                sheet.detents = [.large()]
-                sheet.selectedDetentIdentifier = .large
-            }
-        }
+        let activity = ShareFile(url: file).activity()
+        activity.popoverPresentationController?.sourceView = controller.view
+        activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
+        controller.present(activity, animated: true)
     }
 
     private var language: String {

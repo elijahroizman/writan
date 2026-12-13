@@ -125,7 +125,7 @@ struct CameraScreen: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var camera = CaptureSession()
     @State private var busy = false
-    @State private var share: URL?
+    @State private var share: ShareFile?
 
     var body: some View {
         ZStack {
@@ -185,8 +185,8 @@ struct CameraScreen: View {
             }.padding(16)
         }.foregroundStyle(.white).preferredColorScheme(.dark)
             .onAppear { camera.start(detect: model.detect && insert == nil) }.onDisappear { camera.stop() }
-            .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
-                if let share { PhotoShare(url: share).presentationDetents([.large]) }
+            .sheet(item: $share) { file in
+                file.presentationDetents([.large])
             }
     }
 
@@ -212,7 +212,7 @@ struct CameraScreen: View {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try data.write(to: file)
                 }.value
-                if action == "share" { share = file; return }
+                if action == "share" { share = ShareFile(url: file); return }
                 model.importFiles([file], temporary: true)
                 dismiss()
             } catch { camera.error = error.localizedDescription }
@@ -220,9 +220,11 @@ struct CameraScreen: View {
     }
 }
 
-private struct PhotoShare: UIViewControllerRepresentable {
+struct ShareFile: UIViewControllerRepresentable, Identifiable {
+    var id: URL { url }
     let url: URL
-    func makeUIViewController(context: Context) -> UIActivityViewController {
+    func makeUIViewController(context: Context) -> UIActivityViewController { activity() }
+    func activity() -> UIActivityViewController {
         let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         controller.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         return controller

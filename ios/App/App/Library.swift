@@ -52,6 +52,9 @@ struct WorkspaceView: View {
                 }
             } else { CameraScreen(model: model) }
         }
+        .sheet(item: $model.shareFile) { file in
+            file.presentationDetents([.large])
+        }
         .sheet(item: $model.panel, onDismiss: {
             if model.findOnDismiss {
                 model.findOnDismiss = false
@@ -253,7 +256,9 @@ struct Library: View {
 
     @ViewBuilder private var homeContent: some View {
         if model.searching {
-            section("Actions")
+            if matches("Open in Files") || matches("New document") || matches("Join with a code") {
+                section("Actions")
+            }
             if matches("Open in Files") { action("Open in Files", "folder") { model.pickingFolder = false; model.picker = true } }
             if matches("New document") { action("New document", "plus") { model.panel = .create } }
             if matches("Join with a code") { action("Join with a code", "person.2") { model.panel = .join } }
