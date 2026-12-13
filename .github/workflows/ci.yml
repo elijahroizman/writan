@@ -72,6 +72,7 @@ jobs:
             app:
               - '.cargo/**'
               - 'src-tauri/**'
+              - 'tests/fixtures/ocr/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
             packaging:
@@ -79,6 +80,7 @@ jobs:
               - 'scripts/pacman-repo.sh'
               - 'scripts/debian-repack.sh'
               - 'scripts/check-linux-packages.sh'
+              - 'scripts/fake-logind.c'
               - 'scripts/check-debian-repack.py'
               - 'src-tauri/linux/**'
               - '.github/workflows/ci.yml'
@@ -160,6 +162,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
 
@@ -189,6 +192,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - uses: swatinem/rust-cache@v2
@@ -215,6 +219,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           if-no-files-found: error
           retention-days: 7
@@ -247,7 +252,7 @@ jobs:
       - run: cargo build -p office-core --target wasm32-unknown-unknown
       # The editors' modules, the conversion worker's and the PDF engine's, in one run so they
       # share their dependencies' builds.
-      - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm --target wasm32-unknown-unknown
+      - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm -p office-images-wasm --target wasm32-unknown-unknown
 
   engine-test:
     name: Engine tests
@@ -470,7 +475,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   app-macos-test:
-    name: App collab test on macOS
+    name: App collab and OCR test on macOS
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
@@ -488,7 +493,10 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-macos-test-debug0
-      - run: cargo test --lib collab
+      # And HEIC photos through ImageIO (src/heic).
+      - run: cargo test --lib -- collab heic
+      # Vision reads the scans in tests/fixtures/ocr, and prints how well and how fast.
+      - run: cargo test --lib system_ocr -- --nocapture
 
   app-windows-lint:
     name: App lint on Windows
@@ -521,7 +529,7 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
 
   app-windows-test:
-    name: App collab test on Windows
+    name: App collab and OCR test on Windows
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: windows-latest
@@ -547,8 +555,11 @@ jobs:
           workspaces: src-tauri
           key: app-win-test-debug0
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
-      # original, which once kept shared documents from connecting at all.
-      - run: cargo test --lib collab
+      # original, which once kept shared documents from connecting at all. And HEIC photos
+      # through WIC (src/heic), when the runner has the HEIF and HEVC extensions.
+      - run: cargo test --lib -- collab heic
+      # Windows' OCR reads the scans in tests/fixtures/ocr, and prints how well and how fast.
+      - run: cargo test --lib system_ocr -- --nocapture
 
   windows-hooks:
     name: Windows installer hooks
@@ -607,12 +618,13 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the cached or artifact document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
         if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
@@ -658,6 +670,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Playwright version
@@ -764,6 +777,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Restore collaboration client cache
@@ -778,7 +792,7 @@ jobs:
           ENGINE: ${{ steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' }}
           COLLAB: ${{ steps.collab.outputs.cache-hit }}
         run: |
-          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*; fi
+          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -826,6 +840,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Save collaboration client cache
@@ -875,6 +890,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       # A miss when this pull request doesn't touch the engine means this run just built the same
@@ -923,7 +939,7 @@ jobs:
         run: |
           set -euo pipefail
           # Main may predate the math module (src/math/wasm), so touch it only when it's there.
-          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
+          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/main" --emptyOutDir
       # Then this pull request's build. Checking out again removes main's files.
@@ -954,6 +970,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Build this pull request
@@ -961,7 +978,7 @@ jobs:
           VITE_TEST_HOOKS: "1"
         run: |
           set -euo pipefail
-          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/math/wasm/*
+          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
       - uses: actions/upload-artifact@v4

@@ -1,7 +1,9 @@
-import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
+import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isTauri, revealInFinder, revealLabel, shortcut, tildify } from '../lib/platform'
+import { isLinux, isMac, isOmarchy, isTauri, revealInFinder, revealLabel, shortcut } from '../lib/platform'
+import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
+import { displayPath, isRemotePath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -47,7 +49,7 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
       role="tab"
       aria-selected={active}
       className={`tab ${active ? 'active' : ''} ${beside ? 'beside' : ''} ${isDirty ? 'dirty' : ''} ${dragging ? 'dragging' : ''}`}
-      title={path ?? title}
+      title={path ? (isRemotePath(path) ? displayPath(path) : path) : title}
       style={dragging ? { transform: `translateX(${dragDx}px)` } : undefined}
       onPointerDown={(e) => onStartDrag(e, id)}
       // Prevent mousedown from blurring the newly activated tab's editor back to document.body
@@ -89,6 +91,9 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
     </div>
   )
 })
+
+/** Hyprland tiles the window on Omarchy, so the tab strip doesn't move it or maximize it there. */
+const dragRegion = isOmarchy ? {} : { 'data-tauri-drag-region': true }
 
 const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getState().closeGroup(group) : useWorkspace.getState().closeTab(id))
 
@@ -209,6 +214,9 @@ export function TitleBar() {
   const { activate, closeTab, moveTab, newDocument, openDialog, duplicateTab, closeOthers, splitWith } = useWorkspace.getState()
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [appMenu, setAppMenu] = useState<{ kind: 'file' | 'view' | 'help'; x: number; y: number } | null>(null)
+  // In a narrow Hyprland tile, File, View and Help fold into one button.
+  const [menuMenu, setMenuMenu] = useState<{ x: number; y: number } | null>(null)
+  const narrow = useTileFit((s) => s.width < NARROW_TITLEBAR)
   const plugins = usePlugins((s) => s.enabled)
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -297,15 +305,30 @@ export function TitleBar() {
   }, [activate, moveTab])
 
   return (
-    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${isLinux && isTauri ? 'linux' : ''} ${fullscreen ? 'fullscreen' : ''}`} data-tauri-drag-region>
+    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${isLinux && isTauri ? 'linux' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
       {isLinux && isTauri && (
         <div className="linux-menubar">
-          <LinuxMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
-          <LinuxMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
-          <LinuxMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
+          {narrow ? (
+            <IconButton
+              label="Menu"
+              className={`linux-menu-button ${menuMenu ? 'open' : ''}`}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setMenuMenu(menuMenu ? null : { x: r.left, y: r.bottom + 6 })
+              }}
+            >
+              <Menu size={15} />
+            </IconButton>
+          ) : (
+            <>
+              <LinuxMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
+              <LinuxMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
+              <LinuxMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
+            </>
+          )}
         </div>
       )}
-      <div className="tabs" role="tablist" data-tauri-drag-region>
+      <div className="tabs" role="tablist" {...dragRegion}>
         <div
           role="tab"
           aria-selected={activeId === HOME_TAB_ID}
@@ -324,7 +347,7 @@ export function TitleBar() {
         <div
           className="tabs-scroll"
           ref={scrollRef}
-          data-tauri-drag-region
+          {...dragRegion}
           onWheel={(e) => {
             // A mouse wheel scrolls the tabs sideways; a trackpad already does.
             if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
@@ -368,7 +391,7 @@ export function TitleBar() {
       >
         <Plus size={15} />
       </IconButton>
-      <div className="titlebar-spacer" data-tauri-drag-region />
+      <div className="titlebar-spacer" {...dragRegion} />
       <div className="titlebar-end">
         <AutosaveChip />
         <UpdateButton />
@@ -376,7 +399,18 @@ export function TitleBar() {
         <ShareButton />
         <PanelToggles />
       </div>
-      {isLinux && isTauri && <LinuxWindowControls />}
+      {/* Hyprland has no minimize, tiles instead of maximizing, and closes with Super+W. */}
+      {isLinux && isTauri && !isOmarchy && <LinuxWindowControls />}
+      {menuMenu && (
+        <PopoverMenu
+          anchor={menuMenu}
+          onClose={() => setMenuMenu(null)}
+          items={(['file', 'view', 'help'] as const).map((kind) => ({
+            label: { file: 'File', view: 'View', help: 'Help' }[kind],
+            onSelect: () => setAppMenu({ kind, ...menuMenu }),
+          }))}
+        />
+      )}
       {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={linuxMenuItems()[appMenu.kind]} />}
       {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
         <PopoverMenu
@@ -445,7 +479,8 @@ export function TitleBar() {
               }
               return out
             })(),
-            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path
+            // A file on another computer has no folder here to show, and no versions here.
+            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
               ? [
                   { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
                   { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },
@@ -553,7 +588,7 @@ function AutosaveChip() {
   let icon = <Save size={14} />
   let text = ''
   let tone = ''
-  let title = tab.path ? `Autosaves to ${tildify(tab.path)}` : 'This file has not been saved yet.'
+  let title = tab.path ? `Autosaves to ${displayPath(tab.path)}` : 'This file has not been saved yet.'
   if (block) {
     if (block.canSaveToEnable) {
       icon = <Save size={14} />

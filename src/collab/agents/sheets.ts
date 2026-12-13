@@ -172,10 +172,10 @@ export function columnName(c: number) {
   return s
 }
 
-const refName = (r: number, c: number) => `${columnName(c)}${r + 1}`
+export const refName = (r: number, c: number) => `${columnName(c)}${r + 1}`
 
 /** A range like A1:F40 (or one cell), as rows and columns from 0. */
-function rangeOf(text: string): { r0: number; c0: number; r1: number; c1: number } {
+export function rangeOf(text: string): { r0: number; c0: number; r1: number; c1: number } {
   const [a, b = a] = text.split(':')
   const [r0, c0] = cellRef(a)
   const [r1, c1] = cellRef(b)
@@ -196,7 +196,7 @@ function span(text: string, rows: boolean): [number, number] {
   return [Math.min(x, y), Math.max(x, y)]
 }
 
-function sheetIndex(e: SheetsEngine, name: string | undefined): number {
+export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   if (name === undefined) return e.sheets.findIndex((s) => !s.hidden)
   const i = e.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase())
   if (i < 0) throw new ToolError(`No sheet “${name}”. Sheets: ${e.sheets.map((s) => s.name).join(', ')}.`)
@@ -229,7 +229,7 @@ function describeChart(c: ChartView, n: number): string {
 }
 
 /** The chart numbered `n` on the sheet, or an error that says what's there. */
-function chartAt(e: SheetsEngine, s: number, n: number | undefined): ChartView {
+export function chartAt(e: SheetsEngine, s: number, n: number | undefined): ChartView {
   const charts = e.chartsOf(s)
   if (!charts.length) throw new ToolError(`“${e.sheets[s].name}” has no charts.`)
   if (n === undefined) throw new ToolError(`Give the chart’s number, 1${charts.length > 1 ? ` to ${charts.length}` : ''}.`)
@@ -538,17 +538,22 @@ export function replaceInSheets(e: SheetsEngine, find: string, by: string): stri
 const HEAD_W = 46
 const HEAD_H = 22
 
+/** The biggest picture of a sheet, in pixels: one side, and all of it. */
+const MAX_SIDE = 16000
+const MAX_PIXELS = 40_000_000
+
 /**
  * A sheet as the grid shows it: cells with their letters and numbers, pictures and charts. The
  * agent sees what people see — #### where a column is too narrow, say — and each chart is
- * outlined with its number, as edit_chart numbers them.
+ * outlined with its number, as edit_chart numbers them. `type` is the picture's: JPEG for agents,
+ * PNG for `writan render`, which can make it up to `widest` pixels wide.
  */
-export async function viewSheet(e: SheetsEngine, args: Args): Promise<Answer> {
+export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2400): Promise<Answer> {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s)
   const charts = e.chartsOf(s)
   const labels = args.labels !== false
-  const want = Math.min(2400, Math.max(200, num(args, 'width') ?? 1400))
+  const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1400))
   const overlap = (v: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) => b.x + b.w > v.x && b.x < v.x + v.w && b.y + b.h > v.y && b.y < v.y + v.h
 
   // `chart` shows just that chart, closer up; `range` the cells given; the content otherwise.
@@ -588,7 +593,8 @@ export async function viewSheet(e: SheetsEngine, args: Args): Promise<Answer> {
   // Column letters and row numbers sit in strips around the cells.
   const head = cells !== null
   const area = head ? { x: view.x - HEAD_W, y: view.y - HEAD_H, w: view.w + HEAD_W, h: view.h + HEAD_H } : view
-  const scale = Math.min(want / area.w, 4)
+  // A tall range gets a smaller picture: a canvas can't be bigger than this.
+  const scale = Math.min(want / area.w, 4, MAX_SIDE / area.h, Math.sqrt(MAX_PIXELS / (area.w * area.h)))
   const canvas = await draw({ width: g.width, height: g.height, items, styles: e.styles, media: e.media }, scale, [], area)
   const ctx = canvas.getContext('2d')!
   if (cells) {
@@ -645,7 +651,7 @@ export async function viewSheet(e: SheetsEngine, args: Args): Promise<Answer> {
   if (labels) for (const [i, c] of charts.entries()) if (overlap(view, c)) mark(ctx, { label: `chart ${i + 1}`, x: c.x, y: c.y, w: c.w, h: c.h }, 1 / scale)
 
   const { width: w, height: h } = canvas
-  const picture = await canvasPicture(canvas)
+  const picture = await canvasPicture(canvas, type)
   const shown = cells ? `${refName(cells.r0, cells.c0)}:${refName(cells.r1, cells.c1)}` : 'the cells under it'
   const text = [
     `Sheet “${e.sheets[s].name}”${at !== undefined ? `, chart ${at}` : `, ${shown}`}, ${w} × ${h}.${labels && charts.length ? ' Each chart is outlined in pink with its number.' : ''}`,

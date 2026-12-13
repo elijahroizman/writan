@@ -2,8 +2,13 @@
 //!
 //! ```text
 //! writan [paths]    open files in tabs and a folder in the sidebar
+//! writan --as docx report.pdf   open a PDF's Word copy (the right-click menus run this too)
 //! writan mcp        run the MCP server for agents in the foreground (the login item runs this)
 //! writan status     say whether the app and the server are running, and where
+//! writan serve      share folders with paired computers, on a computer without the app
+//! writan pair       pair with a computer showing a code
+//! writan check      list a document's layout problems, without opening a window (headless.rs)
+//! writan render     write each page or slide of a document as a picture, the same way
 //! ```
 //!
 //! `main.rs` calls `run` before anything else. A subcommand runs here and the process exits with
@@ -35,15 +40,28 @@ Usage:
   writan [file or folder]...   open files in tabs and a folder in the sidebar
   writan mcp                   run the MCP server for AI agents in the foreground
   writan status [--json]       show whether Writan and its MCP server are running, and where
+  writan serve <folder>...     share folders with your paired computers, in the foreground,
+                               on a computer without the app (a server, say)
+  writan pair <code>           pair with the computer showing this code in
+                               Settings › Other computers › Add a computer
+  writan check <file> [--json] list a PowerPoint, Word or Excel file's layout problems
+  writan render <file> [--out <folder>] [--width <pixels>]
+                               write each slide, page or sheet as a PNG picture
+
+  check and render measure text with this computer's fonts and Writan's layout engine,
+  without opening a window. check exits with 1 when it finds problems.
 
   writan .             open this folder
   writan notes.md      open a file, or create an empty Markdown, text or LaTeX file
   writan a.pdf b.docx  open several files
   writan ./mcp         open a file or folder named like a command
+  writan --as docx report.pdf
+                       convert a PDF to a Word document and open that
 
 Options:
   -h, --help            show this help
   -v, --version         show the version
+  --as docx             open PDFs as Word documents
   --default-frontend    start with Writan's own interface instead of a changed one
 "
     )
@@ -62,9 +80,21 @@ pub fn run() -> Option<i32> {
         Some(background::LEGACY_FLAG) => {
             Some(background::serve(|_| background::renew_login_item()))
         }
+        Some(command @ ("check" | "render")) => {
+            attach_console();
+            crate::headless::start(command, &args[2..])
+        }
         Some("status") => {
             attach_console();
             Some(status(args.iter().skip(2).any(|a| a == "--json")))
+        }
+        Some("serve") => {
+            attach_console();
+            Some(serve_files(&args[2..]))
+        }
+        Some("pair") => {
+            attach_console();
+            Some(pair(&args[2..]))
         }
         Some("-h" | "--help") => {
             attach_console();
@@ -102,12 +132,29 @@ fn open(args: &[String]) -> Option<i32> {
     let mut status = 0;
     let mut paths: Vec<String> = Vec::new();
     let mut default_frontend = false;
+    let mut as_format: Option<String> = None;
     let mut options = true;
-    for arg in args.iter().skip(1) {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
         if options && arg.starts_with('-') {
             match arg.as_str() {
                 "--" => options = false,
                 crate::frontend::FLAG => default_frontend = true,
+                a if a == "--as" || a.starts_with("--as=") => {
+                    let format = match a.strip_prefix("--as=") {
+                        Some(format) => format,
+                        None => rest.next().map(String::as_str).unwrap_or_default(),
+                    };
+                    if format.is_empty() {
+                        fail("--as needs a format, like --as docx");
+                        return Some(2);
+                    }
+                    if !crate::cli::OPEN_AS.contains(&format) {
+                        fail(&format!("can't open files as {format}"));
+                        return Some(2);
+                    }
+                    as_format = Some(format.to_string());
+                }
                 // Old macOS adds a process serial number when Launch Services starts an app.
                 a if a.starts_with("-psn_") => {}
                 _ => {
@@ -118,6 +165,18 @@ fn open(args: &[String]) -> Option<i32> {
             continue;
         }
         let path = Path::new(arg);
+        if let Some(format) = &as_format {
+            if !path.exists() {
+                fail(&format!("{arg}: no such file"));
+                status = 1;
+                continue;
+            }
+            if !path.is_file() || !crate::cli::opens_as(path, format) {
+                fail(&format!("{arg}: only a PDF opens as {format}"));
+                status = 1;
+                continue;
+            }
+        }
         if !path.exists() {
             if creatable(path) {
                 // Never truncates a file that appeared meanwhile.
@@ -146,16 +205,18 @@ fn open(args: &[String]) -> Option<i32> {
         return Some(status);
     }
     if cfg!(target_os = "macos") && std::env::var_os(CLI_ENV).is_some() {
-        return Some(match open_on_mac(&paths, default_frontend) {
-            Ok(()) => status,
-            Err(e) => {
-                fail(&e);
-                1
-            }
-        });
+        return Some(
+            match open_on_mac(&paths, as_format.as_deref(), default_frontend) {
+                Ok(()) => status,
+                Err(e) => {
+                    fail(&e);
+                    1
+                }
+            },
+        );
     }
-    // Windows and Linux: this process is the app. It reads the paths that exist from its
-    // arguments (`cli::paths_from_args`), or hands them to the copy already running.
+    // Windows and Linux: this process is the app. It reads the paths that exist, and `--as`,
+    // from its arguments (`cli::opens_from_args`), or hands them to the copy already running.
     None
 }
 
@@ -168,8 +229,13 @@ fn creatable(path: &Path) -> bool {
 }
 
 /// Hands paths to the app bundle this executable is in, through Launch Services, so they reach
-/// the running app or start it.
-fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
+/// the running app or start it. With `--as`, it hands over a request file that names the format
+/// and the paths (`cli::write_request`).
+fn open_on_mac(
+    paths: &[String],
+    as_format: Option<&str>,
+    default_frontend: bool,
+) -> Result<(), String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
@@ -177,6 +243,18 @@ fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
         .ok_or("this copy of Writan isn't in an app bundle")?;
     let mut cmd = std::process::Command::new("/usr/bin/open");
     cmd.arg("-a").arg(bundle);
+    let request;
+    let paths = match as_format {
+        Some(format) => {
+            request = [
+                crate::cli::write_request(&std::env::temp_dir(), paths, format)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            &request[..]
+        }
+        None => paths,
+    };
     for path in paths {
         // A leading dash would read as an option to open.
         if path.starts_with('-') {
@@ -198,7 +276,8 @@ fn open_on_mac(paths: &[String], default_frontend: bool) -> Result<(), String> {
 
 /// `writan mcp`: the server in the foreground, saying where it is.
 fn serve_mcp() -> i32 {
-    let Some(config) = background::Config::load().filter(|c| c.enabled) else {
+    let sharing = crate::remote::Config::load().sharing();
+    let Some(config) = background::Config::load().filter(|c| c.enabled || sharing) else {
         fail(
             "agents aren't let in. Turn on Settings › AI agents › Let agents into your documents.",
         );
@@ -211,14 +290,96 @@ fn serve_mcp() -> i32 {
         ));
         return 1;
     }
-    let code = background::serve(|config| {
-        println!("Writan's MCP server is at {}", config.url());
-        let _ = std::io::stdout().flush();
-    });
+    let code = background::serve(announce);
     if code != 0 {
         fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
     }
     code
+}
+
+/// What the server says once it has its port.
+fn announce(config: &background::Config) {
+    if config.enabled {
+        println!("Writan's MCP server is at {}", config.url());
+    }
+    let remote = crate::remote::Config::load();
+    if !remote.folders.is_empty() {
+        println!("Sharing with your paired computers:");
+        for f in &remote.folders {
+            println!("  {f}");
+        }
+    }
+    if remote.machines.is_empty() {
+        println!("No computer is paired yet. In Writan on another computer, open Settings › Other computers › Add a computer, then run `writan pair <code>` here.");
+    }
+    let _ = std::io::stdout().flush();
+}
+
+/// `writan serve <folder>...`: shares the folders, and runs the server in the foreground on a
+/// computer without the app. Where a server already runs, it tells that one instead.
+fn serve_files(args: &[String]) -> i32 {
+    let mut remote = crate::remote::Config::load();
+    let folders: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
+    if let Err(e) = remote.share(&folders).and_then(|()| remote.save()) {
+        fail(&e);
+        return 1;
+    }
+    if remote.folders.is_empty() {
+        fail("name a folder to share, like `writan serve ~/reports`");
+        return 2;
+    }
+    // Agents on this computer get an MCP server, unless the app turned them off here.
+    let config = match background::Config::load() {
+        Some(c) => c,
+        None => match background::Config::for_agents() {
+            Ok(c) => c,
+            Err(e) => {
+                fail(&e);
+                return 1;
+            }
+        },
+    };
+    if background::running(&config).is_some() {
+        if background::reload_if_running() {
+            println!("Writan's server on this computer now shares:");
+            for f in &remote.folders {
+                println!("  {f}");
+            }
+            return 0;
+        }
+        fail("the server running here didn't answer");
+        return 1;
+    }
+    background::set_headless();
+    let code = background::serve(announce);
+    if code != 0 {
+        fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
+    }
+    code
+}
+
+/// `writan pair <code>`: pairs with the computer showing the code.
+fn pair(args: &[String]) -> i32 {
+    let Some(code) = args.first() else {
+        fail("give the code the other computer shows, like `writan pair 123456`");
+        return 2;
+    };
+    println!("Waiting for the other computer to allow it…");
+    let _ = std::io::stdout().flush();
+    let joined = crate::remote::client::block(crate::remote::pair::join(Some(code.clone()), None));
+    match joined {
+        Ok(machine) => {
+            println!("Paired with {}.", machine.name);
+            if !background::reload_if_running() {
+                println!("Run `writan serve <folder>` to share folders with it.");
+            }
+            0
+        }
+        Err(e) => {
+            fail(&e);
+            1
+        }
+    }
 }
 
 // ── writan status
@@ -229,6 +390,18 @@ struct Status {
     version: &'static str,
     app: AppStatus,
     mcp: McpStatus,
+    sharing: SharingStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharingStatus {
+    /// This computer's name, as its paired computers list it.
+    name: String,
+    /// The folders it shares with them.
+    folders: Vec<String>,
+    /// The computers it paired with.
+    computers: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -278,6 +451,14 @@ fn status(json: bool) -> i32 {
             tailnet_url,
             opens_writan: config.as_ref().is_some_and(|c| c.enabled && c.launch),
         },
+        sharing: {
+            let remote = crate::remote::Config::load();
+            SharingStatus {
+                name: remote.name.clone(),
+                folders: remote.folders.clone(),
+                computers: remote.machines.iter().map(|m| m.name.clone()).collect(),
+            }
+        },
     };
     if json {
         println!("{}", serde_json::to_string_pretty(&s).unwrap_or_default());
@@ -311,6 +492,18 @@ fn describe(s: &Status) -> String {
     if m.enabled {
         let opens = if m.opens_writan { "yes" } else { "no" };
         out += &format!("  Opens Writan for agents: {opens}\n");
+    }
+    let sh = &s.sharing;
+    if sh.computers.is_empty() {
+        out += "Computers:   none paired (Settings › Other computers)\n";
+    } else {
+        out += &format!("Computers:   {}\n", sh.computers.join(", "));
+    }
+    if !sh.folders.is_empty() {
+        out += &format!("Shares as {}:\n", sh.name);
+        for f in &sh.folders {
+            out += &format!("  {f}\n");
+        }
     }
     out
 }
@@ -420,6 +613,11 @@ mod tests {
                 tailnet_url: None,
                 opens_writan: false,
             },
+            sharing: SharingStatus {
+                name: "bbb".into(),
+                folders: vec!["/home/e/reports".into()],
+                computers: vec!["macbook".into()],
+            },
         };
         let text = describe(&s);
         assert!(text.contains("App:         running (process 42)"), "{text}");
@@ -429,6 +627,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Opens Writan for agents: no"), "{text}");
+        assert!(text.contains("Computers:   macbook"), "{text}");
+        assert!(text.contains("Shares as bbb:\n  /home/e/reports"), "{text}");
         let off = Status {
             mcp: McpStatus {
                 enabled: false,

@@ -1,0 +1,12 @@
+# Dolphin's right-click menu (src-tauri/src/services.rs): Open as Word document in Writan on a PDF.
+[Desktop Entry]
+Type=Service
+ServiceTypes=KonqPopupMenu/Plugin
+MimeType=application/pdf;
+Actions=openAsWord
+X-KDE-Priority=TopLevel
+
+[Desktop Action openAsWord]
+Name=Open as Word document in Writan
+Icon=writan
+Exec=writan --as docx -- %F

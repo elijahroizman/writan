@@ -9,6 +9,8 @@ pub mod command;
 mod defaults;
 mod files;
 mod frontend;
+mod headless;
+mod heic;
 mod history;
 mod icon;
 // Helpers below are called from the macOS launch path. Other targets still
@@ -17,13 +19,20 @@ mod icon;
 mod launch_services;
 mod menu;
 pub mod ocr;
+mod omarchy;
+mod omarchy_icons;
 mod open_dialog;
 mod plugins;
 #[cfg(test)]
 mod prop_tests;
 mod quit;
+/// Opening files on the person's other computers (`writan serve`, pairing).
+pub mod remote;
 mod render_report;
+mod services;
+mod snapshot;
 mod spelling;
+pub mod system_ocr;
 mod tex;
 mod themes;
 mod update;
@@ -86,21 +95,21 @@ fn perf_report_startup(
     Ok(())
 }
 
-/// Paths the OS asked us to open (Finder "Open With", double-click, CLI args)
-/// that the frontend hasn't picked up yet. The frontend drains this on startup
+/// Paths the OS asked us to open (Finder "Open With", double-click, CLI args, the file
+/// manager's right-click actions) that the frontend hasn't picked up yet. The frontend drains this on startup
 /// and whenever it receives an `open-requested` event, so nothing is lost if a
 /// file arrives before the webview has finished loading.
 #[derive(Default)]
-pub struct PendingOpens(pub Mutex<Vec<String>>);
+pub struct PendingOpens(pub Mutex<Vec<cli::OpenRequest>>);
 
 impl PendingOpens {
-    fn push(&self, paths: impl IntoIterator<Item = String>) {
+    fn push(&self, paths: impl IntoIterator<Item = cli::OpenRequest>) {
         self.0.lock().unwrap().extend(paths);
     }
 }
 
 #[tauri::command]
-fn take_pending_opens(state: tauri::State<'_, PendingOpens>) -> Vec<String> {
+fn take_pending_opens(state: tauri::State<'_, PendingOpens>) -> Vec<cli::OpenRequest> {
     std::mem::take(&mut *state.0.lock().unwrap())
 }
 
@@ -110,7 +119,7 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-fn queue_open(app: &tauri::AppHandle, paths: Vec<String>) {
+pub(crate) fn queue_open(app: &tauri::AppHandle, paths: Vec<cli::OpenRequest>) {
     if !paths.is_empty() {
         app.state::<PendingOpens>().push(paths);
         let _ = app.emit("open-requested", ());
@@ -214,17 +223,20 @@ pub fn run() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    // `writan check` or `writan render`: a hidden window and none of the app around it.
+    let headless = headless::job().is_some();
     #[cfg(target_os = "macos")]
-    enable_spell_checking();
-    // Captured before an update moves this bundle aside. See `relaunch_in_place`.
-    #[cfg(target_os = "macos")]
-    update::remember_bundle();
+    if !headless {
+        enable_spell_checking();
+        // Captured before an update moves this bundle aside. See `relaunch_in_place`.
+        update::remember_bundle();
+    }
 
     let cwd = std::env::current_dir()
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
     let args: Vec<String> = std::env::args().collect();
-    let cli_paths = cli::paths_from_args(&args, &cwd);
+    let cli_paths = cli::opens_from_args(&args, &cwd);
     let default_frontend = args.iter().any(|a| a == frontend::FLAG);
 
     let builder = tauri::Builder::default();
@@ -232,12 +244,12 @@ pub fn run() {
     // its paths to this one and quits. (A Mac sends them to the running app itself.)
     // Skip during opt-in startup benchmarks so measuring cold start doesn't collide with an open app.
     #[cfg(not(target_os = "macos"))]
-    let builder = if perf_startup_file.is_none() {
+    let builder = if perf_startup_file.is_none() && !headless {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if args.iter().any(|a| a == frontend::FLAG) {
                 frontend::back_to_own(app);
             }
-            queue_open(app, cli::paths_from_args(&args, &cwd));
+            queue_open(app, cli::opens_from_args(&args, &cwd));
         }))
     } else {
         builder
@@ -245,11 +257,24 @@ pub fn run() {
     // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
     // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
     #[cfg(not(target_os = "linux"))]
-    let builder = builder.menu(menu::build);
+    let builder = if headless {
+        builder
+    } else {
+        builder.menu(menu::build)
+    };
+    // On Omarchy, Hyprland tiles the window: no window buttons or drag area, and any size.
+    #[cfg(target_os = "linux")]
+    let tiled = !headless && omarchy::current_dir().is_some();
+    #[cfg(target_os = "linux")]
+    let builder = if tiled {
+        builder.plugin(omarchy::tiling_plugin())
+    } else {
+        builder
+    };
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
-    let builder = if perf_startup_file.is_none() {
+    let builder = if perf_startup_file.is_none() && !headless {
         builder.plugin(tauri_plugin_window_state::Builder::default().build())
     } else {
         builder
@@ -306,6 +331,10 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            if headless {
+                headless::open(app.handle())?;
+                return Ok(());
+            }
             // For `writan status`.
             if !perf_for_setup {
                 command::app_started();
@@ -330,6 +359,7 @@ pub fn run() {
                         .spawn(move || launch_services::claim_single_open_with_entry(&bundle_id));
                 }
                 quit::install(app.handle());
+                services::install(app.handle());
             }
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
@@ -340,6 +370,10 @@ pub fn run() {
                 // Linux has no system menu bar, so the native menu otherwise takes a second strip
                 // over the tab bar. The tab strip carries the window controls itself.
                 let _ = window.set_decorations(false);
+                if tiled {
+                    let (width, height) = omarchy::TILED_MIN_SIZE;
+                    let _ = window.set_min_size(Some(tauri::LogicalSize::new(width, height)));
+                }
             }
             Ok(())
         })
@@ -369,6 +403,11 @@ pub fn run() {
             perf_report_startup,
             analytics::analytics_send,
             render_report::render_report_send,
+            heic::decode_heic,
+            snapshot::window_snapshot,
+            headless::headless_job,
+            headless::headless_print,
+            headless::headless_done,
             cli::cli_status,
             cli::cli_install,
             cli::cli_uninstall,
@@ -393,6 +432,8 @@ pub fn run() {
             ocr::ocr_cancel_download,
             ocr::ocr_remove_pack,
             ocr::ocr_read_pack,
+            system_ocr::ocr_recognize,
+            system_ocr::ocr_languages,
             tex::tex_status,
             tex::tex_compile,
             tex::tex_cancel,
@@ -421,6 +462,19 @@ pub fn run() {
             collab::agents_set_launch,
             collab::agents_tailnet,
             collab::agents_tailnet_set,
+            remote::remote_status,
+            remote::remote_set_folders,
+            remote::remote_set_name,
+            remote::remote_forget,
+            remote::remote_folders,
+            remote::pair::remote_pair_show,
+            remote::pair::remote_pair_answer,
+            remote::pair::remote_pair_stop,
+            remote::pair::remote_pair_join,
+            remote::pair::remote_tailnet_offers,
+            remote::client::remote_bridge,
+            remote::client::remote_bridge_send,
+            remote::client::remote_bridge_machines,
             agents::agents_installed,
             agents::agents_install_mcp,
             agents::agents_remove,
@@ -428,6 +482,7 @@ pub fn run() {
             agent_launch::agents_launch,
             agent_launch::agents_stop,
             themes::themes_read,
+            omarchy_icons::omarchy_icon,
             themes::theme_background,
             themes::theme_publish,
             themes::theme_delete,
@@ -442,19 +497,28 @@ pub fn run() {
         ])
         .build({
             let mut context = tauri::generate_context!();
+            if headless {
+                // headless::open makes its own hidden window.
+                context.config_mut().app.windows.clear();
+            }
             frontend::wrap_assets(&mut context);
             context
         })
         .expect("error while building Writan");
 
     app.run(|app, event| match event {
-        // Finder: double-click, "Open With", or dropping files on the Dock icon.
+        // Finder: double-click, "Open With", or dropping files on the Dock icon. The `writan`
+        // command opens a request file for `--as docx` (`cli::read_request`).
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         RunEvent::Opened { urls } => {
             let paths = urls
                 .into_iter()
                 .filter_map(|url| url.to_file_path().ok())
-                .map(|p| p.to_string_lossy().into_owned())
+                .flat_map(|p| {
+                    cli::read_request(&p).unwrap_or_else(|| {
+                        vec![cli::OpenRequest::plain(p.to_string_lossy().into_owned())]
+                    })
+                })
                 .collect();
             queue_open(app, paths);
         }
@@ -474,6 +538,7 @@ pub fn run() {
         // Quitting ends what's shared, as stopping would, and lets the last usage events go.
         RunEvent::Exit => {
             command::app_quit();
+            remote::client::shutdown();
             collab::end_on_exit();
             agent_launch::stop_all();
             analytics::wait_on_exit();

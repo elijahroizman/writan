@@ -124,7 +124,7 @@ impl SheetsView {
     }
 
     /// Changes cells through `f`, recording each cell's before and after.
-    fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) {
+    pub(super) fn change_cells(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) {
         let before = self.sel;
         if let Some(step) = self.cell_changes(sheet, cells, &mut f) {
             self.cells_changed(sheet, cells);
@@ -406,7 +406,7 @@ impl SheetsView {
         }
         let value = if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
-        } else if let Some(n) = parse_number(trimmed) {
+        } else if let Some(n) = crate::check::parse_number(trimmed) {
             Value::Number(n)
         } else if let Some((date, _)) = parse_date(trimmed) {
             Value::Number(crate::dates::to_serial(date, system))
@@ -426,7 +426,7 @@ impl SheetsView {
             (Value::Empty, None)
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             (Value::Bool(trimmed.eq_ignore_ascii_case("true")), None)
-        } else if let Some(n) = parse_number(trimmed) {
+        } else if let Some(n) = crate::check::parse_number(trimmed) {
             if trimmed.ends_with('%') {
                 format = Some("0%");
             } else if let Some(sym) = trimmed.trim_start_matches(['-', '(']).chars().next().filter(|c| matches!(c, '$' | '€' | '£')) {
@@ -1162,7 +1162,7 @@ fn clipboard_bounds(mut range: Range) -> Range {
 }
 
 /// Keep shared followers independent if their group is split or any member is rewritten.
-fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&MovedRange>) -> HashMap<CellRef, String> {
+pub(super) fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&MovedRange>) -> HashMap<CellRef, String> {
     let mut group_edits = HashSet::new();
     let mut formulas = crate::SheetFormulas::new(sheet);
     let mut edits = HashMap::new();
@@ -1195,7 +1195,7 @@ fn move_formula_edits(sheet: &Sheet, replaced: Option<Range>, moved: Option<&Mov
     edits
 }
 
-fn existing_cells(s: Option<&Sheet>, range: Range) -> Vec<CellRef> {
+pub(super) fn existing_cells(s: Option<&Sheet>, range: Range) -> Vec<CellRef> {
     let Some(s) = s else { return Vec::new() };
     s.rows
         .iter()
@@ -1674,51 +1674,6 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
     }
 }
 
-/// A number as typed: `1,234.5`, `-3`, `12%`, `$9.99`, `(4)`.
-fn parse_number(s: &str) -> Option<f64> {
-    let mut t = s.trim().to_string();
-    let mut sign = 1.0;
-    let mut parens = false;
-    if t.starts_with('(') && t.ends_with(')') {
-        sign = -1.0;
-        parens = true;
-        t = t[1..t.len() - 1].to_string();
-    }
-    if let Some(rest) = t.strip_prefix('-') {
-        if parens {
-            return None;
-        }
-        sign = -sign;
-        t = rest.to_string();
-    }
-    let t = t.trim_start_matches(['$', '€', '£']).to_string();
-    let (t, pct) = match t.strip_suffix('%') {
-        Some(x) => (x.to_string(), true),
-        None => (t, false),
-    };
-    if t.is_empty()
-        || !t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-'))
-        || !t.chars().next()?.is_ascii_digit() && !t.starts_with('.')
-    {
-        return None;
-    }
-    // Thousands separators only between groups of three in the integer part (never after `.`).
-    if t.contains(',') {
-        let mut parts = t.split('.');
-        let int = parts.next()?;
-        if parts.any(|p| p.contains(',')) {
-            return None;
-        }
-        let groups: Vec<&str> = int.split(',').collect();
-        if groups.iter().skip(1).any(|g| g.len() != 3) || groups[0].is_empty() || groups[0].len() > 3 {
-            return None;
-        }
-    }
-    let n: f64 = t.replace(',', "").parse().ok()?;
-    let out = sign * if pct { n / 100.0 } else { n };
-    out.is_finite().then_some(out)
-}
-
 /// A date as typed: `2026-01-31` or `1/31/2026`, with the format to show it in.
 fn parse_date(s: &str) -> Option<(crate::DateTime, &'static str)> {
     let parts: Vec<&str> = s.split(['-', '/']).collect();
@@ -1789,7 +1744,7 @@ fn set_formula_markup(origin: &mut Origin, text: &str) {
 }
 
 /// Drops the stored `<f>` so a materialized formula is written as an ordinary formula.
-fn drop_formula_markup(origin: &mut Origin) {
+pub(super) fn drop_formula_markup(origin: &mut Origin) {
     let Some(el) = origin.get() else { return };
     if el.child(ns::X, "f").is_none() {
         return;
@@ -2333,6 +2288,7 @@ mod tests {
 
     #[test]
     fn numbers_and_dates_as_typed() {
+        use crate::check::parse_number;
         assert_eq!(parse_number("1,234.5"), Some(1234.5));
         assert_eq!(parse_number("12%"), Some(0.12));
         assert_eq!(parse_number("$9.99"), Some(9.99));

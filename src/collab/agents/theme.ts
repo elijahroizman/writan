@@ -42,7 +42,7 @@ export const THEME_TOOLS: Tool[] = [
   },
 ]
 
-const describe = (t: ThemeDef) => `- ${t.id}: ${t.name}${t.published ? ' (themes folder' : t.custom ? ' (made in Writan' : ' (built in'}${t.css ? ', has CSS' : ''}${t.background ? ', has a background image' : ''})`
+const describe = (t: ThemeDef) => `- ${t.id}: ${t.name}${t.omarchy ? ' (follows Omarchy' : t.published ? ' (themes folder' : t.custom ? ' (made in Writan' : ' (built in'}${t.css ? ', has CSS' : ''}${t.background ? ', has a background image' : ''})`
 
 export async function runThemeTool(name: string, args: Args, local: boolean): Promise<Answer> {
   if (!local) throw new ToolError('Only an agent on the computer Writan runs on can change how it looks.')
