@@ -456,7 +456,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     [],
   )
 
-  const words = useWordCount(editor)
+  const countVisible = useWorkspace((s) => import.meta.env.VITE_IOS !== '1' || (active && !!s.leftOpen.docx))
+  const words = useWordCount(countVisible ? editor : null)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter((f): f is string => !!f)
 
   function togglePaper() {
@@ -644,8 +645,9 @@ function useWordCount(editor: WordEngine | null) {
   const timer = useRef(0)
   const recount = () => {
     window.clearTimeout(timer.current)
+    if (!editor) return
     timer.current = window.setTimeout(() => {
-      if (editor) setWords(editor.doc.wordCount())
+      setWords(editor.doc.wordCount())
     }, 400)
   }
   useEditorEvent('change', recount)

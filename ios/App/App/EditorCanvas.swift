@@ -44,7 +44,11 @@ struct EditorCanvas: UIViewRepresentable {
         web.backgroundColor = .clear
         model.assets = context.coordinator.assets
         model.web = web
-        web.load(URLRequest(url: origin))
+        var url = origin
+        if let kind = model.requestedKind {
+            url.append(queryItems: [URLQueryItem(name: "kind", value: kind)])
+        }
+        web.load(URLRequest(url: url))
         return web
     }
     func updateUIView(_ view: WKWebView, context: Context) {}

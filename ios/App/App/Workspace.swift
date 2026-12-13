@@ -77,6 +77,17 @@ final class Workspace: ObservableObject {
     @Published var canvasID = UUID()
     private var watchdog: Task<Void, Never>?
     private var opening: [String: Any]?
+    // Pass only the requested format to a cold canvas. File names and contents
+    // stay in the normal open command, which waits for draft recovery.
+    var requestedKind: String? {
+        switch opening?["action"] as? String {
+        case "new": return opening?["value"] as? String
+        case "open":
+            guard let path = (opening?["value"] as? [String])?.last else { return nil }
+            return LibraryFiles.kind(URL(fileURLWithPath: path))
+        default: return nil
+        }
+    }
     var canRetry: Bool { retryCommand != nil && !loading && !started }
     private func monitorOpening() {
         watchdog?.cancel()

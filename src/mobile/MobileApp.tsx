@@ -478,10 +478,15 @@ function Join({ initial, close }: { initial: string; close: () => void }) {
 }
 
 async function share(tab: DocTab, pdf = false) {
-  const { tabToPdf, readTabBytes } = await import('../lib/convert')
+  const editor = getEditor(tab.id)
+  if (!editor) throw Error('Wait for the file to finish opening.')
+  if (pdf) {
+    const { tabToPdf } = await import('../lib/convert')
+    return send(tab.title + '.pdf', await tabToPdf(tab))
+  }
   const name = tab.path ? basename(tab.path) : tab.title + '.' + KINDS[tab.kind].extensions[0]
-  if (!getEditor(tab.id)) throw Error('Wait for the file to finish opening.')
-  await send(pdf ? tab.title + '.pdf' : name, pdf ? await tabToPdf(tab) : await readTabBytes(tab))
+  editor.prepareSave?.()
+  await send(name, await editor.getBytes())
 }
 
 function Save({ tab, close }: { tab: DocTab; close: () => void }) {
@@ -640,6 +645,9 @@ export default function MobileApp() {
       // A full storage quota must not keep the editor hidden.
       void request('error', { message: 'Couldn’t save open tabs for the next launch.' })
     }
+  }, [restored, id, tabs])
+  useEffect(() => {
+    if (!native || !restored) return
     void request('state', {
       active: id,
       tabs: tabs.map(({ id, title, path, kind, dirty }, index) => ({
@@ -692,6 +700,7 @@ export default function MobileApp() {
               await s.closeTab(text)
               break
             case 'memoryWarning': {
+              window.dispatchEvent(new Event('writanMemoryWarning'))
               // Keep edits, undo state for unsaved documents and live sessions intact.
               const live = useCollab.getState()
               const saves = useAutosaveStatus.getState()

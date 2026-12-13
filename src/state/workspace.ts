@@ -154,7 +154,8 @@ export function onEdited(listener: (tabId: string) => void): () => void {
 const handles = new Map<string, EditorHandle>()
 export const registerEditor = (tabId: string, handle: EditorHandle) => {
   handles.set(tabId, handle)
-  if (handle.preview) void import('../lib/previews/capture').then((m) => m.watch(tabId)).catch(() => {})
+  // SwiftUI renders file icons and ImageIO thumbnails directly.
+  if (import.meta.env?.VITE_IOS !== '1' && handle.preview) void import('../lib/previews/capture').then((m) => m.watch(tabId)).catch(() => {})
   return () => {
     if (handles.get(tabId) === handle) handles.delete(tabId)
   }
@@ -319,7 +320,7 @@ export const previewHooks = {
 
 /** Files left Recent, so their previews go (`null`: all of them). */
 function forgetPreviews(paths: string[] | null) {
-  if (paths && !paths.length) return
+  if (import.meta.env?.VITE_IOS === '1' || (paths && !paths.length)) return
   void import('../lib/previews/store').then((m) => m.forgetPreviews(paths)).catch(() => {})
 }
 
