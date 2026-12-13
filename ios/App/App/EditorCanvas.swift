@@ -395,6 +395,7 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             activity.modalPresentationStyle = .pageSheet
             if let sheet = activity.sheetPresentationController {
                 sheet.detents = [.large()]
+                sheet.selectedDetentIdentifier = .large
                 sheet.prefersEdgeAttachedInCompactHeight = true
                 sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
             }
@@ -403,7 +404,16 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
         }
         activity.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        controller.present(activity, animated: true)
+        controller.present(activity, animated: true) {
+            // The activity controller installs its own detents while presenting.
+            guard controller.traitCollection.userInterfaceIdiom == .phone,
+                  let sheet = activity.sheetPresentationController,
+                  sheet.selectedDetentIdentifier != .large else { return }
+            sheet.animateChanges {
+                sheet.detents = [.large()]
+                sheet.selectedDetentIdentifier = .large
+            }
+        }
     }
 
     private var language: String {

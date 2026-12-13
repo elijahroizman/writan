@@ -164,10 +164,10 @@ struct FolderContents: View {
                                 }
                             } label: {
                                 Label {
-                                    Text(entry.url.lastPathComponent).foregroundStyle(.primary)
+                                    Text(entry.url.lastPathComponent).foregroundStyle(Color.primary)
                                 } icon: {
                                     if let kind = entry.kind { DocumentIcon(kind: kind) }
-                                    else { Image(systemName: "folder") }
+                                    else { Image(systemName: "folder").foregroundStyle(model.accent) }
                                 }
                             }.contextMenu {
                                 if entry.kind == nil {

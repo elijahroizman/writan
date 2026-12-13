@@ -186,7 +186,7 @@ struct CameraScreen: View {
         }.foregroundStyle(.white).preferredColorScheme(.dark)
             .onAppear { camera.start(detect: model.detect && insert == nil) }.onDisappear { camera.stop() }
             .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
-                if let share { PhotoShare(url: share) }
+                if let share { PhotoShare(url: share).presentationDetents([.large]) }
             }
     }
 

@@ -234,9 +234,12 @@ final class Workspace: ObservableObject {
             .sorted { $0.value > $1.value }.prefix(30)
         let kept = Dictionary(uniqueKeysWithValues: latest.map { ($0.key, $0.value) })
         guard kept != opened else { return }
+        let removed = opened.keys.contains { kept[$0] == nil }
         opened = kept
         UserDefaults.standard.set(kept, forKey: "opened")
-        Task { await Pictures.shared.prune() }
+        if removed {
+            Task { await Pictures.shared.prune() }
+        }
     }
 
     func refresh() {
@@ -370,12 +373,13 @@ final class Workspace: ObservableObject {
                 if !tools.isEmpty { tools = [] }
                 if !sheets.isEmpty { sheets = [] }
             }
-            if next.tabs != editor.tabs || next.active != editor.active {
+            // The initial state arrives before ready. Restoring inactive tabs isn't a new open.
+            if ready && (next.tabs != editor.tabs || next.active != editor.active) {
                 var history = opened
+                let previous = Set(editor.tabs.compactMap(\.path))
                 for tab in next.tabs where !tab.shared {
                     guard let path = tab.path, path.hasPrefix("local:/") else { continue }
-                    if (next.active != editor.active && tab.id == next.active) ||
-                        !editor.tabs.contains(where: { $0.id == tab.id && $0.path == path }) {
+                    if !previous.contains(path) || (next.active != editor.active && tab.id == next.active) {
                         history[path] = Date().timeIntervalSince1970
                     }
                 }
@@ -463,6 +467,7 @@ enum LibraryFiles {
     }
 
     static func list() -> [Document] {
+        let recent = UserDefaults.standard.dictionary(forKey: "opened") ?? [:]
         let pictures = Set((try? FileManager.default.contentsOfDirectory(atPath: Pictures.directory.path)) ?? [])
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .isSymbolicLinkKey, .fileSizeKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
@@ -473,7 +478,7 @@ enum LibraryFiles {
             var doc = Document(id: path, kind: kind, title: url.deletingPathExtension().lastPathComponent,
                                path: path, date: info.contentModificationDate?.timeIntervalSince1970)
             if kind == "image" { doc.thumbnail = url }
-            else if !pictures.isEmpty, let key = Pictures.key(url, info), pictures.contains(key) {
+            else if recent[path] != nil, !pictures.isEmpty, let key = Pictures.key(url, info), pictures.contains(key) {
                 doc.thumbnail = Pictures.directory.appendingPathComponent(key)
             }
             return doc
