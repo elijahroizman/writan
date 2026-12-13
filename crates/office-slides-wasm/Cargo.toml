@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 office-core.workspace = true
 office-engine.workspace = true
+office-math.workspace = true
 office-slides.workspace = true
 office-wasm.workspace = true
 serde.workspace = true

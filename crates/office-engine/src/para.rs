@@ -86,11 +86,13 @@ pub enum ItemKind {
     /// A page break: ends the line, and the layer starts a new page after it.
     PageBreak,
     ColumnBreak,
-    /// A picture or other box sitting on the baseline. `inline` is its index in the model
+    /// A picture or other box sitting on the baseline: `height` above it and `depth` below
+    /// (an equation's descent; zero for a picture). `inline` is its index in the model
     /// paragraph's content, for drawing it.
     Object {
         width: f64,
         height: f64,
+        depth: f64,
         inline: u32,
     },
     /// Something drawn as text but edited as one character: a field's result.
@@ -227,7 +229,9 @@ impl ParaSpec {
                 ItemKind::Break(s) => (2u8, s).hash(&mut h),
                 ItemKind::PageBreak => 3u8.hash(&mut h),
                 ItemKind::ColumnBreak => 4u8.hash(&mut h),
-                ItemKind::Object { width, height, inline } => (5u8, width.to_bits(), height.to_bits(), inline).hash(&mut h),
+                ItemKind::Object { width, height, depth, inline } => {
+                    (5u8, width.to_bits(), height.to_bits(), depth.to_bits(), inline).hash(&mut h)
+                }
                 ItemKind::Atomic { text, style, inline } => (6u8, text, style, inline).hash(&mut h),
                 ItemKind::Hidden => 7u8.hash(&mut h),
             }
@@ -265,7 +269,7 @@ pub enum LineEnd {
 pub enum FragKind {
     Text(StyleId),
     Tab(StyleId),
-    Object { inline: u32, height: f64 },
+    Object { inline: u32, height: f64, depth: f64 },
     Atomic { text: String, style: StyleId, inline: u32 },
     Label { text: String, style: StyleId },
 }
@@ -406,7 +410,7 @@ struct Piece {
 enum PieceKind {
     Text(StyleId),
     Tab(StyleId),
-    Object { inline: u32, height: f64 },
+    Object { inline: u32, height: f64, depth: f64 },
     Atomic { text: String, style: StyleId, inline: u32 },
     End(LineEnd, Option<StyleId>),
     Hidden,
@@ -656,12 +660,12 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                     break_after: true,
                 })
             }
-            ItemKind::Object { width, height, inline } => out.push(Piece {
+            ItemKind::Object { width, height, depth, inline } => out.push(Piece {
                 start: item.start,
                 end: item.end,
                 width: *width,
                 trailing: 0.0,
-                kind: PieceKind::Object { inline: *inline, height: *height },
+                kind: PieceKind::Object { inline: *inline, height: *height, depth: *depth },
                 break_after: true,
             }),
             ItemKind::Atomic { text: shown, style, inline } => {
@@ -809,7 +813,7 @@ impl Builder<'_, '_, '_> {
     fn place(&mut self, p: &Piece) {
         let (kind, width) = match &p.kind {
             PieceKind::Text(s) => (FragKind::Text(*s), p.width + p.trailing),
-            PieceKind::Object { inline, height } => (FragKind::Object { inline: *inline, height: *height }, p.width),
+            PieceKind::Object { inline, height, depth } => (FragKind::Object { inline: *inline, height: *height, depth: *depth }, p.width),
             PieceKind::Atomic { text, style, inline } => (FragKind::Atomic { text: text.clone(), style: *style, inline: *inline }, p.width),
             PieceKind::Hidden => return,
             PieceKind::Tab(_) | PieceKind::End(..) => unreachable!(),
@@ -1196,6 +1200,7 @@ impl Builder<'_, '_, '_> {
         let mut gap: f64 = 0.0;
         let mut any = false;
         let mut object: f64 = 0.0;
+        let mut object_depth: f64 = 0.0;
         for f in &frags {
             match &f.kind {
                 FragKind::Text(s) | FragKind::Tab(s) | FragKind::Atomic { style: s, .. } | FragKind::Label { style: s, .. } => {
@@ -1205,8 +1210,9 @@ impl Builder<'_, '_, '_> {
                     gap = gap.max(m.gap);
                     any = true;
                 }
-                FragKind::Object { height, .. } => {
+                FragKind::Object { height, depth, .. } => {
                     object = object.max(*height);
+                    object_depth = object_depth.max(*depth);
                     any = true;
                 }
             }
@@ -1214,6 +1220,7 @@ impl Builder<'_, '_, '_> {
         let text_descent = descent;
         let picture_sets_height = object > ascent;
         ascent = ascent.max(object);
+        descent = descent.max(object_depth);
         if !any || frags.iter().all(|f| matches!(f.kind, FragKind::Object { .. })) {
             let (m, _) = self.ctx.metrics(break_style.unwrap_or(self.spec.mark));
             if !any {
@@ -1650,7 +1657,7 @@ mod tests {
         let mut spec = ParaSpec::plain("a\u{FFFC}b", s);
         spec.items = vec![
             Item { start: 0, end: 1, kind: ItemKind::Text(s) },
-            Item { start: 1, end: 4, kind: ItemKind::Object { width: 50.0, height: 40.0, inline: 1 } },
+            Item { start: 1, end: 4, kind: ItemKind::Object { width: 50.0, height: 40.0, depth: 0.0, inline: 1 } },
             Item { start: 4, end: 5, kind: ItemKind::Text(s) },
         ];
         let l = layout(&mut ctx, &spec, 500.0);
@@ -1670,7 +1677,7 @@ mod tests {
         // A 40 px picture alone in its paragraph, at 1.5 lines: the line is (40 + 2) * 1.5 = 63
         // px, with the picture at its bottom.
         let mut spec = ParaSpec::plain("\u{FFFC}", s);
-        spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, inline: 0 } }];
+        spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, depth: 0.0, inline: 0 } }];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
@@ -1680,7 +1687,7 @@ mod tests {
         // Text beside it: down to the bottom of the text.
         let mut spec = ParaSpec::plain("\u{FFFC}a", s);
         spec.items = vec![
-            Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, inline: 0 } },
+            Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, depth: 0.0, inline: 0 } },
             Item { start: 3, end: 4, kind: ItemKind::Text(s) },
         ];
         spec.spacing = Spacing::Multiple(1.5);
@@ -1691,7 +1698,7 @@ mod tests {
         let mut spec = ParaSpec::plain("a\u{FFFC}", s);
         spec.items = vec![
             Item { start: 0, end: 1, kind: ItemKind::Text(s) },
-            Item { start: 1, end: 4, kind: ItemKind::Object { width: 5.0, height: 5.0, inline: 0 } },
+            Item { start: 1, end: 4, kind: ItemKind::Object { width: 5.0, height: 5.0, depth: 0.0, inline: 0 } },
         ];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);

@@ -820,6 +820,7 @@ impl SheetsView {
                         stroke: None,
                         sw: 0.0,
                         dash: "solid",
+                        ink: false,
                     });
                     icon_room = size + 3.0;
                 }
