@@ -53,7 +53,7 @@ struct WorkspaceView: View {
             } else { CameraScreen(model: model) }
         }
         .sheet(item: $model.shareFile) { file in
-            file.presentationDetents([.large])
+            file.presentationDetents([.large]).presentationDragIndicator(.visible).interactiveDismissDisabled(false)
         }
         .sheet(item: $model.panel, onDismiss: {
             if model.findOnDismiss {

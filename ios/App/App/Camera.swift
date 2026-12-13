@@ -186,7 +186,7 @@ struct CameraScreen: View {
         }.foregroundStyle(.white).preferredColorScheme(.dark)
             .onAppear { camera.start(detect: model.detect && insert == nil) }.onDisappear { camera.stop() }
             .sheet(item: $share) { file in
-                file.presentationDetents([.large])
+                file.presentationDetents([.large]).presentationDragIndicator(.visible).interactiveDismissDisabled(false)
             }
     }
 
