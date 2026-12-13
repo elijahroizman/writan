@@ -54,12 +54,12 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 notify = "8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle"] }
 # ⌘O's panel, which picks files or a folder.
 objc2 = "0.6"
 # NSSpellChecker: spelling in Word documents and presentations (spelling.rs). NSPasteboard: the
-# files Finder's Services hand over (services.rs).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
+# files Finder's Services hand over (services.rs). NSWorkspace: persistent bundle icon (icon.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
 # The window's picture (snapshot.rs): WKWebView's snapshot, the same versions wry uses.
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = "0.6"
@@ -71,8 +71,10 @@ objc2-image-io = { version = "0.3", default-features = false, features = ["std",
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
+# png encodes resized app icons for Linux hicolor directories and Windows .ico files (icon.rs).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2"
+png = "0.17"
 
 # Turns off WebView2's browser shortcuts (Ctrl+R reload, Ctrl+F find bar…) and turns its pinch back on. Same versions wry uses.
 [target.'cfg(windows)'.dependencies]
@@ -88,6 +90,7 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
@@ -115,7 +118,6 @@ spellbook = "0.4"
 # PNG. The same versions wry uses.
 webkit2gtk = "2.0"
 cairo-rs = "0.18"
-png = "0.17"
 
 [dev-dependencies]
 proptest = "1"
