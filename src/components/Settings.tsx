@@ -1045,7 +1045,7 @@ function AppearancePage() {
           <Switch label="Dark pages in dark mode" checked={!realPages} onChange={(on) => useAppearance.getState().setRealPages(!on)} />
         </SettingsRow>
 
-        <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'The Dock icon while Writan is open.' : 'The window and taskbar icon while Writan is open.'}>
+        <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'Shown in the Dock and Finder.' : 'Shown on the window, taskbar and launcher.'}>
           <ChoiceTiles
             label="App icon"
             value={appIcon}
