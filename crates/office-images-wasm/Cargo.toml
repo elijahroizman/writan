@@ -1,0 +1,20 @@
+[package]
+name = "office-images-wasm"
+description = "TIFF pixel decoding and Windows metafile (EMF and WMF) to SVG conversion, as WebAssembly"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flate2.workspace = true
+js-sys.workspace = true
+metafile-core.workspace = true
+metafile-emf.workspace = true
+metafile-svg.workspace = true
+png = "0.17"
+tiff.workspace = true
+wasm-bindgen.workspace = true
+wmf-core.workspace = true

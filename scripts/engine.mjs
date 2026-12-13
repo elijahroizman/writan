@@ -243,6 +243,7 @@ const officeJobs = [
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
   makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []),
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
+  makeJob('office-images-wasm', 'src/lib/images/wasm', ['office-images-wasm'], reset),
 ]
 const staleEngines = officeJobs.filter(job => !isFresh(job))
 
