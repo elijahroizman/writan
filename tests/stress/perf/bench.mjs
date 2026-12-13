@@ -554,8 +554,7 @@ try {
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .md-body h1', { timeout: 30000 })
     const firstPaintMs = performance.now() - tOpen
-    // A note with equations: until every one is drawn. Main's build left them as their source, so
-    // this isn't compared yet (scripts/perf-compare.mjs); it's in this build's JSON.
+    // Measure until every equation is drawn as well as the note's initial paint.
     const hasMath = await page.locator('.view[data-active="true"] .md-body [data-tex]').count()
     const mathPaintMs = hasMath
       ? await page
