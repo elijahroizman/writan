@@ -1769,9 +1769,9 @@ impl Objects for PageObjects<'_> {
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
-            if let Some(l) = math::layout(xml) {
+            if let Some((key, l)) = math::layout_keyed(xml) {
                 let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-                out.push(math::paint(&l, &math::color(xml), (x, y, w, h), Some(id)));
+                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
             self.diagram(ctx, xml, (x, y, w, h), out);
@@ -1787,8 +1787,8 @@ impl Objects for PageObjects<'_> {
     }
 
     fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
-        if let Some(l) = math::layout(xml) {
-            out.push(math::paint(&l, &math::color(xml), rect, None));
+        if let Some((key, l)) = math::layout_keyed(xml) {
+            out.push(math::paint(key, &l, &math::color(xml), rect, None));
             return;
         }
         self.diagram(ctx, xml, rect, out);
@@ -1829,8 +1829,8 @@ impl Objects for NoteObjects<'_> {
     }
 
     fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
-        if let Some(l) = math::layout(xml) {
-            out.push(math::paint(&l, &math::color(xml), rect, None));
+        if let Some((key, l)) = math::layout_keyed(xml) {
+            out.push(math::paint(key, &l, &math::color(xml), rect, None));
         }
     }
 }
@@ -1843,8 +1843,8 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
             out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: Some(id) });
         }
         Some(Inline::Raw { xml }) => {
-            if let Some(l) = math::layout(xml) {
-                out.push(math::paint(&l, &math::color(xml), (x, y, w, h), Some(id)));
+            if let Some((key, l)) = math::layout_keyed(xml) {
+                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
             }
         }
         _ => {}

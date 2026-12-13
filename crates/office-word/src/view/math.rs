@@ -29,21 +29,25 @@ pub fn equation(el: &Element) -> Option<&Element> {
 /// An equation laid out at `LAYOUT_PX`, from its LaTeX when Writan's tag still matches it (the
 /// source the editor shows), else from its Office Math. `None` until the math font arrives.
 pub fn layout(raw: &Element) -> Option<Rc<Layout>> {
+    layout_keyed(raw).map(|(_, l)| l)
+}
+
+/// Like [`layout`], also returning its cache key for [`paint`].
+pub fn layout_keyed(raw: &Element) -> Option<(u64, Rc<Layout>)> {
     let eq = equation(raw)?;
-    let tag = super::resolve::inline_latex_math_tag(raw);
     let key = office_math::hash_element(raw, 0x6d61_7468);
-    office_math::cached(key, || {
-        let math = tag
-            .and_then(super::resolve::latex_spec)
+    let l = office_math::cached(key, || {
+        let math = super::resolve::resolved_latex_spec(raw)
             .and_then(|(latex, display, _)| office_math::tex::parse(&latex, display).ok())
             .or_else(|| office_math::omml::read(eq))?;
         office_math::layout(&math, LAYOUT_PX)
-    })
+    })?;
+    Some((key, l))
 }
 
 /// The colour an equation is drawn in: its LaTeX tag's, or its first run's, or black.
 pub fn color(raw: &Element) -> String {
-    if let Some((_, _, color)) = super::resolve::inline_latex_math_tag(raw).and_then(super::resolve::latex_spec) {
+    if let Some((_, _, color)) = super::resolve::resolved_latex_spec(raw) {
         return color;
     }
     equation(raw)
@@ -62,7 +66,7 @@ pub fn size(l: &Layout, px: f64) -> (f64, f64, f64) {
 
 /// Draws an equation into the box `(x, y, w, h)` it was given (its top left, width, and ascent
 /// plus descent), as a group of paths `id` names for selecting.
-pub fn paint(l: &Layout, color: &str, (x, y, w, h): display::Rect, id: Option<String>) -> Item {
+pub fn paint(key: u64, l: &Layout, color: &str, (x, y, w, h): display::Rect, id: Option<String>) -> Item {
     let total = l.ascent + l.descent;
     let k = if total > 0.0 {
         h / total
@@ -71,12 +75,12 @@ pub fn paint(l: &Layout, color: &str, (x, y, w, h): display::Rect, id: Option<St
     } else {
         1.0
     };
-    let items = office_math::render::paths_scaled(l, k)
-        .into_iter()
+    let items = office_math::cached_paths(key, k, l)
+        .iter()
         .map(|(c, d)| Item::Path {
             x: 0.0,
             y: display::r(l.ascent * k),
-            d,
+            d: d.clone(),
             fill: Some(c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.to_string())),
             stroke: None,
             sw: 0.0,

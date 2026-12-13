@@ -35,7 +35,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 office-core = { path = "office-core" }
 office-engine = { path = "office-engine" }
-office-math = { path = "office-math" }
+office-math = { path = "office-math", default-features = false }
 unicode-linebreak = "0.1"
 unicode-bidi = "0.3"
 office-word = { path = "office-word" }
@@ -46,7 +46,7 @@ office-pdf = { path = "office-pdf" }
 pdf-writer = "0.15"
 subsetter = { version = "0.2", default-features = false }
 rustybuzz = "0.20"
-ttf-parser = "0.25"
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 lopdf = { version = "0.43", default-features = false }
 # The zlib-rs backend compresses PDF streams faster than miniz_oxide, also in WebAssembly.
@@ -88,9 +88,6 @@ codegen-units = 16
 opt-level = 3
 
 [profile.release.package.office-engine]
-opt-level = 3
-
-[profile.release.package.office-math]
 opt-level = 3
 
 [profile.release.package.flate2]

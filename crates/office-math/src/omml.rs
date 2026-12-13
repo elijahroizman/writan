@@ -5,21 +5,43 @@
 use std::fmt::Write as _;
 
 use crate::node::*;
+#[cfg(feature = "omml-read")]
 use office_core::xml::{ns, Element};
+
+const NS_M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
 // ---- characters ----
 
 /// Large operators: Word writes them as `m:nary`.
-const LARGE_OPS: &str = "∑∏∐∫∬∭∮∯∰⋀⋁⋂⋃⨀⨁⨂⨄⨆";
-/// Integrals keep their limits beside them unless told otherwise.
-const INTEGRALS: &str = "∫∬∭∮∯∰";
-
 pub(crate) fn is_large_op(c: char) -> bool {
-    LARGE_OPS.contains(c)
+    matches!(
+        c,
+        '∑' | '∏'
+            | '∐'
+            | '∫'
+            | '∬'
+            | '∭'
+            | '∮'
+            | '∯'
+            | '∰'
+            | '⋀'
+            | '⋁'
+            | '⋂'
+            | '⋃'
+            | '⨀'
+            | '⨁'
+            | '⨂'
+            | '⨄'
+            | '⨆'
+            | '⨌'
+    )
 }
 
-fn is_integral(c: char) -> bool {
-    INTEGRALS.contains(c)
+/// Integrals keep their limits beside them unless told otherwise.
+pub(crate) fn is_integral(c: char) -> bool {
+    matches!(c, '\u{222B}'..='\u{2233}' | '\u{2A0B}'..='\u{2A1C}')
 }
 
 /// The TeX class an operator character takes.
@@ -106,6 +128,7 @@ pub(crate) fn operator_class(c: char) -> Class {
 
 /// The Latin alphabets of the Mathematical Alphanumeric Symbols block, in block order from
 /// U+1D400: 52 code points each, capitals then small letters.
+#[cfg(feature = "omml-read")]
 const LATIN: [Variant; 13] = [
     Variant::Bold,
     Variant::Italic,
@@ -121,12 +144,15 @@ const LATIN: [Variant; 13] = [
     Variant::SansBoldItalic,
     Variant::Monospace,
 ];
+#[cfg(feature = "omml-read")]
 /// The Greek alphabets, from U+1D6A8, 58 code points each in the order of [`GREEK_ORDER`].
 const GREEK: [Variant; 5] = [Variant::Bold, Variant::Italic, Variant::BoldItalic, Variant::SansBold, Variant::SansBoldItalic];
 /// Capitals (ϴ in the place of the unused U+03A2), ∇, small letters, ∂, then the variant forms.
 const GREEK_ORDER: &str = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡϴΣΤΥΦΧΨΩ∇αβγδεζηθικλμνξοπρςστυφχψω∂ϵϑϰϕϱϖ";
+#[cfg(feature = "omml-read")]
 /// The digit alphabets, from U+1D7CE, 10 code points each.
 const DIGITS: [Variant; 5] = [Variant::Bold, Variant::DoubleStruck, Variant::SansSerif, Variant::SansBold, Variant::Monospace];
+#[cfg(feature = "omml-read")]
 /// Letters whose place in the block is empty because Unicode already had them as letterlike
 /// symbols.
 const HOLES: [(char, Variant, char); 24] = [
@@ -159,23 +185,89 @@ const HOLES: [(char, Variant, char); 24] = [
 /// `c` in the alphabet `v`: a Mathematical Alphanumeric Symbol, or `c` itself when the alphabet
 /// has no such letter.
 pub(crate) fn to_alphanumeric(c: char, v: Variant) -> char {
-    if let Some(&(_, _, u)) = HOLES.iter().find(|h| h.0 == c && h.1 == v) {
+    if v == Variant::Normal {
+        return c;
+    }
+    let hole = match (c, v) {
+        ('h', Variant::Italic) => Some('ℎ'),
+        ('B', Variant::Script) => Some('ℬ'),
+        ('E', Variant::Script) => Some('ℰ'),
+        ('F', Variant::Script) => Some('ℱ'),
+        ('H', Variant::Script) => Some('ℋ'),
+        ('I', Variant::Script) => Some('ℐ'),
+        ('L', Variant::Script) => Some('ℒ'),
+        ('M', Variant::Script) => Some('ℳ'),
+        ('R', Variant::Script) => Some('ℛ'),
+        ('e', Variant::Script) => Some('ℯ'),
+        ('g', Variant::Script) => Some('ℊ'),
+        ('o', Variant::Script) => Some('ℴ'),
+        ('C', Variant::Fraktur) => Some('ℭ'),
+        ('H', Variant::Fraktur) => Some('ℌ'),
+        ('I', Variant::Fraktur) => Some('ℑ'),
+        ('R', Variant::Fraktur) => Some('ℜ'),
+        ('Z', Variant::Fraktur) => Some('ℨ'),
+        ('C', Variant::DoubleStruck) => Some('ℂ'),
+        ('H', Variant::DoubleStruck) => Some('ℍ'),
+        ('N', Variant::DoubleStruck) => Some('ℕ'),
+        ('P', Variant::DoubleStruck) => Some('ℙ'),
+        ('Q', Variant::DoubleStruck) => Some('ℚ'),
+        ('R', Variant::DoubleStruck) => Some('ℝ'),
+        ('Z', Variant::DoubleStruck) => Some('ℤ'),
+        _ => None,
+    };
+    if let Some(u) = hole {
         return u;
     }
-    let at = |list: &[Variant], stride: u32, start: u32, i: u32| {
-        list.iter().position(|x| *x == v).and_then(|k| char::from_u32(start + k as u32 * stride + i))
-    };
     let mapped = match c {
-        'A'..='Z' => at(&LATIN, 52, 0x1D400, c as u32 - 'A' as u32),
-        'a'..='z' => at(&LATIN, 52, 0x1D400, 26 + c as u32 - 'a' as u32),
-        '0'..='9' => at(&DIGITS, 10, 0x1D7CE, c as u32 - '0' as u32),
+        'A'..='Z' | 'a'..='z' => {
+            let k = match v {
+                Variant::Bold => 0,
+                Variant::Italic => 1,
+                Variant::BoldItalic => 2,
+                Variant::Script => 3,
+                Variant::BoldScript => 4,
+                Variant::Fraktur => 5,
+                Variant::DoubleStruck => 6,
+                Variant::BoldFraktur => 7,
+                Variant::SansSerif => 8,
+                Variant::SansBold => 9,
+                Variant::SansItalic => 10,
+                Variant::SansBoldItalic => 11,
+                Variant::Monospace => 12,
+                Variant::Normal => return c,
+            };
+            let i = if c.is_ascii_uppercase() { c as u32 - 'A' as u32 } else { 26 + c as u32 - 'a' as u32 };
+            char::from_u32(0x1D400 + k * 52 + i)
+        }
+        '0'..='9' => {
+            let k = match v {
+                Variant::Bold => 0,
+                Variant::DoubleStruck => 1,
+                Variant::SansSerif => 2,
+                Variant::SansBold => 3,
+                Variant::Monospace => 4,
+                _ => return c,
+            };
+            char::from_u32(0x1D7CE + k * 10 + (c as u32 - '0' as u32))
+        }
         'ı' => (v == Variant::Italic).then_some('𝚤'),
         'ȷ' => (v == Variant::Italic).then_some('𝚥'),
-        _ => GREEK_ORDER.chars().position(|g| g == c).and_then(|i| at(&GREEK, 58, 0x1D6A8, i as u32)),
+        _ => {
+            let k = match v {
+                Variant::Bold => 0,
+                Variant::Italic => 1,
+                Variant::BoldItalic => 2,
+                Variant::SansBold => 3,
+                Variant::SansBoldItalic => 4,
+                _ => return c,
+            };
+            GREEK_ORDER.chars().position(|g| g == c).and_then(|i| char::from_u32(0x1D6A8 + k * 58 + i as u32))
+        }
     };
     mapped.unwrap_or(c)
 }
 
+#[cfg(feature = "omml-read")]
 /// The plain letter and alphabet of a Mathematical Alphanumeric Symbol; anything else comes back
 /// as itself, `Normal`.
 pub(crate) fn from_alphanumeric(c: char) -> (char, Variant) {
@@ -208,570 +300,592 @@ fn default_italic(c: char) -> bool {
     c.is_ascii_alphabetic() || ('α'..='ω').contains(&c) || "ϵϑϰϕϱϖıȷ".contains(c)
 }
 
+#[cfg(feature = "omml-read")]
 fn off(v: &str) -> bool {
     matches!(v, "0" | "false" | "off")
 }
 
 // ---- reading ----
 
-/// Reads an equation: an `m:oMath`, an `m:oMathPara`, or the first of either inside `el` (a
-/// `w:sdt`, a paragraph, a slide shape). A display block holding several equations becomes a
-/// gathered table, one row each.
-pub fn read(el: &Element) -> Option<Math> {
-    let el = find_math(el)?;
-    if el.is(ns::M, "oMath") {
-        return Some(Math { root: Node::row(read_nodes(el)), display: false, tag: None });
-    }
-    let mut rows: Vec<Node> = el.children_named(ns::M, "oMath").map(|m| Node::row(read_nodes(m))).collect();
-    let root = match rows.len() {
-        0 => Node::empty(),
-        1 => rows.remove(0),
-        _ => table(rows.into_iter().map(|r| vec![r]).collect(), TableKind::Gather, vec![ColAlign::Center]),
-    };
-    Some(Math { root, display: true, tag: None })
-}
+#[cfg(feature = "omml-read")]
+mod reader {
+    use super::*;
 
-fn find_math(el: &Element) -> Option<&Element> {
-    if el.is(ns::M, "oMathPara") || el.is(ns::M, "oMath") {
-        return Some(el);
-    }
-    el.elements().find_map(find_math)
-}
-
-fn table(rows: Vec<Vec<Node>>, kind: TableKind, align: Vec<ColAlign>) -> Node {
-    Node::Table { rows, kind, align, col_lines: Vec::new(), row_lines: Vec::new(), tags: Vec::new(), open: None, close: None, row_gap: 0.0 }
-}
-
-/// A property's `m:val`: `None` when the property is absent, "" when it has no value.
-fn prop<'a>(el: &'a Element, pr: &str, name: &str) -> Option<&'a str> {
-    el.path(ns::M, &[pr, name]).map(|p| p.attr_ns(ns::M, "val").unwrap_or(""))
-}
-
-fn on(el: &Element, pr: &str, name: &str) -> bool {
-    prop(el, pr, name).is_some_and(|v| !off(v))
-}
-
-/// A one-character property; `default` when absent, `None` when set to "".
-fn prop_char(el: &Element, pr: &str, name: &str, default: char) -> Option<char> {
-    match prop(el, pr, name) {
-        None => Some(default),
-        Some(v) => v.chars().next(),
-    }
-}
-
-/// The children of `el`, read in order, with neighbouring runs of one color under one style.
-fn read_nodes(el: &Element) -> Vec<Node> {
-    let mut out = Vec::new();
-    for c in el.elements() {
-        read_into(c, &mut out);
-    }
-    merge_styles(out)
-}
-
-/// The argument `name` (`m:e`, `m:num`, ...): empty when absent.
-fn arg(el: &Element, name: &str) -> Box<Node> {
-    Box::new(el.child(ns::M, name).map(|c| Node::row(read_nodes(c))).unwrap_or_else(Node::empty))
-}
-
-/// A script or limit: `None` when absent or empty.
-fn opt_arg(el: &Element, name: &str) -> Option<Box<Node>> {
-    Some(arg(el, name)).filter(|n| !n.is_empty())
-}
-
-fn read_into(el: &Element, out: &mut Vec<Node>) {
-    let local = el.local.as_str();
-    // Properties say how a part looks, not what it shows.
-    if local.ends_with("Pr") {
-        return;
-    }
-    if el.is(ns::MC, "AlternateContent") {
-        if let Some(choice) = el.elements().next() {
-            out.extend(read_nodes(choice));
+    /// Reads an equation: an `m:oMath`, an `m:oMathPara`, or the first of either inside `el` (a
+    /// `w:sdt`, a paragraph, a slide shape). A display block holding several equations becomes a
+    /// gathered table, one row each.
+    pub fn read(el: &Element) -> Option<Math> {
+        let el = find_math(el)?;
+        if el.is(ns::M, "oMath") {
+            return Some(Math { root: Node::row(read_nodes(el)), display: false, tag: None });
         }
-        return;
+        let mut rows: Vec<Node> = el.children_named(ns::M, "oMath").map(|m| Node::row(read_nodes(m))).collect();
+        let root = match rows.len() {
+            0 => Node::empty(),
+            1 => rows.remove(0),
+            _ => table(rows.into_iter().map(|r| vec![r]).collect(), TableKind::Gather, vec![ColAlign::Center]),
+        };
+        Some(Math { root, display: true, tag: None })
     }
-    if el.in_ns(ns::W) {
-        match local {
-            "r" => read_text_run(el, out),
-            "del" | "moveFrom" | "delText" | "instrText" => {}
-            _ => out.extend(read_nodes(el)),
+
+    fn find_math(el: &Element) -> Option<&Element> {
+        if el.is(ns::M, "oMathPara") || el.is(ns::M, "oMath") {
+            return Some(el);
         }
-        return;
+        el.elements().find_map(find_math)
     }
-    if !el.in_ns(ns::M) {
-        out.extend(read_nodes(el));
-        return;
-    }
-    let node = match local {
-        "r" => return read_run(el, out),
-        "f" => Node::Frac {
-            num: arg(el, "num"),
-            den: arg(el, "den"),
-            rule: (prop(el, "fPr", "type") == Some("noBar")).then_some(0.0),
-            style: None,
+
+    fn table(rows: Vec<Vec<Node>>, kind: TableKind, align: Vec<ColAlign>) -> Node {
+        Node::Table {
+            rows,
+            kind,
+            align,
+            col_lines: Vec::new(),
+            row_lines: Vec::new(),
+            tags: Vec::new(),
             open: None,
             close: None,
-        },
-        "sSup" | "sSub" | "sSubSup" => {
-            Node::Scripts { base: arg(el, "e"), sub: opt_arg(el, "sub"), sup: opt_arg(el, "sup"), limits: Limits::Auto }
+            row_gap: 0.0,
         }
-        "sPre" => Node::PreScripts { base: arg(el, "e"), sub: opt_arg(el, "sub"), sup: opt_arg(el, "sup") },
-        "rad" => Node::Root { body: arg(el, "e"), index: if on(el, "radPr", "degHide") { None } else { opt_arg(el, "deg") } },
-        "d" => read_delimiters(el),
-        "nary" => read_nary(el),
-        "func" => {
-            let name = named(Node::row(el.child(ns::M, "fName").map(read_nodes).unwrap_or_default()), false);
-            let e = arg(el, "e");
-            if e.is_empty() {
-                name
-            } else {
-                Node::Row(vec![name, *e])
+    }
+
+    /// A property's `m:val`: `None` when the property is absent, "" when it has no value.
+    pub(super) fn prop<'a>(el: &'a Element, pr: &str, name: &str) -> Option<&'a str> {
+        el.path(ns::M, &[pr, name]).map(|p| p.attr_ns(ns::M, "val").unwrap_or(""))
+    }
+
+    fn on(el: &Element, pr: &str, name: &str) -> bool {
+        prop(el, pr, name).is_some_and(|v| !off(v))
+    }
+
+    /// A one-character property; `default` when absent, `None` when set to "".
+    fn prop_char(el: &Element, pr: &str, name: &str, default: char) -> Option<char> {
+        match prop(el, pr, name) {
+            None => Some(default),
+            Some(v) => v.chars().next(),
+        }
+    }
+
+    /// The children of `el`, read in order, with neighbouring runs of one color under one style.
+    fn read_nodes(el: &Element) -> Vec<Node> {
+        let mut out = Vec::new();
+        for c in el.elements() {
+            read_into(c, &mut out);
+        }
+        merge_styles(out)
+    }
+
+    /// The argument `name` (`m:e`, `m:num`, ...): empty when absent.
+    fn arg(el: &Element, name: &str) -> Box<Node> {
+        Box::new(el.child(ns::M, name).map(|c| Node::row(read_nodes(c))).unwrap_or_else(Node::empty))
+    }
+
+    /// A script or limit: `None` when absent or empty.
+    fn opt_arg(el: &Element, name: &str) -> Option<Box<Node>> {
+        Some(arg(el, name)).filter(|n| !n.is_empty())
+    }
+
+    fn read_into(el: &Element, out: &mut Vec<Node>) {
+        let local = el.local.as_str();
+        // Properties say how a part looks, not what it shows.
+        if local.ends_with("Pr") {
+            return;
+        }
+        if el.is(ns::MC, "AlternateContent") {
+            if let Some(choice) = el.elements().next() {
+                out.extend(read_nodes(choice));
             }
+            return;
         }
-        "limLow" | "limUpp" => {
-            let lim = opt_arg(el, "lim");
-            match (*arg(el, "e"), local == "limLow") {
-                // Word stacks a limit above one below by nesting `limUpp` around `limLow`.
-                (Node::UnderOver { base, under, over: None }, false) => Node::UnderOver { base, under, over: lim },
-                (base, true) => Node::UnderOver { base: Box::new(base), under: lim, over: None },
-                (base, false) => Node::UnderOver { base: Box::new(base), under: None, over: lim },
+        if el.in_ns(ns::W) {
+            match local {
+                "r" => read_text_run(el, out),
+                "del" | "moveFrom" | "delText" | "instrText" => {}
+                _ => out.extend(read_nodes(el)),
             }
+            return;
         }
-        "acc" => {
-            let accent = prop_char(el, "accPr", "chr", '\u{0302}').unwrap_or('\u{0302}');
-            let base = arg(el, "e");
-            // Word widens a hat or tilde over more than one character.
-            let stretchy = matches!(accent, '\u{0302}' | '\u{0303}') && base.text().chars().count() > 1;
-            Node::Accent { base, accent, over: true, stretchy }
-        }
-        "bar" => Node::Bar { base: arg(el, "e"), over: prop(el, "barPr", "pos") == Some("top") },
-        "groupChr" => Node::Accent {
-            base: arg(el, "e"),
-            accent: prop_char(el, "groupChrPr", "chr", '⏟').unwrap_or('⏟'),
-            over: prop(el, "groupChrPr", "pos") == Some("top"),
-            stretchy: true,
-        },
-        "borderBox" => read_border_box(el),
-        "phant" => read_phantom(el),
-        "eqArr" => read_equation_array(el),
-        "m" => read_matrix(el),
-        // Boxes, nested equations and anything unknown show their content.
-        _ => {
+        if !el.in_ns(ns::M) {
             out.extend(read_nodes(el));
             return;
         }
-    };
-    out.push(node);
-}
+        let node = match local {
+            "r" => return read_run(el, out),
+            "f" => Node::Frac {
+                num: arg(el, "num"),
+                den: arg(el, "den"),
+                rule: (prop(el, "fPr", "type") == Some("noBar")).then_some(0.0),
+                style: None,
+                open: None,
+                close: None,
+            },
+            "sSup" | "sSub" | "sSubSup" => {
+                Node::Scripts { base: arg(el, "e"), sub: opt_arg(el, "sub"), sup: opt_arg(el, "sup"), limits: Limits::Auto }
+            }
+            "sPre" => Node::PreScripts { base: arg(el, "e"), sub: opt_arg(el, "sub"), sup: opt_arg(el, "sup") },
+            "rad" => Node::Root { body: arg(el, "e"), index: if on(el, "radPr", "degHide") { None } else { opt_arg(el, "deg") } },
+            "d" => read_delimiters(el),
+            "nary" => read_nary(el),
+            "func" => {
+                let name = named(Node::row(el.child(ns::M, "fName").map(read_nodes).unwrap_or_default()), false);
+                let e = arg(el, "e");
+                if e.is_empty() {
+                    name
+                } else {
+                    Node::Row(vec![name, *e])
+                }
+            }
+            "limLow" | "limUpp" => {
+                let lim = opt_arg(el, "lim");
+                match (*arg(el, "e"), local == "limLow") {
+                    // Word stacks a limit above one below by nesting `limUpp` around `limLow`.
+                    (Node::UnderOver { base, under, over: None }, false) => Node::UnderOver { base, under, over: lim },
+                    (base, true) => Node::UnderOver { base: Box::new(base), under: lim, over: None },
+                    (base, false) => Node::UnderOver { base: Box::new(base), under: None, over: lim },
+                }
+            }
+            "acc" => {
+                let accent = prop_char(el, "accPr", "chr", '\u{0302}').unwrap_or('\u{0302}');
+                let base = arg(el, "e");
+                // Word widens a hat or tilde over more than one character.
+                let stretchy = matches!(accent, '\u{0302}' | '\u{0303}') && base.text().chars().count() > 1;
+                Node::Accent { base, accent, over: true, stretchy }
+            }
+            "bar" => Node::Bar { base: arg(el, "e"), over: prop(el, "barPr", "pos") == Some("top") },
+            "groupChr" => Node::Accent {
+                base: arg(el, "e"),
+                accent: prop_char(el, "groupChrPr", "chr", '⏟').unwrap_or('⏟'),
+                over: prop(el, "groupChrPr", "pos") == Some("top"),
+                stretchy: true,
+            },
+            "borderBox" => read_border_box(el),
+            "phant" => read_phantom(el),
+            "eqArr" => read_equation_array(el),
+            "m" => read_matrix(el),
+            // Boxes, nested equations and anything unknown show their content.
+            _ => {
+                out.extend(read_nodes(el));
+                return;
+            }
+        };
+        out.push(node);
+    }
 
-/// A run of math text, split into tokens the way Word reads it.
-fn read_run(r: &Element, out: &mut Vec<Node>) {
-    if hidden(r) {
-        return;
+    /// A run of math text, split into tokens the way Word reads it.
+    fn read_run(r: &Element, out: &mut Vec<Node>) {
+        if hidden(r) {
+            return;
+        }
+        let text: String = r.elements().filter(|c| c.is(ns::M, "t")).map(Element::text).collect();
+        if text.is_empty() {
+            return;
+        }
+        let mpr = |name: &str| r.path(ns::M, &["rPr", name]).map(|p| p.attr_ns(ns::M, "val").unwrap_or(""));
+        let tokens = if mpr("nor").is_some_and(|v| !off(v)) {
+            vec![Node::Tok(Token::text(text, text_variant(r, mpr("sty"))))]
+        } else {
+            tokenize(&text, mpr("sty"), mpr("scr"))
+        };
+        push_styled(tokens, run_color(r), out);
     }
-    let text: String = r.elements().filter(|c| c.is(ns::M, "t")).map(Element::text).collect();
-    if text.is_empty() {
-        return;
-    }
-    let mpr = |name: &str| r.path(ns::M, &["rPr", name]).map(|p| p.attr_ns(ns::M, "val").unwrap_or(""));
-    let tokens = if mpr("nor").is_some_and(|v| !off(v)) {
-        vec![Node::Tok(Token::text(text, text_variant(r, mpr("sty"))))]
-    } else {
-        tokenize(&text, mpr("sty"), mpr("scr"))
-    };
-    push_styled(tokens, run_color(r), out);
-}
 
-/// A Word run inside an equation: normal text.
-fn read_text_run(r: &Element, out: &mut Vec<Node>) {
-    if hidden(r) {
-        return;
+    /// A Word run inside an equation: normal text.
+    fn read_text_run(r: &Element, out: &mut Vec<Node>) {
+        if hidden(r) {
+            return;
+        }
+        let text: String = r
+            .elements()
+            .filter_map(|c| match c.local.as_str() {
+                "t" if c.in_ns(ns::W) => Some(c.text()),
+                "tab" if c.in_ns(ns::W) => Some(" ".into()),
+                _ => None,
+            })
+            .collect();
+        if !text.is_empty() {
+            push_styled(vec![Node::Tok(Token::text(text, text_variant(r, None)))], run_color(r), out);
+        }
     }
-    let text: String = r
-        .elements()
-        .filter_map(|c| match c.local.as_str() {
-            "t" if c.in_ns(ns::W) => Some(c.text()),
-            "tab" if c.in_ns(ns::W) => Some(" ".into()),
+
+    /// A run whose Word properties hide it (`w:vanish`).
+    fn hidden(run: &Element) -> bool {
+        run.children_named(ns::W, "rPr")
+            .flat_map(|p| p.elements())
+            .any(|v| v.is(ns::W, "vanish") && !v.attr_ns(ns::W, "val").is_some_and(off))
+    }
+
+    /// The run's color: Word's `w:color` or PowerPoint's `a:solidFill`.
+    fn run_color(r: &Element) -> Option<u32> {
+        let hex = r
+            .path(ns::W, &["rPr", "color"])
+            .and_then(|c| c.attr_ns(ns::W, "val"))
+            .or_else(|| r.path(ns::A, &["rPr", "solidFill", "srgbClr"]).and_then(|c| c.attr("val")))?;
+        if hex.len() != 6 {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    }
+
+    /// Normal text's alphabet: bold and italic from the Word or DrawingML run properties, or from
+    /// `m:sty`.
+    fn text_variant(r: &Element, sty: Option<&str>) -> Variant {
+        let word = |name: &str| r.path(ns::W, &["rPr", name]).is_some_and(|e| !e.attr_ns(ns::W, "val").is_some_and(off));
+        let drawing = |name: &str| r.child(ns::A, "rPr").and_then(|p| p.attr(name)).is_some_and(|v| !off(v));
+        let bold = word("b") || drawing("b") || matches!(sty, Some("b" | "bi"));
+        let italic = word("i") || drawing("i") || matches!(sty, Some("i" | "bi"));
+        match (bold, italic) {
+            (true, true) => Variant::BoldItalic,
+            (true, false) => Variant::Bold,
+            (false, true) => Variant::Italic,
+            (false, false) => Variant::Normal,
+        }
+    }
+
+    /// The alphabet a plain character takes in a run with `m:sty` and `m:scr`.
+    fn run_variant(c: char, sty: Option<&str>, scr: Option<&str>) -> Variant {
+        use Variant::*;
+        let bold = matches!(sty, Some("b" | "bi"));
+        let italic = match sty {
+            Some("i" | "bi") => true,
+            Some(_) => false,
+            None => default_italic(c),
+        };
+        let v = match (scr.unwrap_or("roman"), bold, italic) {
+            ("double-struck", ..) => DoubleStruck,
+            ("script", true, _) => BoldScript,
+            ("script", false, _) => Script,
+            ("fraktur", true, _) => BoldFraktur,
+            ("fraktur", false, _) => Fraktur,
+            ("sans-serif", true, true) => SansBoldItalic,
+            ("sans-serif", true, false) => SansBold,
+            ("sans-serif", false, true) => SansItalic,
+            ("sans-serif", false, false) => SansSerif,
+            ("monospace", ..) => Monospace,
+            (_, true, true) => BoldItalic,
+            (_, true, false) => Bold,
+            (_, false, true) => Italic,
+            (_, false, false) => Normal,
+        };
+        if !c.is_ascii_digit() {
+            return v;
+        }
+        // Digits come only upright, in five alphabets.
+        match v {
+            Bold | BoldItalic | BoldScript | BoldFraktur => Bold,
+            SansSerif | SansItalic => SansSerif,
+            SansBold | SansBoldItalic => SansBold,
+            DoubleStruck | Monospace => v,
+            _ => Normal,
+        }
+    }
+
+    /// The width in ems of a space character; 0 for spaces Word's math ignores.
+    fn space_width(c: char) -> Option<f64> {
+        Some(match c {
+            ' ' | '\t' | '\u{a0}' | '\u{200b}' | '\u{2061}'..='\u{2064}' => 0.0,
+            '\u{2003}' => 1.0,
+            '\u{2002}' | '\u{2007}' => 0.5,
+            '\u{2004}' => 1.0 / 3.0,
+            '\u{2005}' => 0.25,
+            '\u{2006}' | '\u{2009}' => 1.0 / 6.0,
+            '\u{2008}' => 0.2,
+            '\u{200a}' => 1.0 / 12.0,
+            '\u{205f}' => 2.0 / 9.0,
+            _ => return None,
+        })
+    }
+
+    /// Splits run text into tokens: a number for each run of digits, an identifier for each letter
+    /// (a whole upright word when the run is `m:sty p`, as Word writes function names), and an
+    /// operator for anything else.
+    fn tokenize(text: &str, sty: Option<&str>, scr: Option<&str>) -> Vec<Node> {
+        let chars: Vec<(char, Variant)> = text
+            .chars()
+            .map(|c| match from_alphanumeric(c) {
+                (plain, v) if plain != c => (plain, v),
+                _ => (c, run_variant(c, sty, scr)),
+            })
+            .collect();
+        let words = sty == Some("p");
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let (c, v) = chars[i];
+            i += 1;
+            if let Some(mut w) = space_width(c) {
+                while let Some(x) = chars.get(i).and_then(|&(c, _)| space_width(c)) {
+                    w += x;
+                    i += 1;
+                }
+                if w > 0.0 {
+                    out.push(Node::Space(w));
+                }
+            } else if c.is_ascii_digit() {
+                let mut s = String::from(c);
+                while let Some(&(d, dv)) = chars.get(i) {
+                    let decimal = d == '.' && chars.get(i + 1).is_some_and(|&(n, nv)| n.is_ascii_digit() && nv == v);
+                    if !(decimal || (d.is_ascii_digit() && dv == v)) {
+                        break;
+                    }
+                    s.push(d);
+                    i += 1;
+                }
+                out.push(Node::Tok(Token::new(s, TokKind::Number, v, Class::Ord)));
+            } else if c.is_alphabetic() {
+                let mut s = String::from(c);
+                while let Some(&(n, nv)) = chars.get(i).filter(|_| words && v == Variant::Normal) {
+                    if !n.is_alphabetic() || nv != v {
+                        break;
+                    }
+                    s.push(n);
+                    i += 1;
+                }
+                out.push(Node::Tok(Token::new(s, TokKind::Ident, v, Class::Ord)));
+            } else {
+                let c = match c {
+                    '-' => '−',
+                    '*' => '∗',
+                    c => c,
+                };
+                let mut t = Token::new(c, TokKind::Operator, v, operator_class(c));
+                t.large = is_large_op(c);
+                out.push(Node::Tok(t));
+            }
+        }
+        out
+    }
+
+    /// An `&` in an equation array's text: where its columns line up.
+    fn is_amp(n: &Node) -> bool {
+        matches!(n, Node::Tok(t) if t.kind == TokKind::Operator && t.text == "&")
+    }
+
+    /// Appends a run's tokens, under one style when the run has a color. Alignment marks stay
+    /// outside it so an equation array can split its rows there.
+    fn push_styled(tokens: Vec<Node>, color: Option<u32>, out: &mut Vec<Node>) {
+        let Some(color) = color else {
+            out.extend(tokens);
+            return;
+        };
+        let mut group = Vec::new();
+        let flush = |group: &mut Vec<Node>, out: &mut Vec<Node>| {
+            if !group.is_empty() {
+                let body = Box::new(Node::row(std::mem::take(group)));
+                out.push(Node::Style { style: None, color: Some(color), scale: None, body });
+            }
+        };
+        for t in tokens {
+            if is_amp(&t) {
+                flush(&mut group, out);
+                out.push(t);
+            } else {
+                group.push(t);
+            }
+        }
+        flush(&mut group, out);
+    }
+
+    /// The color of a style that sets only a color.
+    fn color_only(n: &Node) -> Option<u32> {
+        match n {
+            Node::Style { style: None, scale: None, color, .. } => *color,
             _ => None,
-        })
-        .collect();
-    if !text.is_empty() {
-        push_styled(vec![Node::Tok(Token::text(text, text_variant(r, None)))], run_color(r), out);
+        }
     }
-}
 
-/// A run whose Word properties hide it (`w:vanish`).
-fn hidden(run: &Element) -> bool {
-    run.children_named(ns::W, "rPr").flat_map(|p| p.elements()).any(|v| v.is(ns::W, "vanish") && !v.attr_ns(ns::W, "val").is_some_and(off))
-}
-
-/// The run's color: Word's `w:color` or PowerPoint's `a:solidFill`.
-fn run_color(r: &Element) -> Option<u32> {
-    let hex = r
-        .path(ns::W, &["rPr", "color"])
-        .and_then(|c| c.attr_ns(ns::W, "val"))
-        .or_else(|| r.path(ns::A, &["rPr", "solidFill", "srgbClr"]).and_then(|c| c.attr("val")))?;
-    if hex.len() != 6 {
-        return None;
+    fn flatten(n: Node) -> Vec<Node> {
+        match n {
+            Node::Row(v) => v,
+            n => vec![n],
+        }
     }
-    u32::from_str_radix(hex, 16).ok()
-}
 
-/// Normal text's alphabet: bold and italic from the Word or DrawingML run properties, or from
-/// `m:sty`.
-fn text_variant(r: &Element, sty: Option<&str>) -> Variant {
-    let word = |name: &str| r.path(ns::W, &["rPr", name]).is_some_and(|e| !e.attr_ns(ns::W, "val").is_some_and(off));
-    let drawing = |name: &str| r.child(ns::A, "rPr").and_then(|p| p.attr(name)).is_some_and(|v| !off(v));
-    let bold = word("b") || drawing("b") || matches!(sty, Some("b" | "bi"));
-    let italic = word("i") || drawing("i") || matches!(sty, Some("i" | "bi"));
-    match (bold, italic) {
-        (true, true) => Variant::BoldItalic,
-        (true, false) => Variant::Bold,
-        (false, true) => Variant::Italic,
-        (false, false) => Variant::Normal,
-    }
-}
-
-/// The alphabet a plain character takes in a run with `m:sty` and `m:scr`.
-fn run_variant(c: char, sty: Option<&str>, scr: Option<&str>) -> Variant {
-    use Variant::*;
-    let bold = matches!(sty, Some("b" | "bi"));
-    let italic = match sty {
-        Some("i" | "bi") => true,
-        Some(_) => false,
-        None => default_italic(c),
-    };
-    let v = match (scr.unwrap_or("roman"), bold, italic) {
-        ("double-struck", ..) => DoubleStruck,
-        ("script", true, _) => BoldScript,
-        ("script", false, _) => Script,
-        ("fraktur", true, _) => BoldFraktur,
-        ("fraktur", false, _) => Fraktur,
-        ("sans-serif", true, true) => SansBoldItalic,
-        ("sans-serif", true, false) => SansBold,
-        ("sans-serif", false, true) => SansItalic,
-        ("sans-serif", false, false) => SansSerif,
-        ("monospace", ..) => Monospace,
-        (_, true, true) => BoldItalic,
-        (_, true, false) => Bold,
-        (_, false, true) => Italic,
-        (_, false, false) => Normal,
-    };
-    if !c.is_ascii_digit() {
-        return v;
-    }
-    // Digits come only upright, in five alphabets.
-    match v {
-        Bold | BoldItalic | BoldScript | BoldFraktur => Bold,
-        SansSerif | SansItalic => SansSerif,
-        SansBold | SansBoldItalic => SansBold,
-        DoubleStruck | Monospace => v,
-        _ => Normal,
-    }
-}
-
-/// The width in ems of a space character; 0 for spaces Word's math ignores.
-fn space_width(c: char) -> Option<f64> {
-    Some(match c {
-        ' ' | '\t' | '\u{a0}' | '\u{200b}' | '\u{2061}'..='\u{2064}' => 0.0,
-        '\u{2003}' => 1.0,
-        '\u{2002}' | '\u{2007}' => 0.5,
-        '\u{2004}' => 1.0 / 3.0,
-        '\u{2005}' => 0.25,
-        '\u{2006}' | '\u{2009}' => 1.0 / 6.0,
-        '\u{2008}' => 0.2,
-        '\u{200a}' => 1.0 / 12.0,
-        '\u{205f}' => 2.0 / 9.0,
-        _ => return None,
-    })
-}
-
-/// Splits run text into tokens: a number for each run of digits, an identifier for each letter
-/// (a whole upright word when the run is `m:sty p`, as Word writes function names), and an
-/// operator for anything else.
-fn tokenize(text: &str, sty: Option<&str>, scr: Option<&str>) -> Vec<Node> {
-    let chars: Vec<(char, Variant)> = text
-        .chars()
-        .map(|c| match from_alphanumeric(c) {
-            (plain, v) if plain != c => (plain, v),
-            _ => (c, run_variant(c, sty, scr)),
-        })
-        .collect();
-    let words = sty == Some("p");
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let (c, v) = chars[i];
-        i += 1;
-        if let Some(mut w) = space_width(c) {
-            while let Some(x) = chars.get(i).and_then(|&(c, _)| space_width(c)) {
-                w += x;
-                i += 1;
-            }
-            if w > 0.0 {
-                out.push(Node::Space(w));
-            }
-        } else if c.is_ascii_digit() {
-            let mut s = String::from(c);
-            while let Some(&(d, dv)) = chars.get(i) {
-                let decimal = d == '.' && chars.get(i + 1).is_some_and(|&(n, nv)| n.is_ascii_digit() && nv == v);
-                if !(decimal || (d.is_ascii_digit() && dv == v)) {
-                    break;
+    /// Joins neighbouring styles of one color, as one colored word split into runs.
+    fn merge_styles(nodes: Vec<Node>) -> Vec<Node> {
+        let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
+        for n in nodes {
+            if color_only(&n).is_some() && color_only(&n) == out.last().and_then(color_only) {
+                if let (Node::Style { body, .. }, Some(Node::Style { body: prev, .. })) = (n, out.last_mut()) {
+                    let mut items = flatten(std::mem::replace(&mut **prev, Node::empty()));
+                    items.extend(flatten(*body));
+                    **prev = Node::Row(items);
                 }
-                s.push(d);
-                i += 1;
+                continue;
             }
-            out.push(Node::Tok(Token::new(s, TokKind::Number, v, Class::Ord)));
-        } else if c.is_alphabetic() {
-            let mut s = String::from(c);
-            while let Some(&(n, nv)) = chars.get(i).filter(|_| words && v == Variant::Normal) {
-                if !n.is_alphabetic() || nv != v {
-                    break;
+            out.push(n);
+        }
+        out
+    }
+
+    fn read_delimiters(el: &Element) -> Node {
+        let open = prop_char(el, "dPr", "begChr", '(');
+        let close = prop_char(el, "dPr", "endChr", ')');
+        let mut parts: Vec<Node> = el.children_named(ns::M, "e").map(|e| Node::row(read_nodes(e))).collect();
+        // Word fences a matrix or a case list with delimiters around it: the table takes them.
+        if let [Node::Table { open: o @ None, close: c @ None, kind, align, .. }] = parts.as_mut_slice() {
+            *o = open;
+            *c = close;
+            if matches!(kind, TableKind::Gather | TableKind::Align) && matches!((open, close), (Some('{'), None) | (None, Some('}'))) {
+                *kind = TableKind::Cases;
+                *align = vec![ColAlign::Left];
+            }
+            return parts.remove(0);
+        }
+        let seps = match prop_char(el, "dPr", "sepChr", '|') {
+            Some(s) if parts.len() > 1 => vec![s],
+            _ => Vec::new(),
+        };
+        Node::Fenced { open, close, parts, seps }
+    }
+
+    /// A large operator, then its body: `[scripts, body]`, so that writing it back gives the same
+    /// `m:nary`.
+    fn read_nary(el: &Element) -> Node {
+        let chr = prop(el, "naryPr", "chr").and_then(|v| v.chars().next()).unwrap_or('∫');
+        let integral = is_integral(chr);
+        // `undOvr` is what TeX does in display style for sums, and inline Word moves them beside too.
+        let limits = match prop(el, "naryPr", "limLoc") {
+            Some("undOvr") if integral => Limits::Limits,
+            Some("subSup") => Limits::NoLimits,
+            None if integral => Limits::NoLimits,
+            _ => Limits::Auto,
+        };
+        let sub = if on(el, "naryPr", "subHide") { None } else { opt_arg(el, "sub") };
+        let sup = if on(el, "naryPr", "supHide") { None } else { opt_arg(el, "sup") };
+        let mut op = Token::op(chr, Class::Op);
+        op.large = true;
+        let op = match (sub, sup) {
+            (None, None) => Node::Tok(op),
+            (sub, sup) => Node::Scripts { base: Box::new(Node::Tok(op)), sub, sup, limits },
+        };
+        let body = arg(el, "e");
+        if body.is_empty() {
+            op
+        } else {
+            Node::Row(vec![op, *body])
+        }
+    }
+
+    /// A function name (`m:fName`): an upright operator. Under a limit (`lim`) it takes limits.
+    fn named(n: Node, limits: bool) -> Node {
+        match n {
+            Node::UnderOver { base, under, over } => Node::UnderOver { base: Box::new(named(*base, true)), under, over },
+            Node::Scripts { base, sub, sup, limits: l } => Node::Scripts { base: Box::new(named(*base, limits)), sub, sup, limits: l },
+            n @ Node::Class { .. } => n,
+            n => Node::Class { class: Class::Op, body: Box::new(upright(n)), limits },
+        }
+    }
+
+    /// Sets italic identifiers upright and joins neighbouring ones into one name.
+    fn upright(n: Node) -> Node {
+        let is_name = |t: &Token| t.kind == TokKind::Ident && t.variant == Variant::Normal;
+        match n {
+            Node::Tok(mut t) if t.kind == TokKind::Ident && t.variant == Variant::Italic => {
+                t.variant = Variant::Normal;
+                Node::Tok(t)
+            }
+            Node::Row(v) => {
+                let mut out: Vec<Node> = Vec::new();
+                for n in v.into_iter().map(upright) {
+                    if let (Node::Tok(t), Some(Node::Tok(prev))) = (&n, out.last_mut()) {
+                        if is_name(t) && is_name(prev) {
+                            prev.text.push_str(&t.text);
+                            continue;
+                        }
+                    }
+                    out.push(n);
                 }
-                s.push(n);
-                i += 1;
+                Node::row(out)
             }
-            out.push(Node::Tok(Token::new(s, TokKind::Ident, v, Class::Ord)));
+            n => n,
+        }
+    }
+
+    fn read_border_box(el: &Element) -> Node {
+        let sides =
+            [("hideTop", Notation::Top), ("hideBot", Notation::Bottom), ("hideLeft", Notation::Left), ("hideRight", Notation::Right)];
+        let shown: Vec<Notation> = sides.iter().filter(|(name, _)| !on(el, "borderBoxPr", name)).map(|(_, n)| *n).collect();
+        let mut notations = if shown.len() == sides.len() { vec![Notation::Box] } else { shown };
+        let strikes = [
+            ("strikeH", Notation::HorizontalStrike),
+            ("strikeV", Notation::VerticalStrike),
+            ("strikeBLTR", Notation::UpStrike),
+            ("strikeTLBR", Notation::DownStrike),
+        ];
+        notations.extend(strikes.iter().filter(|(name, _)| on(el, "borderBoxPr", name)).map(|(_, n)| *n));
+        Node::Enclose { body: arg(el, "e"), notations, color: None, background: None, pad: BOX_PAD, label: None }
+    }
+
+    /// The gap between a border box and its content, in ems: Word draws it close.
+    const BOX_PAD: f64 = 0.15;
+
+    /// `m:phant`: hidden content that takes space, or shown content that takes less.
+    fn read_phantom(el: &Element) -> Node {
+        let body = arg(el, "e");
+        let show = !prop(el, "phantPr", "show").is_some_and(off);
+        let (wid, asc, desc) = (on(el, "phantPr", "zeroWid"), on(el, "phantPr", "zeroAsc"), on(el, "phantPr", "zeroDesc"));
+        if !show {
+            Node::Phantom { body, width: !wid, height: !(asc && desc) }
+        } else if asc || desc {
+            Node::Smash { body, top: asc, bottom: desc }
+        } else if wid {
+            Node::Lap { body, align: ColAlign::Center }
         } else {
-            let c = match c {
-                '-' => '−',
-                '*' => '∗',
-                c => c,
-            };
-            let mut t = Token::new(c, TokKind::Operator, v, operator_class(c));
-            t.large = is_large_op(c);
-            out.push(Node::Tok(t));
+            *body
         }
     }
-    out
-}
 
-/// An `&` in an equation array's text: where its columns line up.
-fn is_amp(n: &Node) -> bool {
-    matches!(n, Node::Tok(t) if t.kind == TokKind::Operator && t.text == "&")
-}
-
-/// Appends a run's tokens, under one style when the run has a color. Alignment marks stay
-/// outside it so an equation array can split its rows there.
-fn push_styled(tokens: Vec<Node>, color: Option<u32>, out: &mut Vec<Node>) {
-    let Some(color) = color else {
-        out.extend(tokens);
-        return;
-    };
-    let mut group = Vec::new();
-    let flush = |group: &mut Vec<Node>, out: &mut Vec<Node>| {
-        if !group.is_empty() {
-            let body = Box::new(Node::row(std::mem::take(group)));
-            out.push(Node::Style { style: None, color: Some(color), scale: None, body });
+    /// `m:eqArr`: equations one under another, lined up at the `&` marks in their text if they have
+    /// any.
+    fn read_equation_array(el: &Element) -> Node {
+        let rows: Vec<Vec<Node>> = el.children_named(ns::M, "e").map(read_nodes).collect();
+        if !rows.iter().flatten().any(is_amp) {
+            return table(rows.into_iter().map(|r| vec![Node::row(r)]).collect(), TableKind::Gather, vec![ColAlign::Center]);
         }
-    };
-    for t in tokens {
-        if is_amp(&t) {
-            flush(&mut group, out);
-            out.push(t);
-        } else {
-            group.push(t);
-        }
-    }
-    flush(&mut group, out);
-}
-
-/// The color of a style that sets only a color.
-fn color_only(n: &Node) -> Option<u32> {
-    match n {
-        Node::Style { style: None, scale: None, color, .. } => *color,
-        _ => None,
-    }
-}
-
-fn flatten(n: Node) -> Vec<Node> {
-    match n {
-        Node::Row(v) => v,
-        n => vec![n],
-    }
-}
-
-/// Joins neighbouring styles of one color, as one colored word split into runs.
-fn merge_styles(nodes: Vec<Node>) -> Vec<Node> {
-    let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
-    for n in nodes {
-        if color_only(&n).is_some() && color_only(&n) == out.last().and_then(color_only) {
-            if let (Node::Style { body, .. }, Some(Node::Style { body: prev, .. })) = (n, out.last_mut()) {
-                let mut items = flatten(std::mem::replace(&mut **prev, Node::empty()));
-                items.extend(flatten(*body));
-                **prev = Node::Row(items);
-            }
-            continue;
-        }
-        out.push(n);
-    }
-    out
-}
-
-fn read_delimiters(el: &Element) -> Node {
-    let open = prop_char(el, "dPr", "begChr", '(');
-    let close = prop_char(el, "dPr", "endChr", ')');
-    let mut parts: Vec<Node> = el.children_named(ns::M, "e").map(|e| Node::row(read_nodes(e))).collect();
-    // Word fences a matrix or a case list with delimiters around it: the table takes them.
-    if let [Node::Table { open: o @ None, close: c @ None, kind, align, .. }] = parts.as_mut_slice() {
-        *o = open;
-        *c = close;
-        if matches!(kind, TableKind::Gather | TableKind::Align) && matches!((open, close), (Some('{'), None) | (None, Some('}'))) {
-            *kind = TableKind::Cases;
-            *align = vec![ColAlign::Left];
-        }
-        return parts.remove(0);
-    }
-    let seps = match prop_char(el, "dPr", "sepChr", '|') {
-        Some(s) if parts.len() > 1 => vec![s],
-        _ => Vec::new(),
-    };
-    Node::Fenced { open, close, parts, seps }
-}
-
-/// A large operator, then its body: `[scripts, body]`, so that writing it back gives the same
-/// `m:nary`.
-fn read_nary(el: &Element) -> Node {
-    let chr = prop(el, "naryPr", "chr").and_then(|v| v.chars().next()).unwrap_or('∫');
-    let integral = is_integral(chr);
-    // `undOvr` is what TeX does in display style for sums, and inline Word moves them beside too.
-    let limits = match prop(el, "naryPr", "limLoc") {
-        Some("undOvr") if integral => Limits::Limits,
-        Some("subSup") => Limits::NoLimits,
-        None if integral => Limits::NoLimits,
-        _ => Limits::Auto,
-    };
-    let sub = if on(el, "naryPr", "subHide") { None } else { opt_arg(el, "sub") };
-    let sup = if on(el, "naryPr", "supHide") { None } else { opt_arg(el, "sup") };
-    let mut op = Token::op(chr, Class::Op);
-    op.large = true;
-    let op = match (sub, sup) {
-        (None, None) => Node::Tok(op),
-        (sub, sup) => Node::Scripts { base: Box::new(Node::Tok(op)), sub, sup, limits },
-    };
-    let body = arg(el, "e");
-    if body.is_empty() {
-        op
-    } else {
-        Node::Row(vec![op, *body])
-    }
-}
-
-/// A function name (`m:fName`): an upright operator. Under a limit (`lim`) it takes limits.
-fn named(n: Node, limits: bool) -> Node {
-    match n {
-        Node::UnderOver { base, under, over } => Node::UnderOver { base: Box::new(named(*base, true)), under, over },
-        Node::Scripts { base, sub, sup, limits: l } => Node::Scripts { base: Box::new(named(*base, limits)), sub, sup, limits: l },
-        n @ Node::Class { .. } => n,
-        n => Node::Class { class: Class::Op, body: Box::new(upright(n)), limits },
-    }
-}
-
-/// Sets italic identifiers upright and joins neighbouring ones into one name.
-fn upright(n: Node) -> Node {
-    let is_name = |t: &Token| t.kind == TokKind::Ident && t.variant == Variant::Normal;
-    match n {
-        Node::Tok(mut t) if t.kind == TokKind::Ident && t.variant == Variant::Italic => {
-            t.variant = Variant::Normal;
-            Node::Tok(t)
-        }
-        Node::Row(v) => {
-            let mut out: Vec<Node> = Vec::new();
-            for n in v.into_iter().map(upright) {
-                if let (Node::Tok(t), Some(Node::Tok(prev))) = (&n, out.last_mut()) {
-                    if is_name(t) && is_name(prev) {
-                        prev.text.push_str(&t.text);
-                        continue;
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                let mut cells = vec![Vec::new()];
+                for n in row {
+                    if is_amp(&n) {
+                        cells.push(Vec::new());
+                    } else if let Some(cell) = cells.last_mut() {
+                        cell.push(n);
                     }
                 }
-                out.push(n);
-            }
-            Node::row(out)
+                cells.into_iter().map(Node::row).collect()
+            })
+            .collect();
+        table(rows, TableKind::Align, vec![ColAlign::Right, ColAlign::Left])
+    }
+
+    fn read_matrix(el: &Element) -> Node {
+        let rows: Vec<Vec<Node>> =
+            el.children_named(ns::M, "mr").map(|r| r.children_named(ns::M, "e").map(|e| Node::row(read_nodes(e))).collect()).collect();
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let mut align = Vec::new();
+        for mc in el.path(ns::M, &["mPr", "mcs"]).into_iter().flat_map(|mcs| mcs.children_named(ns::M, "mc")) {
+            let count: usize = prop(mc, "mcPr", "count").and_then(|v| v.parse().ok()).unwrap_or(1);
+            let jc = match prop(mc, "mcPr", "mcJc") {
+                Some("left") => ColAlign::Left,
+                Some("right") => ColAlign::Right,
+                _ => ColAlign::Center,
+            };
+            align.extend(std::iter::repeat_n(jc, count.min(cols.saturating_sub(align.len()))));
         }
-        n => n,
+        // The tree repeats the last alignment, so trailing repeats go.
+        while align.len() > 1 && align[align.len() - 1] == align[align.len() - 2] {
+            align.pop();
+        }
+        if align.is_empty() {
+            align.push(ColAlign::Center);
+        }
+        table(rows, TableKind::Matrix, align)
     }
 }
 
-fn read_border_box(el: &Element) -> Node {
-    let sides = [("hideTop", Notation::Top), ("hideBot", Notation::Bottom), ("hideLeft", Notation::Left), ("hideRight", Notation::Right)];
-    let shown: Vec<Notation> = sides.iter().filter(|(name, _)| !on(el, "borderBoxPr", name)).map(|(_, n)| *n).collect();
-    let mut notations = if shown.len() == sides.len() { vec![Notation::Box] } else { shown };
-    let strikes = [
-        ("strikeH", Notation::HorizontalStrike),
-        ("strikeV", Notation::VerticalStrike),
-        ("strikeBLTR", Notation::UpStrike),
-        ("strikeTLBR", Notation::DownStrike),
-    ];
-    notations.extend(strikes.iter().filter(|(name, _)| on(el, "borderBoxPr", name)).map(|(_, n)| *n));
-    Node::Enclose { body: arg(el, "e"), notations, color: None, background: None, pad: BOX_PAD, label: None }
-}
-
-/// The gap between a border box and its content, in ems: Word draws it close.
-const BOX_PAD: f64 = 0.15;
-
-/// `m:phant`: hidden content that takes space, or shown content that takes less.
-fn read_phantom(el: &Element) -> Node {
-    let body = arg(el, "e");
-    let show = !prop(el, "phantPr", "show").is_some_and(off);
-    let (wid, asc, desc) = (on(el, "phantPr", "zeroWid"), on(el, "phantPr", "zeroAsc"), on(el, "phantPr", "zeroDesc"));
-    if !show {
-        Node::Phantom { body, width: !wid, height: !(asc && desc) }
-    } else if asc || desc {
-        Node::Smash { body, top: asc, bottom: desc }
-    } else if wid {
-        Node::Lap { body, align: ColAlign::Center }
-    } else {
-        *body
-    }
-}
-
-/// `m:eqArr`: equations one under another, lined up at the `&` marks in their text if they have
-/// any.
-fn read_equation_array(el: &Element) -> Node {
-    let rows: Vec<Vec<Node>> = el.children_named(ns::M, "e").map(read_nodes).collect();
-    if !rows.iter().flatten().any(is_amp) {
-        return table(rows.into_iter().map(|r| vec![Node::row(r)]).collect(), TableKind::Gather, vec![ColAlign::Center]);
-    }
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            let mut cells = vec![Vec::new()];
-            for n in row {
-                if is_amp(&n) {
-                    cells.push(Vec::new());
-                } else if let Some(cell) = cells.last_mut() {
-                    cell.push(n);
-                }
-            }
-            cells.into_iter().map(Node::row).collect()
-        })
-        .collect();
-    table(rows, TableKind::Align, vec![ColAlign::Right, ColAlign::Left])
-}
-
-fn read_matrix(el: &Element) -> Node {
-    let rows: Vec<Vec<Node>> =
-        el.children_named(ns::M, "mr").map(|r| r.children_named(ns::M, "e").map(|e| Node::row(read_nodes(e))).collect()).collect();
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut align = Vec::new();
-    for mc in el.path(ns::M, &["mPr", "mcs"]).into_iter().flat_map(|mcs| mcs.children_named(ns::M, "mc")) {
-        let count: usize = prop(mc, "mcPr", "count").and_then(|v| v.parse().ok()).unwrap_or(1);
-        let jc = match prop(mc, "mcPr", "mcJc") {
-            Some("left") => ColAlign::Left,
-            Some("right") => ColAlign::Right,
-            _ => ColAlign::Center,
-        };
-        align.extend(std::iter::repeat_n(jc, count.min(cols.saturating_sub(align.len()))));
-    }
-    // The tree repeats the last alignment, so trailing repeats go.
-    while align.len() > 1 && align[align.len() - 1] == align[align.len() - 2] {
-        align.pop();
-    }
-    if align.is_empty() {
-        align.push(ColAlign::Center);
-    }
-    table(rows, TableKind::Matrix, align)
-}
+#[cfg(feature = "omml-read")]
+pub use reader::read;
 
 // ---- writing ----
 
@@ -802,16 +916,16 @@ pub fn write(math: &Math, target: OmmlTarget, font_size_pt: f64, color: u32) -> 
         target,
         half_points: (pt * 2.0).round().clamp(12.0, 288.0) as u32,
         hundredths: (pt * 100.0).round().clamp(600.0, 14400.0) as u32,
-        xml: String::new(),
-        fingerprint: String::new(),
+        xml: String::with_capacity(256),
+        fingerprint: String::with_capacity(64),
         base: color & 0xFF_FFFF,
     };
     w.node(&math.root, color & 0xFF_FFFF);
     let (prefix, uri) = match target {
-        OmmlTarget::Word => ("w", ns::W),
-        OmmlTarget::Slides => ("a", ns::A),
+        OmmlTarget::Word => ("w", NS_W),
+        OmmlTarget::Slides => ("a", NS_A),
     };
-    let decl = format!(r#" xmlns:m="{}" xmlns:{prefix}="{uri}""#, ns::M);
+    let decl = format!(r#" xmlns:m="{NS_M}" xmlns:{prefix}="{uri}""#);
     let xml = if target == OmmlTarget::Slides || math.display {
         format!("<m:oMathPara{decl}><m:oMath>{}</m:oMath></m:oMathPara>", w.xml)
     } else {
@@ -937,7 +1051,7 @@ fn is_group_char(c: char) -> bool {
 }
 
 /// The combining mark Word names an accent by.
-fn combining(c: char) -> char {
+pub(crate) fn combining(c: char) -> char {
     match c {
         '`' => '\u{0300}',
         '´' => '\u{0301}',
@@ -957,34 +1071,38 @@ fn combining(c: char) -> char {
     }
 }
 
-fn on_val(name: &str) -> String {
-    format!(r#"<m:{name} m:val="1"/>"#)
+fn push_on_val(out: &mut String, name: &str) {
+    out.push_str("<m:");
+    out.push_str(name);
+    out.push_str(r#" m:val="1"/>"#);
 }
 
 impl Writer {
     /// The Word or DrawingML run properties: Cambria Math, the size, the color.
-    fn host_rpr(&self, color: u32, bold: bool, italic: bool) -> String {
+    fn write_host_rpr(&mut self, color: u32, bold: bool, italic: bool) {
         match self.target {
             OmmlTarget::Word => {
-                let mut s = String::from(r#"<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>"#);
+                self.xml.push_str(r#"<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>"#);
                 if bold {
-                    s.push_str("<w:b/>");
+                    self.xml.push_str("<w:b/>");
                 }
                 if italic {
-                    s.push_str("<w:i/>");
+                    self.xml.push_str("<w:i/>");
                 }
                 if color != 0 || self.base != 0 {
-                    let _ = write!(s, r#"<w:color w:val="{color:06X}"/>"#);
+                    let _ = write!(self.xml, r#"<w:color w:val="{color:06X}"/>"#);
                 }
-                let _ = write!(s, r#"<w:sz w:val="{0}"/><w:szCs w:val="{0}"/></w:rPr>"#, self.half_points);
-                s
+                let _ = write!(self.xml, r#"<w:sz w:val="{0}"/><w:szCs w:val="{0}"/></w:rPr>"#, self.half_points);
             }
-            OmmlTarget::Slides => format!(
-                r#"<a:rPr lang="en-US" sz="{}"{}{}><a:solidFill><a:srgbClr val="{color:06X}"/></a:solidFill><a:latin typeface="Cambria Math"/></a:rPr>"#,
-                self.hundredths,
-                if bold { r#" b="1""# } else { "" },
-                if italic { r#" i="1""# } else { "" },
-            ),
+            OmmlTarget::Slides => {
+                let _ = write!(
+                    self.xml,
+                    r#"<a:rPr lang="en-US" sz="{}"{}{}><a:solidFill><a:srgbClr val="{color:06X}"/></a:solidFill><a:latin typeface="Cambria Math"/></a:rPr>"#,
+                    self.hundredths,
+                    if bold { r#" b="1""# } else { "" },
+                    if italic { r#" i="1""# } else { "" },
+                );
+            }
         }
     }
 
@@ -997,7 +1115,9 @@ impl Writer {
         let (bold, italic) = match look {
             Look::Math(None) => (false, false),
             Look::Math(Some(sty)) => {
-                let _ = write!(self.xml, r#"<m:rPr><m:sty m:val="{sty}"/></m:rPr>"#);
+                self.xml.push_str(r#"<m:rPr><m:sty m:val=""#);
+                self.xml.push_str(sty);
+                self.xml.push_str(r#""/></m:rPr>"#);
                 (false, false)
             }
             // `m:nor` and `m:sty` exclude each other: normal text is bold or italic by its run.
@@ -1006,8 +1126,7 @@ impl Writer {
                 (matches!(v, Variant::Bold | Variant::BoldItalic), matches!(v, Variant::Italic | Variant::BoldItalic))
             }
         };
-        let rpr = self.host_rpr(color, bold, italic);
-        self.xml.push_str(&rpr);
+        self.write_host_rpr(color, bold, italic);
         let preserve = text.starts_with(char::is_whitespace)
             || text.ends_with(char::is_whitespace)
             || text.chars().zip(text.chars().skip(1)).any(|(a, b)| a.is_whitespace() && b.is_whitespace());
@@ -1056,13 +1175,19 @@ impl Writer {
             Limits::Auto if is_integral(chr) => "subSup",
             Limits::Auto => "undOvr",
         };
-        let _ = write!(
-            self.xml,
-            r#"<m:nary><m:naryPr><m:chr m:val="{}"/><m:limLoc m:val="{loc}"/>{}{}</m:naryPr>"#,
-            esc(&chr.to_string()),
-            if sub.is_none() { on_val("subHide") } else { String::new() },
-            if sup.is_none() { on_val("supHide") } else { String::new() },
-        );
+        self.xml.push_str(r#"<m:nary><m:naryPr><m:chr m:val=""#);
+        let mut buf = [0u8; 4];
+        esc_into(&mut self.xml, chr.encode_utf8(&mut buf));
+        self.xml.push_str(r#""/><m:limLoc m:val=""#);
+        self.xml.push_str(loc);
+        self.xml.push_str(r#""/>"#);
+        if sub.is_none() {
+            push_on_val(&mut self.xml, "subHide");
+        }
+        if sup.is_none() {
+            push_on_val(&mut self.xml, "supHide");
+        }
+        self.xml.push_str("</m:naryPr>");
         self.arg("sub", sub, color);
         self.arg("sup", sup, color);
         self.xml.push_str("<m:e>");
@@ -1233,11 +1358,11 @@ impl Writer {
             Node::Phantom { body, width, height } => {
                 self.xml.push_str(r#"<m:phant><m:phantPr><m:show m:val="0"/>"#);
                 if !width {
-                    self.xml.push_str(&on_val("zeroWid"));
+                    push_on_val(&mut self.xml, "zeroWid");
                 }
                 if !height {
-                    self.xml.push_str(&on_val("zeroAsc"));
-                    self.xml.push_str(&on_val("zeroDesc"));
+                    push_on_val(&mut self.xml, "zeroAsc");
+                    push_on_val(&mut self.xml, "zeroDesc");
                 }
                 self.xml.push_str("</m:phantPr>");
                 self.arg("e", Some(body), color);
@@ -1246,10 +1371,10 @@ impl Writer {
             Node::Smash { body, top, bottom } if *top || *bottom => {
                 self.xml.push_str("<m:phant><m:phantPr>");
                 if *top {
-                    self.xml.push_str(&on_val("zeroAsc"));
+                    push_on_val(&mut self.xml, "zeroAsc");
                 }
                 if *bottom {
-                    self.xml.push_str(&on_val("zeroDesc"));
+                    push_on_val(&mut self.xml, "zeroDesc");
                 }
                 self.xml.push_str("</m:phantPr>");
                 self.arg("e", Some(body), color);
@@ -1323,7 +1448,7 @@ impl Writer {
             [(Notation::Top, "hideTop"), (Notation::Bottom, "hideBot"), (Notation::Left, "hideLeft"), (Notation::Right, "hideRight")];
         for (side, name) in sides {
             if !full && !has(side) {
-                pr.push_str(&on_val(name));
+                push_on_val(&mut pr, name);
             }
         }
         let strikes = [
@@ -1333,7 +1458,7 @@ impl Writer {
             (has(Notation::DownStrike), "strikeTLBR"),
         ];
         for (_, name) in strikes.iter().filter(|(on, _)| *on) {
-            pr.push_str(&on_val(name));
+            push_on_val(&mut pr, name);
         }
         self.xml.push_str("<m:borderBox>");
         if !pr.is_empty() {
@@ -2167,9 +2292,10 @@ impl Tex {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "omml-read"))]
 mod tests {
     use super::*;
+    use crate::omml::reader::prop;
     use office_core::xml::{omml_text_fingerprint, parse_element};
 
     fn math(body: &str) -> Math {

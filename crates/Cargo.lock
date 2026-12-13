@@ -641,7 +641,6 @@ name = "office-math-wasm"
 version = "0.1.0"
 dependencies = [
  "office-math",
- "serde_json",
  "wasm-bindgen",
 ]
 
