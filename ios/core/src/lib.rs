@@ -54,11 +54,17 @@ struct Approved {
 
 async fn identity(key: &[u8]) -> Result<Endpoint, Failure> {
     let secret = SecretKey::from_bytes(key.try_into().map_err(|_| "Invalid device identity.")?);
-    Endpoint::builder(presets::N0)
-        .secret_key(secret)
-        .bind()
-        .await
-        .map_err(|e| e.to_string().into())
+    let endpoint = || Endpoint::builder(presets::N0).secret_key(secret.clone());
+    match endpoint().bind().await {
+        // Some networks and simulators deny the UDP sockets for direct paths.
+        // Keep the same identity and iroh relay transport in that case.
+        Err(iroh::endpoint::BindError::Sockets { .. }) => endpoint()
+            .clear_ip_transports()
+            .bind()
+            .await
+            .map_err(|e| e.to_string().into()),
+        result => result.map_err(|e| e.to_string().into()),
+    }
 }
 async fn connect(
     ep: &Endpoint,
