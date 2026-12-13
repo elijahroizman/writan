@@ -62,6 +62,7 @@ final class Workspace: ObservableObject {
     }
     private var revision = 0
     @Published var panel: Panel?
+    @Published var shareFile: ShareFile?
     @Published var machines = Computers.load()
     @Published var joining = false
     @Published var joinError = ""
