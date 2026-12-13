@@ -2,28 +2,46 @@
 //! constants place scripts, fractions and radicals, its variants and assemblies stretch fences
 //! and accents, and its outlines are what's drawn, so the screen and a PDF show the same shapes.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ttf_parser::{math, Face, GlyphId};
 
-/// A glyph outline step in font units, y up.
-#[derive(Copy, Clone, Debug)]
-pub enum Seg {
-    Move(f32, f32),
-    Line(f32, f32),
-    Quad(f32, f32, f32, f32),
-    Cubic(f32, f32, f32, f32, f32, f32),
-    Close,
+/// Packed outline opcodes stored in [`GlyphCache::ops`].
+pub(crate) const OP_MOVE: u8 = 0;
+pub(crate) const OP_LINE: u8 = 1;
+pub(crate) const OP_QUAD: u8 = 2;
+pub(crate) const OP_CUBIC: u8 = 3;
+pub(crate) const OP_CLOSE: u8 = 4;
+
+const EMPTY_SLOT: u16 = u16::MAX;
+
+/// A glyph's cached metrics and slice bounds inside [`GlyphCache::ops`] / [`GlyphCache::coords`].
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct GlyphSlot {
+    pub advance: f32,
+    pub italic: f32,
+    /// `f32::NAN` when the font has no top-accent attachment point for this glyph.
+    pub top_accent: f32,
+    pub x_min: i16,
+    pub y_min: i16,
+    pub x_max: i16,
+    pub y_max: i16,
+    pub ops_start: u32,
+    pub ops_len: u16,
+    pub coords_start: u32,
+    pub extended: bool,
 }
 
-/// A glyph's ink box in font units, y up.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct Ink {
-    pub x_min: f64,
-    pub y_min: f64,
-    pub x_max: f64,
-    pub y_max: f64,
+impl GlyphSlot {
+    #[inline]
+    pub fn top_accent(&self) -> Option<f64> {
+        (!self.top_accent.is_nan()).then_some(self.top_accent as f64)
+    }
+
+    #[inline]
+    pub fn has_ink(&self) -> bool {
+        self.x_max > self.x_min
+    }
 }
 
 /// One piece of a stretched glyph, `offset` font units from the start along the stretch.
@@ -89,20 +107,80 @@ pub struct Constants {
     pub min_connector_overlap: f64,
 }
 
+/// Flat-indexed cache of lazily loaded glyph metrics and packed outlines.
+///
+/// Only glyphs actually drawn or measured enter `slots`, `ops`, and `coords`. `index` maps a
+/// glyph ID to its dense slot in O(1) without hashing or per-glyph heap allocations.
+pub(crate) struct GlyphCache {
+    index: Box<[u16]>,
+    slots: Vec<GlyphSlot>,
+    pub ops: Vec<u8>,
+    pub coords: Vec<i16>,
+}
+
+impl GlyphCache {
+    fn new(num_glyphs: u16) -> Self {
+        Self { index: vec![EMPTY_SLOT; num_glyphs as usize].into_boxed_slice(), slots: Vec::new(), ops: Vec::new(), coords: Vec::new() }
+    }
+
+    /// Returns the cached slot for `gid`, outlining and indexing it on first use.
+    #[inline]
+    pub fn slot(&mut self, font: &MathFont, gid: u16) -> GlyphSlot {
+        let i = gid as usize;
+        if let Some(&idx) = self.index.get(i) {
+            if idx != EMPTY_SLOT {
+                return self.slots[idx as usize];
+            }
+        }
+        self.load(font, gid)
+    }
+
+    #[cold]
+    fn load(&mut self, font: &MathFont, gid: u16) -> GlyphSlot {
+        let g = GlyphId(gid);
+        let ops_start = self.ops.len() as u32;
+        let coords_start = self.coords.len() as u32;
+        let mut builder = ArenaBuilder { ops: &mut self.ops, coords: &mut self.coords };
+        let rect = font.face.outline_glyph(g, &mut builder);
+        let ops_len = (self.ops.len() as u32 - ops_start).min(u16::MAX as u32) as u16;
+        let (x_min, y_min, x_max, y_max) = rect.map(|r| (r.x_min, r.y_min, r.x_max, r.y_max)).unwrap_or((0, 0, 0, 0));
+        let advance = font.face.glyph_hor_advance(g).unwrap_or(0) as f32;
+        let info = font.glyph_info;
+        let italic = info.and_then(|i| i.italic_corrections).and_then(|t| t.get(g)).map(|v| v.value as f32).unwrap_or(0.0);
+        let top_accent = info.and_then(|i| i.top_accent_attachments).and_then(|t| t.get(g)).map(|v| v.value as f32).unwrap_or(f32::NAN);
+        let extended = info.and_then(|i| i.extended_shapes).is_some_and(|c| c.contains(g));
+        let slot = GlyphSlot { advance, italic, top_accent, x_min, y_min, x_max, y_max, ops_start, ops_len, coords_start, extended };
+        if let Some(entry) = self.index.get_mut(gid as usize) {
+            if self.slots.len() < EMPTY_SLOT as usize {
+                *entry = self.slots.len() as u16;
+                self.slots.push(slot);
+            }
+        }
+        slot
+    }
+
+    #[inline]
+    pub fn outline(&self, slot: GlyphSlot) -> (&[u8], &[i16]) {
+        let os = slot.ops_start as usize;
+        let cs = slot.coords_start as usize;
+        (&self.ops[os..os + slot.ops_len as usize], &self.coords[cs..])
+    }
+}
+
 pub struct MathFont {
     face: Face<'static>,
+    glyph_info: Option<math::GlyphInfo<'static>>,
+    variants: Option<math::Variants<'static>>,
+    /// Direct glyph IDs for ASCII characters (0 when absent).
+    ascii: [u16; 128],
+    /// Direct glyph IDs for math-italic Latin letters (`A..=Z` at 0..26, `a..=z` at 26..52).
+    ascii_italic: [u16; 52],
     pub upem: f64,
     pub c: Constants,
     /// The x-height, for placing text-mode accents and the like.
     pub x_height: f64,
-    /// Outlines and ink boxes, by glyph, made the first time each glyph is drawn or measured.
-    /// A document reuses a few hundred glyphs at most, and the font has a few thousand, so the
-    /// cache stays small without a limit.
-    glyphs: Mutex<HashMap<u16, Glyph>>,
+    cache: Mutex<GlyphCache>,
 }
-
-/// A glyph's outline and ink box.
-type Glyph = (std::sync::Arc<[Seg]>, Ink);
 
 static FONT: OnceLock<MathFont> = OnceLock::new();
 
@@ -186,64 +264,64 @@ impl MathFont {
             radical_degree_bottom_raise: k.radical_degree_bottom_raise_percent() as f64 / 100.0,
             min_connector_overlap: table.variants.map(|v| v.min_connector_overlap as f64).unwrap_or(0.0),
         };
+        let mut ascii = [0u16; 128];
+        for (i, slot) in ascii.iter_mut().enumerate().skip(0x20) {
+            *slot = face.glyph_index(i as u8 as char).map_or(0, |g| g.0);
+        }
+        let mut ascii_italic = [0u16; 52];
+        for i in 0..26u32 {
+            let up = char::from_u32(0x1D434 + i).unwrap();
+            ascii_italic[i as usize] = face.glyph_index(up).map_or(0, |g| g.0);
+            let lo = if i == 7 { 'ℎ' } else { char::from_u32(0x1D44E + i).unwrap() };
+            ascii_italic[26 + i as usize] = face.glyph_index(lo).map_or(0, |g| g.0);
+        }
         let upem = face.units_per_em() as f64;
         let x_height = face.x_height().map(|h| h as f64).unwrap_or(upem * 0.43);
-        Some(MathFont { face, upem, c, x_height, glyphs: Mutex::new(HashMap::new()) })
+        let num_glyphs = face.number_of_glyphs();
+        Some(MathFont {
+            face,
+            glyph_info: table.glyph_info,
+            variants: table.variants,
+            ascii,
+            ascii_italic,
+            upem,
+            c,
+            x_height,
+            cache: Mutex::new(GlyphCache::new(num_glyphs)),
+        })
+    }
+
+    pub(crate) fn lock_cache(&self) -> MutexGuard<'_, GlyphCache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The glyph for a character, if the font has one.
+    #[inline]
     pub fn glyph(&self, ch: char) -> Option<u16> {
+        let u = ch as u32;
+        if u < 128 {
+            let g = self.ascii[u as usize];
+            return (g != 0).then_some(g);
+        }
         self.face.glyph_index(ch).map(|g| g.0)
     }
 
-    pub fn advance(&self, gid: u16) -> f64 {
-        self.face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0) as f64
-    }
-
-    pub fn italic_correction(&self, gid: u16) -> f64 {
-        self.glyph_info().and_then(|i| i.italic_corrections).and_then(|t| t.get(GlyphId(gid))).map(|v| v.value as f64).unwrap_or(0.0)
-    }
-
-    /// Where an accent over this glyph centres, from its left edge.
-    pub fn top_accent(&self, gid: u16) -> Option<f64> {
-        self.glyph_info().and_then(|i| i.top_accent_attachments).and_then(|t| t.get(GlyphId(gid))).map(|v| v.value as f64)
-    }
-
-    /// A glyph drawn bigger than its box says (a large operator), whose scripts don't use its
-    /// height or depth.
-    pub fn is_extended_shape(&self, gid: u16) -> bool {
-        self.glyph_info().and_then(|i| i.extended_shapes).is_some_and(|c| c.contains(GlyphId(gid)))
-    }
-
-    fn glyph_info(&self) -> Option<math::GlyphInfo<'static>> {
-        self.face.tables().math.and_then(|m| m.glyph_info)
-    }
-
-    pub fn ink(&self, gid: u16) -> Ink {
-        self.with_glyph(gid, |_, ink| ink)
-    }
-
-    /// Runs `f` with the glyph's outline and ink box.
-    pub fn with_glyph<T>(&self, gid: u16, f: impl FnOnce(&[Seg], Ink) -> T) -> T {
-        let mut cache = self.glyphs.lock().unwrap_or_else(|e| e.into_inner());
-        let (segs, ink) = cache.entry(gid).or_insert_with(|| {
-            let mut b = Builder(Vec::new());
-            let ink = self
-                .face
-                .outline_glyph(GlyphId(gid), &mut b)
-                .map(|r| Ink { x_min: r.x_min as f64, y_min: r.y_min as f64, x_max: r.x_max as f64, y_max: r.y_max as f64 })
-                .unwrap_or_default();
-            (b.0.into(), ink)
-        });
-        let (segs, ink) = (segs.clone(), *ink);
-        drop(cache);
-        f(&segs, ink)
+    /// Fast lookup for an ASCII Latin letter in math italic.
+    #[inline]
+    pub(crate) fn italic_ascii_glyph(&self, ch: char) -> Option<u16> {
+        let idx = match ch {
+            'A'..='Z' => (ch as u8 - b'A') as usize,
+            'a'..='z' => 26 + (ch as u8 - b'a') as usize,
+            _ => return None,
+        };
+        let g = self.ascii_italic[idx];
+        (g != 0).then_some(g)
     }
 
     /// A version of `gid` at least `size` font units tall (`vertical`) or wide: the smallest
     /// bigger variant, or else pieces assembled to that size. `None` when the glyph doesn't grow.
     pub fn stretch(&self, gid: u16, size: f64, vertical: bool) -> Option<Stretched> {
-        let variants = self.face.tables().math?.variants?;
+        let variants = self.variants?;
         let constructions = if vertical { variants.vertical_constructions } else { variants.horizontal_constructions };
         let c = constructions.get(GlyphId(gid))?;
         let mut last = None;
@@ -254,8 +332,8 @@ impl MathFont {
             }
         }
         if let Some(a) = c.assembly {
-            if let Some(pieces) = assemble(&a, size, self.c.min_connector_overlap) {
-                return Some(Stretched::Assembly { pieces: pieces.0, size: pieces.1, italic: a.italics_correction.value as f64 });
+            if let Some((pieces, total)) = assemble(&a, size, self.c.min_connector_overlap) {
+                return Some(Stretched::Assembly { pieces, size: total, italic: a.italics_correction.value as f64 });
             }
         }
         last.map(Stretched::Glyph)
@@ -272,62 +350,92 @@ pub enum Stretched {
 /// Lays an assembly's parts end to end to reach `size`: repeat the extenders as few times as
 /// covers it with the least overlap, then share out the overlap evenly so it ends exactly there.
 fn assemble(a: &math::GlyphAssembly, size: f64, min_overlap: f64) -> Option<(Vec<Piece>, f64)> {
-    let parts: Vec<math::GlyphPart> = a.parts.into_iter().collect();
-    if parts.is_empty() {
+    let mut fixed_count = 0usize;
+    let mut ext_count = 0usize;
+    let mut fixed_len = 0.0f64;
+    let mut ext_len = 0.0f64;
+    for p in a.parts {
+        if p.part_flags.extender() {
+            ext_count += 1;
+            ext_len += p.full_advance as f64;
+        } else {
+            fixed_count += 1;
+            fixed_len += p.full_advance as f64;
+        }
+    }
+    if fixed_count + ext_count == 0 {
         return None;
     }
-    let fixed: Vec<&math::GlyphPart> = parts.iter().filter(|p| !p.part_flags.extender()).collect();
-    let ext: Vec<&math::GlyphPart> = parts.iter().filter(|p| p.part_flags.extender()).collect();
-    let fixed_len: f64 = fixed.iter().map(|p| p.full_advance as f64).sum();
-    let ext_len: f64 = ext.iter().map(|p| p.full_advance as f64).sum();
-    // With `r` repeats there are n parts and n - 1 joins, each overlapping at least min_overlap.
     let mut repeats = 0usize;
-    loop {
-        let n = fixed.len() + ext.len() * repeats;
-        let longest = fixed_len + ext_len * repeats as f64 - min_overlap * (n.saturating_sub(1)) as f64;
-        if longest >= size || ext.is_empty() || repeats > 400 {
-            break;
+    if ext_count > 0 {
+        while repeats <= 400 {
+            let n = fixed_count + ext_count * repeats;
+            let longest = fixed_len + ext_len * repeats as f64 - min_overlap * n.saturating_sub(1) as f64;
+            if longest >= size {
+                break;
+            }
+            repeats += 1;
         }
-        repeats += 1;
     }
-    let seq: Vec<&math::GlyphPart> =
-        parts.iter().flat_map(|p| std::iter::repeat_n(p, if p.part_flags.extender() { repeats } else { 1 })).collect();
-    let joins = seq.len().saturating_sub(1);
-    let total: f64 = seq.iter().map(|p| p.full_advance as f64).sum();
-    let mut overlap = if joins > 0 { ((total - size) / joins as f64).max(min_overlap) } else { 0.0 };
+    let total_parts = fixed_count + ext_count * repeats;
+    let total_adv = fixed_len + ext_len * repeats as f64;
+    let joins = total_parts.saturating_sub(1);
+    let mut overlap = if joins > 0 { ((total_adv - size) / joins as f64).max(min_overlap) } else { 0.0 };
     // A join can't overlap more than the connectors it joins.
-    for w in seq.windows(2) {
-        let most = (w[0].end_connector_length.min(w[1].start_connector_length) as f64).max(min_overlap);
-        overlap = overlap.min(most);
-    }
-    let mut pieces = Vec::with_capacity(seq.len());
-    let mut at = 0.0;
-    for (i, p) in seq.iter().enumerate() {
-        if i > 0 {
-            at -= overlap;
+    let mut prev_end: Option<u16> = None;
+    for p in a.parts {
+        let count = if p.part_flags.extender() { repeats } else { 1 };
+        for _ in 0..count {
+            if let Some(pe) = prev_end {
+                let most = (pe.min(p.start_connector_length) as f64).max(min_overlap);
+                overlap = overlap.min(most);
+            }
+            prev_end = Some(p.end_connector_length);
         }
-        pieces.push(Piece { gid: p.glyph_id.0, offset: at });
-        at += p.full_advance as f64;
+    }
+    let mut pieces = Vec::with_capacity(total_parts);
+    let mut at = 0.0;
+    for p in a.parts {
+        let count = if p.part_flags.extender() { repeats } else { 1 };
+        for _ in 0..count {
+            if !pieces.is_empty() {
+                at -= overlap;
+            }
+            pieces.push(Piece { gid: p.glyph_id.0, offset: at });
+            at += p.full_advance as f64;
+        }
     }
     Some((pieces, at))
 }
 
-struct Builder(Vec<Seg>);
+struct ArenaBuilder<'a> {
+    ops: &'a mut Vec<u8>,
+    coords: &'a mut Vec<i16>,
+}
 
-impl ttf_parser::OutlineBuilder for Builder {
+#[inline]
+fn to_i16(v: f32) -> i16 {
+    v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16
+}
+
+impl ttf_parser::OutlineBuilder for ArenaBuilder<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0.push(Seg::Move(x, y));
+        self.ops.push(OP_MOVE);
+        self.coords.extend_from_slice(&[to_i16(x), to_i16(y)]);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.push(Seg::Line(x, y));
+        self.ops.push(OP_LINE);
+        self.coords.extend_from_slice(&[to_i16(x), to_i16(y)]);
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.0.push(Seg::Quad(x1, y1, x, y));
+        self.ops.push(OP_QUAD);
+        self.coords.extend_from_slice(&[to_i16(x1), to_i16(y1), to_i16(x), to_i16(y)]);
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.0.push(Seg::Cubic(x1, y1, x2, y2, x, y));
+        self.ops.push(OP_CUBIC);
+        self.coords.extend_from_slice(&[to_i16(x1), to_i16(y1), to_i16(x2), to_i16(y2), to_i16(x), to_i16(y)]);
     }
     fn close(&mut self) {
-        self.0.push(Seg::Close);
+        self.ops.push(OP_CLOSE);
     }
 }

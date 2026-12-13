@@ -3,9 +3,9 @@
 //!
 //! Lengths are pixels. A box's origin is the left end of its baseline, with y growing down.
 
-use crate::font::{MathFont, Stretched};
+use crate::font::{GlyphCache, MathFont, Stretched};
 use crate::node::*;
-use crate::omml::to_alphanumeric;
+use crate::omml::{is_integral, to_alphanumeric};
 
 /// What's drawn: glyphs from the math font, filled rectangles, and lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +21,7 @@ pub enum Prim {
 }
 
 impl Prim {
+    #[inline]
     fn shift(&mut self, dx: f64, dy: f64) {
         match self {
             Prim::Glyph { x, y, .. } | Prim::Rect { x, y, .. } => {
@@ -52,7 +53,8 @@ pub struct Layout {
     pub prims: Vec<Prim>,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Metrics of a laid-out box whose primitives live at `prims[start..end]` in the shared buffer.
+#[derive(Copy, Clone, Debug, Default)]
 struct MBox {
     w: f64,
     h: f64,
@@ -63,31 +65,24 @@ struct MBox {
     accent: Option<f64>,
     /// The glyph, when the box is one character, and whether it's a large shape.
     glyph: Option<(u16, bool)>,
-    items: Vec<Prim>,
+    start: usize,
+    end: usize,
 }
 
 impl MBox {
-    fn space(w: f64) -> MBox {
-        MBox { w, ..MBox::default() }
+    #[inline]
+    fn space(w: f64, at: usize) -> MBox {
+        MBox { w, start: at, end: at, ..MBox::default() }
     }
 
-    /// Adds `other`'s drawing at (`dx`, `dy`).
-    fn put(&mut self, other: MBox, dx: f64, dy: f64) {
-        let mut items = other.items;
-        for p in &mut items {
-            p.shift(dx, dy);
-        }
-        self.items.extend(items);
-    }
-
+    #[inline]
     fn plain(self) -> MBox {
         MBox { italic: 0.0, accent: None, glyph: None, ..self }
     }
 }
 
 #[derive(Copy, Clone)]
-struct Ctx<'a> {
-    f: &'a MathFont,
+struct Ctx {
     style: MathStyle,
     cramped: bool,
     /// The text-style size in pixels.
@@ -95,44 +90,52 @@ struct Ctx<'a> {
     color: Option<u32>,
 }
 
-impl Ctx<'_> {
+impl Ctx {
     /// An em in pixels at this style.
-    fn em(&self) -> f64 {
+    #[inline]
+    fn em(&self, f: &MathFont) -> f64 {
         self.size
             * match self.style {
                 MathStyle::Display | MathStyle::Text => 1.0,
-                MathStyle::Script => self.f.c.script_scale,
-                MathStyle::ScriptScript => self.f.c.script_script_scale,
+                MathStyle::Script => f.c.script_scale,
+                MathStyle::ScriptScript => f.c.script_script_scale,
             }
     }
 
     /// Pixels per font unit at this style.
-    fn u(&self) -> f64 {
-        self.em() / self.f.upem
+    #[inline]
+    fn u(&self, f: &MathFont) -> f64 {
+        self.em(f) / f.upem
     }
 
     /// A font constant in pixels at this style.
-    fn k(&self, v: f64) -> f64 {
-        v * self.u()
+    #[inline]
+    fn k(&self, f: &MathFont, v: f64) -> f64 {
+        v * self.u(f)
     }
 
+    #[inline]
     fn display(&self) -> bool {
         self.style == MathStyle::Display
     }
 
+    #[inline]
     fn with_style(&self, style: MathStyle, cramped: bool) -> Self {
         Ctx { style, cramped, ..*self }
     }
 
+    #[inline]
     fn sup(&self) -> Self {
         let s = if self.style <= MathStyle::Text { MathStyle::Script } else { MathStyle::ScriptScript };
         self.with_style(s, self.cramped)
     }
 
+    #[inline]
     fn sub(&self) -> Self {
         Ctx { cramped: true, ..self.sup() }
     }
 
+    #[inline]
     fn num(&self) -> Self {
         let s = match self.style {
             MathStyle::Display => MathStyle::Text,
@@ -142,162 +145,1067 @@ impl Ctx<'_> {
         self.with_style(s, self.cramped)
     }
 
+    #[inline]
     fn den(&self) -> Self {
         Ctx { cramped: true, ..self.num() }
     }
 
-    fn axis(&self) -> f64 {
-        self.k(self.f.c.axis_height)
+    #[inline]
+    fn axis(&self, f: &MathFont) -> f64 {
+        self.k(f, f.c.axis_height)
     }
+}
+
+struct Lay<'a> {
+    f: &'a MathFont,
+    cache: &'a mut GlyphCache,
+    prims: Vec<Prim>,
 }
 
 /// Lays out an equation at `size` pixels per em, or `None` before the font is given.
 pub fn layout(math: &Math, size: f64) -> Option<Layout> {
     let f = crate::font::font()?;
-    let ctx = Ctx { f, style: if math.display { MathStyle::Display } else { MathStyle::Text }, cramped: false, size, color: None };
-    let mut b = node(&math.root, ctx);
+    let mut cache = f.lock_cache();
+    let mut lay = Lay { f, cache: &mut cache, prims: Vec::with_capacity(32) };
+    let ctx = Ctx { style: if math.display { MathStyle::Display } else { MathStyle::Text }, cramped: false, size, color: None };
+    let mut b = lay.node(&math.root, ctx);
     if let Some(tag) = &math.tag {
-        let t = row(
-            &[Node::Tok(Token::op("(", Class::Open)), tag.clone(), Node::Tok(Token::op(")", Class::Close))],
-            ctx.with_style(MathStyle::Text, false),
-        );
+        let t = lay.tag_box(tag, ctx.with_style(MathStyle::Text, false));
         let x = b.w + 2.0 * size;
+        lay.shift(t, x, 0.0);
         b.h = b.h.max(t.h);
         b.d = b.d.max(t.d);
         b.w = x + t.w;
-        b.put(t, x, 0.0);
     }
-    let ink = ink(f, &b.items).unwrap_or([0.0, -b.h, b.w, b.d]);
-    Some(Layout { width: b.w, ascent: b.h.max(0.0), descent: b.d.max(0.0), ink, prims: b.items })
+    let ink = lay.ink().unwrap_or([0.0, -b.h, b.w, b.d]);
+    Some(Layout { width: b.w, ascent: b.h.max(0.0), descent: b.d.max(0.0), ink, prims: lay.prims })
 }
 
-/// The extent of a drawing: (left, top, right, bottom).
-fn ink(f: &MathFont, prims: &[Prim]) -> Option<[f64; 4]> {
-    let mut r: Option<[f64; 4]> = None;
-    let mut add = |x0: f64, y0: f64, x1: f64, y1: f64| {
-        let b = r.get_or_insert([x0, y0, x1, y1]);
-        b[0] = b[0].min(x0);
-        b[1] = b[1].min(y0);
-        b[2] = b[2].max(x1);
-        b[3] = b[3].max(y1);
-    };
-    for p in prims {
-        match *p {
-            Prim::Glyph { x, y, gid, scale, .. } => {
-                let i = f.ink(gid);
-                if i.x_max > i.x_min {
-                    add(x + i.x_min * scale, y - i.y_max * scale, x + i.x_max * scale, y - i.y_min * scale);
+impl Lay<'_> {
+    #[inline]
+    fn shift(&mut self, b: MBox, dx: f64, dy: f64) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for p in &mut self.prims[b.start..b.end] {
+            p.shift(dx, dy);
+        }
+    }
+
+    /// The extent of the drawing: (left, top, right, bottom).
+    fn ink(&mut self) -> Option<[f64; 4]> {
+        let mut r: Option<[f64; 4]> = None;
+        let mut add = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            let b = r.get_or_insert([x0, y0, x1, y1]);
+            b[0] = b[0].min(x0);
+            b[1] = b[1].min(y0);
+            b[2] = b[2].max(x1);
+            b[3] = b[3].max(y1);
+        };
+        for p in &self.prims {
+            match *p {
+                Prim::Glyph { x, y, gid, scale, .. } => {
+                    let s = self.cache.slot(self.f, gid);
+                    if s.has_ink() {
+                        add(x + s.x_min as f64 * scale, y - s.y_max as f64 * scale, x + s.x_max as f64 * scale, y - s.y_min as f64 * scale);
+                    }
+                }
+                Prim::Rect { x, y, w, h, .. } => add(x, y, x + w, y + h),
+                Prim::Line { x1, y1, x2, y2, width, .. } => {
+                    add(x1.min(x2) - width, y1.min(y2) - width, x1.max(x2) + width, y1.max(y2) + width)
+                }
+                Prim::Ellipse { cx, cy, rx, ry, width, .. } => add(cx - rx - width, cy - ry - width, cx + rx + width, cy + ry + width),
+            }
+        }
+        r
+    }
+
+    /// Lays out `(tag)` without cloning `tag`.
+    fn tag_box(&mut self, tag: &Node, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let l = self.char_glyph('(', Variant::Normal, ctx);
+        let t = self.node(tag, ctx);
+        self.shift(t, l.w, 0.0);
+        let r = self.char_glyph(')', Variant::Normal, ctx);
+        self.shift(r, l.w + t.w, 0.0);
+        MBox { w: l.w + t.w + r.w, h: l.h.max(t.h).max(r.h), d: l.d.max(t.d).max(r.d), start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    fn node(&mut self, n: &Node, ctx: Ctx) -> MBox {
+        match n {
+            Node::Row(v) => self.row(v, ctx, false),
+            Node::Tok(t) => self.token(t, ctx),
+            Node::Space(em) => MBox::space(em * ctx.em(self.f), self.prims.len()),
+            Node::Frac { num, den, rule, style, open, close } => self.fraction(num, den, *rule, *style, *open, *close, ctx),
+            Node::Root { body, index } => self.radical(body, index.as_deref(), ctx),
+            Node::Scripts { base, sub, sup, limits } => self.scripts(base, sub.as_deref(), sup.as_deref(), *limits, ctx),
+            Node::PreScripts { base, sub, sup } => self.prescripts(base, sub.as_deref(), sup.as_deref(), ctx),
+            Node::UnderOver { base, under, over } => {
+                let start = self.prims.len();
+                let b = self.node(base, ctx);
+                let un = under.as_deref().map(|u| self.node(u, ctx.sub()));
+                let ov = over.as_deref().map(|o| self.node(o, ctx.sup()));
+                self.limits_box(start, b, un, ov, ctx)
+            }
+            Node::Accent { base, accent, over, stretchy } => self.accent_box(base, *accent, *over, *stretchy, ctx),
+            Node::Bar { base, over } => self.bar(base, *over, ctx),
+            Node::Fenced { open, close, parts, seps } => self.fenced(*open, *close, parts, seps, ctx),
+            Node::BigDelim { delim, size, .. } => {
+                let total = [1.2, 1.8, 2.4, 3.0][(*size).clamp(1, 4) as usize - 1] * ctx.size;
+                self.delimiter(Some(*delim), total, ctx)
+            }
+            Node::XArrow { arrow, over, under } => self.xarrow(*arrow, over.as_deref(), under.as_deref(), ctx),
+            Node::Class { body, .. } => self.node(body, ctx),
+            Node::Table { rows, kind, align, col_lines, row_lines, tags, open, close, row_gap } => {
+                self.table(rows, *kind, align, col_lines, row_lines, tags, *open, *close, *row_gap, ctx)
+            }
+            Node::Style { style, color, scale, body } => {
+                let mut c = ctx;
+                if let Some(s) = style {
+                    c.style = *s;
+                }
+                if color.is_some() {
+                    c.color = *color;
+                }
+                if let Some(s) = scale {
+                    c.size *= s;
+                }
+                self.node(body, c)
+            }
+            Node::Phantom { body, width, height } => {
+                let mark = self.prims.len();
+                let b = self.node(body, ctx);
+                self.prims.truncate(mark);
+                MBox {
+                    w: if *width { b.w } else { 0.0 },
+                    h: if *height { b.h } else { 0.0 },
+                    d: if *height { b.d } else { 0.0 },
+                    start: mark,
+                    end: mark,
+                    ..MBox::default()
                 }
             }
-            Prim::Rect { x, y, w, h, .. } => add(x, y, x + w, y + h),
-            Prim::Line { x1, y1, x2, y2, width, .. } => add(x1.min(x2) - width, y1.min(y2) - width, x1.max(x2) + width, y1.max(y2) + width),
-            Prim::Ellipse { cx, cy, rx, ry, width, .. } => add(cx - rx - width, cy - ry - width, cx + rx + width, cy + ry + width),
+            Node::Smash { body, top, bottom } => {
+                let mut b = self.node(body, ctx).plain();
+                if *top {
+                    b.h = 0.0;
+                }
+                if *bottom {
+                    b.d = 0.0;
+                }
+                b
+            }
+            Node::Lap { body, align } => {
+                let b = self.node(body, ctx);
+                let dx = match align {
+                    ColAlign::Left => -b.w,
+                    ColAlign::Center => -b.w / 2.0,
+                    ColAlign::Right => 0.0,
+                };
+                self.shift(b, dx, 0.0);
+                MBox { w: 0.0, h: b.h, d: b.d, start: b.start, end: b.end, ..MBox::default() }
+            }
+            Node::Raise { body, by } => {
+                let b = self.node(body, ctx);
+                let s = by * ctx.em(self.f);
+                self.shift(b, 0.0, -s);
+                MBox { w: b.w, h: b.h + s, d: b.d - s, start: b.start, end: b.end, ..MBox::default() }
+            }
+            Node::Enclose { body, notations, color, background, pad, label } => {
+                self.enclose(body, notations, *color, *background, *pad, label.as_deref(), ctx)
+            }
+            Node::Error(s) => self.text_str(s, Variant::Normal, Ctx { color: Some(0xCC0000), ..ctx }),
         }
     }
-    r
-}
 
-fn node(n: &Node, ctx: Ctx) -> MBox {
-    match n {
-        Node::Row(v) => row(v, ctx),
-        Node::Tok(t) => token(t, ctx),
-        Node::Space(em) => MBox::space(em * ctx.em()),
-        Node::Frac { num, den, rule, style, open, close } => fraction(num, den, *rule, *style, *open, *close, ctx),
-        Node::Root { body, index } => radical(body, index.as_deref(), ctx),
-        Node::Scripts { base, sub, sup, limits } => scripts(base, sub.as_deref(), sup.as_deref(), *limits, ctx),
-        Node::PreScripts { base, sub, sup } => prescripts(base, sub.as_deref(), sup.as_deref(), ctx),
-        Node::UnderOver { base, under, over } => {
-            let b = node(base, ctx);
-            limits_box(b, under.as_deref().map(|u| node(u, ctx.sub())), over.as_deref().map(|o| node(o, ctx.sup())), ctx)
+    // ---- rows and spacing ----
+
+    fn row(&mut self, nodes: &[Node], ctx: Ctx, leading_empty: bool) -> MBox {
+        let start = self.prims.len();
+        if nodes.is_empty() {
+            return MBox::space(0.0, start);
         }
-        Node::Accent { base, accent, over, stretchy } => accent_box(base, *accent, *over, *stretchy, ctx),
-        Node::Bar { base, over } => bar(base, *over, ctx),
-        Node::Fenced { open, close, parts, seps } => fenced(*open, *close, parts, seps, ctx),
-        Node::BigDelim { delim, size, .. } => {
-            let total = [1.2, 1.8, 2.4, 3.0][(*size).clamp(1, 4) as usize - 1] * ctx.size;
-            delimiter(Some(*delim), total, ctx)
-        }
-        Node::XArrow { arrow, over, under } => xarrow(*arrow, over.as_deref(), under.as_deref(), ctx),
-        Node::Class { body, .. } => node(body, ctx),
-        Node::Table { rows, kind, align, col_lines, row_lines, tags, open, close, row_gap } => {
-            table(rows, *kind, align, col_lines, row_lines, tags, *open, *close, *row_gap, ctx)
-        }
-        Node::Style { style, color, scale, body } => {
-            let mut c = ctx;
-            if let Some(s) = style {
-                c.style = *s;
+        // Stack buffer for short rows avoids a heap allocation on 99% of rows.
+        let mut stack = [None; 16];
+        let mut heap = Vec::new();
+        let classes: &mut [Option<Class>] = if nodes.len() <= stack.len() {
+            for (slot, n) in stack.iter_mut().zip(nodes) {
+                *slot = if matches!(n, Node::Space(_)) { None } else { Some(n.class()) };
             }
-            if color.is_some() {
-                c.color = *color;
+            &mut stack[..nodes.len()]
+        } else {
+            heap.extend(nodes.iter().map(|n| if matches!(n, Node::Space(_)) { None } else { Some(n.class()) }));
+            &mut heap
+        };
+        // TeX's rule: a binary operator with nothing to join is ordinary.
+        let mut prev_idx: Option<usize> = None;
+        let mut prev_is_ord = leading_empty;
+        for i in 0..classes.len() {
+            let Some(c) = classes[i] else { continue };
+            if c == Class::Bin {
+                let after_non_operand = match prev_idx {
+                    Some(p) => matches!(classes[p], Some(Class::Bin | Class::Op | Class::Rel | Class::Open | Class::Punct)),
+                    None => !prev_is_ord,
+                };
+                if after_non_operand {
+                    classes[i] = Some(Class::Ord);
+                }
             }
-            if let Some(s) = scale {
-                c.size *= s;
+            if matches!(c, Class::Rel | Class::Close | Class::Punct) {
+                if let Some(p) = prev_idx.filter(|&p| classes[p] == Some(Class::Bin)) {
+                    classes[p] = Some(Class::Ord);
+                }
             }
-            node(body, c)
+            prev_idx = Some(i);
+            prev_is_ord = false;
         }
-        Node::Phantom { body, width, height } => {
-            let b = node(body, ctx);
+        if let Some(p) = prev_idx.filter(|&p| classes[p] == Some(Class::Bin)) {
+            classes[p] = Some(Class::Ord);
+        }
+
+        let mu = ctx.em(self.f) / 18.0;
+        let tight = ctx.style >= MathStyle::Script;
+        let mut out = MBox { start, end: start, ..MBox::default() };
+        let mut last: Option<Class> = if leading_empty { Some(Class::Ord) } else { None };
+        let mut only: Option<MBox> = None;
+        let mut count = usize::from(leading_empty);
+        for (n, class) in nodes.iter().zip(classes.iter()) {
+            let mut b = self.node(n, ctx);
+            if let (Some(l), Some(r)) = (last, *class) {
+                let s = spacing(l, r);
+                if s > 0 || (s < 0 && !tight) {
+                    out.w += [0.0, 3.0, 4.0, 5.0][s.unsigned_abs() as usize] * mu;
+                }
+            }
+            // A letter in math italic leans past its box; TeX adds its italic correction.
+            if let Node::Tok(t) = n {
+                if t.kind != TokKind::Operator
+                    && matches!(t.variant, Variant::Italic | Variant::BoldItalic | Variant::SansItalic | Variant::SansBoldItalic)
+                {
+                    b.w += b.italic;
+                }
+            }
+            out.h = out.h.max(b.h);
+            out.d = out.d.max(b.d);
+            let x = out.w;
+            out.w += b.w;
+            if class.is_some() {
+                last = *class;
+                count += 1;
+            }
+            if nodes.len() == 1 && !leading_empty {
+                only = Some(b);
+            }
+            self.shift(b, x, 0.0);
+        }
+        out.end = self.prims.len();
+        // One atom keeps what scripts and accents need to know about it.
+        if let (Some(o), 1) = (only, count) {
+            out.italic = o.italic;
+            out.accent = o.accent;
+            out.glyph = o.glyph;
+        }
+        out
+    }
+
+    // ---- glyphs ----
+
+    #[inline]
+    fn glyph_box(&mut self, gid: u16, ctx: Ctx, scale: f64) -> MBox {
+        let s = self.cache.slot(self.f, gid);
+        let start = self.prims.len();
+        self.prims.push(Prim::Glyph { x: 0.0, y: 0.0, gid, scale, color: ctx.color });
+        MBox {
+            w: s.advance as f64 * scale,
+            h: (s.y_max as f64).max(0.0) * scale,
+            d: (-(s.y_min as f64)).max(0.0) * scale,
+            italic: s.italic as f64 * scale,
+            accent: s.top_accent().map(|a| a * scale),
+            glyph: Some((gid, s.extended)),
+            start,
+            end: start + 1,
+        }
+    }
+
+    fn char_glyph(&mut self, ch: char, variant: Variant, ctx: Ctx) -> MBox {
+        match glyph_for(self.f, ch, variant) {
+            Some(gid) => self.glyph_box(gid, ctx, ctx.u(self.f)),
+            None => MBox::space(ctx.em(self.f) * 0.5, self.prims.len()),
+        }
+    }
+
+    fn text_str(&mut self, text: &str, variant: Variant, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let scale = ctx.u(self.f);
+        let em = ctx.em(self.f);
+        let mut out = MBox { start, end: start, ..MBox::default() };
+        let mut count = 0usize;
+        let mut last = MBox::default();
+        for ch in text.chars() {
+            let Some(gid) = glyph_for(self.f, ch, variant) else {
+                out.w += if ch == ' ' { em / 3.0 } else { em * 0.5 };
+                continue;
+            };
+            let slot = self.cache.slot(self.f, gid);
+            if ch == ' ' && slot.advance == 0.0 {
+                out.w += em / 3.0;
+                continue;
+            }
+            let x = out.w;
+            let h = (slot.y_max as f64).max(0.0) * scale;
+            let d = (-(slot.y_min as f64)).max(0.0) * scale;
+            self.prims.push(Prim::Glyph { x, y: 0.0, gid, scale, color: ctx.color });
+            out.h = out.h.max(h);
+            out.d = out.d.max(d);
+            out.w += slot.advance as f64 * scale;
+            count += 1;
+            last = MBox {
+                italic: slot.italic as f64 * scale,
+                accent: slot.top_accent().map(|a| a * scale),
+                glyph: Some((gid, slot.extended)),
+                ..MBox::default()
+            };
+        }
+        out.end = self.prims.len();
+        if count == 1 {
+            out.italic = last.italic;
+            out.accent = last.accent;
+            out.glyph = last.glyph;
+        } else if count > 1 {
+            out.italic = last.italic;
+        }
+        out
+    }
+
+    fn token(&mut self, t: &Token, ctx: Ctx) -> MBox {
+        if t.large && t.text.chars().count() == 1 {
+            return self.large_op(t, ctx);
+        }
+        self.text_str(&t.text, t.variant, ctx)
+    }
+
+    /// A large operator: a bigger variant in display style, centred on the axis.
+    fn large_op(&mut self, t: &Token, ctx: Ctx) -> MBox {
+        let ch = t.text.chars().next().unwrap_or('∑');
+        let Some(mut gid) = self.f.glyph(ch) else { return self.text_str(&t.text, t.variant, ctx) };
+        if ctx.display() {
+            let s = self.cache.slot(self.f, gid);
+            let base_h = (s.y_max - s.y_min) as f64;
+            let want = self.f.c.display_operator_min_height.max(base_h * 1.3);
+            if let Some(Stretched::Glyph(g)) = self.f.stretch(gid, want, true) {
+                gid = g;
+            }
+        }
+        let mut b = self.glyph_box(gid, ctx, ctx.u(self.f));
+        let shift = (b.h - b.d) / 2.0 - ctx.axis(self.f);
+        self.shift(b, 0.0, shift);
+        b.h -= shift;
+        b.d += shift;
+        b.glyph = Some((gid, true));
+        b
+    }
+
+    /// A delimiter at least `total` pixels tall, centred on the axis. `None` is TeX's null
+    /// delimiter: an empty space.
+    fn delimiter(&mut self, ch: Option<char>, total: f64, ctx: Ctx) -> MBox {
+        let Some(ch) = ch else { return MBox::space(0.12 * ctx.size, self.prims.len()) };
+        let Some(gid) = self.f.glyph(ch).or_else(|| self.f.glyph(fallback_char(ch))) else {
+            return MBox::space(0.12 * ctx.size, self.prims.len());
+        };
+        let u = ctx.u(self.f);
+        let base = self.cache.slot(self.f, gid);
+        let mut b = if (base.y_max - base.y_min) as f64 * u >= total {
+            self.glyph_box(gid, ctx, u)
+        } else {
+            match self.f.stretch(gid, total / u, true) {
+                Some(Stretched::Glyph(g)) => self.glyph_box(g, ctx, u),
+                Some(Stretched::Assembly { pieces, size, .. }) => self.vertical_assembly(&pieces, size, ctx, u),
+                None => self.glyph_box(gid, ctx, u),
+            }
+        };
+        let shift = (b.h - b.d) / 2.0 - ctx.axis(self.f);
+        self.shift(b, 0.0, shift);
+        b.h -= shift;
+        b.d += shift;
+        b.plain()
+    }
+
+    fn vertical_assembly(&mut self, pieces: &[crate::font::Piece], size: f64, ctx: Ctx, u: f64) -> MBox {
+        let start = self.prims.len();
+        let mut w = 0.0f64;
+        for p in pieces {
+            let slot = self.cache.slot(self.f, p.gid);
+            let y = -(p.offset - slot.y_min as f64) * u;
+            w = w.max(slot.advance as f64 * u);
+            self.prims.push(Prim::Glyph { x: 0.0, y, gid: p.gid, scale: u, color: ctx.color });
+        }
+        MBox { w, h: size * u, d: 0.0, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    /// A glyph stretched sideways to at least `width` pixels (braces, arrows, wide accents).
+    fn stretch_h(&mut self, ch: char, width: f64, ctx: Ctx) -> MBox {
+        let Some(gid) = self.f.glyph(ch).or_else(|| self.f.glyph(fallback_char(ch))) else {
+            return MBox::space(width, self.prims.len());
+        };
+        let u = ctx.u(self.f);
+        let base_slot = self.cache.slot(self.f, gid);
+        if base_slot.advance as f64 * u >= width {
+            return self.glyph_box(gid, ctx, u);
+        }
+        match self.f.stretch(gid, width / u, false) {
+            Some(Stretched::Glyph(g)) => {
+                let mut b = self.glyph_box(g, ctx, u);
+                b.accent = None;
+                b
+            }
+            Some(Stretched::Assembly { pieces, size, .. }) => {
+                let start = self.prims.len();
+                let mut h = 0.0f64;
+                let mut d = 0.0f64;
+                for p in pieces {
+                    let slot = self.cache.slot(self.f, p.gid);
+                    h = h.max(slot.y_max as f64 * u);
+                    d = d.max(-(slot.y_min as f64) * u);
+                    self.prims.push(Prim::Glyph { x: p.offset * u, y: 0.0, gid: p.gid, scale: u, color: ctx.color });
+                }
+                MBox { w: size * u, h, d, start, end: self.prims.len(), ..MBox::default() }
+            }
+            None => self.glyph_box(gid, ctx, u),
+        }
+    }
+
+    // ---- fractions and radicals ----
+
+    #[allow(clippy::too_many_arguments)]
+    fn fraction(
+        &mut self,
+        num: &Node,
+        den: &Node,
+        rule: Option<f64>,
+        style: Option<MathStyle>,
+        open: Option<char>,
+        close: Option<char>,
+        ctx: Ctx,
+    ) -> MBox {
+        let ctx = match style {
+            Some(s) => ctx.with_style(s, ctx.cramped),
+            None => ctx,
+        };
+        let start = self.prims.len();
+        let n = self.node(num, ctx.num());
+        let d = self.node(den, ctx.den());
+        let c = &self.f.c;
+        let t = match rule {
+            Some(em) => em * ctx.em(self.f),
+            None => ctx.k(self.f, c.fraction_rule_thickness),
+        };
+        let axis = ctx.axis(self.f);
+        let display = ctx.display();
+        let (mut up, mut down);
+        if t > 0.0 {
+            up = ctx.k(self.f, if display { c.fraction_numerator_display_style_shift_up } else { c.fraction_numerator_shift_up });
+            down = ctx.k(self.f, if display { c.fraction_denominator_display_style_shift_down } else { c.fraction_denominator_shift_down });
+            let gap_n = ctx.k(self.f, if display { c.fraction_num_display_style_gap_min } else { c.fraction_numerator_gap_min });
+            let gap_d = ctx.k(self.f, if display { c.fraction_denom_display_style_gap_min } else { c.fraction_denominator_gap_min });
+            up = up.max(gap_n + t / 2.0 + axis + n.d);
+            down = down.max(gap_d + t / 2.0 - axis + d.h);
+        } else {
+            up = ctx.k(self.f, if display { c.stack_top_display_style_shift_up } else { c.stack_top_shift_up });
+            down = ctx.k(self.f, if display { c.stack_bottom_display_style_shift_down } else { c.stack_bottom_shift_down });
+            let gap = ctx.k(self.f, if display { c.stack_display_style_gap_min } else { c.stack_gap_min });
+            let have = (up - n.d) - (d.h - down);
+            if have < gap {
+                up += (gap - have) / 2.0;
+                down += (gap - have) / 2.0;
+            }
+        }
+        // TeX's null delimiter space on each side.
+        let pad = if open.is_some() || close.is_some() { 0.0 } else { 0.12 * ctx.size };
+        let inner = n.w.max(d.w);
+        self.shift(n, pad + (inner - n.w) / 2.0, -up);
+        self.shift(d, pad + (inner - d.w) / 2.0, down);
+        if t > 0.0 {
+            self.prims.push(Prim::Rect { x: pad, y: -(axis + t / 2.0), w: inner, h: t, color: ctx.color });
+        }
+        let b = MBox { w: inner + 2.0 * pad, h: up + n.h, d: down + d.d, start, end: self.prims.len(), ..MBox::default() };
+        if open.is_none() && close.is_none() {
+            return b;
+        }
+        // \binom's parentheses: TeX's delim1 or delim2 size, or more if the stack is taller.
+        let total = (2.0 * (b.h - axis).max(b.d + axis)).max(if display { 2.39 } else { 1.01 } * ctx.em(self.f));
+        let l = self.delimiter(open, total, ctx);
+        self.shift(b, l.w, 0.0);
+        let r = self.delimiter(close, total, ctx);
+        self.shift(r, l.w + b.w, 0.0);
+        MBox { w: l.w + b.w + r.w, h: b.h.max(l.h).max(r.h), d: b.d.max(l.d).max(r.d), start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    fn radical(&mut self, body: &Node, index: Option<&Node>, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let b = self.node(body, Ctx { cramped: true, ..ctx });
+        let c = &self.f.c;
+        let t = ctx.k(self.f, c.radical_rule_thickness);
+        let mut gap = ctx.k(self.f, if ctx.display() { c.radical_display_style_vertical_gap } else { c.radical_vertical_gap });
+        let want = b.h + b.d + gap + t;
+        let u = ctx.u(self.f);
+        let surd_gid = self.f.glyph('√').unwrap_or(0);
+        let surd_slot = self.cache.slot(self.f, surd_gid);
+        let surd = if (surd_slot.y_max - surd_slot.y_min) as f64 * u >= want {
+            self.glyph_box(surd_gid, ctx, u)
+        } else {
+            match self.f.stretch(surd_gid, want / u, true) {
+                Some(Stretched::Glyph(g)) => self.glyph_box(g, ctx, u),
+                Some(Stretched::Assembly { pieces, size, .. }) => self.vertical_assembly(&pieces, size, ctx, u),
+                None => self.glyph_box(surd_gid, ctx, u),
+            }
+        };
+        // Extra height in the surd goes half above and half below the body.
+        let extra = surd.h + surd.d - want;
+        if extra > 0.0 {
+            gap += extra / 2.0;
+        }
+        let top = b.h + gap + t;
+        // Lift the surd so its top meets the rule's top.
+        let lift = top - surd.h;
+        let surd_d = surd.d - lift;
+        let surd_total = surd.h + surd.d;
+        let mut h = (top + ctx.k(self.f, c.radical_extra_ascender)).max(0.0);
+        let mut x = 0.0;
+        if let Some(ix) = index {
+            let ib = self.node(ix, ctx.with_style(MathStyle::ScriptScript, false));
+            let before = ctx.k(self.f, c.radical_kern_before_degree);
+            let after = ctx.k(self.f, c.radical_kern_after_degree);
+            let raise = c.radical_degree_bottom_raise * surd_total;
+            let iy = surd_d - raise;
+            h = h.max(-iy + ib.h);
+            self.shift(ib, before.max(0.0), iy);
+            x = (before + ib.w + after).max(0.0);
+        }
+        self.shift(surd, x, -lift);
+        x += surd.w;
+        self.prims.push(Prim::Rect { x, y: -top, w: b.w, h: t, color: ctx.color });
+        self.shift(b, x, 0.0);
+        MBox { w: x + b.w, h, d: surd_d.max(b.d), start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    // ---- scripts and limits ----
+
+    fn scripts(&mut self, base: &Node, sub: Option<&Node>, sup: Option<&Node>, limits: Limits, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let b = self.node(base, ctx);
+        let use_limits = match limits {
+            Limits::Limits => true,
+            Limits::NoLimits => false,
+            Limits::Auto => ctx.display() && movable_limits(base),
+        };
+        if use_limits {
+            let un = sub.map(|n| self.node(n, ctx.sub()));
+            let ov = sup.map(|n| self.node(n, ctx.sup()));
+            return self.limits_box(start, b, un, ov, ctx);
+        }
+        let sup_b = sup.map(|n| self.node(n, ctx.sup()));
+        let sub_b = sub.map(|n| self.node(n, ctx.sub()));
+        let c = &self.f.c;
+        // A plain character's scripts sit at fixed heights; anything taller pushes them out.
+        let is_char = matches!(b.glyph, Some((_, false)));
+        let mut sup_shift = 0.0;
+        let mut sub_shift = 0.0;
+        if let Some(s) = sup_b {
+            let up = ctx.k(self.f, if ctx.cramped { c.superscript_shift_up_cramped } else { c.superscript_shift_up });
+            let drop = if is_char { 0.0 } else { b.h - ctx.sup().k(self.f, c.superscript_baseline_drop_max) };
+            sup_shift = up.max(drop).max(s.d + ctx.k(self.f, c.superscript_bottom_min));
+        }
+        if let Some(s) = sub_b {
+            let drop = if is_char { 0.0 } else { b.d + ctx.sub().k(self.f, c.subscript_baseline_drop_min) };
+            sub_shift = ctx.k(self.f, c.subscript_shift_down).max(drop).max(s.h - ctx.k(self.f, c.subscript_top_max));
+        }
+        if let (Some(p), Some(s)) = (sup_b, sub_b) {
+            let gap = (sup_shift - p.d) - (s.h - sub_shift);
+            let min = ctx.k(self.f, c.sub_superscript_gap_min);
+            if gap < min {
+                sub_shift += min - gap;
+                let psi = ctx.k(self.f, c.superscript_bottom_max_with_subscript) - (sup_shift - p.d);
+                if psi > 0.0 {
+                    sup_shift += psi;
+                    sub_shift -= psi;
+                }
+            }
+        }
+        // A letter's superscript moves right by its italic correction; a large operator's
+        // subscript moves left by it instead.
+        let (sup_x, sub_x) = if matches!(b.glyph, Some((_, true))) { (b.w, b.w - b.italic) } else { (b.w + b.italic, b.w) };
+        let after = ctx.k(self.f, c.space_after_script);
+        let mut h = b.h;
+        let mut d = b.d;
+        let mut right = b.w;
+        if let Some(s) = sup_b {
+            h = h.max(sup_shift + s.h);
+            right = right.max(sup_x + s.w);
+            self.shift(s, sup_x, -sup_shift);
+        }
+        if let Some(s) = sub_b {
+            d = d.max(sub_shift + s.d);
+            right = right.max(sub_x + s.w);
+            self.shift(s, sub_x, sub_shift);
+        }
+        MBox { w: right + after, h, d, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    fn prescripts(&mut self, base: &Node, sub: Option<&Node>, sup: Option<&Node>, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let b = self.node(base, ctx);
+        let sup_b = sup.map(|n| self.node(n, ctx.sup()));
+        let sub_b = sub.map(|n| self.node(n, ctx.sub()));
+        let c = &self.f.c;
+        let up = ctx.k(self.f, if ctx.cramped { c.superscript_shift_up_cramped } else { c.superscript_shift_up });
+        let sup_shift = sup_b.map_or(0.0, |s| {
+            up.max(b.h - ctx.sup().k(self.f, c.superscript_baseline_drop_max)).max(s.d + ctx.k(self.f, c.superscript_bottom_min))
+        });
+        let sub_shift = sub_b.map_or(0.0, |s| {
+            ctx.k(self.f, c.subscript_shift_down)
+                .max(b.d + ctx.sub().k(self.f, c.subscript_baseline_drop_min))
+                .max(s.h - ctx.k(self.f, c.subscript_top_max))
+        });
+        let space = ctx.k(self.f, c.space_after_script);
+        let lead = sup_b.map_or(0.0, |s| s.w).max(sub_b.map_or(0.0, |s| s.w)) + space;
+        let mut h = b.h;
+        let mut d = b.d;
+        if let Some(s) = sup_b {
+            h = h.max(sup_shift + s.h);
+            self.shift(s, lead - s.w - space, -sup_shift);
+        }
+        if let Some(s) = sub_b {
+            d = d.max(sub_shift + s.d);
+            self.shift(s, lead - s.w - space, sub_shift);
+        }
+        self.shift(b, lead, 0.0);
+        MBox { w: lead + b.w, h, d, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    /// Limits centred above and below a base (a large operator in display style, `\overset`).
+    fn limits_box(&mut self, start: usize, b: MBox, under: Option<MBox>, over: Option<MBox>, ctx: Ctx) -> MBox {
+        let c = &self.f.c;
+        let w = b.w.max(under.map_or(0.0, |u| u.w)).max(over.map_or(0.0, |o| o.w));
+        let mut h = b.h;
+        let mut d = b.d;
+        if let Some(o) = over {
+            let shift = ctx.k(self.f, c.upper_limit_baseline_rise_min).max(ctx.k(self.f, c.upper_limit_gap_min) + o.d);
+            h = b.h + shift + o.h;
+            self.shift(o, (w - o.w) / 2.0 + b.italic / 2.0, -(b.h + shift));
+        }
+        if let Some(un) = under {
+            let shift = ctx.k(self.f, c.lower_limit_baseline_drop_min).max(ctx.k(self.f, c.lower_limit_gap_min) + un.h);
+            d = b.d + shift + un.d;
+            self.shift(un, (w - un.w) / 2.0 - b.italic / 2.0, b.d + shift);
+        }
+        self.shift(b, (w - b.w) / 2.0, 0.0);
+        MBox { w, h, d, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    // ---- accents, bars and arrows ----
+
+    fn accent_box(&mut self, base: &Node, accent: char, over: bool, stretchy: bool, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let b = self.node(base, Ctx { cramped: true, ..ctx });
+        let ch = if is_stack_char(accent) { accent } else { crate::omml::combining(accent) };
+        let ch = if self.f.glyph(ch).is_some() { ch } else { accent };
+        let a = if stretchy || is_stack_char(ch) { self.stretch_h(ch, b.w, ctx) } else { self.char_glyph(ch, Variant::Normal, ctx) };
+        let u = ctx.u(self.f);
+        // Centre the accent's attachment point on the base's.
+        let base_at = b.accent.unwrap_or(b.w / 2.0);
+        let acc_at = match a.glyph {
+            Some((g, _)) => {
+                let s = self.cache.slot(self.f, g);
+                s.top_accent().map(|v| v * u).unwrap_or((s.x_min as f64 + s.x_max as f64) / 2.0 * u)
+            }
+            None => a.w / 2.0,
+        };
+        let x = if a.glyph.is_some() { base_at - acc_at } else { (b.w - a.w) / 2.0 };
+        let mut h = b.h;
+        let mut d = b.d;
+        let gap = ctx.k(self.f, self.f.c.overbar_vertical_gap) / 2.0;
+        if over {
+            let dy = if is_stack_char(ch) { -(b.h + gap + a.d) } else { -(b.h - ctx.k(self.f, self.f.c.accent_base_height)).max(0.0) };
+            h = h.max(-dy + a.h);
+            self.shift(a, x, dy);
+        } else {
+            let dy = b.d + gap + a.h;
+            d = d.max(dy + a.d);
+            self.shift(a, x, dy);
+        }
+        MBox { w: b.w, h, d, italic: b.italic, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    fn bar(&mut self, base: &Node, over: bool, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let b = self.node(base, Ctx { cramped: over || ctx.cramped, ..ctx });
+        let c = &self.f.c;
+        let mut h = b.h;
+        let mut d = b.d;
+        if over {
+            let t = ctx.k(self.f, c.overbar_rule_thickness);
+            let top = b.h + ctx.k(self.f, c.overbar_vertical_gap) + t;
+            self.prims.push(Prim::Rect { x: 0.0, y: -top, w: b.w, h: t, color: ctx.color });
+            h = top + ctx.k(self.f, c.overbar_extra_ascender);
+        } else {
+            let t = ctx.k(self.f, c.underbar_rule_thickness);
+            let y = b.d + ctx.k(self.f, c.underbar_vertical_gap);
+            self.prims.push(Prim::Rect { x: 0.0, y, w: b.w, h: t, color: ctx.color });
+            d = y + t + ctx.k(self.f, c.underbar_extra_descender);
+        }
+        MBox { w: b.w, h, d, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    fn xarrow(&mut self, arrow: char, over: Option<&Node>, under: Option<&Node>, ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let o = over.map(|n| self.node(n, ctx.sup()));
+        let u = under.map(|n| self.node(n, ctx.sub()));
+        let label = o.map_or(0.0, |b| b.w).max(u.map_or(0.0, |b| b.w));
+        let em = ctx.em(self.f);
+        let pad = 0.5 * em;
+        let mut a = self.stretch_h(arrow, (label + 2.0 * pad).max(em * 1.5), ctx);
+        // Centre the arrow on the axis.
+        let shift = (a.h - a.d) / 2.0 - ctx.axis(self.f);
+        a.h -= shift;
+        a.d += shift;
+        let w = a.w.max(label + 2.0 * pad);
+        let gap = 0.15 * em;
+        let mut h = a.h;
+        let mut d = a.d;
+        if let Some(b) = o {
+            let y = -(a.h + gap + b.d);
+            h = h.max(-y + b.h);
+            self.shift(b, (w - b.w) / 2.0, y);
+        }
+        if let Some(b) = u {
+            let y = a.d + gap + b.h;
+            d = d.max(y + b.d);
+            self.shift(b, (w - b.w) / 2.0, y);
+        }
+        self.shift(a, (w - a.w) / 2.0, shift);
+        MBox { w, h, d, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    // ---- fences ----
+
+    fn fenced(&mut self, open: Option<char>, close: Option<char>, parts: &[Node], seps: &[char], ctx: Ctx) -> MBox {
+        let start = self.prims.len();
+        let boxes: Vec<MBox> = parts.iter().map(|p| self.node(p, ctx)).collect();
+        let h = boxes.iter().map(|b| b.h).fold(0.0, f64::max);
+        let d = boxes.iter().map(|b| b.d).fold(0.0, f64::max);
+        // TeX's rule: cover at least 90% of the content, and come within 0.5 em of covering it.
+        let axis = ctx.axis(self.f);
+        let reach = (h - axis).max(d + axis);
+        let total = (2.0 * reach * 0.901).max(2.0 * reach - 0.5 * ctx.em(self.f));
+        let l = self.delimiter(open, total, ctx);
+        let mut w = l.w;
+        let mut oh = l.h;
+        let mut od = l.d;
+        let n = boxes.len();
+        for (i, b) in boxes.into_iter().enumerate() {
+            oh = oh.max(b.h);
+            od = od.max(b.d);
+            self.shift(b, w, 0.0);
+            w += b.w;
+            if i + 1 < n {
+                if let Some(s) = seps.get(i).or(seps.last()).copied() {
+                    let sb = self.delimiter(Some(s), total, ctx);
+                    oh = oh.max(sb.h);
+                    od = od.max(sb.d);
+                    self.shift(sb, w, 0.0);
+                    w += sb.w;
+                }
+            }
+        }
+        let r = self.delimiter(close, total, ctx);
+        oh = oh.max(r.h);
+        od = od.max(r.d);
+        self.shift(r, w, 0.0);
+        w += r.w;
+        MBox { w, h: oh, d: od, start, end: self.prims.len(), ..MBox::default() }
+    }
+
+    // ---- tables ----
+
+    #[allow(clippy::too_many_arguments)]
+    fn table(
+        &mut self,
+        rows: &[Vec<Node>],
+        kind: TableKind,
+        align: &[ColAlign],
+        col_lines: &[Line],
+        row_lines: &[Line],
+        tags: &[Option<Node>],
+        open: Option<char>,
+        close: Option<char>,
+        row_gap: f64,
+        ctx: Ctx,
+    ) -> MBox {
+        let start = self.prims.len();
+        let cell_ctx = match kind {
+            TableKind::Align | TableKind::Gather => ctx.with_style(MathStyle::Display, false),
+            TableKind::Small => ctx.with_style(MathStyle::Script, false),
+            _ => ctx.with_style(if ctx.style == MathStyle::Display { MathStyle::Text } else { ctx.style }, false),
+        };
+        let em = cell_ctx.em(self.f);
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let cells: Vec<Vec<MBox>> = rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        // An aligned equation's right-hand side starts after an empty atom, so `&=`
+                        // spaces its relation as `x =` would.
+                        if kind == TableKind::Align && i % 2 == 1 {
+                            match n {
+                                Node::Row(items) => self.row(items, cell_ctx, true),
+                                n => self.row(std::slice::from_ref(n), cell_ctx, true),
+                            }
+                        } else {
+                            self.node(n, cell_ctx)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut widths = vec![0.0f64; cols];
+        for r in &cells {
+            for (i, c) in r.iter().enumerate() {
+                widths[i] = widths[i].max(c.w);
+            }
+        }
+        let col_align = |i: usize| -> ColAlign {
+            match kind {
+                TableKind::Align => {
+                    if i.is_multiple_of(2) {
+                        ColAlign::Right
+                    } else {
+                        ColAlign::Left
+                    }
+                }
+                TableKind::Cases => ColAlign::Left,
+                _ => align.get(i).or(align.last()).copied().unwrap_or(ColAlign::Center),
+            }
+        };
+        let gap_after = |i: usize| -> f64 {
+            match kind {
+                TableKind::Align => {
+                    if i.is_multiple_of(2) {
+                        0.0
+                    } else {
+                        2.0 * em
+                    }
+                }
+                TableKind::Small => 0.3 * em,
+                TableKind::Diagram => 1.5 * em,
+                _ => em,
+            }
+        };
+        let (strut_h, strut_d, jot) = match kind {
+            TableKind::Align | TableKind::Gather => (0.85 * em, 0.35 * em, 0.3 * em),
+            TableKind::Diagram => (0.85 * em, 0.35 * em, 0.8 * em),
+            _ => (0.84 * em, 0.36 * em, 0.0),
+        };
+        let extra = jot + row_gap * em;
+        let line_pad = if col_lines.iter().any(|l| *l != Line::None) { 0.5 * em } else { 0.0 };
+        let mut xs = Vec::with_capacity(cols);
+        let mut x = if col_lines.first().is_some_and(|l| *l != Line::None) { line_pad } else { 0.0 };
+        for (i, w) in widths.iter().enumerate() {
+            xs.push(x);
+            x += w;
+            if i + 1 < cols {
+                x += gap_after(i);
+            }
+        }
+        if col_lines.get(cols).is_some_and(|l| *l != Line::None) {
+            x += line_pad;
+        }
+        let width = x;
+        let mut y = 0.0;
+        let mut baselines = Vec::with_capacity(rows.len());
+        let mut row_tops = Vec::with_capacity(rows.len() + 1);
+        for (ri, r) in cells.into_iter().enumerate() {
+            let h = r.iter().map(|c| c.h).fold(strut_h, f64::max);
+            let d = r.iter().map(|c| c.d).fold(strut_d, f64::max);
+            if ri > 0 {
+                y += extra;
+            }
+            row_tops.push(y);
+            y += h;
+            baselines.push(y);
+            for (ci, c) in r.into_iter().enumerate() {
+                let dx = match col_align(ci) {
+                    ColAlign::Left => 0.0,
+                    ColAlign::Center => (widths[ci] - c.w) / 2.0,
+                    ColAlign::Right => widths[ci] - c.w,
+                };
+                self.shift(c, xs[ci] + dx, y);
+            }
+            y += d;
+        }
+        row_tops.push(y);
+        let total = y;
+        // Lines between columns and rows.
+        let t = 0.06 * em;
+        for (i, l) in col_lines.iter().enumerate().take(cols + 1) {
+            if *l == Line::None {
+                continue;
+            }
+            let lx = if i == 0 {
+                0.0
+            } else if i >= cols {
+                width - t
+            } else {
+                xs[i] - gap_after(i - 1) / 2.0
+            };
+            rule_v(&mut self.prims, lx, 0.0, total, t, *l == Line::Dashed, ctx.color);
+        }
+        for (i, l) in row_lines.iter().enumerate().take(rows.len() + 1) {
+            if *l == Line::None {
+                continue;
+            }
+            let ly = if i == 0 || i >= rows.len() { row_tops[i.min(rows.len())] } else { row_tops[i] - extra / 2.0 };
+            rule_h(&mut self.prims, 0.0, ly, width, t, *l == Line::Dashed, ctx.color);
+        }
+        // Centre the table on the axis.
+        let shift = -(ctx.axis(self.f) + total / 2.0);
+        let body = MBox { w: width, h: -shift, d: total + shift, start, end: self.prims.len(), ..MBox::default() };
+        self.shift(body, 0.0, shift);
+        let mut out = if open.is_some() || close.is_some() {
+            let size = body.h + body.d;
+            let l = self.delimiter(open, size, ctx);
+            self.shift(body, l.w + 0.1 * em, 0.0);
+            let r = self.delimiter(close, size, ctx);
+            self.shift(r, l.w + body.w + 0.2 * em, 0.0);
             MBox {
-                w: if *width { b.w } else { 0.0 },
-                h: if *height { b.h } else { 0.0 },
-                d: if *height { b.d } else { 0.0 },
+                w: l.w + body.w + r.w + 0.2 * em,
+                h: body.h.max(l.h).max(r.h),
+                d: body.d.max(l.d).max(r.d),
+                start,
+                end: self.prims.len(),
                 ..MBox::default()
             }
-        }
-        Node::Smash { body, top, bottom } => {
-            let mut b = node(body, ctx).plain();
-            if *top {
-                b.h = 0.0;
+        } else {
+            body
+        };
+        // Numbered rows show their numbers at the right.
+        if tags.iter().any(Option::is_some) {
+            let tx = out.w + 2.0 * em;
+            for (i, tag) in tags.iter().enumerate() {
+                let (Some(tag), Some(base)) = (tag, baselines.get(i)) else { continue };
+                let t = self.tag_box(tag, ctx.with_style(MathStyle::Text, false));
+                self.shift(t, tx, base + shift);
+                out.w = out.w.max(tx + t.w);
             }
-            if *bottom {
-                b.d = 0.0;
+            out.end = self.prims.len();
+        }
+        out
+    }
+
+    // ---- boxes, circles and strikes ----
+
+    #[allow(clippy::too_many_arguments)]
+    fn enclose(
+        &mut self,
+        body: &Node,
+        notations: &[Notation],
+        color: Option<u32>,
+        background: Option<u32>,
+        pad: f64,
+        label: Option<&Node>,
+        ctx: Ctx,
+    ) -> MBox {
+        let start = self.prims.len();
+        // Reserve a slot before the body so the background always paints underneath its content.
+        let bg_slot = background.map(|bg| {
+            let idx = self.prims.len();
+            self.prims.push(Prim::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, color: Some(bg) });
+            idx
+        });
+        let b = self.node(body, ctx);
+        let em = ctx.em(self.f);
+        let strikes_only = notations.iter().all(|n| {
+            matches!(
+                n,
+                Notation::UpStrike | Notation::DownStrike | Notation::HorizontalStrike | Notation::VerticalStrike | Notation::UpArrow
+            )
+        });
+        let p = if strikes_only { 0.0 } else { pad * em };
+        let t = 0.067 * em;
+        let line = color.or(ctx.color);
+        let (mut w, top, bottom) = (b.w + 2.0 * p, b.h + p, b.d + p);
+        let mut h = top;
+        let mut d = bottom;
+        if let Some(idx) = bg_slot {
+            self.prims[idx] = Prim::Rect { x: 0.0, y: -top, w, h: top + bottom, color: background };
+        }
+        self.shift(b, p, 0.0);
+        for n in notations {
+            match n {
+                Notation::Box | Notation::RoundedBox => {
+                    self.prims.push(Prim::Rect { x: 0.0, y: -top, w, h: t, color: line });
+                    self.prims.push(Prim::Rect { x: 0.0, y: bottom - t, w, h: t, color: line });
+                    self.prims.push(Prim::Rect { x: 0.0, y: -top, w: t, h: top + bottom, color: line });
+                    self.prims.push(Prim::Rect { x: w - t, y: -top, w: t, h: top + bottom, color: line });
+                }
+                Notation::Top => self.prims.push(Prim::Rect { x: 0.0, y: -top, w, h: t, color: line }),
+                Notation::Bottom => self.prims.push(Prim::Rect { x: 0.0, y: bottom - t, w, h: t, color: line }),
+                Notation::Left => self.prims.push(Prim::Rect { x: 0.0, y: -top, w: t, h: top + bottom, color: line }),
+                Notation::Right => self.prims.push(Prim::Rect { x: w - t, y: -top, w: t, h: top + bottom, color: line }),
+                Notation::Circle => {
+                    let (rx, ry) = (w / 2.0 * 1.2, (top + bottom) / 2.0 * 1.2);
+                    self.prims.push(Prim::Ellipse { cx: w / 2.0, cy: (bottom - top) / 2.0, rx, ry, width: t, color: line });
+                    h = h.max(top + (ry - (top + bottom) / 2.0));
+                    d = d.max(bottom + (ry - (top + bottom) / 2.0));
+                }
+                Notation::UpStrike | Notation::UpArrow => {
+                    self.prims.push(Prim::Line { x1: p, y1: bottom, x2: p + b.w, y2: -top, width: t, color: line })
+                }
+                Notation::DownStrike => self.prims.push(Prim::Line { x1: p, y1: -top, x2: p + b.w, y2: bottom, width: t, color: line }),
+                Notation::HorizontalStrike => self.prims.push(Prim::Rect { x: 0.0, y: -ctx.axis(self.f) - t / 2.0, w, h: t, color: line }),
+                Notation::VerticalStrike => {
+                    self.prims.push(Prim::Rect { x: w / 2.0 - t / 2.0, y: -top, w: t, h: top + bottom, color: line })
+                }
             }
-            b
         }
-        Node::Lap { body, align } => {
-            let b = node(body, ctx);
-            let dx = match align {
-                ColAlign::Left => -b.w,
-                ColAlign::Center => -b.w / 2.0,
-                ColAlign::Right => 0.0,
-            };
-            let mut out = MBox { h: b.h, d: b.d, ..MBox::default() };
-            out.put(b, dx, 0.0);
-            out
+        if notations.contains(&Notation::UpArrow) {
+            // \cancelto: an arrowhead at the top right rotated ±0.45 rad from the strike direction,
+            // computed via unit vectors to avoid pulling in libm trig tables.
+            const COS_A: f64 = 0.900_447_102_352_676_9; // cos(0.45)
+            const SIN_A: f64 = 0.434_965_534_111_230_2; // sin(0.45)
+            let (tx, ty) = (p + b.w, -top);
+            let head = 0.25 * em;
+            let dx = b.w.max(0.01);
+            let dy = top + bottom;
+            let inv = 1.0 / (dx * dx + dy * dy).sqrt();
+            let (ux, uy) = (dx * inv, dy * inv);
+            for sgn in [1.0, -1.0] {
+                let s = sgn * SIN_A;
+                self.prims.push(Prim::Line {
+                    x1: tx,
+                    y1: ty,
+                    x2: tx - head * (ux * COS_A - uy * s),
+                    y2: ty + head * (uy * COS_A + ux * s),
+                    width: t,
+                    color: line,
+                });
+            }
+            if let Some(l) = label {
+                let lb = self.node(l, ctx.sup());
+                self.shift(lb, tx + 0.05 * em, ty - 0.05 * em);
+                w = w.max(tx + 0.05 * em + lb.w);
+                h = h.max(-ty + 0.05 * em + lb.h);
+            }
         }
-        Node::Raise { body, by } => {
-            let b = node(body, ctx);
-            let s = by * ctx.em();
-            let mut out = MBox { w: b.w, h: b.h + s, d: b.d - s, ..MBox::default() };
-            out.put(b, 0.0, -s);
-            out
-        }
-        Node::Enclose { body, notations, color, background, pad, label } => {
-            enclose(body, notations, *color, *background, *pad, label.as_deref(), ctx)
-        }
-        Node::Error(s) => {
-            let c = Ctx { color: Some(0xCC0000), ..ctx };
-            token(&Token::text(s.clone(), Variant::Normal), c)
-        }
+        MBox { w, h, d, start, end: self.prims.len(), ..MBox::default() }
     }
 }
-
-// ---- rows and spacing ----
 
 /// Space between two atoms in mu (eighteenths of an em), from TeX's table: 1 thin, 2 medium,
 /// 3 thick; negative values only apply in display and text style.
+#[inline]
 fn spacing(left: Class, right: Class) -> i8 {
-    use Class::*;
-    let col = |c: Class| match c {
-        Ord => 0,
-        Op => 1,
-        Bin => 2,
-        Rel => 3,
-        Open => 4,
-        Close => 5,
-        Punct => 6,
-        Inner => 7,
-    };
     const T: [[i8; 8]; 8] = [
         [0, 1, -2, -3, 0, 0, 0, -1],
         [1, 1, 0, -3, 0, 0, 0, -1],
@@ -308,93 +1216,17 @@ fn spacing(left: Class, right: Class) -> i8 {
         [-1, -1, 0, -1, -1, -1, -1, -1],
         [-1, 1, -2, -3, -1, 0, -1, -1],
     ];
-    T[col(left)][col(right)]
-}
-
-fn row(nodes: &[Node], ctx: Ctx) -> MBox {
-    // Classes, with TeX's rule that a binary operator with nothing to join is ordinary.
-    let mut classes: Vec<Option<Class>> = nodes.iter().map(|n| if matches!(n, Node::Space(_)) { None } else { Some(n.class()) }).collect();
-    let mut prev: Option<usize> = None;
-    for i in 0..classes.len() {
-        let Some(c) = classes[i] else { continue };
-        if c == Class::Bin
-            && prev.is_none_or(|p| matches!(classes[p], Some(Class::Bin | Class::Op | Class::Rel | Class::Open | Class::Punct)))
-        {
-            classes[i] = Some(Class::Ord);
-        }
-        if matches!(c, Class::Rel | Class::Close | Class::Punct) {
-            if let Some(p) = prev.filter(|p| classes[*p] == Some(Class::Bin)) {
-                classes[p] = Some(Class::Ord);
-            }
-        }
-        prev = Some(i);
-    }
-    if let Some(p) = prev.filter(|p| classes[*p] == Some(Class::Bin)) {
-        classes[p] = Some(Class::Ord);
-    }
-
-    let mu = ctx.em() / 18.0;
-    let tight = ctx.style >= MathStyle::Script;
-    let mut out = MBox::default();
-    let mut last: Option<Class> = None;
-    let mut only: Option<MBox> = None;
-    let mut count = 0;
-    for (n, class) in nodes.iter().zip(&classes) {
-        let mut b = node(n, ctx);
-        if let (Some(l), Some(r)) = (last, class) {
-            let s = spacing(l, *r);
-            if s > 0 || (s < 0 && !tight) {
-                out.w += [0.0, 3.0, 4.0, 5.0][s.unsigned_abs() as usize] * mu;
-            }
-        }
-        // A letter in math italic leans past its box; TeX adds its italic correction.
-        if let Node::Tok(t) = n {
-            if t.kind != TokKind::Operator
-                && matches!(t.variant, Variant::Italic | Variant::BoldItalic | Variant::SansItalic | Variant::SansBoldItalic)
-            {
-                b.w += b.italic;
-            }
-        }
-        out.h = out.h.max(b.h);
-        out.d = out.d.max(b.d);
-        let x = out.w;
-        out.w += b.w;
-        if class.is_some() {
-            last = *class;
-            count += 1;
-        }
-        if nodes.len() == 1 {
-            only = Some(MBox { items: Vec::new(), ..b.clone() });
-        }
-        out.put(b, x, 0.0);
-    }
-    // One atom keeps what scripts and accents need to know about it.
-    if let (Some(o), 1) = (only, count) {
-        out.italic = o.italic;
-        out.accent = o.accent;
-        out.glyph = o.glyph;
-    }
-    out
-}
-
-// ---- glyphs ----
-
-fn glyph_box(gid: u16, ctx: Ctx, scale: f64) -> MBox {
-    let f = ctx.f;
-    let ink = f.ink(gid);
-    MBox {
-        w: f.advance(gid) * scale,
-        h: ink.y_max.max(0.0) * scale,
-        d: (-ink.y_min).max(0.0) * scale,
-        italic: f.italic_correction(gid) * scale,
-        accent: f.top_accent(gid).map(|a| a * scale),
-        glyph: Some((gid, f.is_extended_shape(gid))),
-        items: vec![Prim::Glyph { x: 0.0, y: 0.0, gid, scale, color: ctx.color }],
-    }
+    T[left as usize][right as usize]
 }
 
 /// The glyph for `ch` drawn in `variant`, or the plain character if the font lacks the styled one.
+#[inline]
 fn glyph_for(f: &MathFont, ch: char, variant: Variant) -> Option<u16> {
+    if variant == Variant::Italic {
+        if let Some(g) = f.italic_ascii_glyph(ch) {
+            return Some(g);
+        }
+    }
     if variant != Variant::Normal {
         let styled = to_alphanumeric(ch, variant);
         if let Some(g) = f.glyph(styled) {
@@ -405,6 +1237,7 @@ fn glyph_for(f: &MathFont, ch: char, variant: Variant) -> Option<u16> {
 }
 
 /// A character to draw instead of one the font doesn't have.
+#[inline]
 fn fallback_char(ch: char) -> char {
     match ch {
         '-' => '\u{2212}',
@@ -416,412 +1249,14 @@ fn fallback_char(ch: char) -> char {
     }
 }
 
-fn token(t: &Token, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    if t.large && t.text.chars().count() == 1 {
-        return large_op(t, ctx);
-    }
-    let scale = ctx.u();
-    let mut out = MBox::default();
-    let mut count = 0;
-    let mut last_glyph = None;
-    for ch in t.text.chars() {
-        let Some(gid) = glyph_for(f, ch, t.variant) else {
-            // Nothing to draw it with: leave an em-wide gap rather than nothing.
-            out.w += if ch == ' ' { ctx.em() / 3.0 } else { ctx.em() * 0.5 };
-            continue;
-        };
-        if ch == ' ' && f.advance(gid) == 0.0 {
-            out.w += ctx.em() / 3.0;
-            continue;
-        }
-        let b = glyph_box(gid, ctx, scale);
-        out.h = out.h.max(b.h);
-        out.d = out.d.max(b.d);
-        let x = out.w;
-        out.w += b.w;
-        count += 1;
-        last_glyph = Some((b.italic, b.accent, b.glyph));
-        out.put(b, x, 0.0);
-    }
-    if let (1, Some((italic, accent, glyph))) = (count, last_glyph) {
-        out.italic = italic;
-        out.accent = accent;
-        out.glyph = glyph;
-    } else if let Some((italic, _, _)) = last_glyph {
-        out.italic = italic;
-    }
-    out
-}
-
-/// A large operator: a bigger variant in display style, centred on the axis.
-fn large_op(t: &Token, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    let ch = t.text.chars().next().unwrap_or('∑');
-    let Some(mut gid) = f.glyph(ch) else { return token(&Token { large: false, ..t.clone() }, ctx) };
-    if ctx.display() {
-        let base_h = {
-            let i = f.ink(gid);
-            i.y_max - i.y_min
-        };
-        let want = f.c.display_operator_min_height.max(base_h * 1.3);
-        if let Some(Stretched::Glyph(g)) = f.stretch(gid, want, true) {
-            gid = g;
-        }
-    }
-    let mut b = glyph_box(gid, ctx, ctx.u());
-    let shift = (b.h - b.d) / 2.0 - ctx.axis();
-    for p in &mut b.items {
-        p.shift(0.0, shift);
-    }
-    b.h -= shift;
-    b.d += shift;
-    b.glyph = Some((gid, true));
-    b
-}
-
-/// A delimiter at least `total` pixels tall, centred on the axis. `None` is TeX's null
-/// delimiter: an empty space.
-fn delimiter(ch: Option<char>, total: f64, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    let Some(ch) = ch else { return MBox::space(0.12 * ctx.size) };
-    let Some(gid) = f.glyph(ch).or_else(|| f.glyph(fallback_char(ch))) else { return MBox::space(0.12 * ctx.size) };
-    let u = ctx.u();
-    let base = f.ink(gid);
-    let mut b = if (base.y_max - base.y_min) * u >= total {
-        glyph_box(gid, ctx, u)
-    } else {
-        match f.stretch(gid, total / u, true) {
-            Some(Stretched::Glyph(g)) => glyph_box(g, ctx, u),
-            Some(Stretched::Assembly { pieces, size, .. }) => {
-                let mut b = MBox::default();
-                for p in pieces {
-                    let ink = f.ink(p.gid);
-                    // Pieces stack bottom to top; each one's ink starts at its offset.
-                    let y = -(p.offset - ink.y_min) * u;
-                    b.w = b.w.max(f.advance(p.gid) * u);
-                    b.items.push(Prim::Glyph { x: 0.0, y, gid: p.gid, scale: u, color: ctx.color });
-                }
-                b.h = size * u;
-                b.d = 0.0;
-                b
-            }
-            None => glyph_box(gid, ctx, u),
-        }
-    };
-    let shift = (b.h - b.d) / 2.0 - ctx.axis();
-    for p in &mut b.items {
-        p.shift(0.0, shift);
-    }
-    b.h -= shift;
-    b.d += shift;
-    b.plain()
-}
-
-/// A glyph stretched sideways to at least `width` pixels (braces, arrows, wide accents).
-fn stretch_h(ch: char, width: f64, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    let Some(gid) = f.glyph(ch).or_else(|| f.glyph(fallback_char(ch))) else { return MBox::space(width) };
-    let u = ctx.u();
-    let base = glyph_box(gid, ctx, u);
-    if base.w >= width {
-        return base;
-    }
-    match f.stretch(gid, width / u, false) {
-        Some(Stretched::Glyph(g)) => {
-            let mut b = glyph_box(g, ctx, u);
-            b.accent = None;
-            b
-        }
-        Some(Stretched::Assembly { pieces, size, .. }) => {
-            let mut b = MBox { w: size * u, ..MBox::default() };
-            for p in pieces {
-                let ink = f.ink(p.gid);
-                b.h = b.h.max(ink.y_max * u);
-                b.d = b.d.max(-ink.y_min * u);
-                b.items.push(Prim::Glyph { x: p.offset * u, y: 0.0, gid: p.gid, scale: u, color: ctx.color });
-            }
-            b
-        }
-        None => base,
-    }
-}
-
-// ---- fractions and radicals ----
-
-fn fraction(
-    num: &Node,
-    den: &Node,
-    rule: Option<f64>,
-    style: Option<MathStyle>,
-    open: Option<char>,
-    close: Option<char>,
-    ctx: Ctx,
-) -> MBox {
-    let ctx = match style {
-        Some(s) => ctx.with_style(s, ctx.cramped),
-        None => ctx,
-    };
-    let c = &ctx.f.c;
-    let n = node(num, ctx.num());
-    let d = node(den, ctx.den());
-    let t = match rule {
-        Some(em) => em * ctx.em(),
-        None => ctx.k(c.fraction_rule_thickness),
-    };
-    let axis = ctx.axis();
-    let display = ctx.display();
-    let (mut up, mut down);
-    if t > 0.0 {
-        up = ctx.k(if display { c.fraction_numerator_display_style_shift_up } else { c.fraction_numerator_shift_up });
-        down = ctx.k(if display { c.fraction_denominator_display_style_shift_down } else { c.fraction_denominator_shift_down });
-        let gap_n = ctx.k(if display { c.fraction_num_display_style_gap_min } else { c.fraction_numerator_gap_min });
-        let gap_d = ctx.k(if display { c.fraction_denom_display_style_gap_min } else { c.fraction_denominator_gap_min });
-        up = up.max(gap_n + t / 2.0 + axis + n.d);
-        down = down.max(gap_d + t / 2.0 - axis + d.h);
-    } else {
-        up = ctx.k(if display { c.stack_top_display_style_shift_up } else { c.stack_top_shift_up });
-        down = ctx.k(if display { c.stack_bottom_display_style_shift_down } else { c.stack_bottom_shift_down });
-        let gap = ctx.k(if display { c.stack_display_style_gap_min } else { c.stack_gap_min });
-        let have = (up - n.d) - (d.h - down);
-        if have < gap {
-            up += (gap - have) / 2.0;
-            down += (gap - have) / 2.0;
-        }
-    }
-    // TeX's null delimiter space on each side.
-    let pad = if open.is_some() || close.is_some() { 0.0 } else { 0.12 * ctx.size };
-    let inner = n.w.max(d.w);
-    let mut b = MBox { w: inner + 2.0 * pad, h: up + n.h, d: down + d.d, ..MBox::default() };
-    let (nw, dw) = (n.w, d.w);
-    b.put(n, pad + (inner - nw) / 2.0, -up);
-    b.put(d, pad + (inner - dw) / 2.0, down);
-    if t > 0.0 {
-        b.items.push(Prim::Rect { x: pad, y: -(axis + t / 2.0), w: inner, h: t, color: ctx.color });
-    }
-    if open.is_none() && close.is_none() {
-        return b;
-    }
-    // \binom's parentheses: TeX's delim1 or delim2 size, or more if the stack is taller.
-    let total = (2.0 * (b.h - axis).max(b.d + axis)).max(if display { 2.39 } else { 1.01 } * ctx.em());
-    let l = delimiter(open, total, ctx);
-    let r = delimiter(close, total, ctx);
-    let mut out = MBox { w: l.w + b.w + r.w, h: b.h.max(l.h).max(r.h), d: b.d.max(l.d).max(r.d), ..MBox::default() };
-    let (lw, bw) = (l.w, b.w);
-    out.put(l, 0.0, 0.0);
-    out.put(b, lw, 0.0);
-    out.put(r, lw + bw, 0.0);
-    out
-}
-
-fn radical(body: &Node, index: Option<&Node>, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    let c = &f.c;
-    let b = node(body, Ctx { cramped: true, ..ctx });
-    let t = ctx.k(c.radical_rule_thickness);
-    let mut gap = ctx.k(if ctx.display() { c.radical_display_style_vertical_gap } else { c.radical_vertical_gap });
-    let want = b.h + b.d + gap + t;
-    let u = ctx.u();
-    let surd_gid = f.glyph('√').unwrap_or(0);
-    let mut surd = if f.ink(surd_gid).y_max * u - f.ink(surd_gid).y_min * u >= want {
-        glyph_box(surd_gid, ctx, u)
-    } else {
-        match f.stretch(surd_gid, want / u, true) {
-            Some(Stretched::Glyph(g)) => glyph_box(g, ctx, u),
-            Some(Stretched::Assembly { pieces, size, .. }) => {
-                let mut s = MBox { h: size * u, ..MBox::default() };
-                for p in pieces {
-                    let ink = f.ink(p.gid);
-                    s.w = s.w.max(f.advance(p.gid) * u);
-                    s.items.push(Prim::Glyph { x: 0.0, y: -(p.offset - ink.y_min) * u, gid: p.gid, scale: u, color: ctx.color });
-                }
-                s
-            }
-            None => glyph_box(surd_gid, ctx, u),
-        }
-    };
-    // Extra height in the surd goes half above and half below the body.
-    let extra = surd.h + surd.d - want;
-    if extra > 0.0 {
-        gap += extra / 2.0;
-    }
-    let top = b.h + gap + t;
-    // Lift the surd so its top meets the rule's top.
-    let lift = top - surd.h;
-    for p in &mut surd.items {
-        p.shift(0.0, -lift);
-    }
-    let surd_d = surd.d - lift;
-    let surd_total = surd.h + surd.d;
-    let mut out = MBox::default();
-    let mut x = 0.0;
-    if let Some(ix) = index {
-        let ib = node(ix, ctx.with_style(MathStyle::ScriptScript, false));
-        let before = ctx.k(c.radical_kern_before_degree);
-        let after = ctx.k(c.radical_kern_after_degree);
-        let raise = c.radical_degree_bottom_raise * surd_total;
-        let iy = surd_d - raise;
-        out.h = out.h.max(-iy + ib.h);
-        let iw = ib.w;
-        out.put(ib, before.max(0.0), iy);
-        x = (before + iw + after).max(0.0);
-    }
-    let sw = surd.w;
-    out.put(surd.plain(), x, 0.0);
-    x += sw;
-    out.items.push(Prim::Rect { x, y: -top, w: b.w, h: t, color: ctx.color });
-    out.h = out.h.max(top + ctx.k(c.radical_extra_ascender));
-    out.d = surd_d.max(b.d);
-    let bw = b.w;
-    out.put(b, x, 0.0);
-    out.w = x + bw;
-    out
-}
-
-// ---- scripts and limits ----
-
 /// Whether a base takes limits above and below in display style.
 fn movable_limits(n: &Node) -> bool {
     match n {
-        Node::Tok(t) => t.large && !is_integral(t),
+        Node::Tok(t) => t.large && !t.text.chars().next().is_some_and(is_integral),
         Node::Class { limits, .. } => *limits,
         Node::Style { body, .. } => movable_limits(body),
         Node::Row(v) if v.len() == 1 => movable_limits(&v[0]),
         _ => false,
-    }
-}
-
-fn is_integral(t: &Token) -> bool {
-    t.text.chars().next().is_some_and(|c| ('\u{222B}'..='\u{2233}').contains(&c) || ('\u{2A0B}'..='\u{2A1C}').contains(&c))
-}
-
-fn scripts(base: &Node, sub: Option<&Node>, sup: Option<&Node>, limits: Limits, ctx: Ctx) -> MBox {
-    let b = node(base, ctx);
-    let use_limits = match limits {
-        Limits::Limits => true,
-        Limits::NoLimits => false,
-        Limits::Auto => ctx.display() && movable_limits(base),
-    };
-    if use_limits {
-        return limits_box(b, sub.map(|n| node(n, ctx.sub())), sup.map(|n| node(n, ctx.sup())), ctx);
-    }
-    let c = &ctx.f.c;
-    let sup_b = sup.map(|n| node(n, ctx.sup()));
-    let sub_b = sub.map(|n| node(n, ctx.sub()));
-    // A plain character's scripts sit at fixed heights; anything taller pushes them out.
-    let is_char = matches!(b.glyph, Some((_, false)));
-    let mut sup_shift = 0.0;
-    let mut sub_shift = 0.0;
-    if let Some(s) = &sup_b {
-        let up = ctx.k(if ctx.cramped { c.superscript_shift_up_cramped } else { c.superscript_shift_up });
-        let drop = if is_char { 0.0 } else { b.h - ctx.sup().k(c.superscript_baseline_drop_max) };
-        sup_shift = up.max(drop).max(s.d + ctx.k(c.superscript_bottom_min));
-    }
-    if let Some(s) = &sub_b {
-        let drop = if is_char { 0.0 } else { b.d + ctx.sub().k(c.subscript_baseline_drop_min) };
-        sub_shift = ctx.k(c.subscript_shift_down).max(drop).max(s.h - ctx.k(c.subscript_top_max));
-    }
-    if let (Some(p), Some(s)) = (&sup_b, &sub_b) {
-        let gap = (sup_shift - p.d) - (s.h - sub_shift);
-        let min = ctx.k(c.sub_superscript_gap_min);
-        if gap < min {
-            sub_shift += min - gap;
-            let psi = ctx.k(c.superscript_bottom_max_with_subscript) - (sup_shift - p.d);
-            if psi > 0.0 {
-                sup_shift += psi;
-                sub_shift -= psi;
-            }
-        }
-    }
-    // A letter's superscript moves right by its italic correction; a large operator's
-    // subscript moves left by it instead.
-    let (sup_x, sub_x) = if matches!(b.glyph, Some((_, true))) { (b.w, b.w - b.italic) } else { (b.w + b.italic, b.w) };
-    let mut out = MBox { w: b.w, h: b.h, d: b.d, ..MBox::default() };
-    let bw = b.w;
-    out.put(b, 0.0, 0.0);
-    let after = ctx.k(c.space_after_script);
-    let mut right = bw;
-    if let Some(s) = sup_b {
-        out.h = out.h.max(sup_shift + s.h);
-        right = right.max(sup_x + s.w);
-        out.put(s, sup_x, -sup_shift);
-    }
-    if let Some(s) = sub_b {
-        out.d = out.d.max(sub_shift + s.d);
-        right = right.max(sub_x + s.w);
-        out.put(s, sub_x, sub_shift);
-    }
-    out.w = right + after;
-    out
-}
-
-fn prescripts(base: &Node, sub: Option<&Node>, sup: Option<&Node>, ctx: Ctx) -> MBox {
-    let c = &ctx.f.c;
-    let b = node(base, ctx);
-    let sup_b = sup.map(|n| node(n, ctx.sup()));
-    let sub_b = sub.map(|n| node(n, ctx.sub()));
-    let up = ctx.k(if ctx.cramped { c.superscript_shift_up_cramped } else { c.superscript_shift_up });
-    let sup_shift = sup_b
-        .as_ref()
-        .map_or(0.0, |s| up.max(b.h - ctx.sup().k(c.superscript_baseline_drop_max)).max(s.d + ctx.k(c.superscript_bottom_min)));
-    let sub_shift = sub_b.as_ref().map_or(0.0, |s| {
-        ctx.k(c.subscript_shift_down).max(b.d + ctx.sub().k(c.subscript_baseline_drop_min)).max(s.h - ctx.k(c.subscript_top_max))
-    });
-    let lead = sup_b.as_ref().map_or(0.0, |s| s.w).max(sub_b.as_ref().map_or(0.0, |s| s.w)) + ctx.k(c.space_after_script);
-    let mut out = MBox { w: lead + b.w, h: b.h, d: b.d, ..MBox::default() };
-    if let Some(s) = sup_b {
-        out.h = out.h.max(sup_shift + s.h);
-        let w = s.w;
-        out.put(s, lead - w - ctx.k(c.space_after_script), -sup_shift);
-    }
-    if let Some(s) = sub_b {
-        out.d = out.d.max(sub_shift + s.d);
-        let w = s.w;
-        out.put(s, lead - w - ctx.k(c.space_after_script), sub_shift);
-    }
-    out.put(b, lead, 0.0);
-    out
-}
-
-/// Limits centred above and below a base (a large operator in display style, `\overset`).
-fn limits_box(b: MBox, under: Option<MBox>, over: Option<MBox>, ctx: Ctx) -> MBox {
-    let c = &ctx.f.c;
-    let w = b.w.max(under.as_ref().map_or(0.0, |u| u.w)).max(over.as_ref().map_or(0.0, |o| o.w));
-    let italic = b.italic;
-    let mut out = MBox { w, h: b.h, d: b.d, ..MBox::default() };
-    if let Some(o) = over {
-        let shift = ctx.k(c.upper_limit_baseline_rise_min).max(ctx.k(c.upper_limit_gap_min) + o.d);
-        out.h = b.h + shift + o.h;
-        let ow = o.w;
-        out.put(o, (w - ow) / 2.0 + italic / 2.0, -(b.h + shift));
-    }
-    if let Some(un) = under {
-        let shift = ctx.k(c.lower_limit_baseline_drop_min).max(ctx.k(c.lower_limit_gap_min) + un.h);
-        out.d = b.d + shift + un.d;
-        let uw = un.w;
-        out.put(un, (w - uw) / 2.0 - italic / 2.0, b.d + shift);
-    }
-    let bw = b.w;
-    out.put(b, (w - bw) / 2.0, 0.0);
-    out
-}
-
-// ---- accents, bars and arrows ----
-
-/// The combining form a math font draws over a base, for the spacing accents TeX names.
-fn combining(ch: char) -> char {
-    match ch {
-        '^' | '\u{02C6}' => '\u{0302}',
-        '~' | '\u{02DC}' => '\u{0303}',
-        '\u{00AF}' | '\u{02C9}' => '\u{0304}',
-        '\u{02D8}' => '\u{0306}',
-        '\u{02D9}' => '\u{0307}',
-        '\u{00A8}' => '\u{0308}',
-        '\u{02DA}' => '\u{030A}',
-        '\u{02C7}' => '\u{030C}',
-        '\u{00B4}' => '\u{0301}',
-        '`' => '\u{0300}',
-        c => c,
     }
 }
 
@@ -831,404 +1266,26 @@ fn is_stack_char(ch: char) -> bool {
     matches!(ch, '\u{23DC}'..='\u{23E1}' | '\u{23B4}' | '\u{23B5}' | '\u{2190}'..='\u{21FF}' | '\u{27F5}'..='\u{27FF}' | '\u{2961}'..='\u{2970}')
 }
 
-fn accent_box(base: &Node, accent: char, over: bool, stretchy: bool, ctx: Ctx) -> MBox {
-    let f = ctx.f;
-    let b = node(base, Ctx { cramped: true, ..ctx });
-    let ch = combining(accent);
-    let ch = if f.glyph(ch).is_some() { ch } else { accent };
-    let a =
-        if stretchy || is_stack_char(ch) { stretch_h(ch, b.w, ctx) } else { node(&Node::Tok(Token::op(ch.to_string(), Class::Ord)), ctx) };
-    let a_ink = a.glyph.map(|(g, _)| f.ink(g)).unwrap_or_default();
-    // Centre the accent's attachment point on the base's.
-    let base_at = b.accent.unwrap_or(b.w / 2.0);
-    let acc_at = match a.glyph {
-        Some((g, _)) => f.top_accent(g).map(|v| v * ctx.u()).unwrap_or((a_ink.x_min + a_ink.x_max) / 2.0 * ctx.u()),
-        None => a.w / 2.0,
-    };
-    let x = if a.glyph.is_some() { base_at - acc_at } else { (b.w - a.w) / 2.0 };
-    let mut out = MBox { w: b.w, h: b.h, d: b.d, italic: b.italic, ..MBox::default() };
-    let gap = ctx.k(f.c.overbar_vertical_gap) / 2.0;
-    if over {
-        let dy = if is_stack_char(ch) {
-            // Its ink bottom a gap above the base.
-            -(b.h + gap + a.d)
-        } else {
-            -(b.h - ctx.k(f.c.accent_base_height)).max(0.0)
-        };
-        out.h = out.h.max(-dy + a.h);
-        out.put(a, x, dy);
-    } else {
-        let dy = b.d + gap + a.h;
-        out.d = out.d.max(dy + a.d);
-        out.put(a, x, dy);
-    }
-    out.put(b, 0.0, 0.0);
-    out
-}
-
-fn bar(base: &Node, over: bool, ctx: Ctx) -> MBox {
-    let c = &ctx.f.c;
-    let b = node(base, Ctx { cramped: over || ctx.cramped, ..ctx });
-    let mut out = MBox { w: b.w, h: b.h, d: b.d, ..MBox::default() };
-    if over {
-        let t = ctx.k(c.overbar_rule_thickness);
-        let top = b.h + ctx.k(c.overbar_vertical_gap) + t;
-        out.items.push(Prim::Rect { x: 0.0, y: -top, w: b.w, h: t, color: ctx.color });
-        out.h = top + ctx.k(c.overbar_extra_ascender);
-    } else {
-        let t = ctx.k(c.underbar_rule_thickness);
-        let y = b.d + ctx.k(c.underbar_vertical_gap);
-        out.items.push(Prim::Rect { x: 0.0, y, w: b.w, h: t, color: ctx.color });
-        out.d = y + t + ctx.k(c.underbar_extra_descender);
-    }
-    out.put(b, 0.0, 0.0);
-    out
-}
-
-fn xarrow(arrow: char, over: Option<&Node>, under: Option<&Node>, ctx: Ctx) -> MBox {
-    let o = over.map(|n| node(n, ctx.sup()));
-    let u = under.map(|n| node(n, ctx.sub()));
-    let label = o.as_ref().map_or(0.0, |b| b.w).max(u.as_ref().map_or(0.0, |b| b.w));
-    let pad = 0.5 * ctx.em();
-    let mut a = stretch_h(arrow, (label + 2.0 * pad).max(ctx.em() * 1.5), ctx);
-    // Centre the arrow on the axis.
-    let mid = (a.h - a.d) / 2.0;
-    let shift = mid - ctx.axis();
-    for p in &mut a.items {
-        p.shift(0.0, shift);
-    }
-    a.h -= shift;
-    a.d += shift;
-    let w = a.w.max(label + 2.0 * pad);
-    let gap = 0.15 * ctx.em();
-    let mut out = MBox { w, h: a.h, d: a.d, ..MBox::default() };
-    if let Some(b) = o {
-        let y = -(a.h + gap + b.d);
-        out.h = out.h.max(-y + b.h);
-        let bw = b.w;
-        out.put(b, (w - bw) / 2.0, y);
-    }
-    if let Some(b) = u {
-        let y = a.d + gap + b.h;
-        out.d = out.d.max(y + b.d);
-        let bw = b.w;
-        out.put(b, (w - bw) / 2.0, y);
-    }
-    let aw = a.w;
-    out.put(a, (w - aw) / 2.0, 0.0);
-    out
-}
-
-// ---- fences ----
-
-fn fenced(open: Option<char>, close: Option<char>, parts: &[Node], seps: &[char], ctx: Ctx) -> MBox {
-    let boxes: Vec<MBox> = parts.iter().map(|p| node(p, ctx)).collect();
-    let h = boxes.iter().map(|b| b.h).fold(0.0, f64::max);
-    let d = boxes.iter().map(|b| b.d).fold(0.0, f64::max);
-    // TeX's rule: cover at least 90% of the content, and come within 0.5 em of covering it.
-    let axis = ctx.axis();
-    let reach = (h - axis).max(d + axis);
-    let total = (2.0 * reach * 0.901).max(2.0 * reach - 0.5 * ctx.em());
-    let mut out = MBox::default();
-    let push = |out: &mut MBox, b: MBox| {
-        out.h = out.h.max(b.h);
-        out.d = out.d.max(b.d);
-        let x = out.w;
-        out.w += b.w;
-        out.put(b, x, 0.0);
-    };
-    push(&mut out, delimiter(open, total, ctx));
-    let n = boxes.len();
-    for (i, b) in boxes.into_iter().enumerate() {
-        push(&mut out, b);
-        if i + 1 < n {
-            let sep = seps.get(i).or(seps.last()).copied();
-            if let Some(s) = sep {
-                push(&mut out, delimiter(Some(s), total, ctx));
-            }
-        }
-    }
-    push(&mut out, delimiter(close, total, ctx));
-    out
-}
-
-// ---- tables ----
-
-#[allow(clippy::too_many_arguments)]
-fn table(
-    rows: &[Vec<Node>],
-    kind: TableKind,
-    align: &[ColAlign],
-    col_lines: &[Line],
-    row_lines: &[Line],
-    tags: &[Option<Node>],
-    open: Option<char>,
-    close: Option<char>,
-    row_gap: f64,
-    ctx: Ctx,
-) -> MBox {
-    let cell_ctx = match kind {
-        TableKind::Align | TableKind::Gather => ctx.with_style(MathStyle::Display, false),
-        TableKind::Small => ctx.with_style(MathStyle::Script, false),
-        _ => ctx.with_style(if ctx.style == MathStyle::Display { MathStyle::Text } else { ctx.style }, false),
-    };
-    let em = cell_ctx.em();
-    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    let cells: Vec<Vec<MBox>> = rows
-        .iter()
-        .map(|r| {
-            r.iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    // An aligned equation's right-hand side starts after an empty atom, so `&=`
-                    // spaces its relation as `x =` would.
-                    if kind == TableKind::Align && i % 2 == 1 {
-                        let mut v = vec![Node::Row(Vec::new())];
-                        match n {
-                            Node::Row(items) => v.extend(items.iter().cloned()),
-                            n => v.push(n.clone()),
-                        }
-                        node(&Node::Row(v), cell_ctx)
-                    } else {
-                        node(n, cell_ctx)
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    let mut widths = vec![0.0f64; cols];
-    for r in &cells {
-        for (i, c) in r.iter().enumerate() {
-            widths[i] = widths[i].max(c.w);
-        }
-    }
-    let col_align = |i: usize| -> ColAlign {
-        match kind {
-            TableKind::Align => {
-                if i.is_multiple_of(2) {
-                    ColAlign::Right
-                } else {
-                    ColAlign::Left
-                }
-            }
-            TableKind::Cases => ColAlign::Left,
-            _ => align.get(i).or(align.last()).copied().unwrap_or(ColAlign::Center),
-        }
-    };
-    let gap_after = |i: usize| -> f64 {
-        match kind {
-            TableKind::Align => {
-                if i.is_multiple_of(2) {
-                    0.0
-                } else {
-                    2.0 * em
-                }
-            }
-            TableKind::Small => 0.3 * em,
-            TableKind::Diagram => 1.5 * em,
-            _ => em,
-        }
-    };
-    let (strut_h, strut_d, jot) = match kind {
-        TableKind::Align | TableKind::Gather => (0.85 * em, 0.35 * em, 0.3 * em),
-        TableKind::Diagram => (0.85 * em, 0.35 * em, 0.8 * em),
-        _ => (0.84 * em, 0.36 * em, 0.0),
-    };
-    let extra = jot + row_gap * em;
-    let line_pad = if col_lines.iter().any(|l| *l != Line::None) { 0.5 * em } else { 0.0 };
-    // Column positions.
-    let mut xs = Vec::with_capacity(cols);
-    let mut x = if col_lines.first().is_some_and(|l| *l != Line::None) { line_pad } else { 0.0 };
-    for (i, w) in widths.iter().enumerate() {
-        xs.push(x);
-        x += w;
-        if i + 1 < cols {
-            x += gap_after(i);
-        }
-    }
-    if col_lines.get(cols).is_some_and(|l| *l != Line::None) {
-        x += line_pad;
-    }
-    let width = x;
-    // Rows, top to bottom.
-    let mut out = MBox::default();
-    let mut y = 0.0;
-    let mut baselines = Vec::with_capacity(rows.len());
-    let mut row_tops = Vec::with_capacity(rows.len() + 1);
-    for (ri, r) in cells.into_iter().enumerate() {
-        let h = r.iter().map(|c| c.h).fold(strut_h, f64::max);
-        let d = r.iter().map(|c| c.d).fold(strut_d, f64::max);
-        if ri > 0 {
-            y += extra;
-        }
-        row_tops.push(y);
-        y += h;
-        baselines.push(y);
-        for (ci, c) in r.into_iter().enumerate() {
-            let dx = match col_align(ci) {
-                ColAlign::Left => 0.0,
-                ColAlign::Center => (widths[ci] - c.w) / 2.0,
-                ColAlign::Right => widths[ci] - c.w,
-            };
-            out.put(c, xs[ci] + dx, y);
-        }
-        y += d;
-    }
-    row_tops.push(y);
-    let total = y;
-    // Lines between columns and rows.
-    let t = 0.06 * em;
-    for (i, l) in col_lines.iter().enumerate().take(cols + 1) {
-        if *l == Line::None {
-            continue;
-        }
-        let lx = if i == 0 {
-            0.0
-        } else if i >= cols {
-            width - t
-        } else {
-            xs[i] - gap_after(i - 1) / 2.0
-        };
-        rule_v(&mut out, lx, 0.0, total, t, *l == Line::Dashed, ctx.color);
-    }
-    for (i, l) in row_lines.iter().enumerate().take(rows.len() + 1) {
-        if *l == Line::None {
-            continue;
-        }
-        let ly = if i == 0 || i >= rows.len() { row_tops[i.min(rows.len())] } else { row_tops[i] - extra / 2.0 };
-        rule_h(&mut out, 0.0, ly, width, t, *l == Line::Dashed, ctx.color);
-    }
-    // Centre the table on the axis.
-    let shift = -(ctx.axis() + total / 2.0);
-    for p in &mut out.items {
-        p.shift(0.0, shift);
-    }
-    out.w = width;
-    out.h = -shift;
-    out.d = total + shift;
-    let mut out = if open.is_some() || close.is_some() {
-        let size = out.h + out.d;
-        let l = delimiter(open, size, ctx);
-        let r = delimiter(close, size, ctx);
-        let mut f = MBox { w: l.w + out.w + r.w, h: out.h.max(l.h).max(r.h), d: out.d.max(l.d).max(r.d), ..MBox::default() };
-        let (lw, ow) = (l.w, out.w);
-        f.put(l, 0.0, 0.0);
-        f.put(out, lw + 0.1 * em, 0.0);
-        f.put(r, lw + ow + 0.2 * em, 0.0);
-        f.w += 0.2 * em;
-        f
-    } else {
-        out
-    };
-    // Numbered rows show their numbers at the right.
-    if tags.iter().any(Option::is_some) {
-        let tx = out.w + 2.0 * em;
-        for (i, tag) in tags.iter().enumerate() {
-            let (Some(tag), Some(base)) = (tag, baselines.get(i)) else { continue };
-            let t = row(
-                &[Node::Tok(Token::op("(", Class::Open)), tag.clone(), Node::Tok(Token::op(")", Class::Close))],
-                ctx.with_style(MathStyle::Text, false),
-            );
-            let w = t.w;
-            out.put(t, tx, base + shift);
-            out.w = out.w.max(tx + w);
-        }
-    }
-    out
-}
-
-fn rule_v(out: &mut MBox, x: f64, y0: f64, y1: f64, t: f64, dashed: bool, color: Option<u32>) {
+fn rule_v(prims: &mut Vec<Prim>, x: f64, y0: f64, y1: f64, t: f64, dashed: bool, color: Option<u32>) {
     if !dashed {
-        out.items.push(Prim::Rect { x, y: y0, w: t, h: y1 - y0, color });
+        prims.push(Prim::Rect { x, y: y0, w: t, h: y1 - y0, color });
         return;
     }
     let mut y = y0;
     while y < y1 {
-        out.items.push(Prim::Rect { x, y, w: t, h: (t * 4.0).min(y1 - y), color });
+        prims.push(Prim::Rect { x, y, w: t, h: (t * 4.0).min(y1 - y), color });
         y += t * 7.0;
     }
 }
 
-fn rule_h(out: &mut MBox, x0: f64, y: f64, x1: f64, t: f64, dashed: bool, color: Option<u32>) {
+fn rule_h(prims: &mut Vec<Prim>, x0: f64, y: f64, x1: f64, t: f64, dashed: bool, color: Option<u32>) {
     if !dashed {
-        out.items.push(Prim::Rect { x: x0, y: y - t / 2.0, w: x1 - x0, h: t, color });
+        prims.push(Prim::Rect { x: x0, y: y - t / 2.0, w: x1 - x0, h: t, color });
         return;
     }
     let mut x = x0;
     while x < x1 {
-        out.items.push(Prim::Rect { x, y: y - t / 2.0, w: (t * 4.0).min(x1 - x), h: t, color });
+        prims.push(Prim::Rect { x, y: y - t / 2.0, w: (t * 4.0).min(x1 - x), h: t, color });
         x += t * 7.0;
     }
-}
-
-// ---- boxes, circles and strikes ----
-
-fn enclose(
-    body: &Node,
-    notations: &[Notation],
-    color: Option<u32>,
-    background: Option<u32>,
-    pad: f64,
-    label: Option<&Node>,
-    ctx: Ctx,
-) -> MBox {
-    let b = node(body, ctx);
-    let em = ctx.em();
-    let strikes_only = notations.iter().all(|n| {
-        matches!(n, Notation::UpStrike | Notation::DownStrike | Notation::HorizontalStrike | Notation::VerticalStrike | Notation::UpArrow)
-    });
-    let p = if strikes_only { 0.0 } else { pad * em };
-    let t = 0.067 * em;
-    let line = color.or(ctx.color);
-    let (w, top, bottom) = (b.w + 2.0 * p, b.h + p, b.d + p);
-    let mut out = MBox { w, h: top, d: bottom, ..MBox::default() };
-    if let Some(bg) = background {
-        out.items.push(Prim::Rect { x: 0.0, y: -top, w, h: top + bottom, color: Some(bg) });
-    }
-    let bw = b.w;
-    out.put(b, p, 0.0);
-    for n in notations {
-        match n {
-            Notation::Box | Notation::RoundedBox => {
-                out.items.push(Prim::Rect { x: 0.0, y: -top, w, h: t, color: line });
-                out.items.push(Prim::Rect { x: 0.0, y: bottom - t, w, h: t, color: line });
-                out.items.push(Prim::Rect { x: 0.0, y: -top, w: t, h: top + bottom, color: line });
-                out.items.push(Prim::Rect { x: w - t, y: -top, w: t, h: top + bottom, color: line });
-            }
-            Notation::Top => out.items.push(Prim::Rect { x: 0.0, y: -top, w, h: t, color: line }),
-            Notation::Bottom => out.items.push(Prim::Rect { x: 0.0, y: bottom - t, w, h: t, color: line }),
-            Notation::Left => out.items.push(Prim::Rect { x: 0.0, y: -top, w: t, h: top + bottom, color: line }),
-            Notation::Right => out.items.push(Prim::Rect { x: w - t, y: -top, w: t, h: top + bottom, color: line }),
-            Notation::Circle => {
-                let (rx, ry) = (w / 2.0 * 1.2, (top + bottom) / 2.0 * 1.2);
-                out.items.push(Prim::Ellipse { cx: w / 2.0, cy: (bottom - top) / 2.0, rx, ry, width: t, color: line });
-                out.h = out.h.max(top + (ry - (top + bottom) / 2.0));
-                out.d = out.d.max(bottom + (ry - (top + bottom) / 2.0));
-            }
-            Notation::UpStrike | Notation::UpArrow => {
-                out.items.push(Prim::Line { x1: p, y1: bottom, x2: p + bw, y2: -top, width: t, color: line })
-            }
-            Notation::DownStrike => out.items.push(Prim::Line { x1: p, y1: -top, x2: p + bw, y2: bottom, width: t, color: line }),
-            Notation::HorizontalStrike => out.items.push(Prim::Rect { x: 0.0, y: -ctx.axis() - t / 2.0, w, h: t, color: line }),
-            Notation::VerticalStrike => out.items.push(Prim::Rect { x: w / 2.0 - t / 2.0, y: -top, w: t, h: top + bottom, color: line }),
-        }
-    }
-    if notations.contains(&Notation::UpArrow) {
-        // \cancelto: an arrowhead at the top right and the value beyond it.
-        let (tx, ty) = (p + bw, -top);
-        let head = 0.25 * em;
-        let ang = (top + bottom).atan2(bw.max(0.01));
-        for da in [0.45f64, -0.45] {
-            let a = std::f64::consts::PI + ang + da;
-            out.items.push(Prim::Line { x1: tx, y1: ty, x2: tx + head * a.cos(), y2: ty - head * a.sin(), width: t, color: line });
-        }
-        if let Some(l) = label {
-            let lb = node(l, ctx.sup());
-            let (lw, lh) = (lb.w, lb.h);
-            out.put(lb, tx + 0.05 * em, ty - 0.05 * em);
-            out.w = out.w.max(tx + 0.05 * em + lw);
-            out.h = out.h.max(-ty + 0.05 * em + lh);
-        }
-    }
-    out
 }

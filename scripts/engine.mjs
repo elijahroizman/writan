@@ -243,12 +243,18 @@ const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
-  makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], []),
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
   makeJob('office-images-wasm', 'src/lib/images/wasm', ['office-images-wasm'], reset),
-  makeJob('office-math-wasm', 'src/math/wasm', ['office-core', 'office-math', 'office-math-wasm'], []),
 ]
-const staleEngines = officeJobs.filter(job => !isFresh(job))
+// Built with its own feature graph so rustybuzz's ttf-parser/variable-fonts doesn't inflate the
+// office and math modules with unused gvar/cff2 code.
+const pdfJobs = [makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', 'office-pdf-wasm'], [])]
+// Built with its own feature graph so office-word's office-math/omml-read (office-core) doesn't
+// unify into the standalone math module.
+const mathJobs = [makeJob('office-math-wasm', 'src/math/wasm', ['office-math', 'office-math-wasm'], [])]
+const staleOffice = officeJobs.filter(job => !isFresh(job))
+const stalePdf = pdfJobs.filter(job => !isFresh(job))
+const staleMath = mathJobs.filter(job => !isFresh(job))
 
 let webJobs = []
 let staleWeb = []
@@ -270,8 +276,16 @@ if (process.argv.includes('--web')) {
   staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
-// The two workspaces build at once: each spends a while linking on one core.
-await Promise.all([build(staleEngines, officeJobs), build(staleWeb, webJobs)])
+// Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
+// in parallel in its own target dir.
+await Promise.all([
+  (async () => {
+    await build(staleOffice, officeJobs)
+    await build(stalePdf, pdfJobs)
+    await build(staleMath, mathJobs)
+  })(),
+  build(staleWeb, webJobs),
+])
 
 // The single module the Office formats were built into before they were split. Left behind, it
 // would let an import of it that was missed keep working here and fail in a clean build.

@@ -552,10 +552,20 @@ try {
     await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
-    await page.waitForSelector('.view[data-active="true"] .md-body h1', { timeout: 30000 })
+    // Check visibility each frame. A selector retry can land 100 ms after the heading
+    // appears, folding the later equation drawing into the first paint measurement.
+    await page.waitForFunction(
+      () => {
+        const heading = document.querySelector('.view[data-active="true"] .md-body h1')
+        if (!heading || getComputedStyle(heading).visibility !== 'visible') return false
+        const { width, height } = heading.getBoundingClientRect()
+        return width > 0 && height > 0
+      },
+      null,
+      { polling: 'raf', timeout: 30000 },
+    )
     const firstPaintMs = performance.now() - tOpen
-    // A note with equations: until every one is drawn. Main's build left them as their source, so
-    // this isn't compared yet (scripts/perf-compare.mjs); it's in this build's JSON.
+    // Measure until every equation is drawn as well as the note's initial paint.
     const hasMath = await page.locator('.view[data-active="true"] .md-body [data-tex]').count()
     const mathPaintMs = hasMath
       ? await page

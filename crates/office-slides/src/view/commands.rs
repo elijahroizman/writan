@@ -3081,7 +3081,7 @@ pub(crate) fn paint_math(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
     let Some(latex) = val.get("latex").and_then(|v| v.as_str()) else { return Vec::new() };
     let display = val.get("display").and_then(|v| v.as_bool()).unwrap_or(false);
     let color = val.get("color").and_then(|v| v.as_str()).unwrap_or("#000000").to_string();
-    let key = office_math::hash_element(&Element::new(ns::M, "oMath").with_text(raw), 0x736c_6964);
+    let key = office_math::hash_str(raw, 0x736c_6964);
     let Some(l) = office_math::cached(key, || office_math::tex::parse(latex, display).ok().and_then(|m| office_math::layout(&m, 100.0)))
     else {
         return Vec::new();
@@ -3090,12 +3090,12 @@ pub(crate) fn paint_math(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
     // The frame was sized to the equation with a margin; fit inside that margin.
     let k = (w / lw).min(h / lh) * 0.9;
     let (x, y) = ((w - lw * k) / 2.0, (h - lh * k) / 2.0 + l.ascent * k);
-    office_math::render::paths_scaled(&l, k)
-        .into_iter()
+    office_math::cached_paths(key, k, &l)
+        .iter()
         .map(|(c, d)| display::Item::Path {
             x: display::r(x),
             y: display::r(y),
-            d,
+            d: d.clone(),
             fill: Some(c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.clone())),
             stroke: None,
             sw: 0.0,
