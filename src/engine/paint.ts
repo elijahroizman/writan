@@ -22,7 +22,7 @@ export type PaintItem =
   | { t: 'rect'; x: number; y: number; w: number; h: number; fill?: string }
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; w: number; dash?: string }
   | { t: 'image'; x: number; y: number; w: number; h: number; media: string; crop?: [number, number, number, number]; id?: string }
-  | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string }
+  | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string; ink?: boolean }
   | { t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] }
 
 export interface Painted {
@@ -215,7 +215,8 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       }
       case 'path': {
         const dash = it.dash === 'dash' || it.dash === 'dashed' ? ' stroke-dasharray="6 4"' : it.dash === 'dot' || it.dash === 'sysDot' || it.dash === 'dotted' ? ' stroke-dasharray="1.5 3"' : ''
-        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px"><path d="${esc(it.d)}" fill="${esc(it.fill ?? 'none')}" stroke="${esc(it.stroke ?? 'none')}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
+        // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts).
+        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink ? `<path class="ik" fill="${esc(it.fill ?? 'none')}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${esc(it.fill ?? 'none')}"`} stroke="${esc(it.stroke ?? 'none')}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
         break
       }
       case 'group': {

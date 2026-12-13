@@ -148,6 +148,29 @@
   margin-top: 0;
 }
 
+/* TeX math: drawn as SVG in the text's colour (src/math/markdownMath.ts). */
+.md-body .math svg {
+  display: inline-block;
+}
+
+.md-body .math-display {
+  margin: 0.8em 0;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.md-body .math-display svg {
+  display: inline-block;
+  max-width: none;
+}
+
+.md-body .math-error {
+  color: #dc2626;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.9em;
+}
+
 .md-body h1,
 .md-body h2,
 .md-body h3,

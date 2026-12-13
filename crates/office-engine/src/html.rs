@@ -183,7 +183,7 @@ fn write_items<F>(
                 }
                 out.push_str("</div>");
             }
-            Item::Path { x, y, d, fill, stroke, sw, dash } => {
+            Item::Path { x, y, d, fill, stroke, sw, dash, ink } => {
                 let dash_attr = match *dash {
                     "dash" | "dashed" => " stroke-dasharray=\"6 4\"",
                     "dot" | "sysDot" | "dotted" => " stroke-dasharray=\"1.5 3\"",
@@ -193,10 +193,18 @@ fn write_items<F>(
                 push_num(out, *x);
                 out.push_str("px;top:");
                 push_num(out, *y);
-                out.push_str("px\"><path d=\"");
-                push_esc(out, d);
-                out.push_str("\" fill=\"");
-                push_esc(out, fill.as_deref().unwrap_or("none"));
+                if *ink {
+                    // A path drawn as text says so before its fill, for dark pages (pageColors.ts).
+                    out.push_str("px\"><path class=\"ik\" fill=\"");
+                    push_esc(out, fill.as_deref().unwrap_or("none"));
+                    out.push_str("\" d=\"");
+                    push_esc(out, d);
+                } else {
+                    out.push_str("px\"><path d=\"");
+                    push_esc(out, d);
+                    out.push_str("\" fill=\"");
+                    push_esc(out, fill.as_deref().unwrap_or("none"));
+                }
                 out.push_str("\" stroke=\"");
                 push_esc(out, stroke.as_deref().unwrap_or("none"));
                 out.push('"');
@@ -362,7 +370,16 @@ mod tests {
             Item::Line { x1: 0.0, y1: 0.0, x2: 10.0, y2: 10.0, color: "#f00".into(), w: 1.5, dash: "solid" },
             Item::Image { x: 5.0, y: 6.0, w: 100.0, h: 50.0, media: "m1".into(), crop: Some([0.1, 0.0, 0.1, 0.0]), id: Some("i1".into()) },
             Item::Image { x: 5.0, y: 6.0, w: 20.0, h: 20.0, media: "missing".into(), crop: None, id: None },
-            Item::Path { x: 0.0, y: 0.0, d: "M0 0L10 10".into(), fill: None, stroke: Some("#111".into()), sw: 2.0, dash: "dot" },
+            Item::Path {
+                x: 0.0,
+                y: 0.0,
+                d: "M0 0L10 10".into(),
+                fill: None,
+                stroke: Some("#111".into()),
+                sw: 2.0,
+                dash: "dot",
+                ink: false,
+            },
             Item::Group {
                 x: 1.0,
                 y: 2.0,

@@ -696,11 +696,12 @@ try {
     },
     {
       name: 'Word OMML and LaTeX equations', file: 'equations.docx', source: mathWord(),
-      sizes: [letter], expected: [['Native equation', '317/23', 'LaTeX equation']],
+      sizes: [letter], expected: [['Native equation', 'LaTeX equation']],
       check({ content, details }) {
-        // Word's native OMML display list linearizes the fraction as selectable text.
-        assert.ok(details[0].runs.some(({ text }) => text.includes('317/23')), 'Missing native fraction text')
-        // The tagged equation uses MathJax outlines, identifiable by their explicit magenta fill.
+        // Both equations are built-up math drawn as the math font's outlines, as on screen: Word's
+        // in the text colour, with its fraction bar, and the tagged one in its own magenta.
+        assert.ok(!details[0].runs.some(({ text }) => text.includes('317/23')), 'Native fraction left as linear text')
+        assert.match(content, /0 0 0 rg[^qQ]*\bc\s[^qQ]*\bf\b/, 'Missing native equation outlines')
         assert.match(content, /0\.8 0 0\.8 rg[^qQ]*\bc\s[^qQ]*\bf\b/, 'Missing LaTeX glyph outlines')
       },
     },

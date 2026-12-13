@@ -8,6 +8,8 @@ members = [
   "office-core",
   "office-engine",
   "office-images-wasm",
+  "office-math",
+  "office-math-wasm",
   "office-pdf",
   "office-pdf-wasm",
   "office-ppt-wasm",
@@ -34,6 +36,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 office-core = { path = "office-core" }
 office-engine = { path = "office-engine" }
+office-math = { path = "office-math" }
 unicode-linebreak = "0.1"
 unicode-bidi = "0.3"
 office-word = { path = "office-word" }
@@ -91,6 +94,9 @@ codegen-units = 16
 opt-level = 3
 
 [profile.release.package.office-engine]
+opt-level = 3
+
+[profile.release.package.office-math]
 opt-level = 3
 
 [profile.release.package.flate2]

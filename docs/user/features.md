@@ -43,7 +43,9 @@ Placing a signature puts a picture of it on the page. It isn't a cryptographic (
 
 ## Equations
 
-**Insert LaTeX math** (⌥=, or Alt+= on Windows and Linux) puts an equation in a Word document or on a slide. Type it in LaTeX and a preview shows it as you go. It's saved as a native Office equation, so Word and PowerPoint can edit it too. To change it in Writan, double-click it in Word, or right-click it on a slide and pick **Edit equation**.
+**Insert LaTeX math** (⌥=, or Alt+= on Windows and Linux) puts an equation in a Word document or on a slide. Type it in LaTeX and a preview shows it as you go. It's saved as a native Office equation, so Word and PowerPoint can edit it too. To change it in Writan, double-click it in Word, or right-click it on a slide and pick **Edit equation**. Double-clicking an equation Word made opens it in the same editor, written out as LaTeX.
+
+Equations are laid out as built-up math, with fractions stacked, limits above and below, and brackets that grow to fit, in Word documents, on slides and in Markdown notes. Markdown takes TeX between `$…$` or `\(…\)` in a line and between `$$…$$` or `\[…\]` on lines of their own. All of them use the same layout and the same font, Latin Modern Math, so an equation looks the same in each and in an exported PDF.
 
 ## Linked Excel
 

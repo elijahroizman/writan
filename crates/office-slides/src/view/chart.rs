@@ -370,6 +370,7 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
                 stroke: None,
                 sw: 0.0,
                 dash: "solid",
+                ink: false,
             });
             a = end;
         }
@@ -557,6 +558,7 @@ fn dot(x: f64, y: f64, color: String, out: &mut Vec<Item>) {
         stroke: None,
         sw: 0.0,
         dash: "solid",
+        ink: false,
     });
 }
 
@@ -582,5 +584,6 @@ fn plot_run(kind: ChartKind, color: &str, baseline: f64, points: &[(f64, f64)], 
         stroke: (!area).then(|| color.into()),
         sw: 1.5,
         dash: "solid",
+        ink: false,
     });
 }

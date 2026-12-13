@@ -1,0 +1,10 @@
+[package]
+name = "office-math"
+description = "Math layout: TeX and Office Math (OMML) read into one tree and laid out with an OpenType MATH font"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+office-core.workspace = true
+ttf-parser.workspace = true

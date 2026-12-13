@@ -6,9 +6,8 @@ import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
-import { LATEX_MATH_PREFIX } from '../../math/latexTag'
 import { darkHtml } from '../pageColors'
-import { renderLazyLatexTag } from '../../math/lazyLatex'
+import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { WordDoc } from '../wasm/office_word_wasm'
 
 export interface WordState {
@@ -130,9 +129,19 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private progressiveTimer: number | null = null
   private lastPaginationVersion = -1
 
-  private constructor(doc: WordDoc, release: () => void) {
+  /** Lays the document out again once the math font arrives. */
+  private readonly mathFontArrived = () => {
+    if (this.disposed) return
+    this.doc.fontsChanged()
+    this.refresh(true)
+  }
+
+  private constructor(
+    doc: WordDoc,
+    release: () => void,
+    private readonly module: typeof import('../wasm/office_word_wasm'),
+  ) {
     super(doc, release, 'w', {
-      resolveMedia: (id, late) => (id.startsWith(LATEX_MATH_PREFIX) ? renderLazyLatexTag(id, late) : undefined),
       onLateMedia: () => {
         this.mediaVersion++
       },
@@ -158,10 +167,12 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
-      if (fonts.length) await preloadFonts(fonts)
+      // Equations lay out with the math font, so a document with any gets it before its first
+      // layout. Without it they show as text, and the next layout asks again.
+      await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null])
       t('doc fonts')
       const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
-      const e = track(new WordEngine(doc, release))
+      const e = track(new WordEngine(doc, release, engine))
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
@@ -275,6 +286,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
         this.revision = force ? Math.max(revision, before + 1) : revision
       }
     }
+    // An equation came in without the math font (typed, pasted, from a collaborator): send it.
+    sendMathFontIfWanted(this.module, this.mathFontArrived)
     this.overlay = JSON.parse(this.doc.overlay())
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
     // The page the caret (or selected picture) is on.
