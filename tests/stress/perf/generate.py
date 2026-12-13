@@ -1022,4 +1022,290 @@ def build_normal_paper():
 with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
     f.write(build_normal_paper())
 
+
+# ---------------------------------------------------------------------------
+# 10. Word document and PowerPoint deck with TIFF, EMF and WMF pictures
+#     for measuring Rust/WASM vs JS picture decoding (speed and memory).
+# ---------------------------------------------------------------------------
+def make_tiff(width, height, seed, deflate=True):
+    """Deterministic RGB TIFF (uncompressed or Adobe Deflate)."""
+    raw = bytearray(width * height * 3)
+    idx = 0
+    for y in range(height):
+        g = (y * 5 + seed * 61) & 0xFF
+        for x in range(width):
+            raw[idx] = (x * 3 + seed * 37) & 0xFF
+            raw[idx + 1] = g
+            raw[idx + 2] = ((x + y) * 2 + seed * 89) & 0xFF
+            idx += 3
+    payload = zlib.compress(bytes(raw), 6) if deflate else bytes(raw)
+    compression = 8 if deflate else 1
+    num_entries = 10
+    ifd_off = 8
+    bps_off = ifd_off + 2 + num_entries * 12 + 4
+    data_off = bps_off + 6
+    entries = [
+        (256, 4, 1, width),
+        (257, 4, 1, height),
+        (258, 3, 3, bps_off),
+        (259, 3, 1, compression),
+        (262, 3, 1, 2),
+        (273, 4, 1, data_off),
+        (277, 3, 1, 3),
+        (278, 4, 1, height),
+        (279, 4, 1, len(payload)),
+        (284, 3, 1, 1),
+    ]
+    buf = bytearray()
+    buf += b"II" + struct.pack("<HIH", 42, ifd_off, num_entries)
+    for tag, ty, count, val in entries:
+        buf += struct.pack("<HHII", tag, ty, count, val)
+    buf += struct.pack("<IHHH", 0, 8, 8, 8)
+    buf += payload
+    return bytes(buf)
+
+
+def make_emf(width, height, seed, rects=120):
+    """Deterministic EMF vector chart with many filled bars and grid rectangles."""
+    def rec(rec_type, *ints):
+        return struct.pack(f"<II{len(ints)}i", rec_type, 8 + len(ints) * 4, *ints)
+
+    null_pen = -0x7FFFFFF8  # 0x80000008 as signed i32
+    body = [rec(37, null_pen)]
+    for i in range(rects):
+        r = (seed * 53 + i * 29) & 0xFF
+        g = (seed * 97 + i * 43) & 0xFF
+        b = (seed * 31 + i * 67) & 0xFF
+        colorref = r | (g << 8) | (b << 16)
+        handle = (i % 16) + 1
+        if i >= 16:
+            body.append(rec(40, handle))
+        body.append(rec(39, handle, 0, colorref, 0))
+        body.append(rec(37, handle))
+        x0 = (i * 19 + seed * 7) % max(1, width - 20)
+        y0 = (i * 13 + seed * 11) % max(1, height - 20)
+        x1 = min(width, x0 + 18 + (i % 30))
+        y1 = min(height, y0 + 14 + (i % 24))
+        body.append(rec(43, x0, y0, x1, y1))
+    body.append(rec(14, 0, 16, 20))
+
+    body_bytes = b"".join(body)
+    frame_w = round(width * 2540 / 96)
+    frame_h = round(height * 2540 / 96)
+    header = bytearray(88)
+    struct.pack_into("<II4i4i", header, 0, 1, 88, 0, 0, width - 1, height - 1, 0, 0, frame_w, frame_h)
+    struct.pack_into("<IIIIH", header, 40, 0x464D4520, 0x10000, 88 + len(body_bytes), len(body) + 1, 18)
+    struct.pack_into("<4i", header, 72, 1024, 768, 271, 203)
+    return bytes(header) + body_bytes
+
+
+def make_wmf(width, height, seed, rects=80):
+    """Deterministic placeable WMF drawing with filled rectangles."""
+    def rec(fn, *words):
+        return struct.pack(f"<IH{len(words)}H", 3 + len(words), fn, *(w & 0xFFFF for w in words))
+
+    records = [
+        rec(0x020B, 0, 0),
+        rec(0x020C, height, width),
+        rec(0x02FA, 5, 0, 0, 0, 0),  # PS_NULL pen in slot 0
+        rec(0x012D, 0),
+    ]
+    for i in range(rects):
+        r = (seed * 41 + i * 37) & 0xFF
+        g = (seed * 73 + i * 19) & 0xFF
+        b = (seed * 59 + i * 83) & 0xFF
+        colorref = r | (g << 8) | (b << 16)
+        if i > 0:
+            records.append(rec(0x01F0, 1))
+        records.append(rec(0x02FC, 0, colorref & 0xFFFF, (colorref >> 16) & 0xFFFF, 0))
+        records.append(rec(0x012D, 1))
+        x0 = (i * 17 + seed * 5) % max(1, width - 20)
+        y0 = (i * 11 + seed * 9) % max(1, height - 20)
+        x1 = min(width, x0 + 20 + (i % 26))
+        y1 = min(height, y0 + 16 + (i % 20))
+        records.append(rec(0x041B, y1, x1, y0, x0))
+    records.append(rec(0x0000))
+
+    rec_bytes = b"".join(records)
+    total_words = 9 + len(rec_bytes) // 2
+    max_rec = max(len(r) // 2 for r in records)
+    header = struct.pack("<HHHIHIH", 1, 9, 0x0300, total_words, 2, max_rec, 0)
+    placeable = bytearray(22)
+    struct.pack_into("<IHhhhhHIH", placeable, 0, 0x9AC6CDD7, 0, 0, 0, width, height, 96, 0, 0)
+    checksum = 0
+    for i in range(0, 20, 2):
+        checksum ^= struct.unpack_from("<H", placeable, i)[0]
+    struct.pack_into("<H", placeable, 20, checksum)
+    return bytes(placeable) + header + rec_bytes
+
+
+def build_media_picture_assets():
+    """Shared TIFF, EMF and WMF pictures (both small inline and larger worker-sized)."""
+    return [
+        ("pic01.tif", "image/tiff", make_tiff(640, 480, 1, deflate=False), 320, 240),
+        ("pic02.tif", "image/tiff", make_tiff(640, 480, 2, deflate=True), 320, 240),
+        ("pic03.tif", "image/tiff", make_tiff(1200, 900, 3, deflate=True), 360, 270),
+        ("pic04.tif", "image/tiff", make_tiff(1200, 900, 4, deflate=False), 360, 270),
+        ("pic05.emf", "image/x-emf", make_emf(400, 300, 5, rects=150), 320, 240),
+        ("pic06.emf", "image/x-emf", make_emf(400, 300, 6, rects=300), 320, 240),
+        ("pic07.emf", "image/x-emf", make_emf(600, 400, 7, rects=4500), 360, 240),
+        ("pic08.emf", "image/x-emf", make_emf(480, 320, 8, rects=250), 320, 214),
+        ("pic09.wmf", "image/x-wmf", make_wmf(360, 240, 9, rects=100), 320, 214),
+        ("pic10.wmf", "image/x-wmf", make_wmf(360, 240, 10, rects=160), 320, 214),
+        ("pic11.wmf", "image/x-wmf", make_wmf(420, 280, 11, rects=220), 320, 214),
+        ("pic12.wmf", "image/x-wmf", make_wmf(420, 280, 12, rects=180), 320, 214),
+    ]
+
+
+def build_media_pictures_docx(assets):
+    WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+    R_IMG = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+
+    parts = []
+    doc_rels = []
+    body = []
+    for i, (name, _mime, data, w, h) in enumerate(assets, 1):
+        rid = f"rIdPic{i}"
+        parts.append((f"word/media/{name}", data))
+        doc_rels.append((rid, R_IMG, f"media/{name}"))
+        cx = w * 9525
+        cy = h * 9525
+        page_break = '<w:r><w:br w:type="page"/></w:r>' if (i % 2 == 0 and i < len(assets)) else ""
+        body.append(para(f"Figure {i}: {name}"))
+        body.append(
+            f'<w:p><w:r><w:drawing>'
+            f'<wp:inline xmlns:wp="{WP}" distT="0" distB="0" distL="0" distR="0">'
+            f'<wp:extent cx="{cx}" cy="{cy}"/>'
+            f'<wp:docPr id="{i}" name="{name}"/>'
+            f'<a:graphic xmlns:a="{A}"><a:graphicData uri="{PIC}">'
+            f'<pic:pic xmlns:pic="{PIC}">'
+            f'<pic:nvPicPr><pic:cNvPr id="{i}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+            f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+            f'</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+            f'{page_break}</w:p>'
+        )
+
+    ct = (
+        f'{DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="tif" ContentType="image/tiff"/>'
+        '<Default Extension="emf" ContentType="image/x-emf"/>'
+        '<Default Extension="wmf" ContentType="image/x-wmf"/>'
+        f'<Override PartName="/word/document.xml" ContentType="{MAIN_CT}"/>'
+        '</Types>'
+    )
+    return zipped([
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels(doc_rels)),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{"".join(body)}<w:sectPr/></w:body></w:document>'),
+    ] + parts)
+
+
+def build_media_pictures_pptx(assets):
+    P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+    SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+    MASTER_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
+    LAYOUT_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
+    R_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    R_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+    R_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+    R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+
+    master_xml = (
+        f'{DECL}<p:sldMaster xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+        '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
+        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+        '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+        '</p:sldMaster>'
+    )
+    layout_xml = (
+        f'{DECL}<p:sldLayout xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" type="blank">'
+        '<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>'
+    )
+
+    overrides = [
+        ("/ppt/presentation.xml", PRES_CT),
+        ("/ppt/slideMasters/slideMaster1.xml", MASTER_CT),
+        ("/ppt/slideLayouts/slideLayout1.xml", LAYOUT_CT),
+    ]
+    pres_rels = [("rIdM1", R_MASTER, "slideMasters/slideMaster1.xml")]
+    sld_ids = []
+    parts = [
+        ("_rels/.rels", rels([("rId1", OD, "ppt/presentation.xml")])),
+        ("ppt/slideMasters/slideMaster1.xml", master_xml),
+        ("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([("rId1", R_LAYOUT, "../slideLayouts/slideLayout1.xml")])),
+        ("ppt/slideLayouts/slideLayout1.xml", layout_xml),
+        ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([("rId1", R_MASTER, "../slideMasters/slideMaster1.xml")])),
+    ]
+    for name, _mime, data, _w, _h in assets:
+        parts.append((f"ppt/media/{name}", data))
+
+    # Pair assets across 6 slides so slide 1 starts with a TIFF + EMF.
+    pairs = [(assets[0], assets[4]), (assets[1], assets[5]), (assets[2], assets[6]), (assets[3], assets[7]), (assets[8], assets[9]), (assets[10], assets[11])]
+    for s_idx, pair in enumerate(pairs, 1):
+        s_rels = [("rId1", R_LAYOUT, "../slideLayouts/slideLayout1.xml")]
+        pics = []
+        for p_idx, (name, _mime, _data, w, h) in enumerate(pair):
+            rid = f"rIdImg{p_idx + 1}"
+            s_rels.append((rid, R_IMAGE, f"../media/{name}"))
+            x = 457200 + p_idx * 5800000
+            y = 1200000
+            cx = w * 14000
+            cy = h * 14000
+            pics.append(
+                f'<p:pic><p:nvPicPr><p:cNvPr id="{10 + p_idx}" name="{name}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>'
+                f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+                f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+                f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+            )
+        slide_xml = (
+            f'{DECL}<p:sld xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+            f'<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+            f'{"".join(pics)}</p:spTree></p:cSld></p:sld>'
+        )
+        parts.append((f"ppt/slides/slide{s_idx}.xml", slide_xml))
+        parts.append((f"ppt/slides/_rels/slide{s_idx}.xml.rels", rels(s_rels)))
+        overrides.append((f"/ppt/slides/slide{s_idx}.xml", SLIDE_CT))
+        rid_slide = f"rIdS{s_idx}"
+        pres_rels.append((rid_slide, R_SLIDE, f"slides/slide{s_idx}.xml"))
+        sld_ids.append(f'<p:sldId id="{255 + s_idx}" r:id="{rid_slide}"/>')
+
+    pres_xml = (
+        f'{DECL}<p:presentation xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
+        '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdM1"/></p:sldMasterIdLst>'
+        f'<p:sldIdLst>{"".join(sld_ids)}</p:sldIdLst>'
+        '<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/>'
+        '</p:presentation>'
+    )
+    parts.append(("ppt/presentation.xml", pres_xml))
+    parts.append(("ppt/_rels/presentation.xml.rels", rels(pres_rels)))
+    ct = (
+        f'{DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="tif" ContentType="image/tiff"/>'
+        '<Default Extension="emf" ContentType="image/x-emf"/>'
+        '<Default Extension="wmf" ContentType="image/x-wmf"/>'
+        + "".join(f'<Override PartName="{p}" ContentType="{t}"/>' for p, t in overrides)
+        + '</Types>'
+    )
+    parts.append(("[Content_Types].xml", ct))
+    return zipped(parts)
+
+
+_media_assets = build_media_picture_assets()
+with open(os.path.join(out, "media-pictures.docx"), "wb") as f:
+    f.write(build_media_pictures_docx(_media_assets))
+with open(os.path.join(out, "media-pictures.pptx"), "wb") as f:
+    f.write(build_media_pictures_pptx(_media_assets))
+
 print(out)

@@ -1,0 +1,83 @@
+[
+  {
+    "name": "Clean English",
+    "file": "clean-english.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "Letter page",
+    "file": "letter-page.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "Annual report of the town library The library lent more books this year than in any year since it opened. Children borrowed most of them, and the reading club that meets on Saturday mornings has grown to forty members. Two of the volunteers who started it still come every week. The roof over the reading room was repaired in the spring, after water came through during the March storms. The work cost less than the council had set aside, and the rest bought new shelves for the local history collection and a second scanner. Next year the library will stay open until eight on Thursdays. It will also lend laptops for a week at a time, and offer help with forms and letters on the first Monday of every month. We thank everyone who gave their time, books and money to us."
+  },
+  {
+    "name": "Faint English",
+    "file": "faint-english.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "Low resolution English",
+    "file": "low-resolution-english.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "English rotated 90°",
+    "file": "english-rotated-90.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "English upside down",
+    "file": "english-upside-down.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "English skewed -6°",
+    "file": "english-skewed-6.png",
+    "langs": [
+      "eng"
+    ],
+    "text": "The quick brown fox jumps over the lazy dog. A bright morning filled the quiet valley. The river flows between the green hills. We walked across the bridge before lunch."
+  },
+  {
+    "name": "Clean Hebrew",
+    "file": "clean-hebrew.png",
+    "langs": [
+      "heb"
+    ],
+    "text": "שלום עולם זהו יום יפה ונעים השמש זורחת מעל ההרים הגבוהים אנחנו הולכים לאורך הנהר השקט בערב נחזור הביתה ונקרא ספר"
+  },
+  {
+    "name": "Clean Arabic",
+    "file": "clean-arabic.png",
+    "langs": [
+      "ara"
+    ],
+    "text": "هذا يوم جميل في فصل الربيع تشرق الشمس فوق الجبال العالية نسير على الطريق بجانب النهر وفي المساء نعود إلى البيت"
+  },
+  {
+    "name": "Mixed Hebrew and English",
+    "file": "mixed-hebrew-and-english.png",
+    "langs": [
+      "heb",
+      "eng"
+    ],
+    "text": "שלום עולם זהו יום יפה ונעים A bright morning filled the quiet valley השמש זורחת מעל ההרים הגבוהים We walked across the bridge before lunch"
+  }
+]

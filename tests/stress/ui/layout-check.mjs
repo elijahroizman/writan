@@ -1,0 +1,106 @@
+// The layout check's sidebar block: it lists each problem in the samples built by
+// tests/stress/gen/layout-check-samples.py, selects one when it's clicked, and its button fixes
+// it. SHOTS=dir saves screenshots of the block.
+import { writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { check, done, launch, open, start } from './harness.mjs'
+
+const samples = resolve(import.meta.dirname, '../samples')
+const shots = process.env.SHOTS
+const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1000 } })
+
+const block = () => page.locator('.view[data-active=true] section').filter({ has: page.locator('.section-title', { hasText: /^Check$/ }) })
+const items = () => block().locator('.check-item')
+const texts = () => items().allInnerTexts()
+
+/** Whether `found` has a problem matching `re` (or hasn't, with `expected` false). */
+function lists(name, found, re, expected = true) {
+  const ok = found.some((t) => re.test(t)) === expected
+  check(name, ok, ok ? '' : found.join('\n'))
+}
+
+async function checkLayout() {
+  const b = block()
+  await b.scrollIntoViewIfNeeded()
+  await b.getByRole('button', { name: 'Check layout' }).click()
+  await b.locator('.check-list, .ed-empty').first().waitFor()
+}
+
+try {
+  await start(page)
+
+  // A presentation: each kind of problem the check finds in a deck.
+  await open(page, `${samples}/L1-layout-check.pptx`)
+  await page.waitForFunction(() => window.__slides?.slides.length === 4)
+  await checkLayout()
+  const deck = await texts()
+  lists('lists text past its box', deck, /Slide 2[\s\S]*runs \d+ px past the bottom/)
+  lists('lists the title that moves', deck, /Slide 3[\s\S]*title is 14 px lower/)
+  lists('lists shapes nearly lined up', deck, /Slide 4[\s\S]*3 pixels (left|right) of lining up its left edge/)
+  lists('lists hard-to-read text', deck, /Slide 4[\s\S]*hard to read on its background/)
+  lists('lists a font this computer lacks', deck, /Writan Missing Sans isn’t on this computer/)
+  lists('lists a font the rest of the deck doesn’t use', deck, /is in Liberation Serif, and the rest of the presentation uses/)
+  if (shots) await block().screenshot({ path: `${shots}/check-pptx.png` })
+
+  // view_document's screenshot: the slide on screen, cropped from the webview's own picture.
+  const seen = await page.evaluate(async () => {
+    const { viewOnScreen } = await window.__loadAgentScreenTestApi()
+    const tab = window.__workspace.useWorkspace.getState().activeId
+    const shown = window.__slides.state.active
+    const on = await viewOnScreen(tab, 'pptx', window.__slides, { slide: shown + 1 }, window.__slides)
+    const off = await viewOnScreen(tab, 'pptx', window.__slides, { slide: ((shown + 1) % 4) + 1 }, window.__slides)
+    return { text: on?.text, data: on?.pictures?.[0]?.data ?? '', off, snapshots: window.__fake.snapshots ?? 0 }
+  })
+  if (shots && seen.data) writeFileSync(`${shots}/view-document.jpg`, Buffer.from(seen.data, 'base64'))
+  check('view_document takes a screenshot of the slide on screen', /A screenshot of Writan’s window/.test(seen.text ?? '') && seen.data.length > 1000 && seen.snapshots >= 1, JSON.stringify({ text: seen.text, snapshots: seen.snapshots }))
+  check('a slide that isn’t on screen is left to the drawing', seen.off === null)
+
+  // Clicking a problem shows it: its slide, with its shape picked.
+  await items().filter({ hasText: /title is 14 px lower/ }).locator('.check-text').click()
+  const picked = await page.evaluate(() => ({ active: window.__slides.state.active, frames: window.__slides.state.frames }))
+  check('clicking a problem goes to its slide and picks its shape', picked.active === 2 && picked.frames.length === 1, JSON.stringify(picked))
+
+  // Its button fixes it, and the list follows.
+  const before = await items().count()
+  await items().filter({ hasText: /title is 14 px lower/ }).locator('.check-fix').click()
+  await page.waitForFunction((n) => document.querySelectorAll('.view[data-active=true] .check-item').length === n - 1, before)
+  check('fixing the moved title lines it up', !(await texts()).some((t) => /title is 14 px lower/.test(t)))
+  await items().filter({ hasText: /runs \d+ px past the bottom/ }).locator('.check-fix').click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /past the bottom/.test(el.textContent)))
+  check('fixing the overflow makes the text fit', true)
+  await page.evaluate(() => window.__slides.run({ cmd: 'undo' }))
+  await page.waitForFunction(() => [...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /past the bottom/.test(el.textContent)))
+  check('undo takes a fix back in one step, and the list follows', true)
+
+  // A Word document.
+  await open(page, `${samples}/L1-layout-check.docx`)
+  await page.locator('.view[data-active=true] .docx-page').first().waitFor()
+  await checkLayout()
+  const word = await texts()
+  lists('Word: lists the empty heading', word, /Heading 2 heading is empty/)
+  lists('Word: lists the paragraph in another font', word, /is in Courier New, and the rest of the Normal text/)
+  lists('Word: lists the paragraph in another size', word, /is in 15 pt/)
+  if (shots) await block().screenshot({ path: `${shots}/check-docx.png` })
+  await items().filter({ hasText: /heading is empty/ }).getByRole('button', { name: 'Delete it' }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /heading is empty/.test(el.textContent)))
+  check('Word: deleting the empty heading clears it', true)
+  await items().filter({ hasText: /is in Courier New/ }).getByRole('button', { name: 'Match the rest' }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /Courier New/.test(el.textContent)))
+  check('Word: matching the rest gives the paragraph its style’s font, and the problem goes', true)
+
+  // A workbook.
+  await open(page, `${samples}/L1-layout-check.xlsx`)
+  await page.waitForFunction(() => !!window.__sheets)
+  await checkLayout()
+  const book = await texts()
+  lists('Excel: lists the number stored as text', book, /Sales!B3[\s\S]*1,350 is stored as text/)
+  lists('Excel: leaves an ID with a leading zero alone', book, /00042/, false)
+  lists('Excel: lists the broken reference', book, /Sales!B5[\s\S]*#REF!/)
+  if (shots) await block().screenshot({ path: `${shots}/check-xlsx.png` })
+  await items().filter({ hasText: /1,350/ }).getByRole('button', { name: 'Make it a number' }).click()
+  await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 2, 1)).input === '1350')
+  const sum = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 3, 1)).display)
+  check('Excel: making it a number puts it in the sum', sum === '2550', sum)
+} finally {
+  await done(browser, logs)
+}

@@ -17,8 +17,8 @@
         "title": "Writan",
         "width": 1320,
         "height": 860,
-        "minWidth": 720,
-        "minHeight": 460,
+        "minWidth": 480,
+        "minHeight": 360,
         "center": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
@@ -283,7 +283,12 @@
         ],
         "section": "editors",
         "files": {
-          "/usr/share/keyrings/writan-archive-keyring.gpg": "linux/writan-archive-keyring.gpg"
+          "/usr/share/keyrings/writan-archive-keyring.gpg": "linux/writan-archive-keyring.gpg",
+          "/usr/share/kio/servicemenus/writan-open.desktop": "linux/menus/writan-open.desktop",
+          "/usr/share/kio/servicemenus/writan-open-as-word.desktop": "linux/menus/writan-open-as-word.desktop",
+          "/usr/share/nemo/actions/writan-open.nemo_action": "linux/menus/writan-open.nemo_action",
+          "/usr/share/nemo/actions/writan-open-as-word.nemo_action": "linux/menus/writan-open-as-word.nemo_action",
+          "/usr/share/nautilus-python/extensions/writan.py": "linux/menus/writan-nautilus.py"
         },
         "postInstallScript": "linux/postinst",
         "postRemoveScript": "linux/postrm"
@@ -294,7 +299,12 @@
           "gtk3"
         ],
         "files": {
-          "/etc/pki/rpm-gpg/RPM-GPG-KEY-writan": "linux/RPM-GPG-KEY-writan"
+          "/etc/pki/rpm-gpg/RPM-GPG-KEY-writan": "linux/RPM-GPG-KEY-writan",
+          "/usr/share/kio/servicemenus/writan-open.desktop": "linux/menus/writan-open.desktop",
+          "/usr/share/kio/servicemenus/writan-open-as-word.desktop": "linux/menus/writan-open-as-word.desktop",
+          "/usr/share/nemo/actions/writan-open.nemo_action": "linux/menus/writan-open.nemo_action",
+          "/usr/share/nemo/actions/writan-open-as-word.nemo_action": "linux/menus/writan-open-as-word.nemo_action",
+          "/usr/share/nautilus-python/extensions/writan.py": "linux/menus/writan-nautilus.py"
         },
         "postInstallScript": "linux/rpm-postinst",
         "postRemoveScript": "linux/rpm-postrm"

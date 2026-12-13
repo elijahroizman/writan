@@ -2517,7 +2517,7 @@ fn strip_rel_attrs(el: &mut Element) {
 
 /// Removes `r:*` relationship attributes from raw XML inside a copied frame (except chart parts
 /// already validated by `visit_clipboard_charts`).
-fn strip_raw_rel_attrs(f: &mut Frame) {
+pub(super) fn strip_raw_rel_attrs(f: &mut Frame) {
     fn para(p: &mut Paragraph) {
         for i in &mut p.content {
             if let Inline::Raw { xml } = i {
@@ -2603,7 +2603,7 @@ fn strip_ids(o: &Origin) -> Origin {
 
 /// Every origin in a frame and what it holds, in a fixed order: the frame's, then its text's,
 /// table's or children's.
-fn for_each_origin(f: &mut Frame, cb: &mut dyn FnMut(&mut Origin)) {
+pub(super) fn for_each_origin(f: &mut Frame, cb: &mut dyn FnMut(&mut Origin)) {
     fn paragraph(p: &mut Paragraph, cb: &mut dyn FnMut(&mut Origin)) {
         cb(&mut p.origin);
         for i in &mut p.content {
@@ -2680,7 +2680,7 @@ fn drop_ns_decls(el: &mut Element) {
 }
 
 /// Every picture in a frame, including pictures inside nested groups.
-fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
+pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
     match &mut f.content {
         FrameContent::Picture { image } => cb(image),
         FrameContent::Group { frames } => frames.iter_mut().for_each(|f| for_each_picture(f, cb)),

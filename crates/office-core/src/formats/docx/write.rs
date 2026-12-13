@@ -50,6 +50,11 @@ pub fn write(doc: &Document) -> Result<Package> {
     for b in blocks {
         write_block(b, &mut ctx, &mut els)?;
     }
+    // Paragraph ids (`w14:paraId`) are declared once, on the root, as Word does, and marked
+    // ignorable for readers that don't know them.
+    if els.iter().any(uses_w14) {
+        declare_ignorable(&mut root, "w14", ns::W14);
+    }
     let body = root.child_or_insert(ns::W, "body");
     let at = body.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns::W, "sectPr"))).unwrap_or(body.children.len());
     body.children.splice(at..at, els.into_iter().map(Node::Element));
@@ -59,6 +64,39 @@ pub fn write(doc: &Document) -> Result<Package> {
     put_if_changed(&mut out.pkg, &main, XmlDoc::new(root), types::DOCX_MAIN)?;
     doc.properties.write(&mut out.pkg)?;
     Ok(std::mem::take(&mut out.pkg))
+}
+
+/// Whether a paragraph in `el` (a paragraph or a table) has a `w14:` attribute.
+fn uses_w14(el: &Element) -> bool {
+    if el.is(ns::W, "p") {
+        return el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
+    }
+    el.is(ns::W, "tbl")
+        && el.elements().filter(|e| e.is(ns::W, "tr")).flat_map(|tr| tr.elements()).flat_map(|tc| tc.elements()).any(uses_w14)
+}
+
+/// Declares `prefix` for `uri` on a part's root if nothing there does, and lists it in
+/// `mc:Ignorable`.
+fn declare_ignorable(root: &mut Element, prefix: &str, uri: &str) {
+    let declared = root.attrs.iter().any(|a| a.is_ns_decl() && a.value == uri);
+    if !declared {
+        // A prefix the file already uses for something else keeps its meaning: this one gets
+        // another, which every element then uses.
+        let taken = |p: &str| root.attrs.iter().any(|a| a.is_ns_decl() && a.prefix.is_some() && &*a.local == p);
+        let free = (0..).map(|n| if n == 0 { prefix.to_string() } else { format!("{prefix}x{n}") }).find(|p| !taken(p)).unwrap();
+        root.declare(Some(&free), uri);
+    }
+    let Some(p) = root.attrs.iter().find(|a| a.is_ns_decl() && a.value == uri && a.prefix.is_some()).map(|a| a.local.to_string()) else {
+        return;
+    };
+    if !root.attrs.iter().any(|a| a.is_ns_decl() && a.value == ns::MC) {
+        root.declare(Some("mc"), ns::MC);
+    }
+    let now = root.attr_ns(ns::MC, "Ignorable").unwrap_or("").to_string();
+    if !now.split_whitespace().any(|x| x == p) {
+        let list = if now.trim().is_empty() { p } else { format!("{} {p}", now.trim()) };
+        root.set_attr(ns::MC, "Ignorable", list);
+    }
 }
 
 /// `blocks` as Word markup for another part of the package than the document (a header, a

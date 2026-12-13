@@ -12,6 +12,7 @@ src/engine/wasm
 src/lib/pdf/wasm
 src/math/wasm
 src/engine/ppt/wasm
+src/lib/images/wasm
 .cache
 src/collab/wasm
 dist-web

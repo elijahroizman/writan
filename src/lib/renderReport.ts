@@ -3,7 +3,7 @@
 // local preview, shows exactly what would go, and only its Send button calls `sendRenderReport`.
 
 import JSZip from 'jszip'
-import { canvasPng, captureElement } from './capture'
+import { canScreenshot, canvasPng, capture } from './capture'
 import { basename, isLinux, isMac, isTauri, isWeb, isWindows } from './platform'
 import type { DocTab } from '../state/workspace'
 import { getEditor, useWorkspace } from '../state/workspace'
@@ -80,17 +80,19 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
   }
 
   const target = editorElement(tabId)
-  // Scale 2 matches a Retina screen and keeps small text legible; larger screenshots cost memory
-  // without helping reproduce the layout.
-  const scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-  const canvas = await captureElement(target, {
-    scale,
-    locate: (clone) => clone.querySelector<HTMLElement>(reportSelector(tabId)),
-    // Other people's presence is collaboration UI, not the document's rendering, and their
-    // caret tags carry names. Peer selections/boxes are ephemeral too, so none of it belongs
-    // in a privacy-minimized report.
-    ignoreElements: (el) => el instanceof Element && !!el.closest('.peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots'),
-  })
+  const canvas = canScreenshot
+    ? await capture(target, {
+        // Scale 2 matches a Retina screen and keeps small text legible; larger screenshots cost
+        // memory without helping reproduce the layout.
+        scale: Math.min(2, Math.max(1, window.devicePixelRatio || 1)),
+        // This dialog covers the document while it asks. Other people's presence is
+        // collaboration UI, not the document's rendering, and their caret tags carry names, so
+        // none of it belongs in a privacy-minimized report.
+        hide: '.modal-backdrop:has(.render-report-dialog), .peer-caret, .peer-box, .peer-sel, .peer-tags, .peer-dots',
+      })
+    : // A browser can't take a screenshot of its page: the editor draws what it shows instead.
+      await editor?.preview?.()
+  if (!canvas) throw new Error('This document can’t be pictured here. Use the desktop app to report it.')
   const screenshot = await canvasPng(canvas)
   return {
     tabId,

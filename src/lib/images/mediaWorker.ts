@@ -1,10 +1,9 @@
 /// <reference lib="webworker" />
-// Off-main-thread media decoding and raster conversion: TIFF (UTIF.js, loaded on demand),
-// EMF/WMF metafiles (emf-converter, loaded on demand), and native raster-to-PNG/JPEG conversion.
-// Small TIFFs and metafiles skip it (see tiff.ts and metafile.ts).
+// Off-main-thread media decoding and raster conversion: large TIFFs and EMF/WMF metafiles
+// (crates/office-images-wasm, loaded on demand), and native raster-to-PNG/JPEG conversion.
+// Small TIFFs and metafiles run inline (see tiff.ts and metafile.ts).
 
-import { convertMetafile } from './metafileSvg'
-import { decodeTiffPixels } from './tiffPixels'
+import { convertMetafileWasm, decodeTiffToPngWasm, decodeTiffWasm } from './wasmLoader'
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04
 const ALPHA_MASK = IS_LITTLE_ENDIAN ? 0xff000000 : 0x000000ff
@@ -33,40 +32,15 @@ function isOpaqueCanvas(ctx: OffscreenCanvasRenderingContext2D, width: number, h
   return true
 }
 
-/** The bytes' own buffer when they fill it (as a transferred copy does), so nothing is copied again. */
-function ownBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.slice().buffer
-}
-
-/** Pixels no bigger than `maxSize` along the longer side, or null when this worker can't shrink them. */
-async function shrink(data: Uint8ClampedArray<ArrayBuffer>, width: number, height: number, maxSize: number): Promise<ImageData | null> {
-  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return null
-  const scale = maxSize / Math.max(width, height)
-  const w = Math.max(1, Math.round(width * scale))
-  const h = Math.max(1, Math.round(height * scale))
-  try {
-    const bitmap = await createImageBitmap(new ImageData(data, width, height), { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-    try {
-      const ctx = canvas.getContext('2d')!
-      ctx.drawImage(bitmap, 0, 0)
-      return ctx.getImageData(0, 0, bitmap.width, bitmap.height)
-    } finally {
-      bitmap.close()
-      canvas.width = canvas.height = 0
-    }
-  } catch {
-    return null
-  }
-}
-
 export type MediaWorkerReq =
   | { id: number; kind: 'tiff'; bytes: Uint8Array; maxSize?: number }
+  | { id: number; kind: 'tiffPng'; bytes: Uint8Array }
   | { id: number; kind: 'metafile'; bytes: Uint8Array }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array; mime: string; photo: boolean }
 
 export type MediaWorkerRes =
   | { id: number; kind: 'tiff'; data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }
+  | { id: number; kind: 'tiffPng'; bytes: Uint8Array<ArrayBuffer>; width: number; height: number }
   | { id: number; kind: 'metafile'; svg: Uint8Array<ArrayBuffer> | null; width: number; height: number }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png' | 'image/jpeg'; width: number; height: number }
   /** createImageBitmap refused the bytes: the main thread's would too. */
@@ -78,17 +52,19 @@ self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
   try {
     switch (msg.kind) {
       case 'tiff': {
-        const decoded = await decodeTiffPixels(ownBuffer(msg.bytes))
-        const small = msg.maxSize && Math.max(decoded.width, decoded.height) > msg.maxSize ? await shrink(decoded.data, decoded.width, decoded.height, msg.maxSize) : null
-        const { data, width, height } = small ?? decoded
-        const owned = data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : new Uint8ClampedArray(data)
-        const res: MediaWorkerRes = { id: msg.id, kind: 'tiff', data: owned, width, height }
-        self.postMessage(res, [owned.buffer])
+        const decoded = await decodeTiffWasm(msg.bytes, msg.maxSize)
+        const res: MediaWorkerRes = { id: msg.id, kind: 'tiff', ...decoded }
+        self.postMessage(res, [decoded.data.buffer])
+        return
+      }
+      case 'tiffPng': {
+        const encoded = await decodeTiffToPngWasm(msg.bytes)
+        const res: MediaWorkerRes = { id: msg.id, kind: 'tiffPng', ...encoded }
+        self.postMessage(res, [encoded.bytes.buffer])
         return
       }
       case 'metafile': {
-        // The bytes were transferred here, so emf-converter can read them as they are.
-        const drawn = await convertMetafile(msg.bytes)
+        const drawn = await convertMetafileWasm(msg.bytes)
         const res: MediaWorkerRes = drawn ? { id: msg.id, kind: 'metafile', ...drawn } : { id: msg.id, kind: 'metafile', svg: null, width: 0, height: 0 }
         self.postMessage(res, drawn ? [drawn.svg.buffer] : [])
         return

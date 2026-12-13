@@ -19,6 +19,27 @@ const commit = (() => {
 const host = process.env.TAURI_DEV_HOST
 /** The web build for guests of a shared document (`npm run build:web`, docs/internals/web.md). */
 const web = process.env.VITE_WEB === '1'
+/** A build for macOS or Windows: Tauri passes the platform to `npm run build` (src/lib/ocr/system.ts). */
+const systemOcr = !web && ['darwin', 'windows'].includes(process.env.TAURI_ENV_PLATFORM ?? '')
+
+/**
+ * macOS and Windows read scans with the system's own text recognition (src/lib/ocr/system.ts), so
+ * their builds get tesseractStub.ts wherever tesseract.ts is imported, and carry neither
+ * Tesseract's engine nor its English data.
+ */
+function systemOcrBuild(): Plugin {
+  const tesseract = resolve(import.meta.dirname, 'src/lib/ocr/tesseract.ts')
+  const stub = resolve(import.meta.dirname, 'src/lib/ocr/tesseractStub.ts')
+  return {
+    name: 'writan:system-ocr',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!systemOcr || !/[/\\]tesseract(\.ts)?$/.test(source)) return null
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
+      return resolved && normalize(resolved.id) === tesseract ? stub : null
+    },
+  }
+}
 
 /**
  * Plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist).
@@ -27,7 +48,7 @@ const web = process.env.VITE_WEB === '1'
  * /plugins/<id>/.
  */
 function servePlugins(): Plugin {
-  const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' }
+  const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm' }
   const middleware = (req: { url?: string }, res: import('node:http').ServerResponse, next: () => void) => {
     const m = /^\/plugins\/([a-z0-9-]+)\/([^?#]+)/.exec(req.url ?? '')
     if (!m) return next()
@@ -187,7 +208,7 @@ function bundledPlugins(): Plugin {
 }
 
 /** The Office engines' WebAssembly, built from crates/ by scripts/engine.mjs. */
-const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/math/wasm']
+const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/lib/images/wasm', 'src/math/wasm']
 
 /** A changed frontend's build (`npm run frontend`, scripts/frontend.mjs), loaded into the installed app. */
 const changedFrontend = process.env.WRITAN_FRONTEND === '1'
@@ -245,8 +266,8 @@ function frontendManifest(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  plugins: [react(), systemOcrBuild(), servePlugins(), bundledPlugins(), ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()])],
+  define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
     alias: {
@@ -269,6 +290,8 @@ export default defineConfig({
     target: 'safari16.4',
     chunkSizeWarningLimit: 4000,
     sourcemap: false,
+    // The desktop app also has headless.html, the page `writan check` and `writan render` load.
+    rollupOptions: web ? undefined : { input: { main: resolve(import.meta.dirname, 'index.html'), headless: resolve(import.meta.dirname, 'headless.html') } },
   },
   worker: { format: 'es' },
 })

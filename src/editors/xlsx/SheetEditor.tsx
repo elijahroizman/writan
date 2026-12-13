@@ -28,11 +28,13 @@ import {
   Trash2,
   Underline,
   WrapText,
+  History,
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, ColorButton, InspectorBlocks, Tools } from '../blocks'
+import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
@@ -50,6 +52,7 @@ import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
 import './sheets.css'
+import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
@@ -558,6 +561,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
+        {
+          label: 'History',
+          icon: <History size={14} />,
+          separatorBefore: true,
+          onSelect: () => {
+            const name = engine.sheets[sheet]?.name
+            if (name) showPartHistory(tab.id, { kind: 'range', sheet: name, ...range })
+          },
+        },
         { label: 'Clear', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => run({ cmd: 'clear', sheet, range }) },
       ],
     })
@@ -1020,6 +1032,7 @@ const SheetInspector = memo(function SheetInspector({
         ),
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
+        check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
             <p className="ed-empty">{path ? path.replace(/^\/Users\/[^/]+/, '~') : 'Not saved yet'}</p>

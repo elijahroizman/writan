@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
@@ -7,6 +7,7 @@ import { focusActiveEditorIfIdle } from '../lib/editorFocus'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
+import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
 import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
@@ -38,6 +39,7 @@ import type { MenuEntry } from './ui'
 import { Button, Checkbox, ChoiceTiles, IconButton, KindIcon, LinkButton, Logo, Modal, PillTabs, PopoverMenu, Segmented, SettingsRow, SettingsSection, Spinner, Switch, TextField } from './ui'
 
 const LicensesPage = lazy(() => import('./Licenses'))
+const ComputersPage = lazy(() => import('./ComputersSettings').then((m) => ({ default: m.ComputersPage })))
 
 const DELAYS = [
   { value: '1', label: '1 sec' },
@@ -67,6 +69,8 @@ const PAGES: PageDef[] = [
   { id: 'sidebars', group: 'Documents', label: 'Sidebars', icon: <PanelRight {...ic} />, keywords: 'inspector blocks sections panels order hide show customise customize' },
   { id: 'ocr', group: 'Documents', label: 'Scanned PDFs', icon: <ScanText {...ic} />, keywords: 'ocr text recognition languages scans pdf' },
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address messages' },
+  // Files on the person's other computers need the app, which reaches them.
+  ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
   { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex images formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
@@ -128,7 +132,7 @@ export default function SettingsPanel() {
         // Add theme and the theme editor (with its color picking) close themselves first.
         const target = e.target instanceof Element ? e.target : null
         // So does an open menu (a theme's ⋯).
-        if (document.querySelector('.add-theme, .menu-backdrop') || target?.closest('[data-theme-editor]') || document.documentElement.classList.contains('theme-picking')) return
+        if (document.querySelector('.add-theme, .menu-backdrop, .pair-dialog') || target?.closest('[data-theme-editor]') || document.documentElement.classList.contains('theme-picking')) return
         e.stopPropagation()
         setOpen(false)
       }
@@ -236,8 +240,13 @@ export default function SettingsPanel() {
               {page === 'autosave' && <AutosavePage />}
               {page === 'history' && <HistoryPage />}
               {page === 'sidebars' && <SidebarsPage />}
-              {page === 'ocr' && <OfflineOcr />}
+              {page === 'ocr' && (SYSTEM_OCR ? <SystemOcr /> : <OfflineOcr />)}
               {page === 'ai' && <AiPage />}
+              {page === 'computers' && (
+                <Suspense fallback={<Spinner />}>
+                  <ComputersPage />
+                </Suspense>
+              )}
               {page === 'plugins' && <PluginsPage />}
               {page === 'updates' && <UpdatesPage />}
               {page === 'about' && <AboutPage />}
@@ -302,6 +311,44 @@ function UsageDataRow() {
     >
       <Switch checked={on} onChange={setAnalytics} label="Help make Writan better" />
     </SettingsRow>
+  )
+}
+
+/** macOS and Windows read scans with their own recognition, in the languages chosen here. */
+function SystemOcr() {
+  const { selectedLangs, setSelectedLangs } = useOcrPacks()
+  // Only the languages the system reads. Every language shows outside the app, which has no system to ask.
+  const [tags, setTags] = useState<string[]>()
+  useEffect(() => {
+    if (isTauri) void systemLanguages().then(setTags, () => {})
+  }, [])
+  const packs = tags ? OCR_PACK_CATALOG.filter((pack) => systemReads(pack.code, tags)) : isTauri ? [] : OCR_PACK_CATALOG
+  const shown = selectedLangs.filter((code) => packs.some((pack) => pack.code === code))
+  return (
+    <SettingsSection
+      title="Languages"
+      hint={`Writan reads the text of scanned pages with the text recognition built into ${isMac ? 'macOS' : 'Windows'}.`}
+      data-testid="settings-ocr-packs"
+      aria-label="Text in scanned PDFs"
+    >
+      {packs.map((pack) => {
+        const selected = selectedLangs.includes(pack.code)
+        return (
+          <SettingsRow
+            key={pack.code}
+            label={
+              <Checkbox
+                checked={selected}
+                disabled={selected && shown.length === 1}
+                label={pack.name}
+                onChange={(on) => setSelectedLangs(on ? [...selectedLangs, pack.code] : selectedLangs.filter((code) => code !== pack.code))}
+              />
+            }
+            hint={pack.nativeName !== pack.name && <bdi>{pack.nativeName}</bdi>}
+          />
+        )
+      })}
+    </SettingsSection>
   )
 }
 
@@ -980,10 +1027,11 @@ function AppearancePage() {
   const custom = useAppearance((s) => s.custom)
   const { remove } = useAppearance.getState()
   const published = useAppearance((s) => s.published)
+  const omarchy = useAppearance((s) => s.omarchy)
   const themesDir = useAppearance((s) => s.themesDir)
   const realPages = useAppearance((s) => s.realPages)
   const [adding, setAdding] = useState(false)
-  const themes = allThemes(custom, published)
+  const themes = allThemes(custom, published, omarchy)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
 
   return (
@@ -1141,7 +1189,7 @@ function InterfaceSection() {
 }
 
 const newThemeId = () => `custom-${Math.random().toString(36).slice(2, 8)}`
-const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, background: undefined })
+const copyOf = (theme: ThemeDef): ThemeDef => ({ ...structuredClone(theme), id: newThemeId(), name: `${theme.name} copy`.slice(0, 48), custom: true, published: undefined, omarchy: undefined, background: undefined })
 
 async function deleteTheme(theme: ThemeDef, remove: (id: string) => void) {
   const detail = theme.published

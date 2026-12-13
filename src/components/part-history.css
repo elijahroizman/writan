@@ -1,0 +1,134 @@
+/* One part's history in the right-hand panel (PartHistory.tsx). */
+
+.ph-center {
+  display: grid;
+  place-items: center;
+  min-height: 80px;
+}
+
+.ph-preview {
+  max-height: 46vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+}
+
+.ph-preview[data-kind='slide'] {
+  padding: 6px;
+}
+
+.ph-text {
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Words the version has and the document doesn't: they come back on restore. */
+.ph-was {
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: inherit;
+}
+
+/* Words the document has and the version doesn't: they go. */
+.ph-now {
+  color: var(--fg-faint);
+  text-decoration-color: var(--fg-faint);
+}
+
+/* A word that goes right next to the one that comes back. */
+.ph-was + .ph-now,
+.ph-now + .ph-was {
+  margin-left: 0.25em;
+}
+
+.ph-slide {
+  display: grid;
+  place-items: center;
+  min-height: 60px;
+}
+
+.ph-slide .slide-preview {
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.ph-cells-scroll {
+  overflow-x: auto;
+}
+
+.ph-cells {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ph-cells th,
+.ph-cells td {
+  max-width: 120px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ph-cells th {
+  color: var(--fg-faint);
+  font-weight: 400;
+}
+
+.ph-cells td[data-differs] {
+  background: var(--accent-soft);
+}
+
+.ph-more {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.ph-when {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.ph-when > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The timeline in a narrow column: no count, which the ticks already show. */
+.ph .vh-time {
+  gap: 2px;
+}
+
+.ph .vh-count {
+  display: none;
+}
+
+.ph-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ph-reading {
+  font-size: 12px;
+}
+
+.ph-message {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--danger);
+  font-size: 12px;
+}

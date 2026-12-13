@@ -81,7 +81,7 @@ try {
           case 'take_pending_opens': {
             if (opened) return []
             opened = true
-            return ['/docs/rot.pdf']
+            return [{ path: '/docs/rot.pdf' }]
           }
           case 'plugin:dialog|save':
             return null
