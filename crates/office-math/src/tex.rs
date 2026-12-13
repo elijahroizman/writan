@@ -7,13 +7,13 @@
 use std::collections::HashMap;
 
 use crate::node::*;
-use crate::omml::operator_class;
+use crate::omml::{is_large_op, operator_class};
 use crate::symbols;
 
-#[derive(Clone, Debug, PartialEq)]
-enum Tok {
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Tok<'a> {
     /// A control sequence, without its backslash.
-    Cs(String),
+    Cs(&'a str),
     Char(char),
     Open,
     Close,
@@ -34,65 +34,113 @@ pub fn parse(src: &str, display: bool) -> Result<Math, String> {
     Ok(Math { root, display, tag })
 }
 
-fn tokenize(src: &str) -> Vec<Tok> {
-    let chars: Vec<char> = src.chars().collect();
-    let mut out = Vec::with_capacity(chars.len());
+fn tokenize(src: &str) -> Vec<Tok<'_>> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2 + 8);
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '\\' => {
-                if i >= chars.len() {
-                    out.push(Tok::Cs(String::new()));
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\\' => {
+                i += 1;
+                if i >= bytes.len() {
+                    out.push(Tok::Cs(""));
                     continue;
                 }
-                if chars[i].is_ascii_alphabetic() {
+                if bytes[i].is_ascii_alphabetic() {
                     let start = i;
-                    while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
                         i += 1;
                     }
-                    out.push(Tok::Cs(chars[start..i].iter().collect()));
+                    out.push(Tok::Cs(&src[start..i]));
                     // Spaces after a control word end it.
-                    while i < chars.len() && chars[i].is_whitespace() {
-                        i += 1;
+                    while i < bytes.len() {
+                        if bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        } else if bytes[i] >= 0x80 {
+                            let ch = src[i..].chars().next().unwrap();
+                            if !ch.is_whitespace() {
+                                break;
+                            }
+                            i += ch.len_utf8();
+                        } else {
+                            break;
+                        }
                     }
                 } else {
-                    out.push(Tok::Cs(chars[i].to_string()));
-                    i += 1;
+                    let ch = src[i..].chars().next().unwrap();
+                    let end = i + ch.len_utf8();
+                    out.push(Tok::Cs(&src[i..end]));
+                    i = end;
                 }
             }
-            '{' => out.push(Tok::Open),
-            '}' => out.push(Tok::Close),
-            '^' => out.push(Tok::Sup),
-            '_' => out.push(Tok::Sub),
-            '&' => out.push(Tok::Amp),
-            '#' if i < chars.len() && chars[i].is_ascii_digit() => {
-                out.push(Tok::Param(chars[i] as u8 - b'0'));
+            b'{' => {
+                out.push(Tok::Open);
                 i += 1;
             }
-            '%' => {
-                while i < chars.len() && chars[i] != '\n' {
+            b'}' => {
+                out.push(Tok::Close);
+                i += 1;
+            }
+            b'^' => {
+                out.push(Tok::Sup);
+                i += 1;
+            }
+            b'_' => {
+                out.push(Tok::Sub);
+                i += 1;
+            }
+            b'&' => {
+                out.push(Tok::Amp);
+                i += 1;
+            }
+            b'#' if i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() => {
+                out.push(Tok::Param(bytes[i + 1] - b'0'));
+                i += 2;
+            }
+            b'%' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'\n' {
                     i += 1;
                 }
             }
-            c if c.is_whitespace() => {
-                while i < chars.len() && chars[i].is_whitespace() {
+            b' ' | b'\t' | b'\n' | b'\r' => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                     i += 1;
                 }
                 out.push(Tok::Space);
             }
-            c => out.push(Tok::Char(c)),
+            b if b < 0x80 => {
+                out.push(Tok::Char(b as char));
+                i += 1;
+            }
+            _ => {
+                let ch = src[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+                if ch.is_whitespace() {
+                    while i < bytes.len() {
+                        let n = src[i..].chars().next().unwrap();
+                        if !n.is_whitespace() {
+                            break;
+                        }
+                        i += n.len_utf8();
+                    }
+                    out.push(Tok::Space);
+                } else {
+                    out.push(Tok::Char(ch));
+                }
+            }
         }
     }
     out
 }
 
 #[derive(Clone)]
-struct Macro {
+struct Macro<'a> {
     args: u8,
-    default: Option<Vec<Tok>>,
-    body: Vec<Tok>,
+    default: Option<Vec<Tok<'a>>>,
+    body: Vec<Tok<'a>>,
 }
 
 /// What ends a list being read.
@@ -125,11 +173,11 @@ struct RowRead {
     line_above: Line,
 }
 
-struct Parser {
+struct Parser<'a> {
     /// Tokens still to read, last first.
-    toks: Vec<Tok>,
-    macros: HashMap<String, Macro>,
-    envs: HashMap<String, (u8, Vec<Tok>, Vec<Tok>)>,
+    toks: Vec<Tok<'a>>,
+    macros: HashMap<&'a str, Macro<'a>>,
+    envs: HashMap<String, (u8, Vec<Tok<'a>>, Vec<Tok<'a>>)>,
     colors: HashMap<String, u32>,
     state: State,
     expansions: usize,
@@ -144,8 +192,8 @@ const MAX_EXPANSIONS: usize = 10_000;
 /// costs about 10 KB of stack in a release build; real equations nest a few levels.
 const MAX_DEPTH: usize = 50;
 
-impl Parser {
-    fn new(src: &str) -> Parser {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str) -> Parser<'a> {
         let mut toks = tokenize(src);
         toks.reverse();
         Parser {
@@ -162,35 +210,35 @@ impl Parser {
 
     // ---- reading tokens ----
 
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.last()
+    fn peek(&self) -> Option<Tok<'a>> {
+        self.toks.last().copied()
     }
 
-    fn next(&mut self) -> Option<Tok> {
+    fn next(&mut self) -> Option<Tok<'a>> {
         self.toks.pop()
     }
 
-    fn push_front(&mut self, toks: &[Tok]) {
-        self.toks.extend(toks.iter().rev().cloned());
+    fn push_front(&mut self, toks: &[Tok<'a>]) {
+        self.toks.extend(toks.iter().rev().copied());
     }
 
     fn skip_spaces(&mut self) {
-        while self.peek() == Some(&Tok::Space) {
+        while self.peek() == Some(Tok::Space) {
             self.toks.pop();
         }
     }
 
-    fn peek_nonspace(&mut self) -> Option<&Tok> {
+    fn peek_nonspace(&mut self) -> Option<Tok<'a>> {
         self.skip_spaces();
         self.peek()
     }
 
     fn is_char(&mut self, c: char) -> bool {
-        self.peek_nonspace() == Some(&Tok::Char(c))
+        self.peek_nonspace() == Some(Tok::Char(c))
     }
 
     /// A macro argument as tokens: a braced group without its braces, or one token.
-    fn arg_toks(&mut self) -> Result<Vec<Tok>, String> {
+    fn arg_toks(&mut self) -> Result<Vec<Tok<'a>>, String> {
         self.skip_spaces();
         match self.next() {
             Some(Tok::Open) => self.group_toks(),
@@ -200,7 +248,7 @@ impl Parser {
     }
 
     /// Tokens up to the matching closing brace (the opening one already read).
-    fn group_toks(&mut self) -> Result<Vec<Tok>, String> {
+    fn group_toks(&mut self) -> Result<Vec<Tok<'a>>, String> {
         let mut depth = 0;
         let mut out = Vec::new();
         loop {
@@ -221,7 +269,7 @@ impl Parser {
     }
 
     /// An optional `[...]` argument as tokens.
-    fn opt_toks(&mut self) -> Option<Vec<Tok>> {
+    fn opt_toks(&mut self) -> Option<Vec<Tok<'a>>> {
         if !self.is_char('[') {
             return None;
         }
@@ -254,7 +302,7 @@ impl Parser {
     }
 
     /// Reads tokens as math in a group of their own.
-    fn sub_parse(&mut self, toks: Vec<Tok>) -> Result<Node, String> {
+    fn sub_parse(&mut self, toks: Vec<Tok<'a>>) -> Result<Node, String> {
         let saved = std::mem::take(&mut self.toks);
         let saved_tag = self.tag.take();
         self.toks = toks;
@@ -265,6 +313,24 @@ impl Parser {
         self.toks = saved;
         self.tag = saved_tag;
         r.map(group_node)
+    }
+
+    /// Parses synthesized TeX source (`\ce`, `\pu`, `empheq`) with the current state and depth.
+    fn parse_nested(&mut self, src: &str) -> Result<Node, String> {
+        let mut sub = Parser::new(src);
+        sub.state = self.state;
+        sub.expansions = self.expansions;
+        sub.depth = self.depth;
+        if !self.colors.is_empty() {
+            sub.colors = self.colors.clone();
+        }
+        let mut tag = None;
+        let r = sub.top(&mut tag);
+        self.expansions = sub.expansions;
+        if self.tag.is_none() {
+            self.tag = tag;
+        }
+        r
     }
 
     /// A user macro at the head of the input, read as a whole argument: in `\frac\foo2` the
@@ -294,7 +360,6 @@ impl Parser {
             None => Err("Missing argument".into()),
             // One token: `\frac12` is a half.
             Some(Tok::Char(c)) if c.is_ascii_digit() => {
-                let c = *c;
                 self.next();
                 Ok(self.digit(c))
             }
@@ -376,88 +441,85 @@ impl Parser {
                     self.next();
                     break;
                 }
-                Some(Tok::Cs(cs)) => {
-                    let cs = cs.clone();
-                    match cs.as_str() {
-                        "\\" | "cr" | "newline" | "end" if stop == Stop::Cell => break,
-                        "right" if stop == Stop::Right => break,
-                        "over" | "atop" | "choose" | "above" | "brace" | "brack" => {
-                            self.next();
-                            let rule = if cs == "above" {
-                                Some(self.dimen()?)
-                            } else if cs == "over" {
-                                None
-                            } else {
-                                Some(0.0)
-                            };
-                            infix = Some((
-                                std::mem::take(&mut out),
-                                match cs.as_str() {
-                                    "choose" => "()",
-                                    "brace" => "{}",
-                                    "brack" => "[]",
-                                    _ => "",
-                                },
-                                rule,
-                            ));
-                            continue;
-                        }
-                        "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
-                            self.next();
-                            let style = match cs.as_str() {
-                                "displaystyle" => MathStyle::Display,
-                                "textstyle" => MathStyle::Text,
-                                "scriptstyle" => MathStyle::Script,
-                                _ => MathStyle::ScriptScript,
-                            };
-                            let rest = self.list(stop)?;
-                            out.push(Node::Style { style: Some(style), color: None, scale: None, body: Box::new(Node::row(rest)) });
-                            break;
-                        }
-                        "tiny" | "Tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize" | "large" | "Large" | "LARGE" | "huge"
-                        | "Huge" => {
-                            self.next();
-                            let scale = match cs.as_str() {
-                                "tiny" | "Tiny" => 0.5,
-                                "scriptsize" => 0.7,
-                                "footnotesize" => 0.8,
-                                "small" => 0.9,
-                                "normalsize" => 1.0,
-                                "large" => 1.2,
-                                "Large" => 1.44,
-                                "LARGE" => 1.73,
-                                "huge" => 2.07,
-                                _ => 2.49,
-                            };
-                            let rest = self.list(stop)?;
-                            out.push(Node::Style { style: None, color: None, scale: Some(scale), body: Box::new(Node::row(rest)) });
-                            break;
-                        }
-                        "color" => {
-                            self.next();
-                            let color = self.color_arg()?;
-                            let rest = self.list(stop)?;
-                            out.push(Node::Style { style: None, color, scale: None, body: Box::new(Node::row(rest)) });
-                            break;
-                        }
-                        "rm" | "rmfamily" | "it" | "itshape" | "bf" | "bfseries" | "sf" | "sffamily" | "tt" | "ttfamily" | "cal"
-                        | "mit" | "frak" | "Bbb" | "bold" | "upshape" | "mdseries" => {
-                            self.next();
-                            self.state.variant = Some(match cs.as_str() {
-                                "rm" | "rmfamily" | "upshape" | "mdseries" => Variant::Normal,
-                                "it" | "itshape" | "mit" => Variant::Italic,
-                                "bf" | "bfseries" | "bold" => Variant::Bold,
-                                "sf" | "sffamily" => Variant::SansSerif,
-                                "tt" | "ttfamily" => Variant::Monospace,
-                                "cal" => Variant::Script,
-                                "frak" => Variant::Fraktur,
-                                _ => Variant::DoubleStruck,
-                            });
-                            continue;
-                        }
-                        _ => {}
+                Some(Tok::Cs(cs)) => match cs {
+                    "\\" | "cr" | "newline" | "end" if stop == Stop::Cell => break,
+                    "right" if stop == Stop::Right => break,
+                    "over" | "atop" | "choose" | "above" | "brace" | "brack" => {
+                        self.next();
+                        let rule = if cs == "above" {
+                            Some(self.dimen()?)
+                        } else if cs == "over" {
+                            None
+                        } else {
+                            Some(0.0)
+                        };
+                        infix = Some((
+                            std::mem::take(&mut out),
+                            match cs {
+                                "choose" => "()",
+                                "brace" => "{}",
+                                "brack" => "[]",
+                                _ => "",
+                            },
+                            rule,
+                        ));
+                        continue;
                     }
-                }
+                    "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
+                        self.next();
+                        let style = match cs {
+                            "displaystyle" => MathStyle::Display,
+                            "textstyle" => MathStyle::Text,
+                            "scriptstyle" => MathStyle::Script,
+                            _ => MathStyle::ScriptScript,
+                        };
+                        let rest = self.list(stop)?;
+                        out.push(Node::Style { style: Some(style), color: None, scale: None, body: Box::new(Node::row(rest)) });
+                        break;
+                    }
+                    "tiny" | "Tiny" | "scriptsize" | "footnotesize" | "small" | "normalsize" | "large" | "Large" | "LARGE" | "huge"
+                    | "Huge" => {
+                        self.next();
+                        let scale = match cs {
+                            "tiny" | "Tiny" => 0.5,
+                            "scriptsize" => 0.7,
+                            "footnotesize" => 0.8,
+                            "small" => 0.9,
+                            "normalsize" => 1.0,
+                            "large" => 1.2,
+                            "Large" => 1.44,
+                            "LARGE" => 1.73,
+                            "huge" => 2.07,
+                            _ => 2.49,
+                        };
+                        let rest = self.list(stop)?;
+                        out.push(Node::Style { style: None, color: None, scale: Some(scale), body: Box::new(Node::row(rest)) });
+                        break;
+                    }
+                    "color" => {
+                        self.next();
+                        let color = self.color_arg()?;
+                        let rest = self.list(stop)?;
+                        out.push(Node::Style { style: None, color, scale: None, body: Box::new(Node::row(rest)) });
+                        break;
+                    }
+                    "rm" | "rmfamily" | "it" | "itshape" | "bf" | "bfseries" | "sf" | "sffamily" | "tt" | "ttfamily" | "cal" | "mit"
+                    | "frak" | "Bbb" | "bold" | "upshape" | "mdseries" => {
+                        self.next();
+                        self.state.variant = Some(match cs {
+                            "rm" | "rmfamily" | "upshape" | "mdseries" => Variant::Normal,
+                            "it" | "itshape" | "mit" => Variant::Italic,
+                            "bf" | "bfseries" | "bold" => Variant::Bold,
+                            "sf" | "sffamily" => Variant::SansSerif,
+                            "tt" | "ttfamily" => Variant::Monospace,
+                            "cal" => Variant::Script,
+                            "frak" => Variant::Fraktur,
+                            _ => Variant::DoubleStruck,
+                        });
+                        continue;
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             if let Some(n) = self.atom()? {
@@ -498,21 +560,21 @@ impl Parser {
                 row.tag = Some(t);
             }
             row.cells.push(Node::row(cell));
-            match self.peek().cloned() {
+            match self.peek() {
                 Some(Tok::Amp) => {
                     self.next();
                 }
-                Some(Tok::Cs(cs)) if cs == "\\" || cs == "cr" || cs == "newline" => {
+                Some(Tok::Cs("\\" | "cr" | "newline")) => {
                     self.next();
                     // `\\[4pt]` adds space under the row.
-                    if self.peek() == Some(&Tok::Char('[')) {
+                    if self.peek() == Some(Tok::Char('[')) {
                         if let Some(t) = self.opt_toks() {
                             row.gap = parse_dimen(&toks_text(&t)).unwrap_or(0.0);
                         }
                     }
                     rows.push(std::mem::take(&mut row));
                 }
-                Some(Tok::Cs(cs)) if cs == "end" => break,
+                Some(Tok::Cs("end")) => break,
                 None if outer == Stop::Eof => break,
                 None => return Err("Missing \\end".into()),
                 _ => break,
@@ -558,8 +620,8 @@ impl Parser {
                     self.next();
                     primes.push('\'');
                 }
-                Some(Tok::Cs(cs)) if cs == "limits" || cs == "nolimits" || cs == "displaylimits" => {
-                    limits = match cs.as_str() {
+                Some(Tok::Cs(cs @ ("limits" | "nolimits" | "displaylimits"))) => {
+                    limits = match cs {
                         "limits" => Limits::Limits,
                         "nolimits" => Limits::NoLimits,
                         _ => Limits::Auto,
@@ -605,7 +667,6 @@ impl Parser {
             }
             Some(Tok::Char(c)) if c.is_ascii_digit() => {
                 // `x^23` takes one digit, as TeX does.
-                let c = *c;
                 self.next();
                 Ok(self.digit(c))
             }
@@ -636,7 +697,7 @@ impl Parser {
             Tok::Param(_) => Err("Misplaced #".into()),
             Tok::Space => Ok(None),
             Tok::Char(c) => Ok(Some(self.char_atom(c))),
-            Tok::Cs(cs) => self.command(&cs),
+            Tok::Cs(cs) => self.command(cs),
         }
     }
 
@@ -648,7 +709,6 @@ impl Parser {
         if c.is_ascii_digit() || (c == '.' && matches!(self.peek(), Some(Tok::Char(d)) if d.is_ascii_digit())) {
             let mut s = c.to_string();
             while let Some(Tok::Char(d)) = self.peek() {
-                let d = *d;
                 let more_digits = matches!(self.toks.get(self.toks.len().wrapping_sub(2)), Some(Tok::Char(e)) if e.is_ascii_digit());
                 if d.is_ascii_digit() || (d == '.' && more_digits && !s.contains('.')) {
                     s.push(d);
@@ -671,7 +731,7 @@ impl Parser {
                 let mut s = c.to_string();
                 while let Some(Tok::Char(d)) = self.peek() {
                     if d.is_ascii_alphabetic() {
-                        s.push(*d);
+                        s.push(d);
                         self.next();
                     } else {
                         break;
@@ -694,7 +754,7 @@ impl Parser {
             '\'' => prime_tok("'"),
             c => {
                 let class = operator_class(c);
-                Node::Tok(Token { large: is_large(c), ..Token::op(c.to_string(), class) })
+                Node::Tok(Token { large: is_large_op(c), ..Token::op(c.to_string(), class) })
             }
         }
     }
@@ -735,19 +795,19 @@ impl Parser {
         Ok(Some(Node::Error(format!("\\{cs}"))))
     }
 
-    fn expand(&mut self, m: &Macro) -> Result<(), String> {
+    fn expand(&mut self, m: &Macro<'a>) -> Result<(), String> {
         let body = self.expansion(m)?;
         self.push_front(&body);
         Ok(())
     }
 
     /// A macro's body with its arguments (read from the input) put in.
-    fn expansion(&mut self, m: &Macro) -> Result<Vec<Tok>, String> {
+    fn expansion(&mut self, m: &Macro<'a>) -> Result<Vec<Tok<'a>>, String> {
         self.expansions += 1;
         if self.expansions > MAX_EXPANSIONS {
             return Err("Too many macro substitutions: is a macro defined in terms of itself?".into());
         }
-        let mut args: Vec<Vec<Tok>> = Vec::new();
+        let mut args: Vec<Vec<Tok<'a>>> = Vec::new();
         for i in 0..m.args {
             if i == 0 {
                 if let Some(d) = &m.default {
@@ -758,10 +818,10 @@ impl Parser {
             args.push(self.arg_toks()?);
         }
         let mut body = Vec::with_capacity(m.body.len());
-        for t in &m.body {
+        for &t in &m.body {
             match t {
-                Tok::Param(n) if (*n as usize) >= 1 && (*n as usize) <= args.len() => body.extend(args[*n as usize - 1].iter().cloned()),
-                t => body.push(t.clone()),
+                Tok::Param(n) if (n as usize) >= 1 && (n as usize) <= args.len() => body.extend_from_slice(&args[n as usize - 1]),
+                t => body.push(t),
             }
         }
         Ok(body)
@@ -821,7 +881,7 @@ impl Parser {
             "root" => {
                 let mut idx = Vec::new();
                 while let Some(t) = self.next() {
-                    if t == Tok::Cs("of".into()) {
+                    if t == Tok::Cs("of") {
                         break;
                     }
                     idx.push(t);
@@ -1019,15 +1079,15 @@ impl Parser {
                 let star = self.star();
                 let name = self.arg_toks()?;
                 let body = self.arg_toks()?;
-                if let Some(Tok::Cs(n)) = name.first() {
-                    let mut def = vec![Tok::Cs("operatorname".into())];
+                if let Some(&Tok::Cs(n)) = name.first() {
+                    let mut def = vec![Tok::Cs("operatorname")];
                     if star {
                         def.push(Tok::Char('*'));
                     }
                     def.push(Tok::Open);
                     def.extend(body);
                     def.push(Tok::Close);
-                    self.macros.insert(n.clone(), Macro { args: 0, default: None, body: def });
+                    self.macros.insert(n, Macro { args: 0, default: None, body: def });
                 }
                 Node::empty()
             }
@@ -1258,7 +1318,7 @@ impl Parser {
                 };
                 let mut args = 0;
                 while let Some(Tok::Param(n)) = self.peek() {
-                    args = args.max(*n);
+                    args = args.max(n);
                     self.next();
                 }
                 let body = match self.next() {
@@ -1274,13 +1334,13 @@ impl Parser {
                     _ => return Err("\\let needs a control sequence".into()),
                 };
                 self.skip_spaces();
-                if self.peek() == Some(&Tok::Char('=')) {
+                if self.peek() == Some(Tok::Char('=')) {
                     self.next();
                 }
                 self.skip_spaces();
                 let target = self.next().ok_or("\\let needs a target")?;
-                let body = match &target {
-                    Tok::Cs(t) => self.macros.get(t).map(|m| m.body.clone()).unwrap_or_else(|| vec![target.clone()]),
+                let body = match target {
+                    Tok::Cs(t) => self.macros.get(t).map(|m| m.body.clone()).unwrap_or_else(|| vec![target]),
                     _ => vec![target],
                 };
                 self.macros.insert(name, Macro { args: 0, default: None, body });
@@ -1394,8 +1454,7 @@ impl Parser {
             "ce" | "pu" => {
                 let src = toks_raw(&self.arg_toks()?);
                 let tex = if cs == "ce" { crate::mhchem::ce(&src) } else { crate::mhchem::pu(&src) };
-                let toks = tokenize(&tex);
-                self.sub_parse(toks)?
+                self.parse_nested(&tex)?
             }
             "href" | "class" | "cssId" | "style" => {
                 self.arg_toks()?;
@@ -1407,7 +1466,7 @@ impl Parser {
                 loop {
                     match self.next() {
                         None => break,
-                        Some(Tok::Cs(c)) if c == "endtoggle" => break,
+                        Some(Tok::Cs("endtoggle")) => break,
                         _ => {}
                     }
                 }
@@ -1483,7 +1542,7 @@ impl Parser {
     }
 
     fn star(&mut self) -> bool {
-        if self.peek() == Some(&Tok::Char('*')) {
+        if self.peek() == Some(Tok::Char('*')) {
             self.next();
             true
         } else {
@@ -1494,29 +1553,30 @@ impl Parser {
     /// A delimiter after `\left`, `\big` and the like.
     fn delim(&mut self) -> Result<Option<char>, String> {
         self.skip_spaces();
-        let name = match self.next() {
-            Some(Tok::Char(c)) => c.to_string(),
+        let mut buf = [0u8; 4];
+        let name: &str = match self.next() {
+            Some(Tok::Char(c)) => c.encode_utf8(&mut buf),
             // `\|` is the double bar; a bare `|` the single one.
-            Some(Tok::Cs(c)) if c == "|" => "\\|".into(),
+            Some(Tok::Cs("|")) => "\\|",
             Some(Tok::Cs(c)) => c,
             Some(Tok::Open) => {
                 let t = self.group_toks()?;
-                match t.first() {
-                    Some(Tok::Char(c)) => c.to_string(),
-                    Some(Tok::Cs(c)) => c.clone(),
-                    _ => ".".into(),
+                match t.first().copied() {
+                    Some(Tok::Char(c)) => c.encode_utf8(&mut buf),
+                    Some(Tok::Cs(c)) => c,
+                    _ => ".",
                 }
             }
             _ => return Err("Missing delimiter".into()),
         };
-        symbols::delimiter(&name).ok_or_else(|| format!("Missing or unrecognized delimiter for \\left or \\right: {name}"))
+        symbols::delimiter(name).ok_or_else(|| format!("Missing or unrecognized delimiter for \\left or \\right: {name}"))
     }
 
     fn arg_delim_name(&mut self) -> Result<String, String> {
         let t = self.arg_toks()?;
         Ok(match t.into_iter().find(|t| *t != Tok::Space) {
             Some(Tok::Char(c)) => c.to_string(),
-            Some(Tok::Cs(c)) => c,
+            Some(Tok::Cs(c)) => c.to_string(),
             _ => ".".into(),
         })
     }
@@ -1525,7 +1585,7 @@ impl Parser {
         let open = self.delim()?;
         let body = self.list(Stop::Right)?;
         match self.next() {
-            Some(Tok::Cs(c)) if c == "right" => {}
+            Some(Tok::Cs("right")) => {}
             _ => return Err("Missing \\right".into()),
         }
         let close = self.delim()?;
@@ -1556,12 +1616,12 @@ impl Parser {
             for _ in 0..args {
                 a.push(self.arg_toks()?);
             }
-            let subst = |body: &[Tok]| -> Vec<Tok> {
+            let subst = |body: &[Tok<'a>]| -> Vec<Tok<'a>> {
                 let mut out = Vec::new();
-                for t in body {
+                for &t in body {
                     match t {
-                        Tok::Param(n) if (*n as usize) >= 1 && (*n as usize) <= a.len() => out.extend(a[*n as usize - 1].iter().cloned()),
-                        t => out.push(t.clone()),
+                        Tok::Param(n) if (n as usize) >= 1 && (n as usize) <= a.len() => out.extend_from_slice(&a[n as usize - 1]),
+                        t => out.push(t),
                     }
                 }
                 out
@@ -1572,17 +1632,17 @@ impl Parser {
             loop {
                 match self.next() {
                     None => return Err(format!("Missing \\end{{{name}}}")),
-                    Some(Tok::Cs(c)) if c == "begin" => {
+                    Some(Tok::Cs("begin")) => {
                         depth += 1;
-                        body.push(Tok::Cs(c));
+                        body.push(Tok::Cs("begin"));
                     }
-                    Some(Tok::Cs(c)) if c == "end" => {
+                    Some(Tok::Cs("end")) => {
                         if depth == 0 {
                             self.arg_toks()?;
                             break;
                         }
                         depth -= 1;
-                        body.push(Tok::Cs(c));
+                        body.push(Tok::Cs("end"));
                     }
                     Some(t) => body.push(t),
                 }
@@ -1613,10 +1673,8 @@ impl Parser {
                 self.opt_toks();
                 let inner = self.arg_text()?;
                 let toks = self.until_end(&name)?;
-                let mut all = tokenize(&format!("\\begin{{{inner}}}"));
-                all.extend(toks);
-                all.extend(tokenize(&format!("\\end{{{inner}}}")));
-                return self.sub_parse(all);
+                let wrapped = format!("\\begin{{{inner}}}{}\\end{{{inner}}}", toks_raw(&toks));
+                return self.parse_nested(&wrapped);
             }
             "numcases" | "subnumcases" => {
                 let left = self.arg()?;
@@ -1680,13 +1738,24 @@ impl Parser {
         }
         // `equation` with one line reads as that line.
         if matches!(base, "equation" | "displaymath" | "math") {
-            if let Node::Table { rows, tags, .. } = &t {
+            if let Node::Table { mut rows, mut tags, .. } = t {
                 if rows.len() == 1 && rows[0].len() == 1 {
-                    if let Some(Some(tag)) = tags.first() {
-                        self.tag = Some(tag.clone());
+                    if let Some(Some(tag)) = tags.first_mut().map(Option::take) {
+                        self.tag = Some(tag);
                     }
-                    return Ok(rows[0][0].clone());
+                    return Ok(rows.pop().unwrap().pop().unwrap());
                 }
+                return Ok(Node::Table {
+                    rows,
+                    kind,
+                    align: Vec::new(),
+                    col_lines: Vec::new(),
+                    row_lines: Vec::new(),
+                    tags,
+                    open,
+                    close,
+                    row_gap: 0.0,
+                });
             }
         }
         Ok(t)
@@ -1699,7 +1768,7 @@ impl Parser {
         self.state = state;
         let rows = rows?;
         match self.next() {
-            Some(Tok::Cs(c)) if c == "end" => {
+            Some(Tok::Cs("end")) => {
                 let n = self.arg_text()?;
                 if n.trim() != name {
                     return Err(format!("\\begin{{{name}}} ended with \\end{{{}}}", n.trim()));
@@ -1711,23 +1780,23 @@ impl Parser {
     }
 
     /// The tokens up to `\end{name}`, which is read.
-    fn until_end(&mut self, name: &str) -> Result<Vec<Tok>, String> {
+    fn until_end(&mut self, name: &str) -> Result<Vec<Tok<'a>>, String> {
         let mut out = Vec::new();
         let mut depth = 0;
         loop {
             match self.next() {
                 None => return Err(format!("Missing \\end{{{name}}}")),
-                Some(Tok::Cs(c)) if c == "begin" => {
+                Some(Tok::Cs("begin")) => {
                     depth += 1;
-                    out.push(Tok::Cs(c));
+                    out.push(Tok::Cs("begin"));
                 }
-                Some(Tok::Cs(c)) if c == "end" => {
+                Some(Tok::Cs("end")) => {
                     if depth == 0 {
                         self.arg_toks()?;
                         return Ok(out);
                     }
                     depth -= 1;
-                    out.push(Tok::Cs(c));
+                    out.push(Tok::Cs("end"));
                 }
                 Some(t) => out.push(t),
             }
@@ -1802,7 +1871,7 @@ impl Parser {
 
     /// Reads `\text{...}`'s argument: characters as they are, text symbols and accents, and math
     /// between dollar signs.
-    fn text_mode(&mut self, toks: Vec<Tok>, variant: Variant) -> Result<Node, String> {
+    fn text_mode(&mut self, toks: Vec<Tok<'a>>, variant: Variant) -> Result<Node, String> {
         let mut out: Vec<Node> = Vec::new();
         let mut buf = String::new();
         let flush = |buf: &mut String, out: &mut Vec<Node>, v: Variant| {
@@ -1812,7 +1881,7 @@ impl Parser {
         };
         let mut i = 0;
         while i < toks.len() {
-            let t = &toks[i];
+            let t = toks[i];
             i += 1;
             match t {
                 Tok::Char('$') => {
@@ -1826,7 +1895,7 @@ impl Parser {
                     out.push(self.sub_parse(inner)?);
                 }
                 Tok::Char('~') => buf.push('\u{a0}'),
-                Tok::Char(c) => buf.push(*c),
+                Tok::Char(c) => buf.push(c),
                 Tok::Space => buf.push(' '),
                 Tok::Open | Tok::Close => {}
                 Tok::Sup => buf.push('^'),
@@ -1839,7 +1908,7 @@ impl Parser {
                     } else if let Some(mark) = symbols::text_accent(cs) {
                         // The next character or group, with the mark after its first letter.
                         let mut base = String::new();
-                        match toks.get(i) {
+                        match toks.get(i).copied() {
                             Some(Tok::Open) => {
                                 i += 1;
                                 while i < toks.len() && toks[i] != Tok::Close {
@@ -1851,7 +1920,7 @@ impl Parser {
                                 i += 1;
                             }
                             Some(Tok::Char(c)) => {
-                                base.push(*c);
+                                base.push(c);
                                 i += 1;
                             }
                             _ => {}
@@ -1863,7 +1932,7 @@ impl Parser {
                         buf.push(mark);
                         buf.extend(chars);
                     } else {
-                        match cs.as_str() {
+                        match cs {
                             "textbf" | "textit" | "emph" | "textsf" | "texttt" | "textrm" | "textnormal" | "text" | "textup" | "mbox" => {
                                 flush(&mut buf, &mut out, variant);
                                 // Find this command's group.
@@ -1886,7 +1955,7 @@ impl Parser {
                                     }
                                     let inner = toks[start..j.min(toks.len())].to_vec();
                                     i = j + 1;
-                                    let v = match cs.as_str() {
+                                    let v = match cs {
                                         "textbf" => Variant::Bold,
                                         "textit" | "emph" => Variant::Italic,
                                         "textsf" => Variant::SansSerif,
@@ -1898,7 +1967,7 @@ impl Parser {
                             }
                             " " | "," | "quad" | "qquad" | ";" | ":" | "enspace" => {
                                 flush(&mut buf, &mut out, variant);
-                                out.push(Node::Space(match cs.as_str() {
+                                out.push(Node::Space(match cs {
                                     "quad" => 1.0,
                                     "qquad" => 2.0,
                                     "," => 3.0 / 18.0,
@@ -1911,10 +1980,10 @@ impl Parser {
                             "color" | "textcolor" => {
                                 flush(&mut buf, &mut out, variant);
                                 // Read the colour and the rest as math-mode style changes would.
-                                let rest: Vec<Tok> = toks[i..].to_vec();
+                                let rest: Vec<Tok<'a>> = toks[i..].to_vec();
                                 let saved = std::mem::replace(&mut self.toks, rest.into_iter().rev().collect());
                                 let color = self.color_arg();
-                                let remaining: Vec<Tok> = std::mem::replace(&mut self.toks, saved).into_iter().rev().collect();
+                                let remaining: Vec<Tok<'a>> = std::mem::replace(&mut self.toks, saved).into_iter().rev().collect();
                                 let color = color?;
                                 let body = self.text_mode(remaining, variant)?;
                                 out.push(Node::Style { style: None, color, scale: None, body: Box::new(body) });
@@ -1923,7 +1992,7 @@ impl Parser {
                             _ => {
                                 // A math command inside text (`\text{\alpha}` draws the letter).
                                 flush(&mut buf, &mut out, variant);
-                                out.push(self.sub_parse(vec![Tok::Cs(cs.clone())])?);
+                                out.push(self.sub_parse(vec![Tok::Cs(cs)])?);
                             }
                         }
                     }
@@ -1964,12 +2033,11 @@ impl Parser {
     /// A TeX length after a command (`\kern 3pt`, `\mkern-2mu`), in ems.
     fn dimen(&mut self) -> Result<f64, String> {
         self.skip_spaces();
-        if self.peek() == Some(&Tok::Open) {
+        if self.peek() == Some(Tok::Open) {
             return Ok(parse_dimen(&self.arg_text()?).unwrap_or(0.0));
         }
         let mut s = String::new();
         while let Some(Tok::Char(c)) = self.peek() {
-            let c = *c;
             if c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == ',' {
                 s.push(c);
                 self.next();
@@ -1981,18 +2049,16 @@ impl Parser {
         for _ in 0..2 {
             if let Some(Tok::Char(c)) = self.peek() {
                 if c.is_ascii_alphabetic() {
-                    s.push(*c);
+                    s.push(c);
                     self.next();
                 }
             }
         }
         if s.len() < 3 {
             // A unit given as a control word: `\kern1em` tokenizes `em` as letters already.
-            if let Some(Tok::Cs(u)) = self.peek().cloned() {
-                if u == "fill" {
-                    self.next();
-                    return Ok(1.0);
-                }
+            if self.peek() == Some(Tok::Cs("fill")) {
+                self.next();
+                return Ok(1.0);
             }
         }
         parse_dimen(&s).ok_or_else(|| format!("Missing dimension: {s}"))
@@ -2034,30 +2100,6 @@ fn prime_tok(primes: &str) -> Node {
 /// Greek capitals are upright in TeX math; other letters lean.
 fn is_upright_greek_capital(c: char) -> bool {
     ('\u{0391}'..='\u{03A9}').contains(&c)
-}
-
-fn is_large(c: char) -> bool {
-    matches!(
-        c,
-        '∑' | '∏'
-            | '∐'
-            | '∫'
-            | '∬'
-            | '∭'
-            | '∮'
-            | '∯'
-            | '∰'
-            | '⋀'
-            | '⋁'
-            | '⋂'
-            | '⋃'
-            | '⨀'
-            | '⨁'
-            | '⨂'
-            | '⨄'
-            | '⨆'
-            | '⨌'
-    )
 }
 
 /// `\not` before a relation: its negated form if Unicode has one, else a slash through it.
@@ -2281,11 +2323,11 @@ fn skip_braced(chars: &[char], i: &mut usize) {
     braced(chars, i);
 }
 
-fn toks_text(toks: &[Tok]) -> String {
+fn toks_text(toks: &[Tok<'_>]) -> String {
     let mut s = String::new();
-    for t in toks {
+    for &t in toks {
         match t {
-            Tok::Char(c) => s.push(*c),
+            Tok::Char(c) => s.push(c),
             Tok::Space => s.push(' '),
             Tok::Cs(c) => {
                 s.push('\\');
@@ -2296,28 +2338,38 @@ fn toks_text(toks: &[Tok]) -> String {
             Tok::Sup => s.push('^'),
             Tok::Sub => s.push('_'),
             Tok::Amp => s.push('&'),
-            Tok::Param(n) => s.push_str(&format!("#{n}")),
+            Tok::Param(n) => {
+                s.push('#');
+                s.push((b'0' + n) as char);
+            }
         }
     }
     s.trim().to_string()
 }
 
 /// Tokens back to source, keeping a space after control words: for handing to mhchem.
-fn toks_raw(toks: &[Tok]) -> String {
+fn toks_raw(toks: &[Tok<'_>]) -> String {
     let mut s = String::new();
-    for t in toks {
+    for &t in toks {
         match t {
             Tok::Cs(c) => {
                 s.push('\\');
                 s.push_str(c);
-                if c.chars().all(|c| c.is_ascii_alphabetic()) {
+                if c.bytes().all(|b| b.is_ascii_alphabetic()) {
                     s.push(' ');
                 }
             }
-            t => s.push_str(&toks_text(std::slice::from_ref(t))),
-        }
-        if matches!(t, Tok::Space) {
-            s.push(' ');
+            Tok::Char(c) => s.push(c),
+            Tok::Space => s.push(' '),
+            Tok::Open => s.push('{'),
+            Tok::Close => s.push('}'),
+            Tok::Sup => s.push('^'),
+            Tok::Sub => s.push('_'),
+            Tok::Amp => s.push('&'),
+            Tok::Param(n) => {
+                s.push('#');
+                s.push((b'0' + n) as char);
+            }
         }
     }
     s
@@ -2390,95 +2442,102 @@ pub(crate) fn css_color(name: &str) -> Option<u32> {
             _ => None,
         };
     }
-    let c = match name {
-        "black" | "Black" => 0x000000,
-        "white" | "White" => 0xFFFFFF,
-        "red" => 0xFF0000,
-        "green" => 0x00FF00,
-        "blue" => 0x0000FF,
-        "cyan" => 0x00FFFF,
-        "magenta" => 0xFF00FF,
-        "yellow" => 0xFFFF00,
-        "gray" | "grey" => 0x808080,
-        "darkgray" | "darkgrey" => 0x404040,
-        "lightgray" | "lightgrey" => 0xBFBFBF,
-        "brown" => 0xBF8040,
-        "lime" => 0xBFFF00,
-        "olive" => 0x808000,
-        "orange" => 0xFF8000,
-        "pink" => 0xFFBFBF,
-        "purple" => 0xBF0040,
-        "teal" => 0x008080,
-        "violet" => 0x800080,
-        "navy" | "Navy" => 0x000080,
-        "maroon" | "Maroon" => 0x800000,
-        "silver" => 0xC0C0C0,
-        "gold" | "Goldenrod" => 0xDAA520,
-        "Red" => 0xED1B23,
-        "Blue" => 0x2E3092,
-        "Green" => 0x00A64F,
-        "Yellow" => 0xFFF200,
-        "Orange" => 0xF58137,
-        "Purple" => 0x99479B,
-        "Violet" => 0x58429B,
-        "Cyan" => 0x00AEEF,
-        "Magenta" => 0xEC008C,
-        "Gray" => 0x949698,
-        "Brown" => 0x792500,
-        "ForestGreen" => 0x009B55,
-        "OliveGreen" => 0x3C8031,
-        "RoyalBlue" => 0x0071BC,
-        "NavyBlue" => 0x006EB8,
-        "SkyBlue" => 0x46C5DD,
-        "Turquoise" => 0x00B4CE,
-        "Emerald" => 0x00A99D,
-        "JungleGreen" => 0x00A99A,
-        "SeaGreen" => 0x3FBC9D,
-        "LimeGreen" => 0x8DC73E,
-        "YellowGreen" => 0x98CC70,
-        "Apricot" => 0xFBB982,
-        "Peach" => 0xF7965A,
-        "Melon" => 0xF89E7B,
-        "Salmon" => 0xF69289,
-        "BrickRed" => 0xB6321C,
-        "Mahogany" => 0xA9341F,
-        "RedOrange" => 0xF26035,
-        "RedViolet" => 0xA1246B,
-        "Rhodamine" => 0xEF559F,
-        "RubineRed" => 0xED017D,
-        "WildStrawberry" => 0xEE2967,
-        "Lavender" => 0xF49EC4,
-        "Thistle" => 0xD883B7,
-        "Orchid" => 0xAF72B0,
-        "Plum" => 0x92268F,
-        "Fuchsia" => 0x8C368C,
-        "Mulberry" => 0xA93C93,
-        "Periwinkle" => 0x7977B8,
-        "CadetBlue" => 0x74729A,
-        "CornflowerBlue" => 0x41B0E4,
-        "MidnightBlue" => 0x006795,
-        "Cerulean" => 0x00A2E3,
-        "ProcessBlue" => 0x00B0F0,
-        "TealBlue" => 0x00AEB3,
-        "Aquamarine" => 0x00B5BE,
-        "BlueGreen" => 0x00B3B8,
-        "PineGreen" => 0x008B72,
-        "SpringGreen" => 0xC6DC67,
-        "GreenYellow" => 0xDFE674,
-        "Dandelion" => 0xFDBC42,
-        "YellowOrange" => 0xFAA21A,
-        "BurntOrange" => 0xF7921D,
-        "Bittersweet" => 0xC04F17,
-        "Sepia" => 0x671800,
-        "RawSienna" => 0x974006,
-        "Tan" => 0xDA9D76,
-        "CarnationPink" => 0xF282B4,
-        "DarkOrchid" => 0xA4538A,
-        "RoyalPurple" => 0x613F99,
-        "BlueViolet" => 0x473992,
-        "VioletRed" => 0xEF58A0,
-        "Cerise" => 0xEC008C,
-        _ => return None,
-    };
-    Some(c)
+    const COLORS: &[(&str, u32)] = &[
+        ("Apricot", 0xFBB982),
+        ("Aquamarine", 0x00B5BE),
+        ("Bittersweet", 0xC04F17),
+        ("Black", 0x000000),
+        ("Blue", 0x2E3092),
+        ("BlueGreen", 0x00B3B8),
+        ("BlueViolet", 0x473992),
+        ("BrickRed", 0xB6321C),
+        ("Brown", 0x792500),
+        ("BurntOrange", 0xF7921D),
+        ("CadetBlue", 0x74729A),
+        ("CarnationPink", 0xF282B4),
+        ("Cerise", 0xEC008C),
+        ("Cerulean", 0x00A2E3),
+        ("CornflowerBlue", 0x41B0E4),
+        ("Cyan", 0x00AEEF),
+        ("Dandelion", 0xFDBC42),
+        ("DarkOrchid", 0xA4538A),
+        ("Emerald", 0x00A99D),
+        ("ForestGreen", 0x009B55),
+        ("Fuchsia", 0x8C368C),
+        ("Goldenrod", 0xDAA520),
+        ("Gray", 0x949698),
+        ("Green", 0x00A64F),
+        ("GreenYellow", 0xDFE674),
+        ("JungleGreen", 0x00A99A),
+        ("Lavender", 0xF49EC4),
+        ("LimeGreen", 0x8DC73E),
+        ("Magenta", 0xEC008C),
+        ("Mahogany", 0xA9341F),
+        ("Maroon", 0x800000),
+        ("Melon", 0xF89E7B),
+        ("MidnightBlue", 0x006795),
+        ("Mulberry", 0xA93C93),
+        ("Navy", 0x000080),
+        ("NavyBlue", 0x006EB8),
+        ("OliveGreen", 0x3C8031),
+        ("Orange", 0xF58137),
+        ("Orchid", 0xAF72B0),
+        ("Peach", 0xF7965A),
+        ("Periwinkle", 0x7977B8),
+        ("PineGreen", 0x008B72),
+        ("Plum", 0x92268F),
+        ("ProcessBlue", 0x00B0F0),
+        ("Purple", 0x99479B),
+        ("RawSienna", 0x974006),
+        ("Red", 0xED1B23),
+        ("RedOrange", 0xF26035),
+        ("RedViolet", 0xA1246B),
+        ("Rhodamine", 0xEF559F),
+        ("RoyalBlue", 0x0071BC),
+        ("RoyalPurple", 0x613F99),
+        ("RubineRed", 0xED017D),
+        ("Salmon", 0xF69289),
+        ("SeaGreen", 0x3FBC9D),
+        ("Sepia", 0x671800),
+        ("SkyBlue", 0x46C5DD),
+        ("SpringGreen", 0xC6DC67),
+        ("Tan", 0xDA9D76),
+        ("TealBlue", 0x00AEB3),
+        ("Thistle", 0xD883B7),
+        ("Turquoise", 0x00B4CE),
+        ("Violet", 0x58429B),
+        ("VioletRed", 0xEF58A0),
+        ("White", 0xFFFFFF),
+        ("WildStrawberry", 0xEE2967),
+        ("Yellow", 0xFFF200),
+        ("YellowGreen", 0x98CC70),
+        ("YellowOrange", 0xFAA21A),
+        ("black", 0x000000),
+        ("blue", 0x0000FF),
+        ("brown", 0xBF8040),
+        ("cyan", 0x00FFFF),
+        ("darkgray", 0x404040),
+        ("darkgrey", 0x404040),
+        ("gold", 0xDAA520),
+        ("gray", 0x808080),
+        ("green", 0x00FF00),
+        ("grey", 0x808080),
+        ("lightgray", 0xBFBFBF),
+        ("lightgrey", 0xBFBFBF),
+        ("lime", 0xBFFF00),
+        ("magenta", 0xFF00FF),
+        ("maroon", 0x800000),
+        ("navy", 0x000080),
+        ("olive", 0x808000),
+        ("orange", 0xFF8000),
+        ("pink", 0xFFBFBF),
+        ("purple", 0xBF0040),
+        ("red", 0xFF0000),
+        ("silver", 0xC0C0C0),
+        ("teal", 0x008080),
+        ("violet", 0x800080),
+        ("white", 0xFFFFFF),
+        ("yellow", 0xFFFF00),
+    ];
+    COLORS.binary_search_by(|&(k, _)| k.cmp(name)).ok().map(|i| COLORS[i].1)
 }

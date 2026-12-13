@@ -267,10 +267,19 @@ fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
     out
 }
 
-/// A Writan LaTeX tag's source, whether it's a display equation, and its colour (`#RRGGBB`).
-pub(crate) fn latex_spec(tag: &str) -> Option<(String, bool, String)> {
-    let raw = tag.strip_prefix(super::LATEX_MATH_PREFIX)?.trim();
-    let val: serde_json::Value = serde_json::from_str(raw).ok()?;
+/// Parses a `w:sdt` Writan LaTeX tag once (verifying its OMML text fingerprint) and returns
+/// `(latex, display, color)`.
+pub(crate) fn resolved_latex_spec(el: &Element) -> Option<(String, bool, String)> {
+    if !el.is(ns::W, "sdt") {
+        return None;
+    }
+    let tag = el.child(ns::W, "sdtPr")?.child(ns::W, "tag")?.attr_ns(ns::W, "val")?.strip_prefix(super::LATEX_MATH_PREFIX)?.trim();
+    let val: serde_json::Value = serde_json::from_str(tag).ok()?;
+    if let Some(expected_fp) = val.get("f").and_then(|v| v.as_str()) {
+        if office_core::xml::omml_text_fingerprint(el) != expected_fp {
+            return None;
+        }
+    }
     let latex = val.get("latex")?.as_str()?.to_string();
     let display = val.get("display").and_then(|v| v.as_bool()).unwrap_or(false);
     let color = val

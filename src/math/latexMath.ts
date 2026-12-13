@@ -1,4 +1,4 @@
-import { mathModule, texSvg } from './mathEngine'
+import { mathModule, texOmml, texSvg } from './mathEngine'
 import { encodeLatexTag, LATEX_MATH_PREFIX, normalizeHexColor, parseLatexTag } from './latexTag'
 import type { LatexMathSpec, RenderedLatexSvg } from './latexTag'
 
@@ -15,10 +15,9 @@ export function renderLatexToSvg(spec: LatexMathSpec): RenderedLatexSvg {
   if (!source) return { svg: '', width: 0, height: 0, error: 'Enter a LaTeX expression.' }
   const m = mathModule()
   if (!m) return { svg: '', width: 0, height: 0, error: 'Loading…' }
-  const out = texSvg(m, source, spec.display, fontSizeOf(spec) * (96 / 72), normalizeHexColor(spec.color))
+  const out = texSvg(m, source, spec.display, fontSizeOf(spec) * (96 / 72), normalizeHexColor(spec.color), false)
   if ('error' in out) return { svg: '', width: 0, height: 0, error: out.error }
-  const svg = out.svg.replace('<svg', '<svg style="display:block"')
-  return { svg, width: Math.ceil(out.width), height: Math.ceil(out.height) }
+  return { svg: out.svg, width: Math.ceil(out.width), height: Math.ceil(out.height) }
 }
 
 /**
@@ -29,9 +28,7 @@ export function renderLatexToSvg(spec: LatexMathSpec): RenderedLatexSvg {
 export function latexToOmml(spec: LatexMathSpec, target: 'word' | 'slides'): { omml: string; linear: string; fingerprint: string } {
   const m = mathModule()
   if (!m) throw new Error('The equation editor is still loading.')
-  const out = JSON.parse(m.texToOmml(spec.latex.trim(), spec.display, fontSizeOf(spec), normalizeHexColor(spec.color), target)) as
-    | { omml: string; linear: string; fingerprint: string }
-    | { error: string }
+  const out = texOmml(m, spec.latex.trim(), spec.display, fontSizeOf(spec), normalizeHexColor(spec.color), target)
   if ('error' in out) throw new Error(out.error)
   return out
 }
