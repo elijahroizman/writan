@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
+import CryptoKit
 
 struct Document: Identifiable, Codable, Equatable {
     let id: String
@@ -10,6 +11,7 @@ struct Document: Identifiable, Codable, Equatable {
     var dirty = false
     var shared = false
     var date: Double?
+    var thumbnail: URL?
     var icon: some View { DocumentIcon(kind: kind) }
     static let kinds = [
         Document(id: "docx", kind: "docx", title: "Word document"),
@@ -40,7 +42,7 @@ struct EditorState: Decodable, Equatable {
 }
 
 enum Panel: String, Identifiable {
-    case create, settings, more, save, share, location, pair, folders, join, format, insert
+    case create, settings, more, save, share, location, pair, join, format, insert
     var id: String { rawValue }
 }
 
@@ -50,9 +52,17 @@ final class Workspace: ObservableObject {
     @Published var tools: [Tool] = []
     @Published var sheets: [Tool] = []
     @Published var files = [Document]()
+    @Published var appIcon = UIApplication.shared.alternateIconName
+    @Published private(set) var opened = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
+    @Published var recentDays = UserDefaults.standard.object(forKey: "recentDays") as? Int ?? 3 {
+        didSet {
+            UserDefaults.standard.set(recentDays, forKey: "recentDays")
+            updateHistory(opened)
+        }
+    }
+    private var revision = 0
     @Published var panel: Panel?
     @Published var machines = Computers.load()
-    @Published var remote: Machine?
     @Published var joining = false
     @Published var joinError = ""
     @Published var word: WordState?
@@ -145,8 +155,14 @@ final class Workspace: ObservableObject {
     weak var web: WKWebView?
     var home: Bool { editor.current == nil && !editor.covered }
     var visible: [Document] {
+        if searching { return files.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) } }
         let active = Set(editor.tabs.compactMap(\.path))
-        return files.filter { searching ? $0.title.localizedCaseInsensitiveContains(search) : !active.contains($0.id) }
+        return files.compactMap { file -> Document? in
+            guard let time = opened[file.id], !active.contains(file.id) else { return nil }
+            var recent = file
+            recent.date = time
+            return recent
+        }.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
     }
 
     init() {
@@ -208,11 +224,39 @@ final class Workspace: ObservableObject {
         })
     }
 
+    func removeRecent(_ path: String? = nil) {
+        updateHistory(path == nil ? [:] : opened.filter { $0.key != path })
+    }
+
+    private func updateHistory(_ history: [String: Double]) {
+        let cutoff = Date().timeIntervalSince1970 - Double(recentDays) * 86_400
+        let latest = history.filter { $0.value >= cutoff && $0.key.hasPrefix("local:/") }
+            .sorted { $0.value > $1.value }.prefix(30)
+        let kept = Dictionary(uniqueKeysWithValues: latest.map { ($0.key, $0.value) })
+        guard kept != opened else { return }
+        opened = kept
+        UserDefaults.standard.set(kept, forKey: "opened")
+        Task { await Pictures.shared.prune() }
+    }
+
     func refresh() {
+        revision += 1
+        let current = revision
         Task {
             let files = await Task.detached(priority: .userInitiated) { LibraryFiles.list() }.value
+            guard current == revision else { return }
+            var history = opened
+            // Seed legacy libraries just once. A removed file must never reappear from its mtime.
+            if !UserDefaults.standard.bool(forKey: "historyMigrated") {
+                for file in files where history[file.id] == nil { history[file.id] = file.date }
+                UserDefaults.standard.set(true, forKey: "historyMigrated")
+            }
+            updateHistory(history)
             if self.files != files { self.files = files }
-            if readingLibrary { readingLibrary = false }
+            if readingLibrary {
+                readingLibrary = false
+                await Pictures.shared.prune()
+            }
         }
     }
 
@@ -325,7 +369,17 @@ final class Workspace: ObservableObject {
             if next.active != editor.active {
                 if !tools.isEmpty { tools = [] }
                 if !sheets.isEmpty { sheets = [] }
-                if let path = next.current?.path { LibraryFiles.touch(path) }
+            }
+            if next.tabs != editor.tabs || next.active != editor.active {
+                var history = opened
+                for tab in next.tabs where !tab.shared {
+                    guard let path = tab.path, path.hasPrefix("local:/") else { continue }
+                    if (next.active != editor.active && tab.id == next.active) ||
+                        !editor.tabs.contains(where: { $0.id == tab.id && $0.path == path }) {
+                        history[path] = Date().timeIntervalSince1970
+                    }
+                }
+                if history != opened { updateHistory(history) }
             }
             if next.current == nil && !next.covered && !home { refresh() }
             if next.tabs.isEmpty != editor.tabs.isEmpty || !ready {
@@ -408,22 +462,21 @@ enum LibraryFiles {
         return file
     }
 
-    static func touch(_ path: String) {
-        var times = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
-        times[path] = Date().timeIntervalSince1970
-        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: times.sorted { $0.value > $1.value }.prefix(100).map { ($0.key, $0.value) }), forKey: "opened")
-    }
-
     static func list() -> [Document] {
-        let times = UserDefaults.standard.dictionary(forKey: "opened") as? [String: Double] ?? [:]
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .isSymbolicLinkKey]
+        let pictures = Set((try? FileManager.default.contentsOfDirectory(atPath: Pictures.directory.path)) ?? [])
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .isSymbolicLinkKey, .fileSizeKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles)) ?? []
         return urls.compactMap { url -> Document? in
             guard let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true,
                   info.isSymbolicLink != true, let kind = kind(url) else { return nil }
             let path = "local:/" + url.lastPathComponent
-            return Document(id: path, kind: kind, title: url.deletingPathExtension().lastPathComponent,
-                            path: path, date: times[path] ?? info.contentModificationDate?.timeIntervalSince1970)
+            var doc = Document(id: path, kind: kind, title: url.deletingPathExtension().lastPathComponent,
+                               path: path, date: info.contentModificationDate?.timeIntervalSince1970)
+            if kind == "image" { doc.thumbnail = url }
+            else if !pictures.isEmpty, let key = Pictures.key(url, info), pictures.contains(key) {
+                doc.thumbnail = Pictures.directory.appendingPathComponent(key)
+            }
+            return doc
         }.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
     }
 
@@ -461,5 +514,51 @@ enum LibraryFiles {
             paths.append("local:/" + target.lastPathComponent)
         }
         return (paths, errors)
+    }
+}
+
+// One small JPEG per recent document. The 30-entry history bounds storage to 3.75 MiB.
+// Only visible rows decode pixels. Closing a tab drops the editor's drawing resources.
+actor Pictures {
+    static let shared = Pictures()
+    static let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("RecentPictures")
+
+    static func key(_ url: URL, _ info: URLResourceValues) -> String? {
+        guard let date = info.contentModificationDate, let size = info.fileSize else { return nil }
+        let version = "\(url.lastPathComponent)/\(date.timeIntervalSince1970.bitPattern)/\(size)"
+        return SHA256.hash(data: Data(version.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func version(_ name: String) -> String? {
+        guard let url = try? LibraryFiles.local(name),
+              let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { return nil }
+        return Self.key(url, info)
+    }
+
+    private var history: [String] {
+        Array((UserDefaults.standard.dictionary(forKey: "opened") ?? [:]).keys)
+    }
+
+    func missing(_ name: String) -> String {
+        guard history.contains("local:/" + name), let key = version(name),
+              !FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent(key).path) else { return "" }
+        return key
+    }
+
+    func save(_ name: String, stamp: String, data: String) throws -> URL? {
+        guard !stamp.isEmpty, stamp == missing(name), data.utf8.count <= 174_764,
+              let bytes = Data(base64Encoded: data), bytes.count <= 131_072, bytes.starts(with: [0xff, 0xd8, 0xff]) else { return nil }
+        try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
+        prune()
+        let url = Self.directory.appendingPathComponent(stamp)
+        try bytes.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
+
+    func prune() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: Self.directory, includingPropertiesForKeys: nil) else { return }
+        let keep = Set(history.compactMap { version(String($0.dropFirst(7))) })
+        for file in files where !keep.contains(file.lastPathComponent) { try? FileManager.default.removeItem(at: file) }
     }
 }

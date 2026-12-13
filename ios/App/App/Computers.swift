@@ -137,8 +137,75 @@ struct ConnectSheet: View {
                 } catch { try? await pending.confirm(saved: false); throw error }
                 model.machines = updated
                 try await pending.confirm(saved: true)
-                if !Task.isCancelled { model.page = "Browse"; model.remote = machine; model.panel = .folders }
+                if !Task.isCancelled { model.page = "Browse"; model.panel = nil }
             } catch { failure = userMessage(error) }
+        }
+    }
+}
+
+// Resolve just the shared roots when Browse is on screen. Use the same session
+// for the selected folder, and release it when leaving Browse.
+struct ComputerLocations: View {
+    @ObservedObject var model: Workspace
+    let machine: Machine
+    @State private var session: Computer?
+    @State private var roots = [RemoteFolders.Entry]()
+    @State private var selection: RemoteFolders.Entry?
+    @State private var failure = ""
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Label(machine.name, systemImage: "laptopcomputer").font(.headline)
+                Spacer()
+                Menu {
+                    Button("Refresh") { retry += 1 }
+                    Button("Forget on this device", role: .destructive) {
+                        do {
+                            let kept = model.machines.filter { $0.id != machine.id }
+                            try Computers.save(kept)
+                            model.machines = kept
+                        } catch { model.error = error.localizedDescription }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                }.accessibilityLabel(machine.name + " options")
+            }.padding(.top, 10)
+            if !failure.isEmpty {
+                Text(failure).foregroundStyle(.secondary).font(.subheadline)
+                Button("Reconnect") { retry += 1 }.foregroundStyle(model.accent).frame(minHeight: 44)
+            } else if session == nil { ProgressView("Connecting…") }
+            else if roots.isEmpty { Text("No shared folders").foregroundStyle(.secondary) }
+            ForEach(roots) { folder in
+                Button { selection = folder } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "folder.fill").frame(width: 24).foregroundStyle(model.accent)
+                        Text(folder.name)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }.frame(minHeight: 52).contentShape(Rectangle())
+                }
+            }
+        }
+        .task(id: retry) {
+            session = nil
+            roots = []
+            failure = ""
+            do {
+                struct Hello: Decodable { let folders: [String] }
+                let connection = try await openComputer(key: pairingKey(), record: machine.record)
+                try Task.checkCancellation()
+                let bytes = try await connection.request(operation: "hello", path: "")
+                try Task.checkCancellation()
+                roots = try JSONDecoder().decode(Hello.self, from: bytes).folders.map {
+                    RemoteFolders.Entry(name: ($0 as NSString).lastPathComponent, path: $0, isDir: true)
+                }
+                session = connection
+            } catch { if !Task.isCancelled { failure = userMessage(error) } }
+        }
+        .sheet(item: $selection) { folder in
+            RemoteFolders(model: model, machine: machine, connection: $session, root: folder)
         }
     }
 }
@@ -152,7 +219,9 @@ struct RemoteFolders: View {
     }
     @ObservedObject var model: Workspace
     let machine: Machine
-    @State private var connection: Computer?
+    @Binding var connection: Computer?
+    let root: Entry
+    @Environment(\.dismiss) private var dismiss
     @State private var entries = [Entry]()
     @State private var stack = [Entry]()
     @State private var error = ""
@@ -168,7 +237,7 @@ struct RemoteFolders: View {
                     Text(error).foregroundStyle(.secondary)
                     Button("Reconnect") { connection = nil; pending = nil; retry += 1 }
                 } else {
-                    Section(stack.isEmpty ? "Shared folders" : "Files") {
+                    Section("Files") {
                         ForEach(entries) { entry in
                             Button {
                                 if entry.isDir { stack.append(entry) } else { pending = entry }
@@ -183,22 +252,12 @@ struct RemoteFolders: View {
                     }
                     Text("Edits to these copies stay on this device.").font(.footnote).foregroundStyle(.secondary)
                 }
-                if stack.isEmpty {
-                    Button("Forget on this device", role: .destructive) {
-                        do {
-                            let kept = model.machines.filter { $0.id != machine.id }
-                            try Computers.save(kept)
-                            model.machines = kept
-                            model.panel = nil
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }
             }
-            .navigationTitle(stack.last?.name ?? machine.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(stack.last?.name ?? root.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(stack.isEmpty ? "Close" : "Back") {
-                        if stack.isEmpty { model.panel = nil } else { _ = stack.popLast(); pending = nil }
+                        if stack.isEmpty { dismiss() } else { _ = stack.popLast(); pending = nil }
                     }
                 }
             }
@@ -225,17 +284,13 @@ struct RemoteFolders: View {
                 let files = await Task.detached { LibraryFiles.receive([url], move: true) }.value
                 guard !Task.isCancelled else { return }
                 if let failure = files.1.first { error = failure; return }
-                model.panel = nil
+                dismiss()
                 model.send("open", files.0)
-            } else if let folder = stack.last {
+            } else {
+                let folder = stack.last ?? root
                 let bytes = try await connection.request(operation: "list", path: folder.path)
                 try Task.checkCancellation()
                 entries = try JSONDecoder().decode([Entry].self, from: bytes).filter { $0.isDir || LibraryFiles.kind(URL(fileURLWithPath: $0.name)) != nil }
-            } else {
-                struct Hello: Decodable { let folders: [String] }
-                let bytes = try await connection.request(operation: "hello", path: "")
-                try Task.checkCancellation()
-                entries = try JSONDecoder().decode(Hello.self, from: bytes).folders.map { Entry(name: ($0 as NSString).lastPathComponent, path: $0, isDir: true) }
             }
         } catch { if !Task.isCancelled { self.error = userMessage(error) } }
     }

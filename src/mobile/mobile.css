@@ -1765,7 +1765,7 @@ body:has(.app.mobile) > .menu .menu-item {
   padding: 8px 14px;
 }
 .mobile[data-ios] .m-find {
-  bottom: 0;
+  bottom: 8px;
 }
 
 .mobile[data-ios] .m-present-top strong {

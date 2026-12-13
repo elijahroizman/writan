@@ -5,6 +5,16 @@ struct SavedFolder: Codable, Identifiable {
     let name: String
     let bookmark: Data
 
+    // Resolve the app container afresh on each launch. Only external roots need bookmarks.
+    static let documents = SavedFolder(id: UUID(), name: "Documents", bookmark: Data())
+    var isDocuments: Bool { id == Self.documents.id }
+    private func resolve(stale: inout Bool) throws -> URL {
+        if isDocuments { return LibraryFiles.directory }
+        return try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+    }
+
+    func named(_ name: String) -> SavedFolder { SavedFolder(id: id, name: name, bookmark: bookmark) }
+
     static func load() -> [SavedFolder] {
         guard let data = UserDefaults.standard.data(forKey: "locations") else { return [] }
         return (try? JSONDecoder().decode([SavedFolder].self, from: data)) ?? []
@@ -23,7 +33,7 @@ struct SavedFolder: Codable, Identifiable {
             var stale = false
             if let old = try? URL(resolvingBookmarkData: folder.bookmark, bookmarkDataIsStale: &stale),
                old.standardizedFileURL.path == url.standardizedFileURL.path {
-                let updated = try bookmark(url, id: folder.id)
+                let updated = try bookmark(url, id: folder.id).named(folder.name)
                 return current.map { $0.id == updated.id ? updated : $0 }
             }
         }
@@ -41,7 +51,7 @@ struct SavedFolder: Codable, Identifiable {
     func receive(_ urls: [URL]) -> ([String], [String]) {
         do {
             var stale = false
-            let root = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+            let root = try resolve(stale: &stale)
             let access = root.startAccessingSecurityScopedResource()
             defer { if access { root.stopAccessingSecurityScopedResource() } }
             let base = root.resolvingSymlinksInPath().path + "/"
@@ -50,12 +60,38 @@ struct SavedFolder: Codable, Identifiable {
         } catch { return ([], [error.localizedDescription]) }
     }
 
-    func list(_ components: [String]) throws -> (SavedFolder, [Entry]) {
+    func rename(_ entry: Entry, to name: String) throws {
+        guard entry.kind == nil, !name.isEmpty, !name.hasPrefix("."), !name.contains("/"),
+              !name.contains(":"), !name.contains("\0") else { throw CocoaError(.fileWriteInvalidFileName) }
         var stale = false
-        let root = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+        let root = try resolve(stale: &stale)
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
-        let updated = stale ? try Self.bookmark(root, id: id) : self
+        let from = entry.url
+        let to = from.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true)
+        let base = root.resolvingSymlinksInPath().path + "/"
+        guard from.resolvingSymlinksInPath().path.hasPrefix(base),
+              to.resolvingSymlinksInPath().path.hasPrefix(base) else { throw CocoaError(.fileWriteNoPermission) }
+        var failure: NSError?
+        var moveError: Error?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(writingItemAt: from, options: .forMoving, writingItemAt: to, options: [], error: &failure) { source, target in
+            do {
+                let info = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard info.isDirectory == true, info.isSymbolicLink != true else { throw CocoaError(.fileWriteNoPermission) }
+                try FileManager.default.moveItem(at: source, to: target)
+                coordinator.item(at: source, didMoveTo: target)
+            } catch { moveError = error }
+        }
+        if let error = moveError ?? failure { throw error }
+    }
+
+    func list(_ components: [String]) throws -> (SavedFolder, [Entry]) {
+        var stale = false
+        let root = try resolve(stale: &stale)
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        let updated = stale ? try Self.bookmark(root, id: id).named(name) : self
         let url = components.reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
         let base = root.resolvingSymlinksInPath().path
         guard components.isEmpty || url.resolvingSymlinksInPath().path.hasPrefix(base + "/") else { throw CocoaError(.fileReadNoPermission) }
@@ -104,6 +140,10 @@ struct FolderContents: View {
     @State private var entries: [SavedFolder.Entry]?
     @State private var failure = false
     @State private var retry = 0
+    @State private var renaming: SavedFolder.Entry?
+    @State private var folderName = ""
+    @State private var renameError: String?
+    private var trimmed: String { folderName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -118,7 +158,9 @@ struct FolderContents: View {
                                 if entry.kind == nil { components.append(entry.url.lastPathComponent) }
                                 else {
                                     model.panel = nil
-                                    model.importFiles([entry.url], from: folder)
+                                    if folder.isDocuments && components.isEmpty {
+                                        model.send("open", ["local:/" + entry.url.lastPathComponent])
+                                    } else { model.importFiles([entry.url], from: folder) }
                                 }
                             } label: {
                                 Label {
@@ -127,15 +169,43 @@ struct FolderContents: View {
                                     if let kind = entry.kind { DocumentIcon(kind: kind) }
                                     else { Image(systemName: "folder") }
                                 }
+                            }.contextMenu {
+                                if entry.kind == nil {
+                                    Button {
+                                        folderName = entry.url.lastPathComponent
+                                        renaming = entry
+                                    } label: { Label("Rename", systemImage: "pencil") }
+                                }
                             }
                         }
                         if entries.isEmpty { Text("No supported files or folders").foregroundStyle(.secondary) }
-                    } footer: { Text("Writan opens a local copy. The original stays in this folder.") }
+                    } footer: {
+                        if !folder.isDocuments || !components.isEmpty {
+                            Text("Writan opens a local copy. The original stays in this folder.")
+                        }
+                    }
                 } else { ProgressView() }
-                if components.isEmpty {
+                if components.isEmpty && !folder.isDocuments {
                     Button("Remove from Locations", role: .destructive) { model.removeLocation(folder); model.panel = nil }
                 }
             }
+            .alert("Rename folder", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { entry in
+                TextField("Name", text: $folderName)
+                Button("Rename") {
+                    let name = trimmed
+                    let source = model.locations.first { $0.id == folder.id } ?? folder
+                    Task {
+                        do {
+                            try await Task.detached { try source.rename(entry, to: name) }.value
+                            retry += 1
+                        } catch { renameError = error.localizedDescription }
+                    }
+                }.disabled(trimmed.isEmpty || trimmed == entry.url.lastPathComponent)
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in Text("This also changes the folder name in Files.") }
+            .alert("Couldn’t rename folder", isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(renameError ?? "") }
             .navigationTitle(components.last ?? folder.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
