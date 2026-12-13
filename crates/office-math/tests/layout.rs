@@ -213,3 +213,30 @@ fn black_inside_a_coloured_equation_stays_black_in_word() {
     let o = office_math::tex_to_omml(r"\textcolor{black}{x}+y", false, 12.0, 0xFF0000, OmmlTarget::Word).unwrap();
     assert!(o.xml.contains(r#"<w:color w:val="000000"/>"#) && o.xml.contains(r#"<w:color w:val="FF0000"/>"#), "{}", o.xml);
 }
+
+#[test]
+fn cached_paths_reuse_and_clear_cleanly() {
+    font();
+    let m = tex::parse(r"\sum_{i=1}^{n} \frac{80 + e^a}{b}", true).unwrap();
+    let l = layout(&m, 100.0).unwrap();
+    let key = office_math::hash_str("cache-test", 1);
+    let a = office_math::cached_paths(key, 0.16, &l);
+    let b = office_math::cached_paths(key, 0.16, &l);
+    assert!(std::rc::Rc::ptr_eq(&a, &b));
+    assert_eq!(a.as_ref(), render::paths_scaled(&l, 0.16).as_slice());
+    office_math::clear_cache();
+    let c = office_math::cached_paths(key, 0.16, &l);
+    assert!(!std::rc::Rc::ptr_eq(&a, &c));
+    assert_eq!(a.as_ref(), c.as_ref());
+}
+
+#[test]
+fn named_and_hex_colors_resolve_from_sorted_table() {
+    font();
+    let l = lay(r"{\color{ForestGreen} a} + {\color{red} b} + {\color{#1E40AF} c} + {\color{#0F0} d}", false);
+    let colors: Vec<Option<u32>> = render::paths(&l).into_iter().map(|(c, _)| c).collect();
+    assert!(colors.contains(&Some(0x009B55)), "{colors:?}");
+    assert!(colors.contains(&Some(0xFF0000)), "{colors:?}");
+    assert!(colors.contains(&Some(0x1E40AF)), "{colors:?}");
+    assert!(colors.contains(&Some(0x00FF00)), "{colors:?}");
+}

@@ -5,6 +5,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["omml-read"]
+omml-read = ["dep:office-core"]
+
 [dependencies]
-office-core.workspace = true
+office-core = { workspace = true, optional = true }
 ttf-parser.workspace = true
