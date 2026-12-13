@@ -342,7 +342,7 @@ pub(super) async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &st
     let id = mcp::bridge_opened(&mcp, tx);
     pump(&mut ws, &mut rx, None, |frame| {
         if let Incoming::Text(text) = frame {
-            mcp::bridge_text(&mcp, text.as_str());
+            mcp::bridge_text(&mcp, id, text.as_str());
         }
     })
     .await;

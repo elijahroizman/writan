@@ -56,7 +56,7 @@ See `.github/workflows/nightly.yml` and `scripts/nightly.mjs` (`scripts/check-ni
 
 - A draft pre-release holds no git tag, so a failed run leaves the next nightly counting PRs from the same base. A stable hotfix doesn't reset the count.
 - Linux `.deb`/`.rpm` files are renamed to the nightly label before signing with the updater key because the app checks the signed filename; Arch packages are signed with `APT_SIGNING_KEY`.
-- On Linux, nightly upgrades verify `.deb`/`.rpm` against the updater key (with a root-side SHA-256 check in `package_upgrade` in `src-tauri/src/update.rs`) and Arch packages with `gpgv` against Writan's keyring (`src-tauri/linux/pacman-install.sh`) rather than `pacman -U <URL>`, so `RemoteFileSigLevel=Optional` or unrelated trusted keys can't weaken verification. Nightly upgrades work even when Writan's repo is disabled.
+- On Linux, nightly upgrades verify `.deb`/`.rpm` against the updater key (with a root-side SHA-256 check in `package_upgrade` in `src-tauri/src/update.rs`) and Arch packages with `gpgv` against Writan's keyring (`src-tauri/linux/pacman-update`, the root helper the Arch package installs) rather than `pacman -U <URL>`, so `RemoteFileSigLevel=Optional` or unrelated trusted keys can't weaken verification. Nightly upgrades work even when Writan's repo is disabled.
 
 ## PR titles
 
@@ -83,7 +83,7 @@ Tauri has no pacman bundle, so both Linux jobs repack the `.deb` with `scripts/a
 
 ## The pacman repository
 
-Per-architecture repos live on the `arch/x86_64` and `arch/aarch64` pre-releases; `scripts/pacman-repo.sh` builds `writan.db` on Ubuntu without pacman. The Update button installs via `pacman -U` (`src-tauri/linux/pacman-install.sh`) rather than `pacman -Sy writan` because `-Sy` without `-u` causes partial upgrades. Binaries are built on Ubuntu 22.04 and tested in an Arch container (`scripts/check-linux-packages.sh`), not on a real Arch install.
+Per-architecture repos live on the `arch/x86_64` and `arch/aarch64` pre-releases; `scripts/pacman-repo.sh` builds `writan.db` on Ubuntu without pacman. The Update button installs via `pacman -U` (`src-tauri/linux/pacman-update`, run through pkexec with its own polkit action, which on Omarchy needs no password) rather than `pacman -Sy writan` because `-Sy` without `-u` causes partial upgrades. Binaries are built on Ubuntu 22.04 and tested in an Arch container (`scripts/check-linux-packages.sh`), not on a real Arch install.
 
 ## Signing keys
 

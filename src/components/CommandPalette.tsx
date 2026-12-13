@@ -114,7 +114,7 @@ export function openThemePicker() {
       return [...themes.filter((t) => t.id === current), ...themes.filter((t) => t.id !== current)].map((t) => ({
         id: `theme-pick:${t.id}`,
         label: t.name,
-        detail: t.id === current ? 'In use' : t.published ? 'Themes folder' : t.custom ? 'Yours' : undefined,
+        detail: t.id === current ? 'In use' : t.omarchy ? 'Follows Omarchy' : t.published ? 'Themes folder' : t.custom ? 'Yours' : undefined,
         group: 'Commands' as const,
         icon: <span className="palette-theme-dot" style={{ background: orbBackground(t, mode) }} />,
         keywords: 'theme',

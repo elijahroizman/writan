@@ -24,7 +24,7 @@ pub mod mcp;
 pub mod p2p;
 pub mod relay;
 pub mod server;
-mod socket;
+pub(crate) mod socket;
 pub mod tailnet;
 
 use std::collections::HashMap;
@@ -201,7 +201,7 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
 }
 
 /// `bytes` random bytes from the system, as URL-safe text.
-fn random_text(bytes: usize) -> Result<String, String> {
+pub(crate) fn random_text(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
     Ok(URL_SAFE_NO_PAD.encode(buf))

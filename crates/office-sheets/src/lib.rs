@@ -26,6 +26,7 @@
 //! ```
 
 pub(crate) mod calc;
+pub mod check;
 pub mod conditional;
 pub mod dates;
 pub mod eval;

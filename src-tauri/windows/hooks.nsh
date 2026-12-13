@@ -100,7 +100,7 @@
   FileWrite $0 "@echo off$\r$\n"
   FileWrite $0 "rem Installed by Writan. Runs Writan's writan command.$\r$\n"
   FileWrite $0 "set $\"WRITAN_EXE=%~dp0..\${MAINBINARYNAME}.exe$\"$\r$\n"
-  FileWrite $0 "for %%c in (mcp status -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
+  FileWrite $0 "for %%c in (mcp status serve pair check render -h --help -v --version) do if $\"%~1$\"==$\"%%c$\" goto wait$\r$\n"
   FileWrite $0 "start $\"$\" $\"%WRITAN_EXE%$\" %*$\r$\n"
   FileWrite $0 "exit /b$\r$\n"
   FileWrite $0 ":wait$\r$\n"
@@ -134,6 +134,70 @@
   ${EndIf}
   Delete "$INSTDIR\bin\writan.cmd"
   RMDir "$INSTDIR\bin"
+!macroend
+
+;; File Explorer's right-click menu (src-tauri/src/services.rs): Open in Writan on the file types
+; Writan opens and on folders, and Open as Word document in Writan on a PDF. Windows 11 lists them
+; under Show more options. Each runs the executable, which hands the file to the running copy or
+; starts Writan. The verbs sit under SystemFileAssociations, so they stay whichever app opens the
+; type by default.
+!define WRITAN_VERBS "Software\Classes\SystemFileAssociations"
+
+!macro WritanTypes macro
+  !insertmacro ${macro} ".docx"
+  !insertmacro ${macro} ".pptx"
+  !insertmacro ${macro} ".ppt"
+  !insertmacro ${macro} ".xlsx"
+  !insertmacro ${macro} ".csv"
+  !insertmacro ${macro} ".pdf"
+  !insertmacro ${macro} ".md"
+  !insertmacro ${macro} ".markdown"
+  !insertmacro ${macro} ".txt"
+  !insertmacro ${macro} ".tex"
+  !insertmacro ${macro} ".png"
+  !insertmacro ${macro} ".jpg"
+  !insertmacro ${macro} ".jpeg"
+  !insertmacro ${macro} ".heic"
+  !insertmacro ${macro} ".heif"
+  !insertmacro ${macro} ".webp"
+  !insertmacro ${macro} ".avif"
+  !insertmacro ${macro} ".gif"
+  !insertmacro ${macro} ".bmp"
+  !insertmacro ${macro} ".tif"
+  !insertmacro ${macro} ".tiff"
+  !insertmacro ${macro} ".ico"
+  !insertmacro ${macro} ".svg"
+  !insertmacro ${macro} ".emf"
+  !insertmacro ${macro} ".wmf"
+!macroend
+
+!macro WriteWritanVerb key label args
+  WriteRegStr HKCU "${key}" "MUIVerb" "${label}"
+  WriteRegStr HKCU "${key}" "Icon" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr HKCU "${key}\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" ${args}'
+!macroend
+
+!macro WriteWritanOpenVerb ext
+  !insertmacro WriteWritanVerb "${WRITAN_VERBS}\${ext}\shell\Writan.Open" "Open in Writan" '-- "%1"'
+!macroend
+
+!macro RemoveWritanOpenVerb ext
+  DeleteRegKey HKCU "${WRITAN_VERBS}\${ext}\shell\Writan.Open"
+!macroend
+
+!macro WriteWritanMenus
+  !insertmacro WritanTypes WriteWritanOpenVerb
+  !insertmacro WriteWritanVerb "${WRITAN_VERBS}\.pdf\shell\Writan.OpenAsWord" "Open as Word document in Writan" '--as docx -- "%1"'
+  !insertmacro WriteWritanVerb "Software\Classes\Directory\shell\Writan.Open" "Open in Writan" '-- "%1"'
+  ; Right-clicking the empty part of a folder's window opens that folder.
+  !insertmacro WriteWritanVerb "Software\Classes\Directory\Background\shell\Writan.Open" "Open in Writan" '-- "%V"'
+!macroend
+
+!macro RemoveWritanMenus
+  !insertmacro WritanTypes RemoveWritanOpenVerb
+  DeleteRegKey HKCU "${WRITAN_VERBS}\.pdf\shell\Writan.OpenAsWord"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\Writan.Open"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Writan.Open"
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
@@ -214,6 +278,7 @@
   DeleteRegValue HKCU "Software\RegisteredApplications" "Workspace"
   DeleteRegKey HKCU "Software\Workspace\Capabilities"
   !insertmacro WriteWritanCommand
+  !insertmacro WriteWritanMenus
   ; Closing Writan for the install ended its MCP server for agents too. Start it again, so agents
   ; reach it before Writan opens. It quits at once when agents aren't let in.
   Exec '"$INSTDIR\${MAINBINARYNAME}.exe" mcp'
@@ -225,6 +290,7 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   !insertmacro RemoveWritanCommand
+  !insertmacro RemoveWritanMenus
   DeleteRegValue HKCU "Software\RegisteredApplications" "Writan"
   DeleteRegKey HKCU "Software\Writan\Capabilities"
 !macroend

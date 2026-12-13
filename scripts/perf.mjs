@@ -18,7 +18,7 @@ if (args.includes('--desktop')) {
 }
 
 const CORE_SUITES = ['startup', 'docx', 'xlsx', 'formula-xlsx', 'pptx', 'pdf', 'pdf-select']
-const EXTENDED_SUITES = ['markdown', 'pdf-export', 'convert']
+const EXTENDED_SUITES = ['markdown', 'pdf-export', 'convert', 'media-pictures']
 const ALL_SUITES = [...CORE_SUITES, ...EXTENDED_SUITES]
 
 const host = '127.0.0.1'
@@ -93,6 +93,7 @@ function printSummary(results) {
     else if (r.type === 'markdown') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, scroll p99 ${fmt(r.scrollP99Ms)}`
     else if (r.type === 'pdf-export') primary = `word ${fmt(r.wordImageHeavy?.ms)}, slides ${fmt(r.slidesLarge?.ms)}, 12 imgs ${fmt(r.imagesBatch12?.ms)}`
     else if (r.type === 'convert') primary = `docx->md ${fmt(r.docxToMd?.ms)}, xlsx->md ${fmt(r.xlsxToMd?.ms)}, md->docx ${fmt(r.mdToDocx?.ms)}, pdf->docx ${fmt(r.pdfToDocx?.ms)}`
+    else if (r.type === 'media-pictures') primary = `docx ${fmt(r.docxPicturesMs)}, pptx ${fmt(r.pptxPicturesMs)}`
     console.log(`| ${r.type} | ${primary} | ${lt} | ${raf} |`)
   }
 }

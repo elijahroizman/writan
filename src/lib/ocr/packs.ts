@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { isTauri } from '../platform'
 import { getPackMeta, OCR_PACK_CATALOG, TESSDATA_BASE_URL } from './catalog'
 import type { OcrPackInventory, OcrPackProgress } from './types'
-import englishUrl from './eng.traineddata?url'
+import { englishPackUrl } from './tesseract'
+import { SYSTEM_OCR } from './system'
 
 const LANGS_KEY = 'workspace.ocrLangs'
 const PACKS_STORE = 'packs'
@@ -187,7 +188,7 @@ export async function readPackBytes(code: string, signal?: AbortSignal): Promise
 let builtIn: Promise<ArrayBuffer> | undefined
 
 async function builtInBytes(signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
-  builtIn ??= fetch(englishUrl).then((response) => {
+  builtIn ??= fetch(englishPackUrl).then((response) => {
     if (!response.ok) throw new Error('Couldn’t load the English text recognition data.')
     return response.arrayBuffer()
   })
@@ -200,10 +201,13 @@ async function builtInBytes(signal?: AbortSignal): Promise<Uint8Array<ArrayBuffe
 
 /**
  * The chosen languages that can be used now: packs that are missing are downloaded first, and
- * ones that fail to download are left out. English is used when nothing else is available.
+ * ones that fail to download are left out. English is used when nothing else is available. The
+ * system's recognition (system.ts) takes the chosen languages as they are.
  */
 export async function availableLangs(signal?: AbortSignal): Promise<string[]> {
   const { selectedLangs } = useOcrPacks.getState()
+  // The system's recognition has its languages already.
+  if (SYSTEM_OCR) return selectedLangs
   const verified = async () => new Set((await refreshPacks()).installed.filter((pack) => pack.sha256Verified).map((pack) => pack.code))
   let installed = await verified()
   const missing = selectedLangs.filter((code) => !installed.has(code))
