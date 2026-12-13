@@ -80,6 +80,80 @@ try {
 
   // The Word editor shows it.
   await page.locator('.docx-page').first().waitFor()
+
+  // Rich PDF: shaded banner, ruled table with colspan/rowspan/wraps/rotated header, standalone
+  // rotated stamp, curved vector badge, and a bar chart whose labels align in a grid.
+  const richStream = [
+    // Dark blue banner (y_pdf 700..744 -> display y 48..92) with white title.
+    '0.12 0.31 0.47 rg 54 700 504 44 re f',
+    'BT /F2 16 Tf 1 1 1 rg 1 0 0 1 68 716 Tm (Operations Summary) Tj ET',
+    // Curved green circle badge (standalone vector shape, area ~2000).
+    '0.18 0.49 0.20 rg 90 656 m 90 670 79 681 65 681 c 51 681 40 670 40 656 c 40 642 51 631 65 631 c 79 631 90 642 90 656 c f',
+    // Ruled table (y_pdf 470..610 -> display y 182..322, x 54..504).
+    // Row 0 (y_pdf 580..610): col 0 rowspan=2, cols 1..2 colspan=2 shaded #1F4E79.
+    '0.12 0.31 0.47 rg 54 550 100 60 re f 154 580 350 30 re f',
+    '0.39 0.45 0.55 RG 0.75 w',
+    '54 610 m 504 610 l S 154 580 m 504 580 l S 54 550 m 504 550 l S 54 470 m 504 470 l S',
+    '54 470 m 54 610 l S 154 470 m 154 610 l S 329 470 m 329 580 l S 504 470 m 504 610 l S',
+    'BT /F2 10 Tf 1 1 1 rg 1 0 0 1 64 590 Tm (Region) Tj 1 0 0 1 260 590 Tm (Quarterly Totals) Tj ET',
+    // Row 1 (y_pdf 550..580): col 1 rotated 90 deg CCW (reading upward, btLr), col 2 upright.
+    'BT /F1 9 Tf 0.1 0.1 0.1 rg 0 1 -1 0 242 554 Tm (Q1) Tj 1 0 0 1 340 562 Tm (Notes) Tj ET',
+    // Row 2 (y_pdf 470..550): wrapped multi-line text in cols 1 and 2 simultaneously.
+    'BT /F1 10 Tf 0.1 0.1 0.1 rg',
+    '1 0 0 1 64 525 Tm (North) Tj',
+    '1 0 0 1 164 525 Tm (First line of) Tj 1 0 0 1 164 510 Tm (column one) Tj',
+    '1 0 0 1 339 525 Tm (First line of) Tj 1 0 0 1 339 510 Tm (column two) Tj',
+    'ET',
+    // Standalone rotated margin label (reading upward at x=565).
+    'BT /F2 10 Tf 0.6 0.1 0.1 rg 0 1 -1 0 565 480 Tm (INTERNAL REVIEW) Tj ET',
+    // Bar chart (y_pdf 210..420 -> display y 372..582) with 4 varying-height filled bars and
+    // two aligned rows of labels directly underneath (would trigger naive isGrid).
+    '0.95 0.97 0.99 rg 0.78 0.82 0.87 RG 1 w 54 210 450 210 re B',
+    '0.20 0.25 0.33 RG 1 w 90 270 m 470 270 l S 90 270 m 90 400 l S',
+    '0.15 0.39 0.92 rg 110 270 40 60 re f 200 270 40 90 re f 290 270 40 110 re f 380 270 40 125 re f',
+    'BT /F1 9 Tf 0.1 0.1 0.1 rg',
+    '1 0 0 1 124 252 Tm (60) Tj 1 0 0 1 214 252 Tm (80) Tj 1 0 0 1 304 252 Tm (90) Tj 1 0 0 1 394 252 Tm (95) Tj',
+    '1 0 0 1 124 236 Tm (Q1) Tj 1 0 0 1 214 236 Tm (Q2) Tj 1 0 0 1 304 236 Tm (Q3) Tj 1 0 0 1 394 236 Tm (Q4) Tj',
+    'ET',
+  ].join('\n')
+  const richObjs = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >> endobj',
+    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj',
+    '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> endobj',
+    `6 0 obj << /Length ${Buffer.byteLength(richStream, 'latin1')} >> stream\n${richStream}\nendstream endobj`,
+  ]
+  let richPdfStr = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of richObjs) {
+    offsets.push(Buffer.byteLength(richPdfStr, 'latin1'))
+    richPdfStr += `${obj}\n`
+  }
+  const xref = Buffer.byteLength(richPdfStr, 'latin1')
+  richPdfStr += `xref\n0 ${richObjs.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i <= richObjs.length; i++) richPdfStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  richPdfStr += `trailer << /Size ${richObjs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+
+  const richBytes = await page.evaluate(async (b64) => {
+    const api = await window.__loadPdfOcrTestApi()
+    const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const out = await api.pdfToDocx.pdfToDocx({ pdfBytes, title: 'Rich layout' })
+    return Array.from(out)
+  }, Buffer.from(richPdfStr, 'latin1').toString('base64'))
+
+  const richZip = await JSZip.loadAsync(Buffer.from(richBytes))
+  const richXml = await richZip.file('word/document.xml').async('string')
+  const richMedia = Object.keys(richZip.files).filter((f) => f.startsWith('word/media/'))
+
+  assert.match(richXml, /w:fill="1F4F78"|w:fill="1F4E79"|w:fill="1E4F78"/i, 'Shaded banner and header background survive')
+  assert.match(richXml, /<w:gridSpan w:val="2"\/>/, 'Column-spanning cell becomes a Word gridSpan')
+  assert.match(richXml, /<w:vMerge w:val="restart"\/>/, 'Row-spanning cell becomes a Word vMerge')
+  assert.match(richXml, /<w:textDirection w:val="btLr"\/>/, 'Rotated table header keeps btLr textDirection')
+  assert.ok(text(richXml).includes('First line of column one') && text(richXml).includes('First line of column two'), 'Multi-column wrapped cells stay joined')
+  assert.ok(text(richXml).includes('INTERNAL REVIEW'), 'Standalone rotated margin text is preserved')
+  assert.ok(richMedia.length >= 2, `Expected standalone vector badge and bar chart images, got ${richMedia.length}`)
+
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document')
 } finally {

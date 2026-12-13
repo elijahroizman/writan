@@ -43,7 +43,63 @@ struct PageIn {
     pictures: Vec<PictureIn>,
     /// Thin horizontal and vertical lines drawn on the page: underlines and table borders.
     #[serde(default)]
-    rules: Vec<BBox>,
+    rules: Vec<RuleIn>,
+    /// Filled and/or stroked rectangular boxes: table shading, callout boxes, banners.
+    #[serde(default)]
+    boxes: Vec<BoxIn>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleIn {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// `RRGGBB`, omitted when black.
+    #[serde(default)]
+    color: Option<String>,
+}
+
+impl RuleIn {
+    fn bbox(&self) -> BBox {
+        BBox { x: self.x, y: self.y, w: self.w, h: self.h }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoxIn {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    #[serde(default)]
+    fill: Option<String>,
+    #[serde(default)]
+    stroke: Option<String>,
+    #[serde(default)]
+    stroke_width: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rule {
+    b: BBox,
+    color: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PageBox {
+    b: BBox,
+    fill: Option<Rgb>,
+    stroke: Option<Rgb>,
+    stroke_width: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BorderSpec {
+    width_pt: f64,
+    color: Option<Rgb>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +116,9 @@ struct FragmentIn {
     /// Read off a picture: recognized, or a scan's invisible text layer.
     #[serde(default)]
     ocr: bool,
+    /// Counter-clockwise turn in degrees (0 when upright).
+    #[serde(default)]
+    angle: f64,
     spans: Vec<SpanIn>,
 }
 
@@ -133,6 +192,8 @@ struct Piece {
     col: (f64, f64),
     /// Tab stops the text jumps to (page positions; `true` for one that aligns text on its right).
     tabs: Vec<(f64, bool)>,
+    /// Counter-clockwise turn in degrees (0 when upright).
+    angle: f64,
     page: usize,
 }
 
@@ -268,8 +329,10 @@ struct Page {
     width: f64,
     height: f64,
     pieces: Vec<Piece>,
+    rotated: Vec<Piece>,
     pictures: Vec<usize>,
-    rules: Vec<BBox>,
+    rules: Vec<Rule>,
+    boxes: Vec<PageBox>,
 }
 
 fn write_document(
@@ -282,8 +345,44 @@ fn write_document(
     let mut pages = Vec::new();
     for (index, page) in input.pages.into_iter().enumerate() {
         let figures: Vec<BBox> = page.pictures.iter().filter(|p| p.figure).map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
+        let rule_boxes: Vec<BBox> = page.rules.iter().map(RuleIn::bbox).collect();
+        let rules_by_y = RulesByY::new(&rule_boxes);
+        let parsed_rules: Vec<Rule> = page
+            .rules
+            .iter()
+            .filter_map(|r| {
+                let b = r.bbox();
+                (b.x.is_finite() && b.y.is_finite() && b.w.is_finite() && b.h.is_finite() && b.w >= 0.0 && b.h >= 0.0)
+                    .then(|| Rule { b, color: r.color.as_deref().and_then(Rgb::parse) })
+            })
+            .collect();
+        let area = page.width * page.height;
+        let parsed_boxes: Vec<PageBox> = page
+            .boxes
+            .into_iter()
+            .filter_map(|bx| {
+                let b = BBox { x: bx.x, y: bx.y, w: bx.w, h: bx.h };
+                if !b.x.is_finite() || !b.y.is_finite() || !b.w.is_finite() || !b.h.is_finite() || b.w <= 0.0 || b.h <= 0.0 {
+                    return None;
+                }
+                if area > 0.0 && b.w * b.h > area * 0.8 {
+                    return None;
+                }
+                let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+                if figures.iter().any(|f| inside(*f, cx, cy)) {
+                    return None;
+                }
+                let fill = bx.fill.as_deref().and_then(Rgb::parse);
+                let stroke = bx.stroke.as_deref().and_then(Rgb::parse);
+                if fill.is_none() && stroke.is_none() {
+                    return None;
+                }
+                let stroke_width = bx.stroke_width.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.75).clamp(0.25, 24.0);
+                Some(PageBox { b, fill, stroke, stroke_width })
+            })
+            .collect();
         let mut pieces = Vec::new();
-        let rules = RulesByY::new(&page.rules);
+        let mut rotated = Vec::new();
         for (f, fragment) in page.fragments.into_iter().enumerate() {
             if hidden.contains(&(index, f)) {
                 continue;
@@ -292,11 +391,14 @@ fn write_document(
             if figures.iter().any(|b| inside(*b, cx, cy)) {
                 continue;
             }
-            if let Some(piece) = piece_from(fragment, index, &rules) {
-                pieces.push(piece);
+            if let Some(piece) = piece_from(fragment, index, &rules_by_y) {
+                if piece.angle.abs() > 1.0 {
+                    rotated.push(piece);
+                } else {
+                    pieces.push(piece);
+                }
             }
         }
-        let area = page.width * page.height;
         let text_chars: usize = pieces.iter().map(Piece::chars).sum();
         let mut pictures = Vec::new();
         for picture in page.pictures {
@@ -327,7 +429,7 @@ fn write_document(
             pictures.push(pictures_in.len());
             pictures_in.push(picture);
         }
-        pages.push(Page { width: page.width, height: page.height, pieces, pictures, rules: page.rules });
+        pages.push(Page { width: page.width, height: page.height, pieces, rotated, pictures, rules: parsed_rules, boxes: parsed_boxes });
     }
 
     let body_size = body_size(&pages);
@@ -359,14 +461,23 @@ fn write_document(
     let mut blocks = Vec::new();
     let mut lists: Vec<(usize, ListMarker)> = Vec::new();
     let mut picture_count = 0;
-    let mut headings: Vec<f64> =
-        items.iter().filter_map(|i| if let ItemKind::Para(lines) = &i.kind { heading_size(lines, body_size) } else { None }).collect();
+    let mut headings: Vec<f64> = Vec::new();
+    collect_heading_sizes(&items, body_size, &mut headings);
     headings.sort_by(|a, b| b.total_cmp(a));
     headings.dedup();
-    for item in &items {
+    for (idx, item) in items.iter().enumerate() {
+        let gap_after_for_table = items
+            .get(idx + 1)
+            .filter(|next| !next.page_break && matches!(next.kind, ItemKind::Table(_) | ItemKind::Callout(_)))
+            .map(|next| next.space_before);
         match &item.kind {
             ItemKind::Para(lines) => {
-                let (paragraph, marker) = build_paragraph(lines, item, body_size, &headings, &words, &geometry);
+                let (mut paragraph, marker) = build_paragraph(lines, item, body_size, &headings, &words, &geometry);
+                if let Some(gap) = gap_after_for_table {
+                    if gap > 0.5 {
+                        paragraph.props.space_after = Some(Emu::from_points(gap.clamp(0.0, 200.0).round()));
+                    }
+                }
                 if let Some(marker) = marker {
                     lists.push((blocks.len(), marker));
                 }
@@ -378,12 +489,34 @@ fn write_document(
                 }
                 blocks.push(Block::Table(build_table(table, &words, &geometry)));
             }
+            ItemKind::Callout(callout) => {
+                if item.page_break {
+                    blocks.push(Block::Paragraph(break_paragraph()));
+                }
+                blocks.push(Block::Table(build_callout(
+                    callout,
+                    &mut document,
+                    &pictures_in,
+                    &mut read_media,
+                    &mut picture_count,
+                    body_size,
+                    &headings,
+                    &words,
+                    &geometry,
+                )));
+            }
             ItemKind::Picture(index) => {
                 let picture = &pictures_in[*index];
                 let bytes = read_media(picture.offset, picture.length);
                 let id = document.add_media(&picture.content_type, bytes);
                 picture_count += 1;
-                blocks.push(Block::Paragraph(build_picture(item, id, picture_count, &geometry)));
+                let mut paragraph = build_picture(item, id, picture_count, &geometry);
+                if let Some(gap) = gap_after_for_table {
+                    if gap > 0.5 {
+                        paragraph.props.space_after = Some(Emu::from_points(gap.clamp(0.0, 200.0).round()));
+                    }
+                }
+                blocks.push(Block::Paragraph(paragraph));
             }
         }
     }
@@ -399,6 +532,20 @@ fn write_document(
     }
     let numbering = list_numbering(&mut document, lists);
     compiler.with_layer(OcrNumbering(numbering)).write(&document, Kind::Word)
+}
+
+fn collect_heading_sizes(items: &[Item], body: f64, out: &mut Vec<f64>) {
+    for item in items {
+        match &item.kind {
+            ItemKind::Para(lines) => {
+                if let Some(s) = heading_size(lines, body) {
+                    out.push(s);
+                }
+            }
+            ItemKind::Callout(c) => collect_heading_sizes(&c.items, body, out),
+            ItemKind::Table(_) | ItemKind::Picture(_) => {}
+        }
+    }
 }
 
 /// A page's rules sorted from top to bottom, to find the few just under a line of text without
@@ -463,7 +610,7 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Pie
         at = x + w;
         let baseline = span.baseline.unwrap_or(fragment.baseline);
         let size = if span.size.is_finite() && span.size > 0.5 { span.size } else { fragment.size };
-        let underline = !text.trim().is_empty() && rules.underlines(x, w, baseline, size);
+        let underline = fragment.angle.abs() <= 1.0 && !text.trim().is_empty() && rules.underlines(x, w, baseline, size);
         spans.push(Span {
             text,
             baseline,
@@ -486,6 +633,7 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Pie
     let size = if fragment.size.is_finite() && fragment.size > 0.5 { fragment.size } else { fragment.h.max(1.0) * 0.8 };
     let rtl = fragment.rtl || first_strong_rtl(&text) == Some(true);
     let ocr = fragment.ocr;
+    let angle = if fragment.angle.is_finite() { fragment.angle } else { 0.0 };
     Some(Piece {
         b: BBox { x: fragment.x, y: fragment.y, w: fragment.w, h: fragment.h },
         baseline: fragment.baseline,
@@ -496,6 +644,7 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Pie
         ocr,
         col: (0.0, 0.0),
         tabs: Vec::new(),
+        angle,
         page,
     })
 }
@@ -588,10 +737,15 @@ impl Geometry {
         let (width, height) = sizes.into_values().max_by_key(|&(n, _, _)| n).map_or((612.0, 792.0), |(_, w, h)| (w, h));
         let (mut left, mut right, mut top, mut bottom) = (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
         for page in pages {
-            let boxes = page.pieces.iter().map(|p| p.b).chain(page.pictures.iter().map(|&i| {
-                let p = &pictures[i];
-                BBox { x: p.x, y: p.y, w: p.w, h: p.h }
-            }));
+            let boxes = page
+                .pieces
+                .iter()
+                .map(|p| p.b)
+                .chain(page.boxes.iter().filter(|bx| bx.b.w >= 36.0 && bx.b.h >= 12.0).map(|bx| bx.b))
+                .chain(page.pictures.iter().map(|&i| {
+                    let p = &pictures[i];
+                    BBox { x: p.x, y: p.y, w: p.w, h: p.h }
+                }));
             for b in boxes {
                 let r = page.width - b.right();
                 let bt = page.height - b.bottom();
@@ -609,8 +763,8 @@ impl Geometry {
                 }
             }
         }
-        // Margins of at least 18 points (less on a label-sized page), leaving room for text.
-        let (least_x, least_y) = (18.0f64.min(width * 0.1), 18.0f64.min(height * 0.1));
+        // Margins of at least 10 points horizontally / 18 vertically (less on a label-sized page).
+        let (least_x, least_y) = (10.0f64.min(width * 0.1), 18.0f64.min(height * 0.1));
         let fit = |v: f64, least: f64, most: f64| if v == f64::MAX { 72.0f64.min(most) } else { v.min(most).max(least) };
         let mut left = fit(left, least_x, width * 0.35);
         let mut right = fit(right, least_x, width * 0.35);
@@ -652,13 +806,64 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Debug)]
+struct CellBuild {
+    pieces: Vec<Piece>,
+    col_span: u32,
+    row_span: u32,
+    covered: bool,
+    fill: Option<Rgb>,
+    /// top, right, bottom, left; when `Some`, overrides table borders on this cell.
+    borders: Option<[Option<BorderSpec>; 4]>,
+    /// top, right, bottom, left in points.
+    margins: Option<[f64; 4]>,
+    /// Word `w:textDirection` (`"btLr"` or `"tbRl"`).
+    text_direction: Option<&'static str>,
+    align: Option<Align>,
+}
+
+impl CellBuild {
+    fn empty() -> Self {
+        Self {
+            pieces: Vec::new(),
+            col_span: 1,
+            row_span: 1,
+            covered: false,
+            fill: None,
+            borders: None,
+            margins: None,
+            text_direction: None,
+            align: None,
+        }
+    }
+
+    fn from_pieces(pieces: Vec<Piece>) -> Self {
+        Self { pieces, ..Self::empty() }
+    }
+}
+
 struct TableBuild {
-    /// Each column's left and right edge.
-    columns: Vec<(f64, f64)>,
-    /// Rows of cells, each cell the pieces in it, top to bottom.
-    rows: Vec<Vec<Vec<Piece>>>,
+    /// Column boundary positions in page points (`columns.len() + 1` edges, or computed from column extents).
+    edges: Vec<f64>,
+    /// Rows of cells (one entry per grid column, with `covered = true` under spans).
+    rows: Vec<Vec<CellBuild>>,
+    /// Minimum row heights in points, when known from ruled rows.
+    row_heights: Vec<Option<f64>>,
     ruled_h: bool,
     ruled_v: bool,
+    /// True when each cell carries its own explicit `borders`.
+    explicit_borders: bool,
+    /// Bounding box on the page.
+    bbox: BBox,
+}
+
+struct CalloutBuild {
+    b: BBox,
+    fill: Option<Rgb>,
+    /// top, right, bottom, left.
+    borders: [Option<BorderSpec>; 4],
+    items: Vec<Item>,
+    text_direction: Option<&'static str>,
 }
 
 /// A column's left and right edges.
@@ -667,6 +872,7 @@ type Column = (f64, f64);
 enum ItemKind {
     Para(Vec<Piece>),
     Table(TableBuild),
+    Callout(CalloutBuild),
     Picture(usize),
 }
 
@@ -680,17 +886,26 @@ struct Item {
     page_break: bool,
 }
 
-/// One page's paragraphs, tables and pictures, in reading order.
+/// One page's paragraphs, tables, callout boxes and pictures, in reading order.
 fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometry) -> Vec<Item> {
-    let mut lines = lines(page.pieces.clone());
+    let mut pieces = page.pieces.clone();
+    let mut rotated = page.rotated.clone();
+    let mut used_rules = vec![false; page.rules.len()];
+    let mut used_boxes = vec![false; page.boxes.len()];
+
+    let mut tables = find_ruled_tables(&mut pieces, &mut rotated, &page.rules, &page.boxes, &mut used_rules, &mut used_boxes);
+
+    let mut lines = lines(pieces);
     let picture_boxes: Vec<BBox> =
         page.pictures.iter().map(|&i| BBox { x: pictures[i].x, y: pictures[i].y, w: pictures[i].w, h: pictures[i].h }).collect();
     let area = (geometry.left, page.width - geometry.right);
     let text_width = (page.width - geometry.left - geometry.right).max(144.0);
-    let tables = find_tables(&mut lines, &page.rules, text_width);
+    let free_rules: Vec<Rule> = page.rules.iter().enumerate().filter(|(i, _)| !used_rules[*i]).map(|(_, r)| *r).collect();
+    let mut inferred = find_tables(&mut lines, &free_rules, &page.boxes, &mut used_boxes, text_width);
+    tables.append(&mut inferred);
     rejoin_prose(&mut lines);
     // Tables take part as wholes: their cells side by side aren't columns of text.
-    let table_boxes: Vec<BBox> = tables.iter().map(|t| t.rows.iter().flatten().flatten().map(|p| p.b).reduce(union).unwrap()).collect();
+    let table_boxes: Vec<BBox> = tables.iter().map(|t| t.bbox).collect();
     let mut boxes = picture_boxes.clone();
     boxes.extend(&table_boxes);
     let mut columns = assign_columns(&mut lines, &boxes, body * 0.9, area);
@@ -698,6 +913,7 @@ fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometr
     let picture_columns = columns;
     let rest: Vec<Piece> = lines.into_iter().flatten().collect();
     let paragraphs = group_paragraphs(rest);
+    let rotated_paragraphs = group_rotated_paragraphs(rotated, area);
 
     let span = |cols: &mut dyn Iterator<Item = (f64, f64)>| cols.fold((f64::MAX, f64::MIN), |(l, r), (a, b)| (l.min(a), r.max(b)));
     let mut positioned: Vec<(BBox, (ItemKind, Column))> = Vec::new();
@@ -706,12 +922,22 @@ fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometr
         let column = span(&mut paragraph.iter().map(|p| p.col));
         positioned.push((b, (ItemKind::Para(paragraph), column)));
     }
+    for paragraph in rotated_paragraphs {
+        let b = paragraph.iter().map(|p| p.b).reduce(union).unwrap();
+        positioned.push((b, (ItemKind::Para(paragraph), area)));
+    }
     for (n, table) in tables.into_iter().enumerate() {
         positioned.push((table_boxes[n], (ItemKind::Table(table), table_columns[n])));
     }
     for (n, &picture) in page.pictures.iter().enumerate() {
         positioned.push((picture_boxes[n], (ItemKind::Picture(picture), picture_columns[n])));
     }
+
+    // Wrap paragraphs enclosed by a shaded or bordered box (callout, banner, card) into a callout container.
+    let remaining_rules: Vec<Rule> = page.rules.iter().enumerate().filter(|(i, _)| !used_rules[*i]).map(|(_, r)| *r).collect();
+    let remaining_boxes: Vec<PageBox> = page.boxes.iter().enumerate().filter(|(i, _)| !used_boxes[*i]).map(|(_, b)| *b).collect();
+    wrap_callouts(&mut positioned, &remaining_boxes, &remaining_rules, area, page.width, page.height);
+
     let rtl = {
         let rtl: usize = page.pieces.iter().filter(|p| p.rtl).map(Piece::chars).sum();
         rtl * 2 > page.pieces.iter().map(Piece::chars).sum::<usize>()
@@ -947,8 +1173,409 @@ fn rejoin_prose(lines: &mut [Vec<Piece>]) {
     }
 }
 
-/// Takes rows of text set in aligned columns out of `lines` as tables.
-fn find_tables(lines: &mut Vec<Vec<Piece>>, rules: &[BBox], text_width: f64) -> Vec<TableBuild> {
+/// Snaps sorted coordinates within `tol` points into averaged unique grid lines.
+fn snap_coords(mut vals: Vec<f64>, tol: f64) -> Vec<f64> {
+    vals.sort_by(f64::total_cmp);
+    let mut clusters: Vec<(f64, usize)> = Vec::new();
+    for v in vals {
+        if let Some((sum, n)) = clusters.last_mut() {
+            if (v - *sum / *n as f64).abs() <= tol {
+                *sum += v;
+                *n += 1;
+                continue;
+            }
+        }
+        clusters.push((v, 1));
+    }
+    clusters.into_iter().map(|(sum, n)| sum / n as f64).collect()
+}
+
+fn overlap_y(a: BBox, b: BBox) -> f64 {
+    a.bottom().min(b.bottom()) - a.y.max(b.y)
+}
+
+fn fill_for_box(boxes: &[PageBox], cell: BBox) -> Option<Rgb> {
+    let area = cell.w * cell.h;
+    if area <= 0.0 {
+        return None;
+    }
+    let mut hit = None;
+    for bx in boxes {
+        let Some(fill) = bx.fill else { continue };
+        let ox = overlap_x(bx.b, cell).max(0.0);
+        let oy = overlap_y(bx.b, cell).max(0.0);
+        if ox * oy >= area * 0.6 {
+            hit = Some(fill);
+        }
+    }
+    hit
+}
+
+fn text_direction_for(pieces: &[Piece]) -> Option<&'static str> {
+    if pieces.is_empty() || !pieces.iter().all(|p| p.angle.abs() > 1.0) {
+        return None;
+    }
+    // PDFium char angle is clockwise in display space: ~270 deg reads upward (bottom-to-top, btLr),
+    // ~90 deg reads downward (top-to-bottom, tbRl).
+    let a = pieces[0].angle.rem_euclid(360.0);
+    if (225.0..=315.0).contains(&a) {
+        Some("btLr")
+    } else if (45.0..=135.0).contains(&a) {
+        Some("tbRl")
+    } else {
+        None
+    }
+}
+
+/// Finds ruled 2D grid tables directly from intersecting horizontal and vertical rules, preserving
+/// column/row spans (`col_span`/`row_span`), multi-line wrapped cells, per-cell shading, borders,
+/// and rotated table headers.
+fn find_ruled_tables(
+    pieces: &mut Vec<Piece>,
+    rotated: &mut Vec<Piece>,
+    rules: &[Rule],
+    boxes: &[PageBox],
+    used_rules: &mut [bool],
+    used_boxes: &mut [bool],
+) -> Vec<TableBuild> {
+    // Keep candidate grid rules: horizontal or vertical lines of meaningful length.
+    let mut cand: Vec<(usize, bool)> = Vec::new();
+    for (idx, r) in rules.iter().enumerate() {
+        let horiz = r.b.w > r.b.h * 2.0 && r.b.w >= 12.0 && r.b.h <= 4.0;
+        let vert = r.b.h > r.b.w * 2.0 && r.b.h >= 12.0 && r.b.w <= 4.0;
+        if horiz || vert {
+            cand.push((idx, horiz));
+        }
+    }
+    if cand.len() < 4 || cand.len() > 2000 {
+        return Vec::new();
+    }
+    // Sort by top Y so intersection search stays fast.
+    cand.sort_by(|&(a, _), &(b, _)| rules[a].b.y.total_cmp(&rules[b].b.y));
+    let m = cand.len();
+    let mut parent: Vec<usize> = (0..m).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let tol = 3.0;
+    for a in 0..m {
+        let ba = rules[cand[a].0].b;
+        for b in (a + 1)..m {
+            let bb = rules[cand[b].0].b;
+            if bb.y > ba.bottom() + tol {
+                break;
+            }
+            if ba.x - tol <= bb.right() && bb.x - tol <= ba.right() && ba.y - tol <= bb.bottom() && bb.y - tol <= ba.bottom() {
+                let ra = find(&mut parent, a);
+                let rb = find(&mut parent, b);
+                if ra != rb {
+                    parent[rb] = ra;
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+    for (i, item) in cand.into_iter().enumerate() {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push(item);
+    }
+
+    let mut tables = Vec::new();
+    let mut consumed_pieces = vec![false; pieces.len()];
+    let mut consumed_rotated = vec![false; rotated.len()];
+    for group in groups.into_values() {
+        let h_rules: Vec<Rule> = group.iter().filter(|(_, h)| *h).map(|&(i, _)| rules[i]).collect();
+        let v_rules: Vec<Rule> = group.iter().filter(|(_, h)| !*h).map(|&(i, _)| rules[i]).collect();
+        if h_rules.len() < 2 || v_rules.len() < 2 {
+            continue;
+        }
+        let ys = snap_coords(h_rules.iter().map(|r| r.b.y + r.b.h * 0.5).collect(), 2.5);
+        let mut x_coords: Vec<f64> = v_rules.iter().map(|r| r.b.x + r.b.w * 0.5).collect();
+        // Open-sided ruled tables (like IRS forms and financial grids) have horizontal rules that
+        // extend beyond the outermost vertical divider; include their outer edges as column bounds.
+        if let (Some(min_hx), Some(max_hx)) =
+            (h_rules.iter().map(|r| r.b.x).reduce(f64::min), h_rules.iter().map(|r| r.b.right()).reduce(f64::max))
+        {
+            let min_vx = x_coords.iter().copied().reduce(f64::min).unwrap_or(min_hx);
+            let max_vx = x_coords.iter().copied().reduce(f64::max).unwrap_or(max_hx);
+            if min_hx < min_vx - 12.0 {
+                x_coords.push(min_hx);
+            }
+            if max_hx > max_vx + 12.0 {
+                x_coords.push(max_hx);
+            }
+        }
+        let xs = snap_coords(x_coords, 2.5);
+        if ys.len() < 3 || xs.len() < 3 || ys.len() > 201 || xs.len() > 31 {
+            continue;
+        }
+        let nrows = ys.len() - 1;
+        let ncols = xs.len() - 1;
+        let bbox = BBox { x: xs[0], y: ys[0], w: xs[ncols] - xs[0], h: ys[nrows] - ys[0] };
+        if bbox.w < 40.0 || bbox.h < 16.0 {
+            continue;
+        }
+
+        // Gather pieces inside the grid's outer bounds (upright + rotated).
+        let mut inside_p: Vec<(bool, usize)> = Vec::new();
+        for (i, p) in pieces.iter().enumerate() {
+            if consumed_pieces[i] {
+                continue;
+            }
+            let (cx, cy) = (p.b.x + p.b.w * 0.5, p.b.y + p.b.h * 0.5);
+            if cx >= bbox.x - 2.0 && cx <= bbox.right() + 2.0 && cy >= bbox.y - 2.0 && cy <= bbox.bottom() + 2.0 {
+                inside_p.push((false, i));
+            }
+        }
+        for (i, p) in rotated.iter().enumerate() {
+            if consumed_rotated[i] {
+                continue;
+            }
+            let (cx, cy) = (p.b.x + p.b.w * 0.5, p.b.y + p.b.h * 0.5);
+            if cx >= bbox.x - 2.0 && cx <= bbox.right() + 2.0 && cy >= bbox.y - 2.0 && cy <= bbox.bottom() + 2.0 {
+                inside_p.push((true, i));
+            }
+        }
+        if inside_p.len() < 2 {
+            continue;
+        }
+        let get_piece = |is_rot: bool, idx: usize| -> &Piece {
+            if is_rot {
+                &rotated[idx]
+            } else {
+                &pieces[idx]
+            }
+        };
+
+        // Lookups for horizontal/vertical rule segments along each grid edge.
+        let h_edge = |yi: usize, c: usize| -> Option<BorderSpec> {
+            let y = ys[yi];
+            let x0 = xs[c];
+            let x1 = xs[c + 1];
+            let span = (x1 - x0).max(1.0);
+            let mut best: Option<BorderSpec> = None;
+            for r in &h_rules {
+                let ry = r.b.y + r.b.h * 0.5;
+                if (ry - y).abs() > 3.0 {
+                    continue;
+                }
+                let ov = (r.b.right().min(x1) - r.b.x.max(x0)).max(0.0);
+                if ov >= span * 0.6 || ov >= span - 4.0 {
+                    let spec = BorderSpec { width_pt: r.b.h.max(0.5), color: r.color };
+                    if best.is_none_or(|b| spec.width_pt > b.width_pt) {
+                        best = Some(spec);
+                    }
+                }
+            }
+            best
+        };
+        let v_edge = |xi: usize, r: usize| -> Option<BorderSpec> {
+            let x = xs[xi];
+            let y0 = ys[r];
+            let y1 = ys[r + 1];
+            let span = (y1 - y0).max(1.0);
+            let mut best: Option<BorderSpec> = None;
+            for rule in &v_rules {
+                let rx = rule.b.x + rule.b.w * 0.5;
+                if (rx - x).abs() > 3.0 {
+                    continue;
+                }
+                let ov = (rule.b.bottom().min(y1) - rule.b.y.max(y0)).max(0.0);
+                if ov >= span * 0.6 || ov >= span - 4.0 {
+                    let spec = BorderSpec { width_pt: rule.b.w.max(0.5), color: rule.color };
+                    if best.is_none_or(|b| spec.width_pt > b.width_pt) {
+                        best = Some(spec);
+                    }
+                }
+            }
+            best
+        };
+
+        // Precompute per-unit-cell fill colors and piece counts so spans don't merge across
+        // distinct fills or separate unruled columns.
+        let mut unit_fills = vec![vec![None; ncols]; nrows];
+        let mut unit_has_text = vec![vec![false; ncols]; nrows];
+        for r in 0..nrows {
+            for c in 0..ncols {
+                let cb = BBox { x: xs[c], y: ys[r], w: xs[c + 1] - xs[c], h: ys[r + 1] - ys[r] };
+                unit_fills[r][c] = fill_for_box(boxes, cb);
+            }
+        }
+        let find_band = |coords: &[f64], v: f64| -> usize {
+            let n = coords.len() - 1;
+            for k in 0..n {
+                if v <= coords[k + 1] + 1.0 {
+                    return k;
+                }
+            }
+            n - 1
+        };
+        for &(is_rot, idx) in &inside_p {
+            let p = get_piece(is_rot, idx);
+            let r = find_band(&ys, p.b.y + p.b.h * 0.5);
+            let c = find_band(&xs, p.b.x + p.b.w * 0.5);
+            unit_has_text[r][c] = true;
+        }
+        let piece_crosses_x = |r: usize, x_pos: f64| -> bool {
+            inside_p.iter().any(|&(is_rot, idx)| {
+                let p = get_piece(is_rot, idx);
+                let cy = p.b.y + p.b.h * 0.5;
+                cy >= ys[r] - 1.0 && cy <= ys[r + 1] + 1.0 && p.b.x + 1.5 < x_pos && p.b.right() - 1.5 > x_pos
+            })
+        };
+
+        // Build rectangular merged regions from missing internal rules.
+        let mut visited = vec![vec![false; ncols]; nrows];
+        let mut grid: Vec<Vec<CellBuild>> = (0..nrows).map(|_| (0..ncols).map(|_| CellBuild::empty()).collect()).collect();
+        let mut owner_of = vec![vec![(0usize, 0usize); ncols]; nrows];
+        let mut owner_boxes: Vec<(usize, usize, BBox)> = Vec::new();
+        for r in 0..nrows {
+            for c in 0..ncols {
+                if visited[r][c] {
+                    continue;
+                }
+                let fill = unit_fills[r][c];
+                let mut cs = 1usize;
+                while c + cs < ncols && !visited[r][c + cs] && v_edge(c + cs, r).is_none() && unit_fills[r][c + cs] == fill {
+                    let left_has = (c..c + cs).any(|cc| unit_has_text[r][cc]);
+                    let right_has = unit_has_text[r][c + cs];
+                    if left_has && right_has && !piece_crosses_x(r, xs[c + cs]) {
+                        break;
+                    }
+                    cs += 1;
+                }
+                let mut rs = 1usize;
+                while r + rs < nrows {
+                    let clear = (0..cs)
+                        .all(|dc| !visited[r + rs][c + dc] && h_edge(r + rs, c + dc).is_none() && unit_fills[r + rs][c + dc] == fill);
+                    let aligned_sides = (c == 0 || v_edge(c, r + rs).is_some()) && (c + cs == ncols || v_edge(c + cs, r + rs).is_some());
+                    if !clear || !aligned_sides {
+                        break;
+                    }
+                    rs += 1;
+                }
+                for rr in r..r + rs {
+                    for cc in c..c + cs {
+                        visited[rr][cc] = true;
+                        owner_of[rr][cc] = (r, c);
+                        if rr != r || cc != c {
+                            grid[rr][cc].covered = true;
+                        }
+                    }
+                }
+                let cb = BBox { x: xs[c], y: ys[r], w: xs[c + cs] - xs[c], h: ys[r + rs] - ys[r] };
+                let top_b = (0..cs).find_map(|dc| h_edge(r, c + dc));
+                let bot_b = (0..cs).find_map(|dc| h_edge(r + rs, c + dc));
+                let left_b = (0..rs).find_map(|dr| v_edge(c, r + dr));
+                let right_b = (0..rs).find_map(|dr| v_edge(c + cs, r + dr));
+                grid[r][c].col_span = cs as u32;
+                grid[r][c].row_span = rs as u32;
+                grid[r][c].fill = fill_for_box(boxes, cb).or(fill);
+                grid[r][c].borders = Some([top_b, right_b, bot_b, left_b]);
+                owner_boxes.push((r, c, cb));
+            }
+        }
+
+        // Place pieces into their owning merged cells.
+        for &(is_rot, idx) in &inside_p {
+            let p = get_piece(is_rot, idx);
+            let r = find_band(&ys, p.b.y + p.b.h * 0.5);
+            let c = find_band(&xs, p.b.x + p.b.w * 0.5);
+            let (or, oc) = owner_of[r][c];
+            grid[or][oc].pieces.push(p.clone());
+        }
+
+        // Require at least 2 populated cells so empty checkbox/form grids aren't forced into tables.
+        let non_empty_cells = owner_boxes.iter().filter(|&&(r, c, _)| !grid[r][c].pieces.is_empty()).count();
+        if non_empty_cells < 2 {
+            continue;
+        }
+
+        // Order lines inside each cell and detect alignment & rotated text direction.
+        for (r, c, cb) in owner_boxes {
+            let cell = &mut grid[r][c];
+            if cell.pieces.is_empty() {
+                continue;
+            }
+            if let Some(dir) = text_direction_for(&cell.pieces) {
+                cell.text_direction = Some(dir);
+                cell.pieces.sort_by(|a, b| a.b.x.total_cmp(&b.b.x).then(a.b.y.total_cmp(&b.b.y)));
+                cell.align = Some(Align::Center);
+            } else {
+                // Separate upright lines, join fragments sitting on the same baseline inside the cell.
+                let cell_lines = lines(std::mem::take(&mut cell.pieces));
+                cell.pieces = cell_lines.into_iter().flatten().collect();
+                if !cell.pieces.is_empty() {
+                    let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
+                    let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
+                    let min_t = cell.pieces.iter().map(|p| p.b.y - cb.y).fold(f64::MAX, f64::min);
+                    let pad_y = min_t.clamp(1.0, 5.0);
+                    let pad_x = min_l.min(min_r).clamp(2.5, 6.0);
+                    cell.margins = Some([pad_y, pad_x, pad_y, pad_x]);
+                    let s = cell.pieces.iter().map(|p| p.size).fold(0.0, f64::max);
+                    if min_l > s * 0.8 && min_r <= s * 1.2 && min_l > min_r * 1.8 {
+                        cell.align = Some(Align::Right);
+                    } else if min_l > s * 0.8 && min_r > s * 0.8 && (min_l - min_r).abs() <= s * 1.0 && cell.pieces.len() <= 2 {
+                        cell.align = Some(Align::Center);
+                    }
+                }
+            }
+        }
+
+        let row_heights: Vec<Option<f64>> = ys.windows(2).map(|w| Some((w[1] - w[0]).max(8.0))).collect();
+        // Mark rules, pieces and boxes consumed.
+        for &(r_idx, _) in &group {
+            used_rules[r_idx] = true;
+        }
+        for &(is_rot, idx) in &inside_p {
+            if is_rot {
+                consumed_rotated[idx] = true;
+            } else {
+                consumed_pieces[idx] = true;
+            }
+        }
+        for (bi, bx) in boxes.iter().enumerate() {
+            let (cx, cy) = (bx.b.x + bx.b.w * 0.5, bx.b.y + bx.b.h * 0.5);
+            if cx >= bbox.x - 2.0 && cx <= bbox.right() + 2.0 && cy >= bbox.y - 2.0 && cy <= bbox.bottom() + 2.0 {
+                used_boxes[bi] = true;
+            }
+        }
+
+        tables.push(TableBuild { edges: xs, rows: grid, row_heights, ruled_h: true, ruled_v: true, explicit_borders: true, bbox });
+    }
+
+    if consumed_pieces.iter().any(|&c| c) {
+        let mut idx = 0;
+        pieces.retain(|_| {
+            let keep = !consumed_pieces[idx];
+            idx += 1;
+            keep
+        });
+    }
+    if consumed_rotated.iter().any(|&c| c) {
+        let mut idx = 0;
+        rotated.retain(|_| {
+            let keep = !consumed_rotated[idx];
+            idx += 1;
+            keep
+        });
+    }
+    tables
+}
+
+/// Takes rows of text set in aligned columns out of `lines` as tables (handling horizontal-rule
+/// tables like booktabs, column-spanning cells, multi-column wrapped cells, and row shading).
+fn find_tables(
+    lines: &mut Vec<Vec<Piece>>,
+    rules: &[Rule],
+    boxes: &[PageBox],
+    used_boxes: &mut [bool],
+    text_width: f64,
+) -> Vec<TableBuild> {
     let mut tables = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -957,77 +1584,214 @@ fn find_tables(lines: &mut Vec<Vec<Piece>>, rules: &[BBox], text_width: f64) -> 
             continue;
         }
         let mut columns: Vec<(f64, f64)> = lines[i].iter().map(|p| (p.b.x, p.b.right())).collect();
-        let mut rows: Vec<Vec<Vec<Piece>>> = vec![lines[i].iter().map(|p| vec![p.clone()]).collect()];
+        let mut rows: Vec<Vec<CellBuild>> = vec![lines[i].iter().map(|p| CellBuild::from_pieces(vec![p.clone()])).collect()];
+        let mut row_ys: Vec<(f64, f64)> =
+            vec![(lines[i].iter().map(|p| p.b.y).fold(f64::MAX, f64::min), lines[i].iter().map(|p| p.b.bottom()).fold(0.0, f64::max))];
+        let mut row_sep_rules: Vec<Option<BorderSpec>> = Vec::new();
         let mut end = i + 1;
         while end < lines.len() {
             let line = &lines[end];
             let prev = &lines[end - 1];
             let size = line.iter().chain(prev.iter()).map(|p| p.size).fold(0.0, f64::max);
             let step = line[0].baseline - prev[0].baseline;
-            if step > size * 3.0 || step <= 0.0 {
+            if step > size * 3.2 || step <= 0.0 {
                 break;
             }
             let Some(slots) = fit_columns(&columns, line, size) else { break };
-            if line.len() == 1 {
-                // A wrapped cell's next line, close under the row before.
-                if step > size * 1.6 || end == i + 1 && rows[0].iter().filter(|c| !c.is_empty()).count() < 2 {
+            let cur_left = columns.first().map_or(0.0, |c| c.0);
+            let cur_right = columns.last().map_or(0.0, |c| c.1);
+            let cur_w = (cur_right - cur_left).max(1.0);
+            let prev_top = prev.iter().map(|p| p.b.y).fold(f64::MAX, f64::min);
+            let cur_base = line[0].baseline;
+            let rule_between = rules
+                .iter()
+                .filter(|r| {
+                    r.b.w > r.b.h * 2.0
+                        && r.b.w >= cur_w * 0.3
+                        && overlap_x(r.b, BBox { x: cur_left, y: 0.0, w: cur_w, h: 0.0 }) >= cur_w * 0.3
+                        && (r.b.y + r.b.h * 0.5) > prev_top + 1.0
+                        && (r.b.y + r.b.h * 0.5) < cur_base - 1.0
+                })
+                .map(|r| BorderSpec { width_pt: r.b.h.max(0.5), color: r.color })
+                .max_by(|a, b| a.width_pt.total_cmp(&b.width_pt));
+
+            let has_span = slots.iter().any(|s| matches!(s, Slot::Span(_, _)));
+            if has_span {
+                // Only accept a column-spanning line if it clearly belongs to the table (multiple
+                // cells, bounded by rules/shading, or followed by another table row).
+                let cur_top = line.iter().map(|p| p.b.y).fold(f64::MAX, f64::min);
+                let cur_bot = line.iter().map(|p| p.b.bottom()).fold(0.0, f64::max);
+                let rule_below = rules.iter().any(|r| {
+                    r.b.w > r.b.h * 2.0
+                        && r.b.w >= cur_w * 0.3
+                        && overlap_x(r.b, BBox { x: cur_left, y: 0.0, w: cur_w, h: 0.0 }) >= cur_w * 0.3
+                        && (r.b.y + r.b.h * 0.5) >= cur_bot - 2.0
+                        && (r.b.y + r.b.h * 0.5) <= cur_bot + size * 1.5
+                });
+                let shaded = fill_for_box(boxes, BBox { x: cur_left, y: cur_top, w: cur_w, h: (cur_bot - cur_top).max(4.0) }).is_some();
+                let more_rows = lines.get(end + 1).is_some_and(|next| {
+                    let ns = next[0].baseline - line[0].baseline;
+                    ns > 0.0 && ns <= size * 3.0 && next.len() >= 2 && fit_columns(&columns, next, size).is_some()
+                });
+                if line.len() < 2 && rule_between.is_none() && !rule_below && !shaded && !more_rows {
                     break;
                 }
-                let row = rows.last_mut().unwrap();
-                match slots[0] {
-                    Slot::Column(c) if !row[c].is_empty() => row[c].push(line[0].clone()),
-                    _ => break,
-                }
-                end += 1;
-                continue;
             }
+
+            // Detect a wrapped continuation line (1 or more columns wrapping inside the current row).
+            let all_existing = slots.iter().all(|s| matches!(s, Slot::Column(_)));
+            if all_existing && rule_between.is_none() && step <= size * 1.75 {
+                let last_row = rows.last().unwrap();
+                let targets_populated = slots.iter().all(|s| matches!(*s, Slot::Column(c) if !last_row[c].pieces.is_empty() && !last_row[c].covered && last_row[c].col_span == 1));
+                let has_row_rules = row_sep_rules.iter().any(Option::is_some);
+                let some_col_wide = slots.iter().any(|s| {
+                    let Slot::Column(c) = *s else { return false };
+                    let col_w = columns[c].1 - columns[c].0;
+                    last_row[c].pieces.last().is_some_and(|p| p.b.w >= col_w * 0.65 || p.b.w >= size * 8.0)
+                });
+                let is_wrap = if line.len() == 1 {
+                    step <= size * 1.6
+                        && !(end == i + 1 && rows[0].iter().filter(|c| !c.pieces.is_empty()).count() < 2)
+                        && targets_populated
+                } else {
+                    targets_populated && (has_row_rules || (line.len() < columns.len() && step <= size * 1.55 && some_col_wide))
+                };
+                if is_wrap {
+                    let row = rows.last_mut().unwrap();
+                    let ry = row_ys.last_mut().unwrap();
+                    for (piece, slot) in line.iter().zip(&slots) {
+                        if let Slot::Column(c) = *slot {
+                            columns[c].0 = columns[c].0.min(piece.b.x);
+                            columns[c].1 = columns[c].1.max(piece.b.right());
+                            row[c].pieces.push(piece.clone());
+                            ry.0 = ry.0.min(piece.b.y);
+                            ry.1 = ry.1.max(piece.b.bottom());
+                        }
+                    }
+                    end += 1;
+                    continue;
+                }
+            }
+
+            if line.len() == 1 && !has_span {
+                break;
+            }
+
             for (piece, slot) in line.iter().zip(&slots) {
                 if let Slot::New(at) = *slot {
                     columns.insert(at, (piece.b.x, piece.b.right()));
                     for r in rows.iter_mut() {
-                        r.insert(at, Vec::new());
+                        r.insert(at, CellBuild::empty());
                     }
                 }
             }
-            let mut row: Vec<Vec<Piece>> = vec![Vec::new(); columns.len()];
+            let mut row: Vec<CellBuild> = (0..columns.len()).map(|_| CellBuild::empty()).collect();
             for (piece, slot) in line.iter().zip(&slots) {
-                let c = match *slot {
-                    Slot::Column(c) | Slot::New(c) => c,
-                };
-                columns[c].0 = columns[c].0.min(piece.b.x);
-                columns[c].1 = columns[c].1.max(piece.b.right());
-                row[c].push(piece.clone());
+                match *slot {
+                    Slot::Column(c) | Slot::New(c) => {
+                        columns[c].0 = columns[c].0.min(piece.b.x);
+                        columns[c].1 = columns[c].1.max(piece.b.right());
+                        row[c].pieces.push(piece.clone());
+                    }
+                    Slot::Span(c0, c1) => {
+                        row[c0].pieces.push(piece.clone());
+                        row[c0].col_span = (c1 - c0 + 1) as u32;
+                        for cell in &mut row[(c0 + 1)..=c1] {
+                            cell.covered = true;
+                        }
+                    }
+                }
             }
+            row_sep_rules.push(rule_between);
+            row_ys.push((line.iter().map(|p| p.b.y).fold(f64::MAX, f64::min), line.iter().map(|p| p.b.bottom()).fold(0.0, f64::max)));
             rows.push(row);
             end += 1;
         }
         let row_count = rows.len();
-        let top = lines[i][0].b.y;
-        let bottom = lines[end - 1].iter().map(|p| p.b.bottom()).fold(0.0, f64::max);
+        let top = row_ys.first().map_or(0.0, |r| r.0);
+        let bottom = row_ys.last().map_or(0.0, |r| r.1);
         let left = columns.first().map_or(0.0, |c| c.0);
         let right = columns.last().map_or(0.0, |c| c.1);
-        let near = |r: &&BBox| {
-            r.y >= top - 12.0 && r.bottom() <= bottom + 12.0 && overlap_x(**r, BBox { x: left, y: 0.0, w: right - left, h: 0.0 }) > 0.0
+        let near = |r: &&Rule| {
+            r.b.y >= top - 14.0 && r.b.bottom() <= bottom + 14.0 && overlap_x(r.b, BBox { x: left, y: 0.0, w: right - left, h: 0.0 }) > 0.0
         };
-        let ruled_h = rules.iter().filter(near).filter(|r| r.w > r.h && r.w >= (right - left) * 0.3).count() >= 2;
-        let ruled_v = rules.iter().filter(near).filter(|r| r.h > r.w).count() >= 2;
-        let pieces: Vec<&Piece> = rows.iter().flatten().flatten().collect();
+        let ruled_h = rules.iter().filter(near).filter(|r| r.b.w > r.b.h && r.b.w >= (right - left) * 0.3).count() >= 2;
+        let ruled_v = rules.iter().filter(near).filter(|r| r.b.h > r.b.w).count() >= 2;
+        let pieces: Vec<&Piece> = rows.iter().flatten().flat_map(|c| c.pieces.iter()).collect();
         let is_wide = |p: &Piece| p.b.w > text_width * 0.28;
         let wide = pieces.iter().filter(|p| is_wide(p)).count();
         // Columns of running text: two or more columns whose lines are mostly long.
         let wide_columns = (0..columns.len())
             .filter(|&c| {
-                let cells: Vec<&Piece> = rows.iter().flat_map(|r| r[c].iter()).collect();
+                let cells: Vec<&Piece> =
+                    rows.iter().filter(|r| r[c].col_span == 1 && !r[c].covered).flat_map(|r| r[c].pieces.iter()).collect();
                 !cells.is_empty() && cells.iter().filter(|p| is_wide(p)).count() * 2 >= cells.len()
             })
             .count();
         let sizes = pieces.iter().map(|p| p.size);
         let (small, large) = sizes.fold((f64::MAX, 0.0f64), |(a, b), s| (a.min(s), b.max(s)));
-        let prose = wide * 10 > pieces.len() * 6 || wide_columns >= 2 || large > small * 1.35;
+        // When horizontal rules explicitly structure the table (e.g. booktabs with wide text columns),
+        // don't reject it as two-column prose.
+        let prose = !ruled_h && (wide * 10 > pieces.len() * 6 || wide_columns >= 2) || large > small * 1.35;
         let ok = columns.len() >= 2 && !prose && (row_count >= 3 || (row_count >= 2 && (columns.len() >= 3 || ruled_h || ruled_v)));
         if ok {
+            let n = columns.len();
+            let mut edges = vec![columns[0].0 - CELL_MARGIN];
+            for k in 1..n {
+                edges.push((columns[k - 1].1 + columns[k].0) / 2.0);
+            }
+            edges.push(columns[n - 1].1 + CELL_MARGIN);
+            let bbox = BBox { x: edges[0], y: top, w: edges[n] - edges[0], h: (bottom - top).max(1.0) };
+
+            // Apply per-cell shading from PageBoxes, and exact horizontal borders when ruled_h && !ruled_v.
+            for (r, row) in rows.iter_mut().enumerate() {
+                let (ry0, ry1) = row_ys[r];
+                for c in 0..n {
+                    if row[c].covered {
+                        continue;
+                    }
+                    let cs = row[c].col_span as usize;
+                    let cb = BBox { x: edges[c], y: ry0, w: edges[(c + cs).min(n)] - edges[c], h: (ry1 - ry0).max(4.0) };
+                    row[c].fill = fill_for_box(boxes, cb);
+                }
+            }
+            let explicit_borders = ruled_h && !ruled_v;
+            if explicit_borders {
+                let find_h_near = |y_lo: f64, y_hi: f64| -> Option<BorderSpec> {
+                    rules
+                        .iter()
+                        .filter(|r| {
+                            r.b.w > r.b.h * 2.0
+                                && r.b.w >= (right - left) * 0.3
+                                && overlap_x(r.b, BBox { x: left, y: 0.0, w: right - left, h: 0.0 }) > 0.0
+                                && (r.b.y + r.b.h * 0.5) >= y_lo
+                                && (r.b.y + r.b.h * 0.5) <= y_hi
+                        })
+                        .map(|r| BorderSpec { width_pt: r.b.h.max(0.5), color: r.color })
+                        .max_by(|a, b| a.width_pt.total_cmp(&b.width_pt))
+                };
+                let top_rule = find_h_near(top - 14.0, top + 2.0);
+                let bot_rule = find_h_near(bottom - 2.0, bottom + 14.0);
+                for (r, row) in rows.iter_mut().enumerate() {
+                    let tb = if r == 0 { top_rule } else { row_sep_rules[r - 1] };
+                    let bb = if r + 1 == row_count { bot_rule } else { row_sep_rules[r] };
+                    for cell in row.iter_mut() {
+                        if !cell.covered {
+                            cell.borders = Some([tb, None, bb, None]);
+                            cell.margins = Some([3.0, 5.4, 3.0, 5.4]);
+                        }
+                    }
+                }
+            }
+            for (bi, bx) in boxes.iter().enumerate() {
+                let (cx, cy) = (bx.b.x + bx.b.w * 0.5, bx.b.y + bx.b.h * 0.5);
+                if cx >= bbox.x - 4.0 && cx <= bbox.right() + 4.0 && cy >= bbox.y - 6.0 && cy <= bbox.bottom() + 6.0 {
+                    used_boxes[bi] = true;
+                }
+            }
+
             lines.drain(i..end);
-            tables.push(TableBuild { columns, rows, ruled_h, ruled_v });
+            tables.push(TableBuild { edges, rows, row_heights: vec![None; row_count], ruled_h, ruled_v, explicit_borders, bbox });
         } else {
             i += 1;
         }
@@ -1038,9 +1802,10 @@ fn find_tables(lines: &mut Vec<Vec<Piece>>, rules: &[BBox], text_width: f64) -> 
 enum Slot {
     Column(usize),
     New(usize),
+    Span(usize, usize),
 }
 
-/// Which column each piece of a line falls in, or `None` when a piece spans columns.
+/// Which column (or contiguous column span) each piece of a line falls in.
 fn fit_columns(columns: &[(f64, f64)], line: &[Piece], size: f64) -> Option<Vec<Slot>> {
     let mut used = vec![false; columns.len()];
     let mut slots = Vec::new();
@@ -1062,6 +1827,17 @@ fn fit_columns(columns: &[(f64, f64)], line: &[Piece], size: f64) -> Option<Vec<
                 }
                 slots.push(Slot::New(at));
             }
+            many if many.len() >= 2 => {
+                let first = *many.first().unwrap();
+                let last = *many.last().unwrap();
+                if last - first + 1 != many.len() || (first..=last).any(|c| used[c]) {
+                    return None;
+                }
+                for slot in &mut used[first..=last] {
+                    *slot = true;
+                }
+                slots.push(Slot::Span(first, last));
+            }
             _ => return None,
         }
     }
@@ -1072,13 +1848,192 @@ fn fit_columns(columns: &[(f64, f64)], line: &[Piece], size: f64) -> Option<Vec<
         return None;
     }
     for slot in slots.iter_mut() {
-        if let Slot::Column(c) = slot {
-            if *c >= at {
-                *c += 1;
+        match slot {
+            Slot::Column(c) if *c >= at => *c += 1,
+            Slot::Span(a, b) => {
+                if *a >= at {
+                    *a += 1;
+                }
+                if *b >= at {
+                    *b += 1;
+                }
             }
+            _ => {}
         }
     }
     Some(slots)
+}
+
+/// Groups standalone rotated fragments (margin stamps, vertical labels) by orientation and
+/// proximity so they stay readable instead of being dropped or scrambled into horizontal lines.
+fn group_rotated_paragraphs(mut pieces: Vec<Piece>, area: (f64, f64)) -> Vec<Vec<Piece>> {
+    if pieces.is_empty() {
+        return Vec::new();
+    }
+    for p in &mut pieces {
+        p.col = area;
+    }
+    pieces.sort_by(|a, b| a.angle.total_cmp(&b.angle).then(a.b.x.total_cmp(&b.b.x)).then(a.b.y.total_cmp(&b.b.y)));
+    let mut groups: Vec<Vec<Piece>> = Vec::new();
+    for piece in pieces {
+        let same = groups.last_mut().filter(|g| {
+            let last = g.last().unwrap();
+            let diff = (piece.angle - last.angle).abs();
+            let same_angle = diff.min(360.0 - diff) <= 10.0;
+            let s = piece.size.max(last.size);
+            let close_x = (piece.b.x - last.b.x).abs() <= s * 2.5 || overlap_x(piece.b, last.b) > 0.0;
+            let close_y = (piece.b.y - last.b.y).abs() <= s * 2.5 || overlap_y(piece.b, last.b) > 0.0;
+            same_angle && close_x && close_y
+        });
+        match same {
+            Some(g) => g.push(piece),
+            None => groups.push(vec![piece]),
+        }
+    }
+    groups
+}
+
+/// Wraps paragraphs (and inline pictures) enclosed inside a shaded or bordered box (callout,
+/// header banner, note card) into a single-cell Word table container so backgrounds and borders
+/// survive conversion while keeping the text editable.
+fn wrap_callouts(
+    positioned: &mut Vec<(BBox, (ItemKind, Column))>,
+    boxes: &[PageBox],
+    rules: &[Rule],
+    area: (f64, f64),
+    page_w: f64,
+    page_h: f64,
+) {
+    let page_area = page_w * page_h;
+    // Separate container boxes from thin accent strips (e.g. a 4pt left border bar).
+    let mut strips: Vec<(BBox, Rgb)> = Vec::new();
+    let mut containers: Vec<PageBox> = Vec::new();
+    for &bx in boxes {
+        if bx.b.w * bx.b.h > page_area * 0.75 {
+            continue;
+        }
+        if (bx.b.w <= 8.0 && bx.b.h >= 12.0) || (bx.b.h <= 8.0 && bx.b.w >= 12.0) {
+            if let Some(fill) = bx.fill.or(bx.stroke) {
+                strips.push((bx.b, fill));
+            }
+            continue;
+        }
+        if bx.b.w >= 36.0 && bx.b.h >= 14.0 {
+            // Merge co-located fill and stroke boxes representing the same rectangle.
+            if let Some(existing) = containers.iter_mut().find(|c| {
+                (c.b.x - bx.b.x).abs() <= 3.0
+                    && (c.b.y - bx.b.y).abs() <= 3.0
+                    && (c.b.w - bx.b.w).abs() <= 4.0
+                    && (c.b.h - bx.b.h).abs() <= 4.0
+            }) {
+                if bx.fill.is_some() {
+                    existing.fill = bx.fill;
+                }
+                if bx.stroke.is_some() {
+                    existing.stroke = bx.stroke;
+                    existing.stroke_width = bx.stroke_width;
+                }
+            } else {
+                containers.push(bx);
+            }
+        }
+    }
+    if containers.is_empty() {
+        return;
+    }
+    // Process smaller containers first so nested boxes don't steal outer content prematurely.
+    containers.sort_by(|a, b| (a.b.w * a.b.h).total_cmp(&(b.b.w * b.b.h)));
+
+    for bx in containers {
+        let mut inside_idx: Vec<usize> = Vec::new();
+        let mut partial_conflict = false;
+        for (idx, (ib, (kind, _))) in positioned.iter().enumerate() {
+            if matches!(kind, ItemKind::Table(_) | ItemKind::Callout(_)) {
+                if overlap_x(bx.b, *ib) > 4.0 && overlap_y(bx.b, *ib) > 4.0 {
+                    partial_conflict = true;
+                    break;
+                }
+                continue;
+            }
+            let (cx, cy) = (ib.x + ib.w * 0.5, ib.y + ib.h * 0.5);
+            if cx >= bx.b.x - 2.0 && cx <= bx.b.right() + 2.0 && cy >= bx.b.y - 2.0 && cy <= bx.b.bottom() + 2.0 {
+                // Ensure the item actually fits horizontally inside this box.
+                if ib.x >= bx.b.x - 6.0 && ib.right() <= bx.b.right() + 6.0 {
+                    inside_idx.push(idx);
+                } else {
+                    partial_conflict = true;
+                    break;
+                }
+            }
+        }
+        if partial_conflict || inside_idx.is_empty() {
+            continue;
+        }
+
+        // Assemble 4-side borders from the box's own stroke plus any flush rules or accent strips.
+        let mut borders: [Option<BorderSpec>; 4] = if let Some(sc) = bx.stroke {
+            let spec = Some(BorderSpec { width_pt: bx.stroke_width, color: Some(sc) });
+            [spec, spec, spec, spec]
+        } else {
+            [None, None, None, None]
+        };
+        let mut check_edge = |eb: BBox, color: Option<Rgb>| {
+            let horiz = eb.w > eb.h;
+            if horiz && overlap_x(eb, bx.b) >= bx.b.w * 0.7 {
+                let cy = eb.y + eb.h * 0.5;
+                let spec = BorderSpec { width_pt: eb.h.max(0.5), color };
+                if (cy - bx.b.y).abs() <= 4.0 && borders[0].is_none_or(|b| spec.width_pt > b.width_pt) {
+                    borders[0] = Some(spec);
+                } else if (cy - bx.b.bottom()).abs() <= 4.0 && borders[2].is_none_or(|b| spec.width_pt > b.width_pt) {
+                    borders[2] = Some(spec);
+                }
+            } else if !horiz && overlap_y(eb, bx.b) >= bx.b.h * 0.7 {
+                let cx = eb.x + eb.w * 0.5;
+                let spec = BorderSpec { width_pt: eb.w.max(0.5), color };
+                if (cx - bx.b.x).abs() <= 4.5 && borders[3].is_none_or(|b| spec.width_pt > b.width_pt) {
+                    borders[3] = Some(spec);
+                } else if (cx - bx.b.right()).abs() <= 4.5 && borders[1].is_none_or(|b| spec.width_pt > b.width_pt) {
+                    borders[1] = Some(spec);
+                }
+            }
+        };
+        for r in rules {
+            check_edge(r.b, r.color);
+        }
+        for &(sb, sc) in &strips {
+            check_edge(sb, Some(sc));
+        }
+
+        // Pull enclosed items out (in reverse index order) and order them top-to-bottom.
+        let mut pulled: Vec<(BBox, (ItemKind, Column))> = Vec::with_capacity(inside_idx.len());
+        for &idx in inside_idx.iter().rev() {
+            pulled.push(positioned.remove(idx));
+        }
+        pulled.sort_by(|a, b| a.0.y.total_cmp(&b.0.y).then(a.0.x.total_cmp(&b.0.x)));
+
+        let pad_l = pulled.iter().map(|(ib, _)| ib.x - bx.b.x).fold(f64::MAX, f64::min).clamp(0.0, 24.0);
+        let pad_r = pulled.iter().map(|(ib, _)| bx.b.right() - ib.right()).fold(f64::MAX, f64::min).clamp(0.0, 24.0);
+        let inner_col = (bx.b.x + pad_l, (bx.b.right() - pad_r).max(bx.b.x + pad_l + 12.0));
+        let mut child_items: Vec<Item> = Vec::new();
+        let mut dir: Option<&'static str> = None;
+        for (ib, (kind, _)) in pulled {
+            if dir.is_none() {
+                if let ItemKind::Para(ref lines) = kind {
+                    dir = text_direction_for(lines);
+                }
+            }
+            let space_before = match child_items.last() {
+                Some(prev) if prev.b.bottom() <= ib.y + 1.0 => ib.y - prev.b.bottom(),
+                _ => 0.0,
+            };
+            child_items.push(Item { b: ib, kind, space_before: space_before.max(0.0), column: inner_col, page_break: false });
+        }
+        let col = if bx.b.w >= (area.1 - area.0) * 0.75 { area } else { (bx.b.x, bx.b.right()) };
+        positioned.push((
+            bx.b,
+            (ItemKind::Callout(CalloutBuild { b: bx.b, fill: bx.fill, borders, items: child_items, text_direction: dir }), col),
+        ));
+    }
 }
 
 /// Gathers lines into paragraphs: each line goes under the one above it when it continues it.
@@ -1290,7 +2245,8 @@ fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool) {
 fn line_spacing(lines: &[Piece], size: f64) -> (Option<LineSpacing>, f64) {
     let pitch = median(lines.windows(2).filter(|w| w[0].page == w[1].page).map(|w| w[1].baseline - w[0].baseline));
     let Some(pitch) = pitch else { return (Some(LineSpacing::Multiple(Percent(Percent::WHOLE))), 0.0) };
-    let natural = size * 1.15;
+    // Word's single line spacing for Office fonts (Calibri/Carlito, Arial, Times) is ~1.22x em.
+    let natural = size * 1.22;
     let ratio = pitch / natural;
     if ratio < 0.92 {
         (Some(LineSpacing::Exactly(Emu::from_points(pitch))), 0.0)
@@ -1545,18 +2501,69 @@ fn cell_paragraph(pieces: &[Piece], align: Option<Align>, words: &Vocabulary) ->
 /// Word's default cell margin, each side.
 const CELL_MARGIN: f64 = 5.4;
 
-fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> Table {
-    let n = table.columns.len();
-    let mut edges = vec![table.columns[0].0 - CELL_MARGIN];
-    for i in 1..n {
-        edges.push((table.columns[i - 1].1 + table.columns[i].0) / 2.0);
+fn border_element(side: &str, spec: Option<&BorderSpec>) -> Element {
+    match spec {
+        Some(s) => {
+            let sz = (s.width_pt * 8.0).round().clamp(2.0, 96.0) as u32;
+            let color = s.color.map(|c| c.hex()).unwrap_or_else(|| "auto".into());
+            Element::new(ns::W, side)
+                .with_attr(ns::W, "val", "single")
+                .with_attr(ns::W, "sz", sz.to_string())
+                .with_attr(ns::W, "space", "0")
+                .with_attr(ns::W, "color", color)
+        }
+        None => Element::new(ns::W, side).with_attr(ns::W, "val", "nil"),
     }
-    edges.push(table.columns[n - 1].1 + CELL_MARGIN);
-    let columns: Vec<Emu> = edges.windows(2).map(|w| Emu::from_points((w[1] - w[0]).max(12.0))).collect();
+}
+
+fn cell_origin(
+    width_twips: i64,
+    borders: Option<&[Option<BorderSpec>; 4]>,
+    margins: Option<[f64; 4]>,
+    text_direction: Option<&'static str>,
+) -> Origin {
+    if borders.is_none() && margins.is_none() && text_direction.is_none() {
+        return Origin::default();
+    }
+    let mut tcpr = Element::new(ns::W, "tcPr")
+        .with_child(Element::new(ns::W, "tcW").with_attr(ns::W, "w", width_twips.max(0).to_string()).with_attr(ns::W, "type", "dxa"));
+    if let Some([top, right, bottom, left]) = borders {
+        let mut b = Element::new(ns::W, "tcBorders");
+        b.push(border_element("top", top.as_ref()));
+        b.push(border_element("left", left.as_ref()));
+        b.push(border_element("bottom", bottom.as_ref()));
+        b.push(border_element("right", right.as_ref()));
+        tcpr.push(b);
+    }
+    if let Some([top, right, bottom, left]) = margins {
+        let mut m = Element::new(ns::W, "tcMar");
+        for (side, val) in [("top", top), ("left", left), ("bottom", bottom), ("right", right)] {
+            m.push(Element::new(ns::W, side).with_attr(ns::W, "w", Emu::from_points(val.max(0.0)).twips().to_string()).with_attr(
+                ns::W,
+                "type",
+                "dxa",
+            ));
+        }
+        tcpr.push(m);
+    }
+    if let Some(dir) = text_direction {
+        tcpr.push(Element::new(ns::W, "textDirection").with_attr(ns::W, "val", dir));
+    }
+    Origin::new(Element::new(ns::W, "tc").with_child(tcpr))
+}
+
+fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> Table {
+    let n = table.edges.len().saturating_sub(1);
+    let columns: Vec<Emu> = table.edges.windows(2).map(|w| Emu::from_points((w[1] - w[0]).max(12.0))).collect();
     // How each column's cells line up: on the right (numbers), in the middle, or on the left.
     let aligns: Vec<Option<Align>> = (0..n)
         .map(|c| {
-            let cells: Vec<&Piece> = table.rows.iter().filter_map(|r| r[c].first()).collect();
+            let cells: Vec<&Piece> = table
+                .rows
+                .iter()
+                .filter(|r| !r[c].covered && r[c].col_span == 1 && r[c].align.is_none())
+                .filter_map(|r| r[c].pieces.first())
+                .collect();
             if cells.len() < 2 {
                 return None;
             }
@@ -1578,33 +2585,41 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
     let rows = table
         .rows
         .iter()
-        .map(|row| Row {
+        .enumerate()
+        .map(|(r_idx, row)| Row {
+            height: table.row_heights.get(r_idx).copied().flatten().map(Emu::from_points),
             cells: row
                 .iter()
                 .enumerate()
-                .map(|(c, pieces)| Cell { blocks: vec![Block::Paragraph(cell_paragraph(pieces, aligns[c], words))], ..Default::default() })
+                .map(|(c, cell)| {
+                    if cell.covered {
+                        return Cell { covered: true, ..Default::default() };
+                    }
+                    let span = cell.col_span.max(1) as usize;
+                    let width_twips: i64 = columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
+                    let align = cell.align.or(if span == 1 { aligns[c] } else { None });
+                    let blocks = if cell.pieces.is_empty() {
+                        vec![Block::Paragraph(cell_paragraph(&[], align, words))]
+                    } else {
+                        vec![Block::Paragraph(cell_paragraph(&cell.pieces, align, words))]
+                    };
+                    Cell {
+                        blocks,
+                        col_span: cell.col_span.max(1),
+                        row_span: cell.row_span.max(1),
+                        covered: false,
+                        fill: cell.fill.map(Color::rgb),
+                        origin: cell_origin(width_twips, cell.borders.as_ref(), cell.margins, cell.text_direction),
+                    }
+                })
                 .collect(),
             ..Default::default()
         })
         .collect();
-    let border = |side: &str| {
-        Element::new(ns::W, side).with_attr(ns::W, "val", "single").with_attr(ns::W, "sz", "4").with_attr(ns::W, "space", "0").with_attr(
-            ns::W,
-            "color",
-            "auto",
-        )
-    };
-    let mut sides = Vec::new();
-    if table.ruled_h {
-        sides.extend(["top", "bottom", "insideH"]);
-    }
-    if table.ruled_v {
-        sides.extend(["left", "right", "insideV"]);
-    }
     let mut pr =
         Element::new(ns::W, "tblPr").with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"));
     // From the margin to the table's left border, so the first column's text starts where it did.
-    let indent = edges[0] - geometry.left;
+    let indent = table.edges[0] - geometry.left;
     if indent > 0.5 {
         pr.push(Element::new(ns::W, "tblInd").with_attr(ns::W, "w", Emu::from_points(indent).twips().to_string()).with_attr(
             ns::W,
@@ -1612,17 +2627,106 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
             "dxa",
         ));
     }
-    if !sides.is_empty() {
+    if table.explicit_borders {
         let mut borders = Element::new(ns::W, "tblBorders");
         for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-            if sides.contains(&side) {
-                borders.push(border(side));
-            }
+            borders.push(border_element(side, None));
         }
         pr.push(borders);
+    } else {
+        let default_border = BorderSpec { width_pt: 0.5, color: None };
+        let mut sides = Vec::new();
+        if table.ruled_h {
+            sides.extend(["top", "bottom", "insideH"]);
+        }
+        if table.ruled_v {
+            sides.extend(["left", "right", "insideV"]);
+        }
+        if !sides.is_empty() {
+            let mut borders = Element::new(ns::W, "tblBorders");
+            for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+                if sides.contains(&side) {
+                    borders.push(border_element(side, Some(&default_border)));
+                }
+            }
+            pr.push(borders);
+        }
     }
     pr.push(Element::new(ns::W, "tblLayout").with_attr(ns::W, "type", "fixed"));
     Table { columns, rows, style: None, origin: Origin::new(Element::new(ns::W, "tbl").with_child(pr)) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_callout(
+    callout: &CalloutBuild,
+    document: &mut Document,
+    pictures_in: &[PictureIn],
+    read_media: &mut impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
+    picture_count: &mut usize,
+    body_size: f64,
+    headings: &[f64],
+    words: &Vocabulary,
+    geometry: &Geometry,
+) -> Table {
+    let width = callout.b.w.min(geometry.text_width()).max(24.0);
+    let col_emu = Emu::from_points(width);
+    let pad_t = callout.items.first().map_or(6.0, |it| (it.b.y - callout.b.y).clamp(2.0, 24.0));
+    let pad_b = callout.items.last().map_or(6.0, |it| (callout.b.bottom() - it.b.bottom()).clamp(2.0, 24.0));
+    let pad_l = callout.items.iter().map(|it| it.b.x - callout.b.x).fold(f64::MAX, f64::min).clamp(4.0, 24.0);
+    let pad_r = callout.items.iter().map(|it| callout.b.right() - it.b.right()).fold(f64::MAX, f64::min).clamp(4.0, 24.0);
+
+    let mut blocks = Vec::new();
+    for child in &callout.items {
+        match &child.kind {
+            ItemKind::Para(lines) => {
+                let (paragraph, _) = build_paragraph(lines, child, body_size, headings, words, geometry);
+                blocks.push(Block::Paragraph(paragraph));
+            }
+            ItemKind::Picture(index) => {
+                let picture = &pictures_in[*index];
+                let bytes = read_media(picture.offset, picture.length);
+                let id = document.add_media(&picture.content_type, bytes);
+                *picture_count += 1;
+                blocks.push(Block::Paragraph(build_picture(child, id, *picture_count, geometry)));
+            }
+            ItemKind::Table(t) => blocks.push(Block::Table(build_table(t, words, geometry))),
+            ItemKind::Callout(_) => {}
+        }
+    }
+    if blocks.is_empty() {
+        blocks.push(Block::Paragraph(Paragraph::default()));
+    }
+
+    let cell = Cell {
+        blocks,
+        col_span: 1,
+        row_span: 1,
+        covered: false,
+        fill: callout.fill.map(Color::rgb),
+        origin: cell_origin(col_emu.twips(), Some(&callout.borders), Some([pad_t, pad_r, pad_b, pad_l]), callout.text_direction),
+    };
+    let mut pr =
+        Element::new(ns::W, "tblPr").with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"));
+    let indent = (callout.b.x - geometry.left).max(0.0);
+    if indent > 0.5 {
+        pr.push(Element::new(ns::W, "tblInd").with_attr(ns::W, "w", Emu::from_points(indent).twips().to_string()).with_attr(
+            ns::W,
+            "type",
+            "dxa",
+        ));
+    }
+    let mut borders = Element::new(ns::W, "tblBorders");
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        borders.push(border_element(side, None));
+    }
+    pr.push(borders);
+    pr.push(Element::new(ns::W, "tblLayout").with_attr(ns::W, "type", "fixed"));
+    Table {
+        columns: vec![col_emu],
+        rows: vec![Row { height: Some(Emu::from_points(callout.b.h.max(12.0))), cells: vec![cell], ..Default::default() }],
+        style: None,
+        origin: Origin::new(Element::new(ns::W, "tbl").with_child(pr)),
+    }
 }
 
 fn build_picture(item: &Item, media: String, n: usize, geometry: &Geometry) -> Paragraph {
@@ -2049,6 +3153,139 @@ mod tests {
         let section = &office_word::sections(&doc)[0];
         assert!(section.text_width().0 > 0);
         assert!(section.margin_top.points() + section.margin_bottom.points() < 80.0);
+    }
+
+    #[test]
+    fn ruled_table_preserves_spans_wraps_shading_and_rotated_headers() {
+        let h_rule = |x: f64, y: f64, w: f64| json!({ "x": x, "y": y, "w": w, "h": 0.75, "color": "64748B" });
+        let v_rule = |x: f64, y: f64, h: f64| json!({ "x": x, "y": y, "w": 0.75, "h": h, "color": "64748B" });
+        let rules = vec![
+            // Outer top/bottom and inner horizontal rules. Row 0 col 0 has rowspan=2 (no rule at y=130 across x=72..172).
+            h_rule(72.0, 100.0, 300.0),
+            h_rule(172.0, 130.0, 200.0),
+            h_rule(72.0, 160.0, 300.0),
+            h_rule(72.0, 210.0, 300.0),
+            // Vertical rules: x=72, x=172, x=272 (missing in row 0 for colspan=2), x=372.
+            v_rule(72.0, 100.0, 110.0),
+            v_rule(172.0, 100.0, 110.0),
+            v_rule(272.0, 130.0, 80.0),
+            v_rule(372.0, 100.0, 110.0),
+        ];
+        let boxes = vec![
+            json!({ "x": 72, "y": 100, "w": 100, "h": 60, "fill": "1F4E79" }),
+            json!({ "x": 172, "y": 100, "w": 200, "h": 30, "fill": "1F4E79" }),
+        ];
+        let mut rot_q1 = text(215.0, 148.0, 12.0, "Q1 Metric");
+        rot_q1["angle"] = json!(270.0);
+        let fragments = vec![
+            text(80.0, 120.0, 50.0, "Region"),
+            text(210.0, 120.0, 120.0, "Spend Summary"),
+            rot_q1,
+            text(290.0, 150.0, 20.0, "Q2"),
+            text(80.0, 180.0, 40.0, "North"),
+            // Multi-line wrapped text in two columns simultaneously on the same row.
+            text(180.0, 178.0, 80.0, "First line of"),
+            text(180.0, 192.0, 60.0, "col one."),
+            text(280.0, 178.0, 80.0, "First line of"),
+            text(280.0, 192.0, 60.0, "col two."),
+        ];
+        let doc = convert_with(
+            json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "rules": rules, "boxes": boxes }] }),
+            &[],
+        );
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let table = blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).expect("ruled table");
+        assert_eq!(table.rows.len(), 3);
+        assert_eq!(table.columns.len(), 3);
+        // Row 0: Region (rowspan=2), Spend Summary (colspan=2), shaded #1F4E79.
+        assert_eq!(table.rows[0].cells[0].row_span, 2);
+        assert_eq!(table.rows[0].cells[0].plain_text(), "Region");
+        assert_eq!(table.rows[0].cells[1].col_span, 2);
+        assert_eq!(table.rows[0].cells[1].plain_text(), "Spend Summary");
+        assert_eq!(table.rows[0].cells[1].fill, Some(Color::rgb(Rgb(0x1F, 0x4E, 0x79))));
+        assert!(table.rows[0].cells[2].covered);
+        // Row 1: col 0 covered by rowspan; col 1 has rotated header with textDirection="btLr".
+        assert!(table.rows[1].cells[0].covered);
+        assert_eq!(table.rows[1].cells[1].plain_text(), "Q1 Metric");
+        let td = table.rows[1].cells[1].origin.get().unwrap().path(ns::W, &["tcPr", "textDirection"]).unwrap();
+        assert_eq!(td.attr_ns(ns::W, "val"), Some("btLr"));
+        // Row 2: both wrapped columns stayed intact inside their cells.
+        assert_eq!(table.rows[2].cells[1].plain_text(), "First line of col one.");
+        assert_eq!(table.rows[2].cells[2].plain_text(), "First line of col two.");
+    }
+
+    #[test]
+    fn booktabs_table_keeps_multi_column_wraps_and_spanned_rows() {
+        let h_rule = |y: f64| json!({ "x": 72.0, "y": y, "w": 460.0, "h": 1.0 });
+        let rules = vec![h_rule(96.0), h_rule(118.0), h_rule(156.0), h_rule(194.0)];
+        let fragments = vec![
+            text(72.0, 110.0, 60.0, "Program"),
+            text(180.0, 110.0, 80.0, "Scope"),
+            text(380.0, 110.0, 70.0, "Status"),
+            // Row 1: two columns wrap simultaneously between y=118 and y=156.
+            text(72.0, 132.0, 60.0, "Sensors"),
+            text(180.0, 132.0, 160.0, "Deploy monitors across forty"),
+            text(380.0, 132.0, 140.0, "Thirty-two active today;"),
+            text(180.0, 146.0, 110.0, "rural feeder lines."),
+            text(380.0, 146.0, 120.0, "eight awaiting permits."),
+            // Row 2: spanned summary row across columns 0..=1 plus status in column 2.
+            text(72.0, 174.0, 220.0, "Combined summary across all feeders"),
+            text(380.0, 174.0, 80.0, "On track"),
+        ];
+        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "rules": rules }] }), &[]);
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let table = blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).expect("booktabs table");
+        assert_eq!(table.rows.len(), 3);
+        assert_eq!(table.rows[1].cells[1].plain_text(), "Deploy monitors across forty rural feeder lines.");
+        assert_eq!(table.rows[1].cells[2].plain_text(), "Thirty-two active today; eight awaiting permits.");
+        assert_eq!(table.rows[2].cells[0].col_span, 2);
+        assert!(table.rows[2].cells[1].covered);
+        assert_eq!(table.rows[2].cells[0].plain_text(), "Combined summary across all feeders");
+        assert_eq!(table.rows[2].cells[2].plain_text(), "On track");
+    }
+
+    #[test]
+    fn shaded_banner_and_callout_box_keep_backgrounds_and_accent_borders() {
+        let boxes = vec![
+            // Dark blue banner behind white heading + subtitle.
+            json!({ "x": 54, "y": 54, "w": 504, "h": 64, "fill": "1F4E79" }),
+            // Light blue callout with a thick 4pt dark-blue left accent strip.
+            json!({ "x": 54, "y": 150, "w": 504, "h": 44, "fill": "F0F5FA", "stroke": "4A7EBB", "strokeWidth": 1.0 }),
+            json!({ "x": 54, "y": 150, "w": 4, "h": 44, "fill": "1F4E79" }),
+        ];
+        let fragments = vec![
+            frag(
+                70.0,
+                82.0,
+                260.0,
+                18.0,
+                vec![json!({ "text": "Operations Summary", "size": 18, "font": "Arial", "bold": true, "color": "FFFFFF" })],
+            ),
+            frag(70.0, 104.0, 220.0, 10.0, vec![json!({ "text": "Q3 field findings", "size": 10, "font": "Arial", "color": "DCE8F5" })]),
+            text(54.0, 134.0, 400.0, "Body paragraph between the banner and callout."),
+            text(68.0, 174.0, 380.0, "Key takeaway inside the shaded callout box."),
+        ];
+        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "boxes": boxes }] }), &[]);
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        assert_eq!(blocks.len(), 3, "banner table, body paragraph, callout table");
+        let Block::Table(banner) = &blocks[0] else { panic!("expected banner table") };
+        assert_eq!(banner.rows[0].cells[0].fill, Some(Color::rgb(Rgb(0x1F, 0x4E, 0x79))));
+        assert_eq!(banner.rows[0].cells[0].plain_text(), "Operations Summary\nQ3 field findings");
+        let Block::Table(callout) = &blocks[2] else { panic!("expected callout table") };
+        assert_eq!(callout.rows[0].cells[0].fill, Some(Color::rgb(Rgb(0xF0, 0xF5, 0xFA))));
+        let left_bdr = callout.rows[0].cells[0].origin.get().unwrap().path(ns::W, &["tcPr", "tcBorders", "left"]).unwrap();
+        assert_eq!(left_bdr.attr_ns(ns::W, "color"), Some("1F4E79"));
+        assert_eq!(left_bdr.attr_ns(ns::W, "sz"), Some("32"));
+    }
+
+    #[test]
+    fn standalone_rotated_text_is_preserved_without_scrambling_prose() {
+        let mut stamp = text(540.0, 220.0, 12.0, "INTERNAL COPY");
+        stamp["angle"] = json!(270.0);
+        let doc = convert(vec![page(vec![text(72.0, 100.0, 400.0, "Regular upright paragraph on the page."), stamp])]);
+        let all = texts(&doc);
+        assert!(all.contains(&"Regular upright paragraph on the page.".to_string()), "{all:?}");
+        assert!(all.contains(&"INTERNAL COPY".to_string()), "{all:?}");
     }
 
     #[test]

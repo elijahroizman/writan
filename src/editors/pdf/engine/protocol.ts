@@ -156,6 +156,24 @@ export interface LayoutFragment {
   spans: LayoutSpan[]
   /** Drawn invisibly, as a scan's text layer is. */
   invisible?: boolean
+  /** Counter-clockwise turn in degrees (e.g. 90 = bottom-to-top, 270 = top-to-bottom); omitted when upright. */
+  angle?: number
+}
+
+/** A thin horizontal or vertical rule: underlines, table borders, dividers. */
+export interface LayoutRule extends Box {
+  /** `RRGGBB` color, omitted when black. */
+  color?: string
+}
+
+/** A filled and/or stroked rectangular box: table shading, callout boxes, banners. */
+export interface LayoutBox extends Box {
+  /** `RRGGBB` fill color, when filled and not white. */
+  fill?: string
+  /** `RRGGBB` stroke color, when stroked. */
+  stroke?: string
+  /** Stroke thickness in display points, when stroked. */
+  strokeWidth?: number
 }
 
 /** A picture on the page, drawn on its own, or a drawing (chart, diagram) taken with its labels. */
@@ -174,7 +192,9 @@ export interface PageLayout {
   fragments: LayoutFragment[]
   pictures: LayoutPicture[]
   /** Thin lines: underlines and table borders. */
-  rules: Box[]
+  rules: LayoutRule[]
+  /** Filled and/or stroked rectangular boxes: table shading, callouts, banners. */
+  boxes: LayoutBox[]
 }
 
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
