@@ -1,3 +1,4 @@
+import {ChevronLeft,ChevronRight,Pause,Play,X} from 'lucide-react'
 import { resolveTransitionDurationMs } from './transitions'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -168,7 +169,8 @@ export function PresentMode({
   }, [steps, build.done, settling])
 
     // Advance on its own after the slide's timing, as PowerPoint does.
-  const advanceAfter = current?.s.transition?.afterMs
+  const [paused,pause]=useState(false)
+  const advanceAfter = paused ? undefined : current?.s.transition?.afterMs
   useEffect(() => {
     if (advanceAfter == null || video || pos < 0 || pos >= order.length - 1 || build.done < steps.length) return
     const timer = window.setTimeout(() => go(1), advanceAfter + settling)
@@ -176,6 +178,12 @@ export function PresentMode({
   }, [advanceAfter, video, pos, order.length, go, build.done, steps.length, settling])
 
   useEffect(() => {
+    // The native window already occupies the screen. WKWebView cannot present a second fullscreen view here.
+    if (import.meta.env.VITE_MOBILE === '1') {
+      const setPresenting = (detail: boolean) => window.dispatchEvent(new CustomEvent('writanPresent', { detail }))
+      setPresenting(true)
+      return () => { setPresenting(false) }
+    }
     void platform.setFullscreen(true)
     return () => {
       void platform.setFullscreen(false)
@@ -213,7 +221,8 @@ export function PresentMode({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [go, jump, finish, order.length, video])
 
-  const scale = Math.min(box.width / engine.width, box.height / engine.height)
+  const stageWidth = import.meta.env.VITE_MOBILE === '1' ? Math.max(1, box.width - 24) : box.width
+  const scale = Math.min(stageWidth / engine.width, box.height / engine.height)
   const width = engine.width * scale
   const height = engine.height * scale
   const left = (box.width - width) / 2
@@ -283,9 +292,19 @@ export function PresentMode({
         </div>
       )}
       {video && <VideoFrame embed={video.embed} style={video.rect} onClose={() => setVideo(null)} />}
-      <div className="present-hud">
+      {import.meta.env.VITE_MOBILE==='1'?<>
+        <div className="m-top m-present-top" onClick={e=>e.stopPropagation()}>
+          <button className="m-circle" aria-label="Exit presentation" onClick={finish}><X/></button>
+          <strong>{order.length?pos+1:0} / {order.length}</strong>
+          <button className="m-circle" aria-label={paused?'Resume':'Pause'} onClick={()=>pause(!paused)}>{paused?<Play/>:<Pause/>}</button>
+        </div>
+        <div className="m-top m-present-nav" onClick={e=>e.stopPropagation()}>
+          <button className="m-circle" aria-label="Previous slide" onClick={()=>go(-1)}><ChevronLeft/></button>
+          <button className="m-circle" aria-label="Next slide" onClick={()=>go(1)}><ChevronRight/></button>
+        </div>
+      </>:<div className="present-hud">
         {order.length ? `${pos + 1} / ${order.length}` : '0 / 0'} · Esc to exit
-      </div>
+      </div>}
     </div>
   )
 }

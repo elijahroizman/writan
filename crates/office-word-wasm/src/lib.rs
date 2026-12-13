@@ -172,6 +172,9 @@ enum Cmd {
     },
     ExitHeaderFooter,
     RemoveHeaderFooter,
+    InsertFootnote {
+        text: String,
+    },
     PageField {
         field: String,
     },
@@ -284,6 +287,12 @@ impl WordDoc {
         let bytes = shared_bytes(&bytes);
         let view = if bytes.is_empty() { WordView::blank() } else { WordView::open_arc(bytes).map_err(err)? };
         Ok(WordDoc { view, host, matches: Vec::new(), drawn: Default::default(), progressive: false })
+    }
+
+    #[wasm_bindgen(js_name = setReadingWidth)]
+    pub fn set_reading_width(&mut self, width: u32) {
+        self.view.set_reading_width(width);
+        self.drawn.clear();
     }
 
     /// Finishes a progressive layout, if one is in progress.
@@ -863,6 +872,7 @@ impl WordDoc {
             }
             Cmd::ExitHeaderFooter => v.exit_header_footer(),
             Cmd::RemoveHeaderFooter => v.remove_header_footer(),
+            Cmd::InsertFootnote { text } => v.insert_footnote(&text),
             Cmd::PageField { field } => v.insert_page_field(&field),
             Cmd::MarkSaved => v.mark_saved(),
             Cmd::InsertParagraphs { container, index, like, paras } => {

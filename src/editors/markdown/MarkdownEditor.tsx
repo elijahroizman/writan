@@ -5,7 +5,8 @@ import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { Copy, Printer } from 'lucide-react'
+import { BookOpen, Code, SquarePen, Eye, Copy, Printer } from 'lucide-react'
+import { flushSync } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
@@ -46,7 +47,7 @@ const highlight = HighlightStyle.define([
   { tag: tags.strikethrough, textDecoration: 'line-through' },
   { tag: [tags.link, tags.url], color: 'var(--accent)' },
   { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--md-code)' },
-  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: 'var(--fg-faint)' },
+  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: import.meta.env.VITE_MOBILE==='1'?'var(--accent-ink)':'var(--fg-faint)' },
   { tag: tags.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
   { tag: [tags.keyword, tags.operator], color: '#c678dd' },
   { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
@@ -104,7 +105,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const editSource = (focus:boolean)=>{
+    flushSync(()=>setMode('write'))
+    if (focus) viewRef.current?.focus()
+  }
+  const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes ? 'write' : initialView(!!tab.bytes))
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -667,7 +672,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         markSaved: () => {
           if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
-        viewMode: (next) => setMode((m) => nextView(m, next)),
+        viewMode: (next) => setMode((m) => {
+          const target = nextView(m, next)
+          return import.meta.env.VITE_MOBILE === '1' && target === 'split' ? 'write' : target
+        }),
         preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
@@ -677,7 +685,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         replace: () => {
           const view = viewRef.current
           if (!view) return
-          if (mode === 'read') setMode('split')
+          if (mode === 'read') setMode(import.meta.env.VITE_MOBILE === '1' ? 'write' : 'split')
           setFindOpen(false)
           requestAnimationFrame(() => focusReplace(view))
         },
@@ -809,7 +817,20 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         current={findState?.current ?? null}
       />
       <CanvasBar>
-        <ViewSwitch mode={mode} setMode={setMode} />
+        {import.meta.env.VITE_MOBILE === '1' ? (
+          <>
+            <button aria-label="Read" aria-pressed={mode==='read'} onClick={()=>setMode('read')}><BookOpen /></button>
+            <button aria-label="Source" aria-pressed={mode==='write'} onClick={() => editSource(false)}><Code /></button>
+            <button aria-label="Edit" onClick={() => editSource(true)}><SquarePen /></button>
+          {mode==='write' && <div className="m-quick" onMouseDown={e=>e.preventDefault()}>
+            {['#','**','[]','- [ ]','>','`'].map(token=><button key={token} onClick={()=>{
+              const v=viewRef.current
+              if(v){v.dispatch(v.state.replaceSelection(token));v.focus()}
+            }}>{token}</button>)}
+            <button aria-label="Preview" onClick={()=>setMode('read')}><Eye/></button>
+          </div>}
+          </>
+        ) : <ViewSwitch mode={mode} setMode={setMode} />}
       </CanvasBar>
     </Workbench>
   )

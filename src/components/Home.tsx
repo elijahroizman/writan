@@ -1,3 +1,4 @@
+import {usePreviews,type Shot} from '../lib/previews/usePreviews'
 import './home.css'
 import { Folder, FolderOpen, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,7 +9,7 @@ import { showJoinDialog, usePalette } from '../state/modals'
 import { keysFor, withKeys } from '../state/shortcuts'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import type { RecentFile } from '../state/workspace'
-import { HOME_TAB_ID, useWorkspace } from '../state/workspace'
+import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { EmptyState, IconButton, Kbd, KindIcon, Logo, PillTabs, PopoverMenu } from './ui'
 
@@ -252,56 +253,6 @@ export const Home = memo(function Home() {
 type Recent = RecentFile | { path: string; openedAt: number; kind: 'folder' }
 
 /** File types whose editors draw a preview of what they show (lib/previews/draw.ts). */
-const PREVIEW_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'latex'])
-
-type Shot = { url: string; width: number; height: number; at: number }
-
-/**
- * The stored previews of the shown files, as object URLs. Read once Home shows (the store loads
- * lazily, off the startup path) and again when a preview changes while Home is in front; a
- * preview is never drawn here. URLs are revoked when replaced and when Home goes.
- */
-function usePreviews(shown: Recent[]): Map<string, Shot> {
-  const front = useWorkspace((s) => s.activeId === HOME_TAB_ID)
-  const [shots, setShots] = useState<Map<string, Shot>>(() => new Map())
-  const [stale, setStale] = useState(0)
-  const key = shown
-    .filter((r) => PREVIEW_KINDS.has(r.kind))
-    .map((r) => r.path)
-    .join('\n')
-  const current = useRef(shots)
-  current.current = shots
-
-  useEffect(() => {
-    if (!front || !key) return
-    let live = true
-    let unsubscribe = () => {}
-    void import('../lib/previews/store')
-      .then(async (store) => {
-        if (!live) return
-        unsubscribe = store.onPreviews(() => live && setStale((n) => n + 1))
-        const found = await store.getPreviews(key.split('\n'))
-        if (!live) return
-        const before = current.current
-        const next = new Map<string, Shot>()
-        for (const [path, p] of found) {
-          const had = before.get(path)
-          next.set(path, had && had.at === p.at ? had : { url: URL.createObjectURL(new Blob([p.bytes], { type: p.type })), width: p.width, height: p.height, at: p.at })
-        }
-        for (const [path, had] of before) if (next.get(path) !== had) URL.revokeObjectURL(had.url)
-        setShots(next)
-      })
-      .catch(() => {})
-    return () => {
-      live = false
-      unsubscribe()
-    }
-  }, [front, key, stale])
-
-  useEffect(() => () => current.current.forEach((s) => URL.revokeObjectURL(s.url)), [])
-  return shots
-}
-
 /**
  * A card's picture: the file's preview when one was drawn while it was open, otherwise the shape
  * of what the file is (a page, a slide, a sheet, a folder) with its type's icon. Gray, like every

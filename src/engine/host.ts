@@ -211,6 +211,12 @@ export const host = {
 
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
+  releaseMeasurements()
+  window.clearTimeout(notifyTimer)
+  notifyTimer = window.setTimeout(() => listeners.forEach((f) => f()), 30)
+}
+
+function releaseMeasurements() {
   metricsCache.clear()
   widthsByFace.clear()
   lastWidthFont = ''
@@ -218,9 +224,9 @@ export function fontsChanged() {
   lastWidthBucket = null
   totalCachedWidths = 0
   totalCachedWidthBytes = 0
-  window.clearTimeout(notifyTimer)
-  notifyTimer = window.setTimeout(() => listeners.forEach((f) => f()), 30)
 }
+
+if (import.meta.env?.VITE_IOS === '1') window.addEventListener('writanMemoryWarning', releaseMeasurements)
 
 /** Called when a font the engine measured with finishes loading: lay out again. */
 export function onFontsChanged(f: () => void) {

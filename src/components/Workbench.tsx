@@ -1,4 +1,5 @@
-import { Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
+import { Heading } from '../mobile/Controls'
+import { ChevronLeft, X, Search, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -109,6 +110,7 @@ export function Workbench({
   tab,
   left,
   leftFooter,
+  mobileTitle,
   right,
   children,
 }: {
@@ -116,6 +118,7 @@ export function Workbench({
   left?: ReactNode
   /** Counts for the footer row: pages, words, sheets. */
   leftFooter?: ReactNode
+  mobileTitle?: string
   right?: ReactNode
   children: ReactNode
 }) {
@@ -147,6 +150,9 @@ export function Workbench({
   const rightOpen = fit ? fit.right : wantRight
   const hiddenLeft = wantLeft && !leftOpen
   const hiddenRight = wantRight && !rightOpen
+  const mobile = import.meta.env.VITE_MOBILE === '1'
+  const leftTitle = tab.kind === 'pptx' ? 'Slides' : tab.kind === 'xlsx' ? 'Sheets' : 'Outline'
+  const rightTitle = mobileTitle ?? (tab.kind === 'pptx' ? 'Design' : 'Format')
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -170,10 +176,14 @@ export function Workbench({
   )
 
   return (
-    <div className="workbench" ref={setBench}>
+    <div className="workbench" ref={mobile ? undefined : setBench} data-kind={mobile ? tab.kind : undefined}>
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
-          <div className="sidebar-scroll">{left}</div>
+          {mobile && <Heading title={leftTitle} close={()=>useWorkspace.getState().toggleLeft()} />}
+          <div className="sidebar-scroll" onClick={mobile ? e=>{if ((e.target as Element).closest('.outline-item') && !(e.target as Element).closest('.outline-twisty')) useWorkspace.getState().toggleLeft()} : undefined}>
+            {mobile && tab.kind!=='pdf' && leftFooter && <div className="m-count">{leftFooter}</div>}
+            {left}
+          </div>
           <Resizer side="left" />
         </aside>
       )}
@@ -189,6 +199,7 @@ export function Workbench({
       </main>
       {rightOpen && (
         <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
+          {mobile && <Heading title={rightTitle} apply={rightTitle==='Format' || rightTitle==='Chart'} close={()=>useWorkspace.getState().toggleRight()} />}
           <div className="sidebar-scroll">
             {history ? (
               <Suspense fallback={null}>
@@ -302,6 +313,24 @@ export function FindBar({
     onClose()
     return true
   }
+  if(import.meta.env.VITE_MOBILE==='1')return <div className="m-find" role="search">
+    <div className="m-search">
+      {canReplace && <button aria-label={showReplace ? 'Hide replace' : 'Replace'} aria-expanded={showReplace}
+        onMouseDown={e=>e.preventDefault()} onClick={()=>setShowReplace(v=>!v)}>{showReplace?<ChevronDown/>:<ChevronRight/>}</button>}
+      <input ref={input} aria-label="Find" placeholder={placeholder} value={query} onChange={e=>{setQuery(e.target.value);onQuery(e.target.value)}} onKeyDown={e=>{if(e.key==='Enter')onNext();else escape(e)}}/>
+      {query&&count!=null&&<small>{count?(current??0)+1:0} of {count}</small>}
+      <button aria-label="Previous match" disabled={!count} onClick={onPrev}><ChevronLeft/></button>
+      <button aria-label="Next match" disabled={!count} onClick={onNext}><ChevronRight/></button>
+      <button aria-label="Close search" onClick={onClose}><X/></button>
+    </div>
+    {canReplace&&showReplace&&<>
+      <label className="m-search"><input aria-label="Replace with" placeholder="Replace with" value={replacement} onChange={e=>setReplacement(e.target.value)}/></label>
+      <div className="m-pair">
+        <button className="m-apply" disabled={!count} onClick={()=>onReplace(replacement)}>Replace</button>
+        <button className="m-apply" disabled={!count} onClick={()=>onReplaceAll(replacement)}>Replace all</button>
+      </div>
+    </>}
+  </div>
   return (
     <div className="find-bar" role="search" data-searching={searching ? 'true' : undefined}>
       <div className="find-row">
@@ -445,6 +474,7 @@ export function ZoomControls({
   onReset: () => void
   resetLabel?: string
 }) {
+  if (import.meta.env.VITE_MOBILE === '1') return null
   return (
     <>
       <IconButton label={shortcut('Zoom out (⌘−)')} size="sm" onClick={onZoomOut} disabled={!canZoomOut}>

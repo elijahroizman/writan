@@ -1,4 +1,11 @@
+import { WordInspector } from '../../mobile/WordInspector'
+import { WordBar, Format, Insert, Review, type WordPanel } from '../../mobile/WordTools'
+import { Capture, Row } from '../../mobile/Controls'
+import { insertImageFile } from '../../engine/word/Pages'
 import {
+  FileText,
+  Smartphone,
+
   AlignCenter,
   AlignJustify,
   AlignLeft,
@@ -38,7 +45,7 @@ import {
   Underline,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContext, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
@@ -48,7 +55,7 @@ import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '..
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
-import type { WordEngine } from '../../engine/word/engine'
+import { readingWidth, type WordEngine } from '../../engine/word/engine'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
@@ -170,6 +177,10 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   }, [shared, editor, tab.id])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
   const zoom = useZoom()
+  const [wordPanel, setWordPanel] = useState<WordPanel>('Format')
+  const [typing, setTyping] = useState(false)
+  const camera = useContext(Capture)
+  const [paper, setPaper] = useState(() => innerWidth >= 740)
   const search = useDocumentSearch()
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; initialSpec: LatexMathSpec } | null>(null)
@@ -206,6 +217,12 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const openLinkRef = useRef(openAtCaret)
   openLinkRef.current = openAtCaret
   const rightOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.right : s.rightOpen.docx))
+  const resumeTyping = useRef(false)
+  useLayoutEffect(() => {
+    if (rightOpen || !resumeTyping.current) return
+    resumeTyping.current = false
+    if (useWorkspace.getState().activeId === tab.id) editorRef.current?.focus()
+  }, [rightOpen, tab.id])
   const rightOpenRef = useRef(rightOpen)
   rightOpenRef.current = rightOpen
   const markDirty = useWorkspace((s) => s.markDirty)
@@ -316,9 +333,14 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
             if (!editorRef.current?.state.hasSelection) return false
             openLinkRef.current()
           },
+          ...(import.meta.env.VITE_MOBILE==='1'?{'mobile.review':()=>{
+            setWordPanel('Review changes')
+            useWorkspace.getState().toggleRight('docx',tab.id)
+          }}:{}),
           'docx.comment': () => {
             const h = hostRef.current
             if (!h || !comments.begin(h)) return false
+            if (import.meta.env.VITE_MOBILE === '1') setWordPanel('Comments')
             // The comment is written in the inspector.
             if (!rightOpenRef.current) useWorkspace.getState().toggleRight('docx', tab.id)
           },
@@ -434,16 +456,40 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     [],
   )
 
-  const words = useWordCount(editor)
+  const countVisible = useWorkspace((s) => import.meta.env.VITE_IOS !== '1' || (active && !!s.leftOpen.docx))
+  const words = useWordCount(countVisible ? editor : null)
   const footer = [totalPages > 0 && (totalPages === 1 ? '1 page' : `${totalPages} pages`), words != null && (words === 1 ? '1 word' : `${words.toLocaleString()} words`)].filter((f): f is string => !!f)
+
+  function togglePaper() {
+    if (!editor) return
+    const width = stageRef.current?.clientWidth || innerWidth
+    editor.readingWidth = paper ? readingWidth(width) : 0
+    editor.doc.setReadingWidth(editor.readingWidth)
+    editor.refresh(true)
+    const pageWidth = editor.sizes[0]?.[0] || width
+    zoom.fitPage(width, pageWidth)
+    setPaper(!paper)
+  }
 
   return (
     <Workbench
       tab={tab}
       left={<Outline />}
+      mobileTitle={wordPanel}
       leftFooter={footer.length ? footer.map((f) => <span key={f}>{f}</span>) : undefined}
-      right={
-        <Inspector
+      right={import.meta.env.VITE_MOBILE === '1' ? (
+        wordPanel==='Review changes' ? <Review done={()=>useWorkspace.getState().toggleRight()} author={trackAuthor()}/> : wordPanel==='Insert' ? <Insert close={()=>useWorkspace.getState().toggleRight()}
+          camera={()=>{if(editor){useWorkspace.getState().toggleRight();camera(file=>insertImageFile(editor,file))}}}
+          chart={()=>setExcelModalOpen(true)}
+          shared={shared}
+          comment={()=>{setWordPanel('Comments'); if(host && editor?.state.hasSelection) comments.begin(host)}}
+        /> : wordPanel==='Comments' ?
+          <MobileComments comments={comments} host={host} /> :
+          <Format page={<>
+            <div className="m-group"><Row icon={paper?<Smartphone/>:<FileText/>} onClick={togglePaper}>{paper?'Mobile view':'Print layout'}</Row></div>
+            <PageSection/>
+          </>} />
+      ) : <Inspector
           tab={tab}
           comments={comments}
           host={host}
@@ -460,6 +506,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       <div
         className={`docx-stage ${crop ? 'cropping' : ''}`}
         ref={stageRef}
+        onFocus={import.meta.env.VITE_MOBILE==='1' ? e=>{if(e.target.matches('.wp-input')) setTyping(true)}:undefined}
+        onBlur={import.meta.env.VITE_MOBILE==='1' ? ()=>setTyping(false):undefined}
         onMouseMove={hover}
         onMouseLeave={() => {
           window.clearTimeout(peekTimer.current)
@@ -514,7 +562,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onClose={() => {
           setFindOpen(false)
           search.clear()
-          editorRef.current?.focus()
+          if(import.meta.env.VITE_MOBILE!=='1') editorRef.current?.focus()
         }}
         onQuery={(q) => search.setQuery(q)}
         onNext={() => search.next()}
@@ -524,12 +572,28 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         onReplace={(text) => search.replaceCurrent(text)}
         onReplaceAll={(text) => search.replaceAll(text)}
       />
+      {import.meta.env.VITE_MOBILE==='1' && active && <WordInspector id={tab.id} paper={paper} togglePaper={togglePaper}
+        shared={shared} chart={()=>setExcelModalOpen(true)} comment={()=>{
+          setWordPanel('Comments')
+          if(host && editor?.state.hasSelection) comments.begin(host)
+          useWorkspace.getState().toggleRight()
+        }} />}
       <CanvasBar>
+        {import.meta.env.VITE_MOBILE === '1' ?
+          <WordBar typing={typing} open={panel=>{
+            resumeTyping.current = typing
+            ;(document.activeElement as HTMLElement)?.blur()
+            setWordPanel(panel)
+            useWorkspace.getState().toggleRight()
+          }}/> : (
+          <>
         <UndoRedo />
         <span className="sep" />
         <PageReadout total={totalPages} />
         <PageColorsButton />
         <ZoomControls zoom={zoom.zoom} canZoomOut={zoom.canZoomOut} canZoomIn={zoom.canZoomIn} onZoomOut={zoom.zoomOut} onZoomIn={zoom.zoomIn} onReset={zoom.auto} />
+          </>
+        )}
       </CanvasBar>
     </Workbench>
   )
@@ -581,8 +645,9 @@ function useWordCount(editor: WordEngine | null) {
   const timer = useRef(0)
   const recount = () => {
     window.clearTimeout(timer.current)
+    if (!editor) return
     timer.current = window.setTimeout(() => {
-      if (editor) setWords(editor.doc.wordCount())
+      setWords(editor.doc.wordCount())
     }, 400)
   }
   useEditorEvent('change', recount)
@@ -642,6 +707,11 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'magenta', name: 'Pink', color: '#ff00ff' },
   { value: 'red', name: 'Red', color: '#ff4d4d' },
 ]
+
+function MobileComments({comments,host}:{comments:CommentStore;host:CommentEditor|null}) {
+  const hasSelection = useHasSelectedText()
+  return <CommentsSection store={comments} editor={host} canAdd={hasSelection}>{!comments.threads.length && !comments.draft && <p>{hasSelection?'Tap + to add a comment.':'Select text to add a comment.'}</p>}</CommentsSection>
+}
 
 function Inspector({
   tab,

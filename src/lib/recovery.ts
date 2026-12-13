@@ -47,35 +47,42 @@ function newWalGen(): string {
   return `${Date.now().toString(36)}-${(++genSeq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-let opening: Promise<IDBDatabase> | null = null
-function db(): Promise<IDBDatabase> {
-  opening ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1)
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' })
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => {
-      opening = null
-      reject(req.error)
+// A blocked IndexedDB upgrade in a suspended WebKit process must not prevent mobile
+// startup. Close a late handle rather than letting it block the next attempt.
+function openDatabase(name: string, upgrade: (db: IDBDatabase) => void, reset: () => void) {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open(name, 1)
+    let failed = false
+    const fail = () => {
+      failed = true
+      clearTimeout(timer)
+      reset()
+      reject(new Error('Could not open recovery storage.'))
     }
+    const mobile = import.meta.env.VITE_MOBILE === '1'
+    const timer = mobile ? setTimeout(fail, 2500) : undefined
+    if (mobile) req.onblocked = fail
+    req.onupgradeneeded = () => upgrade(req.result)
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      if (failed) req.result.close()
+      else resolve(req.result)
+    }
+    req.onerror = () => { if (!failed) fail() }
   })
-  return opening
+}
+
+let opening: Promise<IDBDatabase> | null = null
+function db() {
+  return opening ??= openDatabase(DB_NAME, (db) => db.createObjectStore(STORE, { keyPath: 'id' }), () => { opening = null })
 }
 
 let openingWal: Promise<IDBDatabase> | null = null
-function walDb(): Promise<IDBDatabase> {
-  openingWal ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(WAL_DB_NAME, 1)
-    req.onupgradeneeded = () => {
-      const store = req.result.createObjectStore(WAL_STORE, { keyPath: ['docId', 'seq'] })
-      store.createIndex('byDoc', 'docId', { unique: false })
-    }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => {
-      openingWal = null
-      reject(req.error)
-    }
-  })
-  return openingWal
+function walDb() {
+  return openingWal ??= openDatabase(WAL_DB_NAME, (db) => {
+    const store = db.createObjectStore(WAL_STORE, { keyPath: ['docId', 'seq'] })
+    store.createIndex('byDoc', 'docId', { unique: false })
+  }, () => { openingWal = null })
 }
 
 async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
@@ -478,6 +485,7 @@ const loaded = new Map<string, RecoveredDoc>()
 async function load(): Promise<RecoveredDoc[]> {
   try {
     const docs = (await withStore<RecoveredDoc[]>('readonly', (s) => s.getAll() as IDBRequest<RecoveredDoc[]>)) ?? []
+    if (!docs.length) return []
     const opsByDoc = new Map<string, WalEntry[]>()
     try {
       const allOps = (await withWal<WalEntry[]>('readonly', (s) => s.getAll() as IDBRequest<WalEntry[]>)) ?? []
