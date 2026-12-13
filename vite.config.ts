@@ -49,7 +49,7 @@ function systemOcrBuild(): Plugin {
  * /plugins/<id>/.
  */
 function servePlugins(): Plugin {
-  const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' }
+  const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm' }
   const middleware = (req: { url?: string }, res: import('node:http').ServerResponse, next: () => void) => {
     const m = /^\/plugins\/([a-z0-9-]+)\/([^?#]+)/.exec(req.url ?? '')
     if (!m) return next()
@@ -209,7 +209,7 @@ function bundledPlugins(): Plugin {
 }
 
 /** The Office engines' WebAssembly, built from crates/ by scripts/engine.mjs. */
-const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm']
+const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/lib/images/wasm']
 
 /** A changed frontend's build (`npm run frontend`, scripts/frontend.mjs), loaded into the installed app. */
 const changedFrontend = process.env.WRITAN_FRONTEND === '1'
