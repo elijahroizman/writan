@@ -3,6 +3,9 @@
 // scans have their text recognized. The layout comes from PDFium (`layout` in the PDF worker),
 // and the document from the conversion worker (`crates/office-convert-wasm/src/pdf_docx.rs`).
 
+import { missingFont } from '../check/fonts'
+import { preloadFonts } from '../engine/host'
+import { BASE_FONTS } from '../engine/preload'
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
@@ -38,6 +41,7 @@ interface PageOut {
   height: number
   fragments: FragmentOut[]
   rules: PageLayout['rules']
+  boxes: PageLayout['boxes']
   pictures: PictureOut[]
 }
 
@@ -79,7 +83,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
       const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
-      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, pictures })
+      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, pictures })
     }
 
     if (scans.length && opts.recognize) {
@@ -96,6 +100,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     signal?.throwIfAborted()
 
     onProgress?.('Building Word document…')
+    await calibrateFontWidths(out)
     const blob = new Uint8Array(offset)
     let at = 0
     for (const bytes of media) {
@@ -106,6 +111,105 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out }), blob, signal)
   } finally {
     engine.destroy()
+  }
+}
+
+/** CSS font stack matching `crates/office-engine/src/style.rs` so width checks see the same fallback. */
+function cssFamily(name?: string): string {
+  const clean = (name ?? '').trim().replace(/"/g, '')
+  const lower = clean.toLowerCase()
+  if (lower === 'calibri' || lower === 'calibri light') return `"${clean}", "Carlito", sans-serif`
+  if (lower === 'cambria' || lower === 'cambria math') return `"${clean}", "Caladea", serif`
+  if (lower === 'arial' || lower === 'helvetica' || lower === 'helvetica neue' || lower === 'arial nova') return `"${clean}", "Liberation Sans", sans-serif`
+  if (lower === 'times new roman' || lower === 'times') return `"${clean}", "Liberation Serif", serif`
+  if (lower === 'courier new' || lower === 'courier') return `"${clean}", "Liberation Mono", monospace`
+  if (/mono|courier|consolas|menlo|code|typewriter|lucida console/.test(lower)) {
+    return clean ? `"${clean}", "Liberation Mono", monospace` : '"Liberation Mono", monospace'
+  }
+  if (!lower.includes('sans') && /serif|times|georgia|garamond|cambria|book|palatino|baskerville|minion|caladea/.test(lower)) {
+    return clean ? `"${clean}", "Liberation Serif", serif` : '"Liberation Serif", serif'
+  }
+  return clean ? `"${clean}", "Carlito", "Liberation Sans", sans-serif` : '"Carlito", "Liberation Sans", sans-serif'
+}
+
+/**
+ * When the PDF uses a font this computer lacks (or a condensed font) and the local fallback renders
+ * noticeably wider than the PDF's glyph boxes, scales those spans down so wrapped lines and page
+ * breaks stay close to the PDF instead of spilling onto extra pages.
+ */
+async function calibrateFontWidths(pages: PageOut[]) {
+  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : typeof document !== 'undefined' ? document.createElement('canvas') : null
+  const ctx = canvas?.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
+  if (!ctx) return
+
+  type Sample = { text: string; size: number; w: number }
+  const samples = new Map<string, { font?: string; bold: boolean; italic: boolean; list: Sample[] }>()
+  let anyMissing = false
+  for (const page of pages) {
+    for (const frag of page.fragments) {
+      if (frag.ocr || frag.angle) continue
+      for (const span of frag.spans) {
+        const text = span.text.trim()
+        if (text.length < 8 || !(span.w > 10) || !(span.size >= 5)) continue
+        const key = `${span.font ?? ''}|${span.bold ? 1 : 0}|${span.italic ? 1 : 0}`
+        let entry = samples.get(key)
+        if (!entry) {
+          entry = { font: span.font, bold: span.bold, italic: span.italic, list: [] }
+          samples.set(key, entry)
+          if (!span.font || missingFont(span.font)) anyMissing = true
+        }
+        if (entry.list.length < 24) entry.list.push({ text, size: span.size, w: span.w })
+      }
+    }
+  }
+  // Preload Writan's bundled fallback fonts when a missing font is present so measurements match
+  // the exact font metrics WordEngine will render with.
+  if (anyMissing) await preloadFonts(BASE_FONTS).catch(() => {})
+
+  const scales = new Map<string, number>()
+  for (const [key, { font, bold, italic, list }] of samples) {
+    if (list.length < 3) continue
+    const isMissing = !font || missingFont(font)
+    const family = cssFamily(font)
+    const prefix = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}`
+    const ratios: number[] = []
+    for (const s of list) {
+      ctx.font = `${prefix}${(s.size * 96) / 72}px ${family}`
+      const localPt = (ctx.measureText(s.text).width * 72) / 96
+      if (localPt > 0 && s.w > 0) ratios.push(localPt / s.w)
+    }
+    if (ratios.length < 3) continue
+    ratios.sort((a, b) => a - b)
+    const median = ratios[Math.floor(ratios.length / 2)]
+    // Missing fonts adjust once 2% wider (with 2% headroom for half-point rounding); installed
+    // fonts adjust only when the PDF condensed them (>12%).
+    const threshold = isMissing ? 1.02 : 1.12
+    if (median > threshold) {
+      scales.set(key, Math.max(0.72, (isMissing ? 0.98 : 1) / median))
+    }
+  }
+  if (!scales.size) return
+
+  for (const page of pages) {
+    for (const frag of page.fragments) {
+      if (frag.ocr || frag.angle) continue
+      let maxScaled = 0
+      let allScaled = frag.spans.length > 0
+      for (const span of frag.spans) {
+        const key = `${span.font ?? ''}|${span.bold ? 1 : 0}|${span.italic ? 1 : 0}`
+        const scale = scales.get(key)
+        if (scale !== undefined) {
+          // Floor to half-points so Word's half-point size never rounds back above the PDF's width.
+          span.size = Math.max(4, Math.floor(span.size * scale * 2) / 2)
+          maxScaled = Math.max(maxScaled, span.size)
+        } else {
+          allScaled = false
+        }
+      }
+      if (allScaled && maxScaled > 0) {
+        frag.size = maxScaled
+      }
+    }
   }
 }
 
