@@ -2016,10 +2016,16 @@ fn wrap_callouts(
         let inner_col = (bx.b.x + pad_l, (bx.b.right() - pad_r).max(bx.b.x + pad_l + 12.0));
         let mut child_items: Vec<Item> = Vec::new();
         let mut dir: Option<&'static str> = None;
+        let mut saw_para = false;
+        let mut mixed_dir = false;
         for (ib, (kind, _)) in pulled {
-            if dir.is_none() {
-                if let ItemKind::Para(ref lines) = kind {
-                    dir = text_direction_for(lines);
+            if let ItemKind::Para(ref lines) = kind {
+                let para_dir = text_direction_for(lines);
+                if !saw_para {
+                    dir = para_dir;
+                    saw_para = true;
+                } else if dir != para_dir {
+                    mixed_dir = true;
                 }
             }
             let space_before = match child_items.last() {
@@ -2027,6 +2033,9 @@ fn wrap_callouts(
                 _ => 0.0,
             };
             child_items.push(Item { b: ib, kind, space_before: space_before.max(0.0), column: inner_col, page_break: false });
+        }
+        if mixed_dir {
+            dir = None;
         }
         let col = if bx.b.w >= (area.1 - area.0) * 0.75 { area } else { (bx.b.x, bx.b.right()) };
         positioned.push((
@@ -3286,6 +3295,23 @@ mod tests {
         let all = texts(&doc);
         assert!(all.contains(&"Regular upright paragraph on the page.".to_string()), "{all:?}");
         assert!(all.contains(&"INTERNAL COPY".to_string()), "{all:?}");
+
+        // A callout box mixing a rotated label with upright body text stays upright as a cell.
+        let mut tag = text(64.0, 175.0, 12.0, "NOTE");
+        tag["angle"] = json!(270.0);
+        let mixed = convert_with(
+            json!({
+                "pages": [{
+                    "width": 612, "height": 792,
+                    "boxes": [{ "x": 54, "y": 150, "w": 400, "h": 60, "fill": "F0F5FA" }],
+                    "fragments": [tag, text(92.0, 178.0, 320.0, "Horizontal body text inside the same box.")],
+                }]
+            }),
+            &[],
+        );
+        let Body::Flow { blocks } = &mixed.body else { panic!() };
+        let Block::Table(callout) = &blocks[0] else { panic!("expected callout table") };
+        assert!(callout.rows[0].cells[0].origin.get().and_then(|el| el.path(ns::W, &["tcPr", "textDirection"])).is_none());
     }
 
     #[test]

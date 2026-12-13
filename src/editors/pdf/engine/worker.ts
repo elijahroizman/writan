@@ -1406,13 +1406,21 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
         (s) => centerIn(outer, s.box) && s.box.w * s.box.h < outerArea * 0.6 && Math.max(s.box.w, s.box.h) > 14,
       )
       if (bars.length < 3) return false
-      const emptyBars = bars.filter((s) => !fragments.some((f) => centerIn(s.box, f) && fragTextLen(f) > 3))
+      // Only genuinely empty rectangles count as bars so shaded table cells with short numbers stay editable text.
+      const emptyBars = bars.filter((s) => !fragments.some((f) => centerIn(s.box, f)))
       if (emptyBars.length < 3) return false
-      const hs = emptyBars.map((b) => b.box.h)
-      const ws = emptyBars.map((b) => b.box.w)
-      const variesH = Math.max(...hs) / Math.max(1, Math.min(...hs)) > 1.15
-      const variesW = Math.max(...ws) / Math.max(1, Math.min(...ws)) > 1.15
-      return variesH || variesW
+      // Vertical bars share a baseline (bottom edge) and vary in height; horizontal bars share a left edge and vary in width.
+      const hasAlignedVarying = (anchor: (b: Box) => number, length: (b: Box) => number) => {
+        for (const seed of emptyBars) {
+          const base = anchor(seed.box)
+          const aligned = emptyBars.filter((b) => Math.abs(anchor(b.box) - base) <= 3)
+          if (aligned.length < 3) continue
+          const lens = aligned.map((b) => length(b.box))
+          if (Math.max(...lens) / Math.max(1, Math.min(...lens)) > 1.15) return true
+        }
+        return false
+      }
+      return hasAlignedVarying((b) => b.y + b.h, (b) => b.h) || hasAlignedVarying((b) => b.x, (b) => b.w)
     }
     let figures = mergeBoxes(
       // Lines join a chart's bars to its axes; on their own they make no drawing.
