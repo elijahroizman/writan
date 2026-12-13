@@ -10,7 +10,7 @@
 // 100 ms. The peak depends on when the collector runs, so it only catches large spikes.
 //
 // Build both with VITE_TEST_HOOKS=1, then:
-//   node scripts/perf-compare.mjs [--webkit] [--mobile] <main's dist> <this dist>
+//   node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] <main's dist> <this dist>
 //
 // It runs Chromium, or WebKit with --webkit, which is the engine of the Mac app. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
@@ -25,9 +25,10 @@ import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
 const webkit = args.includes('--webkit')
-const mobile = args.includes('--mobile')
-const dirs = args.filter((a) => a !== '--webkit' && a !== '--mobile').map((d) => resolve(d))
-if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--mobile] <main dist> <this dist>')
+const ios = args.includes('--ios')
+const mobile = ios || args.includes('--mobile')
+const dirs = args.filter((a) => a !== '--webkit' && a !== '--mobile' && a !== '--ios').map((d) => resolve(d))
+if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] <main dist> <this dist>')
 for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
 const fixtures = `${root}tests/stress/perf/generated/`
 const HOST = '127.0.0.1'
@@ -52,7 +53,10 @@ const mem = linux && !webkit
     ]
   : []
 // --mobile compares two build:mobile outputs. Desktop bundles have no phone UI.
-const SCENARIOS = mobile ? [
+// --ios uses two build:ios bundles and the native message boundary. SwiftUI runs on-device only.
+const SCENARIOS = ios ? [
+  { name: 'iOS Word canvas', type: 'ios', metrics: [ms('appMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
+] : mobile ? [
   { name: 'iPhone library and Word', type: 'mobile', metrics: [ms('appMs', 30), ms('appearanceMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
 ] : [
   { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
