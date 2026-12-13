@@ -763,15 +763,17 @@ fn upright(stored: &[u8], width: u32, height: u32, orientation: u16) -> Result<V
 fn downsample_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Result<Vec<u8>, String> {
     let mut out = alloc_rgba(dst_w, dst_h)?;
     let sw = src_w as usize;
-    let sh = src_h as usize;
     let dw = dst_w as usize;
     let dh = dst_h as usize;
+    // Products of source and destination dimensions can exceed usize on wasm32.
+    let bounds = |i: usize, src: u32, dst: u32| {
+        let (i, src, dst) = (i as u64, u64::from(src), u64::from(dst));
+        ((i * src / dst) as usize, ((i + 1) * src).div_ceil(dst) as usize)
+    };
     for dy in 0..dh {
-        let y0 = (dy * sh) / dh;
-        let y1 = (((dy + 1) * sh).div_ceil(dh)).min(sh).max(y0 + 1);
+        let (y0, y1) = bounds(dy, src_h, dst_h);
         for dx in 0..dw {
-            let x0 = (dx * sw) / dw;
-            let x1 = (((dx + 1) * sw).div_ceil(dw)).min(sw).max(x0 + 1);
+            let (x0, x1) = bounds(dx, src_w, dst_w);
             let mut r = 0u64;
             let mut g = 0u64;
             let mut b = 0u64;
@@ -781,17 +783,20 @@ fn downsample_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -
                 let row = sy * sw * 4;
                 for sx in x0..x1 {
                     let at = row + sx * 4;
-                    r += u64::from(src[at]);
-                    g += u64::from(src[at + 1]);
-                    b += u64::from(src[at + 2]);
-                    a += u64::from(src[at + 3]);
+                    // Average premultiplied colours so hidden RGB cannot bleed into edges.
+                    let alpha = u64::from(src[at + 3]);
+                    r += u64::from(src[at]) * alpha;
+                    g += u64::from(src[at + 1]) * alpha;
+                    b += u64::from(src[at + 2]) * alpha;
+                    a += alpha;
                     count += 1;
                 }
             }
             let at = (dy * dw + dx) * 4;
-            out[at] = ((r + count / 2) / count) as u8;
-            out[at + 1] = ((g + count / 2) / count) as u8;
-            out[at + 2] = ((b + count / 2) / count) as u8;
+            let channel = |sum: u64| (sum + a / 2).checked_div(a).unwrap_or(0) as u8;
+            out[at] = channel(r);
+            out[at + 1] = channel(g);
+            out[at + 2] = channel(b);
             out[at + 3] = ((a + count / 2) / count) as u8;
         }
     }
@@ -903,6 +908,16 @@ mod tests {
         let thumb = decode_tiff_bytes(&rgba_out.into_inner(), Some(2)).unwrap();
         assert_eq!((thumb.width, thumb.height), (2, 2));
         assert_eq!(&thumb.rgba[0..4], &[200, 100, 50, 128]);
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_tint_tiff_thumbnails() {
+        let mut tiff = Cursor::new(Vec::new());
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 0];
+        TiffEncoder::new(&mut tiff).unwrap().write_image::<RGBA8>(2, 1, &pixels).unwrap();
+        let thumb = decode_tiff_bytes(&tiff.into_inner(), Some(1)).unwrap();
+        assert_eq!(thumb.rgba, [255, 0, 0, 128]);
+        assert_eq!(downsample_rgba(&[255, 0, 0, 0, 0, 0, 255, 0], 2, 1, 1, 1).unwrap(), [0; 4]);
     }
 
     #[test]
