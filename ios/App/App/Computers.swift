@@ -242,8 +242,8 @@ struct RemoteFolders: View {
                             Button {
                                 if entry.isDir { stack.append(entry) } else { pending = entry }
                             } label: {
-                                Label { Text(entry.name) } icon: {
-                                    if entry.isDir { Image(systemName: "folder") }
+                                Label { Text(entry.name).foregroundStyle(Color.primary) } icon: {
+                                    if entry.isDir { Image(systemName: "folder").foregroundStyle(model.accent) }
                                     else { DocumentIcon(kind: LibraryFiles.kind(URL(fileURLWithPath: entry.name)) ?? "txt") }
                                 }
                             }
