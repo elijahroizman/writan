@@ -759,6 +759,80 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'media-pictures') {
+    // Opens a Word document and a PowerPoint deck containing TIFF, EMF, and WMF pictures,
+    // waiting until every picture decodes and paints on screen.
+    const docxFile = `${root}generated/media-pictures.docx`
+    const pptxFile = `${root}generated/media-pictures.pptx`
+    await resetProbe(page)
+    const tDocx = performance.now()
+    await open(page, docxFile)
+    await page.waitForFunction(() => window.__docxEditor, null, { timeout: 60000 })
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 60000 })
+    // Scroll through the document so every page renders and starts decoding its pictures.
+    const docxImages = await page.evaluate(async () => {
+      const view = document.querySelector('.view[data-active="true"]')
+      const scroller = view?.querySelector('.docx-viewport')
+      const pages = view ? [...view.querySelectorAll('.docx-page')] : []
+      let decoded = 0
+      if (scroller && pages.length) {
+        for (const p of pages) {
+          p.scrollIntoView({ block: 'start' })
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          const deadline = performance.now() + 30000
+          let count = 0
+          while (performance.now() < deadline) {
+            const imgs = [...p.querySelectorAll('.im img')]
+            const missing = p.querySelectorAll('.im.missing').length
+            if (missing === 0 && imgs.length > 0 && imgs.every((i) => i.complete && i.naturalWidth > 0)) {
+              count = imgs.length
+              break
+            }
+            await new Promise((r) => setTimeout(r, 10))
+          }
+          decoded += count
+        }
+      }
+      return decoded
+    })
+    const docxPicturesMs = performance.now() - tDocx
+    const docxMT = await finishProbe(page)
+
+    await resetProbe(page)
+    const tPptx = performance.now()
+    await open(page, pptxFile)
+    await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
+    const pptxImages = await page.evaluate(async () => {
+      const e = window.__slides
+      const total = e.slides.length
+      let decoded = 0
+      for (let i = 0; i < total; i++) {
+        e.run({ cmd: 'setActive', index: i })
+        const deadline = performance.now() + 30000
+        let count = 0
+        while (performance.now() < deadline) {
+          const surface = document.querySelector('.view[data-active="true"] .sc-slide .slide-surface')
+          const imgs = surface ? [...surface.querySelectorAll('.im img')] : []
+          const missing = surface ? surface.querySelectorAll('.im.missing').length : 1
+          if (missing === 0 && imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0)) {
+            count = imgs.length
+            break
+          }
+          await new Promise((r) => setTimeout(r, 10))
+        }
+        decoded += count
+      }
+      return decoded
+    })
+    const pptxPicturesMs = performance.now() - tPptx
+    const pptxMT = await finishProbe(page)
+
+    if (docxImages < 12) failures.push(`media-pictures.docx decoded ${docxImages} of 12 pictures`)
+    if (pptxImages < 12) failures.push(`media-pictures.pptx decoded ${pptxImages} of 12 pictures`)
+    const heapMb = await page.evaluate(() => (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null))
+    const mainThread = summarizeMainThread({ docx: docxMT, pptx: pptxMT })
+    console.log(JSON.stringify({ type, appMs, docxPicturesMs, pptxPicturesMs, docxImages, pptxImages, heapMb, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else {
     const file = target ?? `${root}generated/large-document.docx`
     if (warm) await page.waitForTimeout(3000)

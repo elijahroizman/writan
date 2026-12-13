@@ -1,9 +1,9 @@
 // Opening any picture Writan knows, whatever the web view it runs in can show itself. The web
 // view comes first: Safari's engine on a Mac reads HEIC and TIFF, and every engine reads PNG,
 // JPEG, GIF, WebP, BMP, icons and SVG. A HEIC it can't read goes to the system's decoder on macOS
-// and Windows, then to libheif (heic.ts). The rest falls back to a decoder of our own, each a
-// chunk that loads the first time it's needed: UTIF.js for TIFF and emf-converter for Windows
-// metafiles (EMF and WMF), which no web view draws.
+// and Windows, then to libheif (heic.ts). The rest falls back to our Rust/WASM image decoder
+// (crates/office-images-wasm), loaded the first time it's needed: TIFF outside Safari's engine,
+// and Windows metafiles (EMF and WMF), which no web view draws.
 
 import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from './formats'
 
@@ -206,6 +206,14 @@ const PHOTO_FORMATS = new Set<PictureFormat>(['jpeg', 'heic', 'avif', 'webp'])
 /** The picture as PNG, or as JPEG when it's an opaque photo. */
 export async function toPngOrJpeg(bytes: Uint8Array, hint = ''): Promise<{ bytes: Uint8Array; type: 'image/png' | 'image/jpeg'; width: number; height: number }> {
   const format = pictureFormat(bytes, hint)
+  if (format === 'tiff') {
+    const { tiffToPng } = await import('./tiff')
+    try {
+      return await tiffToPng(bytes)
+    } catch {
+      // Fall through to native web view decode (e.g. Safari) if Rust couldn't read this TIFF.
+    }
+  }
   const c = await decodePicture(bytes, hint)
   try {
     const type = format && PHOTO_FORMATS.has(format) && isOpaque(c) ? 'image/jpeg' : 'image/png'
