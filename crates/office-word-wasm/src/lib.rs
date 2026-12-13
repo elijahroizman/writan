@@ -172,7 +172,9 @@ enum Cmd {
     },
     ExitHeaderFooter,
     RemoveHeaderFooter,
-    InsertFootnote { text: String },
+    InsertFootnote {
+        text: String,
+    },
     PageField {
         field: String,
     },

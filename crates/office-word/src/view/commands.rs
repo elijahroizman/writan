@@ -2368,7 +2368,8 @@ impl WordView {
             return;
         }
         let notes = &mut word_mut(&mut self.doc).notes;
-        let used: std::collections::HashSet<_> = notes.iter().filter(|n| n.kind == crate::NoteKind::Footnote).map(|n| n.id.as_str()).collect();
+        let used: std::collections::HashSet<_> =
+            notes.iter().filter(|n| n.kind == crate::NoteKind::Footnote).map(|n| n.id.as_str()).collect();
         let id = (1..).map(|i| i.to_string()).find(|id| !used.contains(id.as_str())).unwrap();
         let mark = |el: Element| Inline::Raw {
             xml: Element::new(ns::W, "r")
