@@ -22,7 +22,7 @@ import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
-import { drawMath, retainMarkdownMath } from '../../math/markdownMath'
+import { clearMarkdownMathCache, drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
 import type { Heading, MarkdownRenderPayload, MountedBlock } from './render'
 import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync, retainMarkdownRenderer, SYNC_RENDER_LIMIT } from './render'
@@ -429,13 +429,12 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     aliveRef.current = true
     const releaseRenderer = retainMarkdownRenderer()
-    const releaseMath = retainMarkdownMath()
     const cache = imageUrlsRef.current
     const failed = failedImagesRef.current
     return () => {
       aliveRef.current = false
       window.clearTimeout(renderTimerRef.current)
-      releaseMath()
+      clearMarkdownMathCache()
       renderEpochRef.current++
       renderInFlightRef.current = 0
       queuedRenderRef.current = false

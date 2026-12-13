@@ -28,20 +28,7 @@ function setCached(key: string, value: CachedResult) {
   svgCache.set(key, value)
 }
 
-let openViews = 0
-
-/** Held by each open Markdown editor; clears cached SVGs and WASM glyph paths when the last closes. */
-export function retainMarkdownMath(): () => void {
-  openViews++
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    if (--openViews === 0) clearMarkdownMathCache()
-  }
-}
-
-/** Releases cached Markdown equation SVGs and WASM glyph paths when no Markdown view stays open. */
+/** Drop the shared entries on any tab close so other tabs cannot retain a closed note's formulas. */
 export function clearMarkdownMathCache() {
   svgCache.clear()
   mathModule()?.clearMathCache()
@@ -65,8 +52,8 @@ export async function drawMath(roots: readonly Element[]): Promise<boolean> {
   const jobs: { el: HTMLElement; tex: string; display: boolean; size: number }[] = []
   for (const el of found) {
     const tex = el.dataset.tex
-    if (el.dataset.drawn !== undefined || tex === undefined) continue
-    el.dataset.drawn = ''
+    // A render or tab close may have removed this element while the module loaded.
+    if (!el.isConnected || el.dataset.drawn !== undefined || tex === undefined) continue
     const display = el.classList.contains('math-display')
     const rawSize = parseFloat(getComputedStyle(el).fontSize) || 16
     const size = Math.round(rawSize * 100) / 100
@@ -76,6 +63,7 @@ export async function drawMath(roots: readonly Element[]): Promise<boolean> {
 
   // Pass 2: render (hitting the bounded cache for repeated formulas) and write DOM in one batch.
   for (const { el, tex, display, size } of jobs) {
+    el.dataset.drawn = ''
     const key = `${display ? '1' : '0'}:${size}:${tex}`
     let out = getCached(key)
     if (!out) {
