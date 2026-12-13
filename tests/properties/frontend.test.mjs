@@ -984,3 +984,13 @@ test('Markdown reads TeX between dollars and leaves prices alone', () => {
   assert.ok(block.includes('<div class="math-display" data-tex="\\frac{a}{b}">'), block)
   assert.deepEqual(texOf(mdHtml('\\[ a < b \\]')), ['a &lt; b'])
 })
+
+test('Markdown math respects link labels and list boundaries', () => {
+  const link = mdHtml('[cost $5](https://a.test/a$b) then $x$')
+  assert.ok(link.includes('<a href="https://a.test/a$b">cost $5</a>'), link)
+  assert.deepEqual(texOf(link), ['x'])
+  assert.deepEqual(texOf(mdHtml('[see \\(x](https://a.test/) and \\)')), [])
+  assert.deepEqual(texOf(mdHtml('[see $x[0]$](https://a.test/)')), ['x[0]'])
+  assert.deepEqual(texOf(mdHtml('- $$\n  x\noutside\n$$')), [])
+  assert.deepEqual(texOf(mdHtml('- $$\n  x\n  $$')), ['x'])
+})
