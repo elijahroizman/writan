@@ -30,6 +30,8 @@ export async function attachShell(page, root) {
   await page.exposeFunction('sendToShell', (data) => {
     messages.push(data)
     switch (data.event) {
+      case 'previewVersion':
+        return files.has(data.name) ? hash(files.get(data.name)) : ''
       case 'list':
         return Array.from(files.keys(), (name) => 'local:/' + name)
       case 'exists':

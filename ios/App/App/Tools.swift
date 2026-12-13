@@ -167,7 +167,7 @@ struct LibraryPanel: View {
         NavigationStack {
             Form {
                 switch panel {
-                case .join, .pair, .location, .folders, .format, .insert: EmptyView()
+                case .join, .pair, .location, .format, .insert: EmptyView()
                 case .create:
                     ForEach(Document.kinds) { doc in
                         Button { perform("new", doc.id) } label: {
@@ -189,6 +189,7 @@ struct LibraryPanel: View {
                             Label("Autosave", systemImage: "clock")
                         }
                     }
+                    Section("Recent files") { RecentExpiry(model: model) }
                     Section("Sharing") {
                         Label {
                             TextField("Display name", text: $model.name).onDisappear { model.persistPreferences() }

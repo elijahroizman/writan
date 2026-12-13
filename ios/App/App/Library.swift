@@ -19,7 +19,7 @@ struct WorkspaceView: View {
                     EditorCanvas(model: model).id(model.canvasID)
                     if !model.home && !model.editor.covered && !model.editor.focus && !model.tools.isEmpty {
                         EditorTools(model: model)
-                            .padding(.bottom, model.keyboard ? 0 : 6)
+                            .padding(.bottom, model.keyboard ? 10 : 6)
                     }
                 }
                 // Keep WebKit visible to the compositor while it boots behind the library.
@@ -70,8 +70,6 @@ struct WorkspaceView: View {
                 ConnectSheet(model: model, joining: panel == .join)
             case .location:
                 if let location = model.location { FolderContents(model: model, folder: location) }
-            case .folders:
-                if let machine = model.remote { RemoteFolders(model: model, machine: machine) }
             default:
                 LibraryPanel(model: model, panel: panel).presentationDragIndicator(.visible)
             }
@@ -130,21 +128,17 @@ extension View {
 }
 
 struct Brand: View {
+    @ObservedObject var model: Workspace
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let palette = model.colors.current(dark: scheme == .dark)
+        let style = model.appIcon?.components(separatedBy: "-").last ?? "Dark"
+        let icon = ThemeChoices.icon(style, palette: palette)
         HStack(spacing: 8) {
-            Canvas { context, size in
-                context.scaleBy(x: size.width/110, y: size.height/92)
-                func part(_ color: Color, _ points: [(CGFloat, CGFloat)]) {
-                    var path = Path()
-                    path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
-                    path.closeSubpath()
-                    context.fill(path, with: .color(color))
-                }
-                part(.blue.opacity(0.55), [(0,0),(22,0),(48,92),(26,92)])
-                part(.indigo, [(88,0),(110,0),(84,92),(62,92)])
-                part(.blue, [(26,92),(44,32),(55,32),(55,69),(48,92)])
-                part(.blue.opacity(0.85), [(55,32),(66,32),(84,92),(62,92),(55,69)])
-            }.frame(width: 25, height: 21)
+            Image(icon + "-preview").resizable().frame(width: 30, height: 30)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .accessibilityHidden(true)
             Text("Writan").font(.title.bold())
         }
     }
@@ -155,12 +149,15 @@ struct Library: View {
     @GestureState private var dragX: CGFloat?
     @AppStorage("libraryGrid") private var grid = false
     @FocusState private var searchActive: Bool
+    @State private var confirmingClear = false
+    @State private var renaming: SavedFolder?
+    @State private var folderName = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if model.page == "Home" { Brand() }
+                if model.page == "Home" { Brand(model: model) }
                 else { Text(model.page).font(.title2.bold()) }
                 Spacer()
                 Button { model.panel = .settings } label: {
@@ -208,20 +205,24 @@ struct Library: View {
                         } else {
                             section("Locations")
                             action("Open in Files", "folder") { model.pickingFolder = false; model.picker = true }
+                            action("Documents", "folder.fill") {
+                                model.location = .documents
+                                model.panel = .location
+                            }
                             ForEach(model.locations) { location in
                                 action(location.name, "folder.fill") {
                                     model.location = location
                                     model.panel = .location
                                 }.contextMenu {
+                                    Button { folderName = location.name; renaming = location } label: {
+                                        Label("Rename", systemImage: "pencil")
+                                    }
                                     Button("Remove from Locations", role: .destructive) { model.removeLocation(location) }
                                 }
                             }
                             action("Add folder", "folder.badge.plus") { model.pickingFolder = true; model.picker = true }
-                            if !model.machines.isEmpty {
-                                section("Computers")
-                                ForEach(model.machines) { machine in
-                                    action(machine.name, "laptopcomputer") { model.remote = machine; model.panel = .folders }
-                                }
+                            ForEach(model.machines) { machine in
+                                ComputerLocations(model: model, machine: machine)
                             }
                         }
                     }
@@ -237,6 +238,17 @@ struct Library: View {
                 }
             }
         }.buttonStyle(.plain)
+        .alert("Rename location", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { folder in
+            TextField("Name", text: $folderName)
+            Button("Rename") {
+                let label = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                model.storeLocations(model.locations.map { $0.id == folder.id ? $0.named(label) : $0 })
+            }.disabled(folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Changes the name in Writan only.") }
+        .confirmationDialog("Remove all recent files?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Remove All", role: .destructive) { model.removeRecent() }
+        } message: { Text("Your files and open tabs will stay in place.") }
     }
 
     @ViewBuilder private var homeContent: some View {
@@ -251,7 +263,9 @@ struct Library: View {
                 HStack(spacing: 8) {
                     Button { model.send("activate", doc.id) } label: {
                         HStack(spacing: 12) {
-                            doc.icon
+                            if let file = model.files.first(where: { $0.id == doc.path }), file.thumbnail != nil {
+                                DocumentPicture(doc: file, grid: false, compact: true)
+                            } else { doc.icon }
                             Text(doc.title).lineLimit(1)
                             if doc.dirty { Circle().fill(model.accent).frame(width: 6, height: 6).accessibilityLabel("Unsaved") }
                             Spacer()
@@ -269,7 +283,20 @@ struct Library: View {
         let visible = model.visible
         if !visible.isEmpty {
             HStack {
-                Text(model.searching ? "Files" : "Recent").font(.headline)
+                if model.searching { Text("Files").font(.headline) }
+                else {
+                    Menu {
+                        RecentExpiry(model: model)
+                        Button(role: .destructive) { confirmingClear = true } label: {
+                            Label("Remove All", systemImage: "clock.arrow.circlepath")
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("Recent").font(.headline)
+                            Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityLabel("Recent options")
+                }
                 Spacer()
                 Button { grid.toggle() } label: {
                     Image(systemName: grid ? "list.bullet" : "square.grid.2x2")
@@ -279,6 +306,13 @@ struct Library: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: grid ? 2 : 1), spacing: grid ? 18 : 4) {
                 ForEach(visible) { doc in
                     Button { model.send("open", [doc.id]) } label: { RecentRow(doc: doc, grid: grid) }
+                        .contextMenu {
+                            if model.opened[doc.id] != nil {
+                                Button { model.removeRecent(doc.id) } label: {
+                                    Label("Remove from Recent", systemImage: "minus.circle")
+                                }
+                            }
+                        }
                 }
             }
         } else if model.searching {
@@ -377,27 +411,25 @@ struct Library: View {
     }
 }
 
+struct RecentExpiry: View {
+    @ObservedObject var model: Workspace
+    var body: some View {
+        Picker("Remove after", selection: $model.recentDays) {
+            ForEach([1, 3, 7, 30], id: \.self) { days in
+                Text(days == 1 ? "1 day" : "\(days) days").tag(days)
+            }
+        }.pickerStyle(.menu)
+    }
+}
+
 struct RecentRow: View {
     let doc: Document
     let grid: Bool
-    @State private var photo: UIImage?
 
     var body: some View {
         let layout = grid ? AnyLayout(VStackLayout(alignment: .leading, spacing: 7)) : AnyLayout(HStackLayout(spacing: 14))
         layout {
-            ZStack {
-                if let photo {
-                    GeometryReader { proxy in
-                        Image(uiImage: photo).resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height)
-                    }
-                } else {
-                    DocumentIcon(kind: doc.kind, size: grid ? 38 : 26)
-                }
-            }
-            .frame(width: grid ? nil : 46, height: grid ? 112 : 46)
-            .frame(maxWidth: grid ? .infinity : nil)
-            .background(Color.secondary.opacity(0.1))
-            .clipShape(RoundedRectangle(cornerRadius: grid ? 15 : 12))
+            DocumentPicture(doc: doc, grid: grid)
             VStack(alignment: .leading, spacing: 3) {
                 Text(doc.title).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 if let time = doc.date {
@@ -406,9 +438,43 @@ struct RecentRow: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, grid ? 0 : 8).contentShape(Rectangle())
-        .task(id: doc.id + (grid ? "-grid" : "-list") + String(doc.date ?? 0)) {
-            guard doc.kind == "image", let path = doc.path, path.hasPrefix("local:/") else { return }
-            let url = LibraryFiles.directory.appendingPathComponent(String(path.dropFirst(7)))
+    }
+}
+
+private struct DocumentPicture: View {
+    let doc: Document
+    let grid: Bool
+    var compact = false
+    @State private var photo: UIImage?
+
+    var body: some View {
+        let edge: CGFloat = compact ? 30 : 46
+        let shape = RoundedRectangle(cornerRadius: grid ? 15 : compact ? 7 : 11, style: .continuous)
+        ZStack {
+            if let photo {
+                GeometryReader { proxy in
+                    Image(uiImage: photo).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: doc.kind == "image" ? .center : .top)
+                }
+            } else {
+                DocumentIcon(kind: doc.kind, size: grid ? 38 : compact ? 20 : 26)
+            }
+        }
+        .frame(width: grid ? nil : edge, height: grid ? 120 : edge)
+        .frame(maxWidth: grid ? .infinity : nil)
+        .background(Color.secondary.opacity(0.1))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .overlay(alignment: .bottomTrailing) {
+            if photo != nil && !compact {
+                DocumentIcon(kind: doc.kind, size: grid ? 17 : 12)
+                    .padding(grid ? 5 : 3).background(.regularMaterial, in: Circle())
+                    .padding(grid ? 6 : 1)
+            }
+        }
+        .task(id: "\(doc.thumbnail?.path ?? "")-\(grid)-\(doc.date ?? 0)") {
+            photo = nil
+            guard let url = doc.thumbnail else { return }
             let pixels = grid ? 420 : 144
             let cg = await Task.detached(priority: .utility) { () -> CGImage? in
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -451,7 +517,7 @@ struct Welcome: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Brand().padding(.top, 32)
+                    Brand(model: model).padding(.top, 32)
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Welcome to Writan").font(.largeTitle.bold())
                         Text("Open files in Browse, start a document with +, or join someone in Sharing.")

@@ -79,7 +79,7 @@ struct AppearanceSettings: View {
             }
             let colors = model.colors
             Section("App icon") {
-                IconPicker(palette: colors.current(dark: scheme == .dark))
+                IconPicker(palette: colors.current(dark: scheme == .dark), current: $model.appIcon)
             }
             Section {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 10)], spacing: 14) {
@@ -213,16 +213,18 @@ private struct ThemeOrb: View {
     }
 }
 
-private struct IconPicker: View {
-    let palette: Palette?
-    @State private var current = UIApplication.shared.alternateIconName
-    @State private var changing = false
-    @State private var failure = ""
-
-    private func icon(_ style: String) -> String {
+extension ThemeChoices {
+    static func icon(_ style: String, palette: Palette?) -> String {
         let key = palette.flatMap { $0.custom ? nil : $0.id } ?? "workspace"
         return key == "workspace" && style == "Dark" ? "AppIcon" : "Writan-" + key + "-" + style
     }
+}
+
+private struct IconPicker: View {
+    let palette: Palette?
+    @Binding var current: String?
+    @State private var changing = false
+    @State private var failure = ""
 
     private func select(_ icon: String) {
         let app = UIApplication.shared
@@ -241,7 +243,7 @@ private struct IconPicker: View {
     var body: some View {
         HStack {
             ForEach(["Light","Colour","Dark"], id: \.self) { style in
-                let name = icon(style)
+                let name = ThemeChoices.icon(style, palette: palette)
                 let selected = name == (current ?? "AppIcon")
                 Button { if !selected { select(name) } } label: {
                     VStack(spacing: 8) {

@@ -12,7 +12,7 @@ function local(path: string) {
   if (!path.startsWith(prefix)) throw Error('Choose a file from Writan.')
   return fileName(path.slice(prefix.length))
 }
-function encode(bytes: Uint8Array) {
+export function encode(bytes: Uint8Array) {
   const view = bytes as Uint8Array & { toBase64?: () => string }
   if (view.toBase64) return view.toBase64()
   const chunks = []

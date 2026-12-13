@@ -154,8 +154,7 @@ export function onEdited(listener: (tabId: string) => void): () => void {
 const handles = new Map<string, EditorHandle>()
 export const registerEditor = (tabId: string, handle: EditorHandle) => {
   handles.set(tabId, handle)
-  // SwiftUI renders file icons and ImageIO thumbnails directly.
-  if (import.meta.env?.VITE_IOS !== '1' && handle.preview) void import('../lib/previews/capture').then((m) => m.watch(tabId)).catch(() => {})
+  if (handle.preview) void import('../lib/previews/capture').then((m) => { if (handles.get(tabId) === handle) m.watch(tabId) }).catch(() => {})
   return () => {
     if (handles.get(tabId) === handle) handles.delete(tabId)
   }
@@ -488,6 +487,11 @@ function load<T>(key: string, fallback: T): T {
 
 /** Recents from the last session, without kinds this build no longer opens. */
 function loadRecents(): RecentFile[] {
+  // The native library owns retention and removal, including before WebKit starts.
+  if (import.meta.env?.VITE_IOS === '1') {
+    localStorage.removeItem(STORAGE.recents)
+    return []
+  }
   const saved = load<RecentFile[]>(STORAGE.recents, [])
   if (!Array.isArray(saved)) return []
   const recents = saved.filter((r) => r && typeof r.kind === 'string' && isKnownKind(r.kind))
@@ -526,6 +530,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   }
 
   const addRecents = (items: { path: string; kind: DocKind }[]) => {
+    if (import.meta.env?.VITE_IOS === '1') return
     const valid = items.filter((item) => !item.path.startsWith('browser:'))
     if (!valid.length) return
     let recents = get().recents

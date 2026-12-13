@@ -325,6 +325,22 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
                     } catch { reply(nil, error.localizedDescription) }
                 }
                 return
+            case "previewVersion", "preview":
+                guard let name = body["name"] as? String,
+                      model.editor.tabs.contains(where: { $0.path == "local:/" + name && !$0.dirty && !$0.shared })
+                else { return reply("", nil) }
+                Task {
+                    if event == "previewVersion" { reply(await Pictures.shared.missing(name), nil) }
+                    else {
+                        if let stamp = body["stamp"] as? String, let data = body["data"] as? String,
+                           let url = try? await Pictures.shared.save(name, stamp: stamp, data: data),
+                           let index = model.files.firstIndex(where: { $0.id == "local:/" + name }) {
+                            model.files[index].thumbnail = url
+                        }
+                        reply(nil, nil)
+                    }
+                }
+                return
             case "list":
                 Task {
                     let files = await Task.detached { LibraryFiles.list() }.value
@@ -375,8 +391,17 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         guard var controller = model.web?.window?.rootViewController else { return }
         while let presented = controller.presentedViewController, !presented.isBeingDismissed { controller = presented }
         let activity = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        activity.popoverPresentationController?.sourceView = controller.view
-        activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
+        if controller.traitCollection.userInterfaceIdiom == .phone {
+            activity.modalPresentationStyle = .pageSheet
+            if let sheet = activity.sheetPresentationController {
+                sheet.detents = [.large()]
+                sheet.prefersEdgeAttachedInCompactHeight = true
+                sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false
+            }
+        } else {
+            activity.popoverPresentationController?.sourceView = controller.view
+            activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
+        }
         activity.completionWithItemsHandler = { _,_,_,_ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         controller.present(activity, animated: true)
     }
