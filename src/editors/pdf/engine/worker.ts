@@ -13,7 +13,7 @@ import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutFragment, LayoutPicture, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -894,6 +894,20 @@ const KNOWN_FONTS: Record<string, string> = {
   texgyreheros: 'Arial',
   texgyretermes: 'Times New Roman',
   texgyrecursor: 'Courier New',
+  texgyrepagella: 'Cambria',
+  texgyreadventor: 'Arial',
+  urwpalladio: 'Cambria',
+  urwpalladiol: 'Cambria',
+  urwgothic: 'Arial',
+  urwgothicl: 'Arial',
+  cmr: 'Times New Roman',
+  cmbx: 'Times New Roman',
+  cmti: 'Times New Roman',
+  cmss: 'Arial',
+  cmtt: 'Courier New',
+  lmroman: 'Times New Roman',
+  lmsans: 'Arial',
+  lmmono: 'Courier New',
 }
 
 interface FontStyle {
@@ -1036,16 +1050,44 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
     // Text reads upright on screen when it's turned back against the page's own turn (PDFium
     // measures the character's angle the other way round from the page's /Rotate).
     const upright = (-p.rotation * Math.PI) / 2
-    type Building = { x0: number; y0: number; x1: number; y1: number; baseline: number; size: number; rtl: boolean; spans: LayoutSpan[]; lastLeft: number; lastRight: number; key: string; invisible: boolean }
+    type Building = {
+      x0: number
+      y0: number
+      x1: number
+      y1: number
+      baseline: number
+      size: number
+      rtl: boolean
+      spans: LayoutSpan[]
+      lastLeft: number
+      lastRight: number
+      key: string
+      invisible: boolean
+      angle: number
+      rotBase: number
+      lastAdvEnd: number
+    }
     let frag: Building | null = null
     let pendingSpace = false
+    let realSpace = false
     const flush = () => {
       if (frag) {
         const last = frag.spans[frag.spans.length - 1]
         if (last) last.text = last.text.trimEnd()
         const spans = frag.spans.filter((s) => s.text)
         if (spans.some((s) => s.text.trim())) {
-          fragments.push({ x: frag.x0, y: frag.y0, w: frag.x1 - frag.x0, h: frag.y1 - frag.y0, baseline: frag.baseline, size: frag.size, rtl: frag.rtl, spans, ...(frag.invisible ? { invisible: true } : {}) })
+          fragments.push({
+            x: frag.x0,
+            y: frag.y0,
+            w: frag.x1 - frag.x0,
+            h: frag.y1 - frag.y0,
+            baseline: frag.baseline,
+            size: frag.size,
+            rtl: frag.rtl,
+            spans,
+            ...(frag.invisible ? { invisible: true } : {}),
+            ...(frag.angle ? { angle: frag.angle } : {}),
+          })
         }
       }
       frag = null
@@ -1054,6 +1096,9 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       const code = mod.FPDFText_GetUnicode(tp, i)
       if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
         pendingSpace = true
+        if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
+          realSpace = true
+        }
         continue
       }
       // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
@@ -1061,6 +1106,7 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       const ch = code === 2 ? '-' : String.fromCodePoint(code)
       if (/\s/.test(ch)) {
         pendingSpace = true
+        if (!mod.FPDFText_IsGenerated(tp, i)) realSpace = true
         continue
       }
       if (!mod.FPDFText_GetLooseCharBox(tp, i, rect)) continue
@@ -1069,13 +1115,36 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       const box = displayBox(p, l, b, r, t)
       if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
       const angle = mod.FPDFText_GetCharAngle(tp, i)
-      if (angle >= 0) {
-        const turn = (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
-        if (Math.min(turn, 2 * Math.PI - turn) > 0.2) continue
+      const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
+      const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
+      let angleDeg = 0
+      if (!isUpright) {
+        const deg = Math.round((turn * 180) / Math.PI) % 360
+        angleDeg = Math.abs(deg - 90) <= 5 ? 90 : Math.abs(deg - 180) <= 5 ? 180 : Math.abs(deg - 270) <= 5 ? 270 : deg
       }
-      let baseline = box.y + box.h * 0.8
+      let ox = box.x
+      let oy = box.y + box.h * 0.8
       if (mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) {
-        baseline = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) }).y
+        const pt = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) })
+        ox = pt.x
+        oy = pt.y
+      }
+      const baseline = oy
+      // Project rotated characters onto their reading axis (cos, sin) and baseline normal (-sin, cos).
+      // PDFium's char angle is clockwise in display space: 270 deg (3pi/2) reads upward (-y), 90 deg reads downward (+y).
+      let rotBase = 0
+      let advStart = 0
+      let advEnd = 0
+      if (!isUpright) {
+        const cos = Math.cos(turn)
+        const sin = Math.sin(turn)
+        rotBase = -ox * sin + oy * cos
+        const c0 = box.x * cos + box.y * sin
+        const c1 = (box.x + box.w) * cos + box.y * sin
+        const c2 = box.x * cos + (box.y + box.h) * sin
+        const c3 = (box.x + box.w) * cos + (box.y + box.h) * sin
+        advStart = Math.min(c0, c1, c2, c3)
+        advEnd = Math.max(c0, c1, c2, c3)
       }
       // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
       let size = mod.FPDFText_GetFontSize(tp, i)
@@ -1083,7 +1152,8 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
         const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
         if (scale > 0) size *= scale
       }
-      if (!(size > 0) || size > box.h * 3 || size < box.h * 0.4) size = box.h / 1.2
+      const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
+      if (!(size > 0) || size > thick * 3 || size < thick * 0.4) size = thick / 1.2
       const obj = mod.FPDFText_GetTextObject(tp, i)
       let style = styles.get(obj)
       if (!style) styles.set(obj, (style = textStyle(obj)))
@@ -1101,39 +1171,61 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       if (frag) {
         const f: Building = frag
         const s = Math.max(f.size, size)
-        const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
-        const ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
-        const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
-        const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
-        const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
-        // Invisible text (a scan's text layer) and visible text never share a fragment.
-        if (sameLine && (ligature || rtlFlow) && f.invisible === style.invisible) {
-          joined = true
-          const gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
-          let span = f.spans[f.spans.length - 1]
-          const shifted = Math.abs(baseline - span.baseline) > 0.15 * s
-          if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
-            span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, bold: style.bold, italic: style.italic, color, link }
-            f.spans.push(span)
-            f.key = spanKey
+        const angleDiff = Math.abs(f.angle - angleDeg)
+        const sameAngle = f.angle === angleDeg || (f.angle !== 0 && angleDeg !== 0 && Math.min(angleDiff, 360 - angleDiff) <= 6)
+        if (sameAngle && f.invisible === style.invisible) {
+          let canJoin = false
+          let gap = 0
+          let ligature = false
+          if (angleDeg === 0) {
+            const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
+            ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
+            const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
+            const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
+            const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
+            if (sameLine && (ligature || rtlFlow)) {
+              canJoin = true
+              gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
+            }
+          } else {
+            const sameLine = Math.abs(rotBase - f.rotBase) < 0.4 * s
+            const forward = advStart >= f.lastAdvEnd - 0.5 * s && advStart - f.lastAdvEnd < 0.9 * s
+            if (sameLine && forward) {
+              canJoin = true
+              gap = advStart - f.lastAdvEnd
+            }
           }
-          const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
-          if (!ligature && (pendingSpace || gap > 0.25 * s) && !/\s$/.test(prev.text)) span.text = span.text ? `${span.text} ` : ' '
-          if (!ligature || !span.text.endsWith(ch)) span.text += ch
-          const right = Math.max(span.x + span.w, box.x + box.w)
-          span.x = Math.min(span.x, box.x)
-          span.w = right - span.x
-          f.x0 = Math.min(f.x0, box.x)
-          f.y0 = Math.min(f.y0, box.y)
-          f.x1 = Math.max(f.x1, box.x + box.w)
-          f.y1 = Math.max(f.y1, box.y + box.h)
-          if (size > f.size + 0.25) {
-            f.size = size
-            f.baseline = baseline
+          if (canJoin) {
+            joined = true
+            let span = f.spans[f.spans.length - 1]
+            const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
+            if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
+              span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, bold: style.bold, italic: style.italic, color, link }
+              f.spans.push(span)
+              f.key = spanKey
+            }
+            const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
+            // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
+            // fragments, only insert a space for real stream spaces or a geometric word gap.
+            const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
+            if (!ligature && wantSpace && !/\s$/.test(prev.text)) span.text = span.text ? `${span.text} ` : ' '
+            if (!ligature || !span.text.endsWith(ch)) span.text += ch
+            const right = Math.max(span.x + span.w, box.x + box.w)
+            span.x = Math.min(span.x, box.x)
+            span.w = right - span.x
+            f.x0 = Math.min(f.x0, box.x)
+            f.y0 = Math.min(f.y0, box.y)
+            f.x1 = Math.max(f.x1, box.x + box.w)
+            f.y1 = Math.max(f.y1, box.y + box.h)
+            if (size > f.size + 0.25) {
+              f.size = size
+              f.baseline = baseline
+            }
+            if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
+            f.lastLeft = box.x
+            f.lastRight = box.x + box.w
+            f.lastAdvEnd = advEnd
           }
-          if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
-          f.lastLeft = box.x
-          f.lastRight = box.x + box.w
         }
       }
       if (!joined) {
@@ -1151,20 +1243,42 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
           lastRight: box.x + box.w,
           key: spanKey,
           invisible: style.invisible,
+          angle: angleDeg,
+          rotBase,
+          lastAdvEnd: advEnd,
         }
       }
       pendingSpace = false
+      realSpace = false
     }
     flush()
 
-    // Lines, pictures and drawings.
-    const rules: Box[] = []
+    // Lines, boxes, pictures and drawings.
+    const rules: LayoutRule[] = []
+    const boxes: LayoutBox[] = []
+    const roundedBoxes: LayoutBox[] = []
     const images: { box: Box; scale: number }[] = []
     const shapes: { box: Box; curved: boolean; parts: number }[] = []
     const others: number[] = []
     const pageBox = { x: 0, y: 0, w: p.size.width, h: p.size.height }
+    const pageArea = p.size.width * p.size.height
     const seg = scratch(8)
     const bounds = scratch(24)
+    const readColor = (fill: boolean, obj: number): { hex: string; alpha: number; white: boolean } | null => {
+      const ok = fill
+        ? mod.FPDFPageObj_GetFillColor(obj, rgba, rgba + 4, rgba + 8, rgba + 12)
+        : mod.FPDFPageObj_GetStrokeColor(obj, rgba, rgba + 4, rgba + 8, rgba + 12)
+      if (!ok) return null
+      const [cr, cg, cb, ca] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+      return {
+        hex: ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase(),
+        alpha: ca,
+        white: cr >= 250 && cg >= 250 && cb >= 250,
+      }
+    }
+    const pushRule = (b: Box, color?: string) => {
+      rules.push(color && color !== '000000' ? { ...b, color } : b)
+    }
     const visit = (obj: number, toPage: Matrix, depth: number) => {
       const type = mod.FPDFPageObj_GetType(obj)
       if (type === 5 /* form */) {
@@ -1190,17 +1304,26 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
         images.push({ box, scale: Math.min(3, Math.max(1.5, pixels / Math.max(1, box.w))) })
         return
       }
-      // A path: a rule, a box's sides, or a drawn shape.
+      // A path: a rule, a filled/stroked box, or a drawn shape.
       if (!mod.FPDFPath_GetDrawMode(obj, seg, seg + 4)) return
-      const filled = mod.pdfium.getValue(seg, 'i32') !== 0
-      const stroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
+      const rawFilled = mod.pdfium.getValue(seg, 'i32') !== 0
+      const rawStroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
+      if (!rawFilled && !rawStroked) return
+      const fillCol = rawFilled ? readColor(true, obj) : null
+      const strokeCol = rawStroked ? readColor(false, obj) : null
+      const filled = rawFilled && (!fillCol || fillCol.alpha >= 8)
+      const stroked = rawStroked && (!strokeCol || strokeCol.alpha >= 8)
       if (!filled && !stroked) return
-      if (filled && !stroked && mod.FPDFPageObj_GetFillColor(obj, seg, seg + 4, rgba, rgba + 4)) {
-        const white = [seg, seg + 4, rgba].every((ptr) => (mod.pdfium.getValue(ptr, 'i32') & 0xff) >= 250)
-        if (white) return
+      if (filled && !stroked && fillCol?.white) return
+      let strokeWidth: number | undefined
+      if (stroked && mod.FPDFPageObj_GetStrokeWidth(obj, point)) {
+        const matScale = (Math.hypot(ma, mb) + Math.hypot(mc, md)) / 2
+        const sw = getF(point) * (matScale > 0 ? matScale : 1)
+        if (Number.isFinite(sw) && sw > 0) strokeWidth = Math.max(0.25, Math.min(24, sw))
       }
+      const ruleColor = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : filled && fillCol && !fillCol.white ? fillCol.hex : undefined
       if ((box.h <= 2.5 && box.w >= 4) || (box.w <= 2.5 && box.h >= 4)) {
-        rules.push(box)
+        if (!stroked || !strokeCol?.white) pushRule(box, ruleColor)
         return
       }
       const n = mod.FPDFPath_CountSegments(obj)
@@ -1220,12 +1343,44 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
         px = x
         py = y
       }
-      if (curved || slanted) shapes.push({ box, curved: true, parts: 1 })
-      // Coloured blocks: a chart's bars, often in one path (or a table's shading, which has its text inside).
-      else if (filled && box.w > 2.5 && box.h > 2.5) shapes.push({ box, curved: false, parts: Math.max(1, parts) })
-      if (!curved && !slanted && stroked && n <= 6 && box.w > 4 && box.h > 4) {
-        rules.push({ x: box.x, y: box.y, w: box.w, h: 0.5 }, { x: box.x, y: box.y + box.h - 0.5, w: box.w, h: 0.5 })
-        rules.push({ x: box.x, y: box.y, w: 0.5, h: box.h }, { x: box.x + box.w - 0.5, y: box.y, w: 0.5, h: box.h })
+      // CSS borders with different widths on adjacent sides render as thin mitered trapezoids
+      // (filled, 4-6 segments, slanted 45-degree ends). Treat them as rules or accent border strips.
+      const thinStrip = !curved && n <= 6 && parts <= 1 && ((box.h <= 6 && box.w >= 10) || (box.w <= 6 && box.h >= 10))
+      if (thinStrip && filled && fillCol && !fillCol.white) {
+        if (box.h <= 2.5 || box.w <= 2.5) {
+          pushRule(box, fillCol.hex)
+        } else {
+          boxes.push({ ...box, fill: fillCol.hex })
+        }
+        return
+      }
+      if (curved || slanted) {
+        shapes.push({ box, curved: true, parts: 1 })
+        // A single rounded rectangle enclosing text may be a callout box rather than a diagram.
+        if (curved && !slanted && parts <= 1 && n <= 20 && box.w >= 40 && box.h >= 16 && box.w * box.h < pageArea * 0.75) {
+          const fill = filled && fillCol && !fillCol.white ? fillCol.hex : undefined
+          const stroke = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : undefined
+          if (fill || stroke) roundedBoxes.push({ ...box, ...(fill ? { fill } : {}), ...(stroke ? { stroke, strokeWidth } : {}) })
+        }
+        return
+      }
+      // Axis-aligned rectangular path (or compound multi-rect path such as a bar chart's bars).
+      if (filled && box.w > 2.5 && box.h > 2.5 && box.w * box.h < pageArea * 0.75) {
+        shapes.push({ box, curved: false, parts: Math.max(1, parts) })
+      }
+      if (parts <= 1 && n <= 8 && box.w > 2.5 && box.h > 2.5) {
+        const fill = filled && fillCol && !fillCol.white ? fillCol.hex : undefined
+        const stroke = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : undefined
+        if (fill || stroke) {
+          boxes.push({ ...box, ...(fill ? { fill } : {}), ...(stroke ? { stroke, strokeWidth } : {}) })
+        }
+        if (stroke && box.w > 4 && box.h > 4) {
+          const t = Math.min(2.5, Math.max(0.5, strokeWidth ?? 0.5))
+          pushRule({ x: box.x, y: box.y, w: box.w, h: t }, stroke)
+          pushRule({ x: box.x, y: box.y + box.h - t, w: box.w, h: t }, stroke)
+          pushRule({ x: box.x, y: box.y, w: t, h: box.h }, stroke)
+          pushRule({ x: box.x + box.w - t, y: box.y, w: t, h: box.h }, stroke)
+        }
       }
     }
     const n = mod.FPDFPage_CountObjects(pc.pagePtr)
@@ -1233,14 +1388,40 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
     free(seg)
     free(bounds)
 
-    // Drawings: shapes with curves or slants close together, with little text inside (a
-    // chart's labels, not a box of text with rounded corners).
-    const pageArea = p.size.width * p.size.height
+    // Drawings: charts, diagrams and standalone vector shapes (icons, arrows, badges) without
+    // substantial prose inside. Shaded tables and callout boxes stay editable text.
+    const centerIn = (outer: Box, b: Box) => {
+      const cx = b.x + b.w / 2
+      const cy = b.y + b.h / 2
+      return cx >= outer.x && cx <= outer.x + outer.w && cy >= outer.y && cy <= outer.y + outer.h
+    }
+    const fragTextLen = (f: LayoutFragment) => f.spans.reduce((sum, s) => sum + s.text.trim().length, 0)
     const textIn = (box: Box) =>
-      fragments.reduce((sum, f) => {
-        const inside = f.x + f.w / 2 >= box.x && f.x + f.w / 2 <= box.x + box.w && f.y + f.h / 2 >= box.y && f.y + f.h / 2 <= box.y + box.h
-        return inside ? sum + f.spans.reduce((n, s) => n + s.text.length, 0) * f.size * f.size * 0.5 : sum
-      }, 0)
+      fragments.reduce((sum, f) => (centerIn(box, f) ? sum + fragTextLen(f) * f.size * f.size * 0.5 : sum), 0)
+    const rectShapes = shapes.filter((s) => !s.curved)
+    const looksLikeBarChart = (outer: Box): boolean => {
+      const outerArea = outer.w * outer.h
+      // Filled rects inside the cluster, ignoring an enclosing frame rect and tiny legend swatches.
+      const bars = rectShapes.filter(
+        (s) => centerIn(outer, s.box) && s.box.w * s.box.h < outerArea * 0.6 && Math.max(s.box.w, s.box.h) > 14,
+      )
+      if (bars.length < 3) return false
+      // Only genuinely empty rectangles count as bars so shaded table cells with short numbers stay editable text.
+      const emptyBars = bars.filter((s) => !fragments.some((f) => centerIn(s.box, f)))
+      if (emptyBars.length < 3) return false
+      // Vertical bars share a baseline (bottom edge) and vary in height; horizontal bars share a left edge and vary in width.
+      const hasAlignedVarying = (anchor: (b: Box) => number, length: (b: Box) => number) => {
+        for (const seed of emptyBars) {
+          const base = anchor(seed.box)
+          const aligned = emptyBars.filter((b) => Math.abs(anchor(b.box) - base) <= 3)
+          if (aligned.length < 3) continue
+          const lens = aligned.map((b) => length(b.box))
+          if (Math.max(...lens) / Math.max(1, Math.min(...lens)) > 1.15) return true
+        }
+        return false
+      }
+      return hasAlignedVarying((b) => b.y + b.h, (b) => b.h) || hasAlignedVarying((b) => b.x, (b) => b.w)
+    }
     let figures = mergeBoxes(
       // Lines join a chart's bars to its axes; on their own they make no drawing.
       [...shapes.map(({ box, curved, parts }) => ({ box, count: curved ? 1 : 0, blocks: curved ? 0 : parts })), ...rules.map((box) => ({ box, count: 0, blocks: 0 }))],
@@ -1248,22 +1429,45 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }),
     ).filter((f) => {
       const area = f.box.w * f.box.h
-      const drawn = f.count >= 3 || (f.count >= 1 && area >= 5000) || f.blocks >= 3
-      // Words in rows and columns inside shaded blocks are a table's cells, kept as text, not a
-      // chart (a bar chart's value labels sit at the heights of its bars, not in rows).
-      const within = (b: Box) => b.x + b.w / 2 >= f.box.x && b.x + b.w / 2 <= f.box.x + f.box.w && b.y + b.h / 2 >= f.box.y && b.y + b.h / 2 <= f.box.y + f.box.h
-      const table = f.count === 0 && isGrid(fragments.filter(within))
-      return area >= 2500 && area <= pageArea * 0.6 && drawn && !table && textIn(f.box) < area * 0.15
+      if (area > pageArea * 0.6 || textIn(f.box) >= area * 0.15) return false
+      const inner = fragments.filter((t) => centerIn(f.box, t))
+      const innerChars = inner.reduce((sum, t) => sum + fragTextLen(t), 0)
+      if (f.count >= 1) {
+        // A rounded callout box enclosing body prose stays editable text, not a picture.
+        if (f.count <= 2 && innerChars >= 25) return false
+        return area >= 400
+      }
+      if (f.blocks < 3 || area < 2500) return false
+      // A bar chart whose axis ticks or data labels line up like a table is still a chart when its
+      // bars are empty varying-length rectangles; a shaded table has its text inside its shaded cells.
+      if (looksLikeBarChart(f.box)) return true
+      return !isGrid(inner.filter((t) => !t.angle))
     })
-    // A chart's tick labels and captions sit just outside its lines: short text close by is part of it.
-    // Headings, set larger than the body text, aren't labels.
+    // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
+    for (const rb of roundedBoxes) {
+      if (figures.some((f) => overlaps(f.box, rb))) continue
+      const innerChars = fragments.filter((t) => centerIn(rb, t)).reduce((sum, t) => sum + fragTextLen(t), 0)
+      if (innerChars >= 10) boxes.push(rb)
+    }
+    // A chart's tick labels, rotated axis titles and legend sit just outside its lines: short text
+    // and legend swatches close by are part of it. Headings (larger than body text) aren't labels.
     const sizes = fragments.map((t) => t.size).sort((a, b) => a - b)
     const bodySize = sizes[Math.floor(sizes.length / 2)] ?? 12
     for (const f of figures) {
-      const lines = f.box
-      for (const t of fragments) {
-        const text = t.spans.reduce((all, sp) => all + sp.text, '').trim()
-        if (text.length <= 24 && t.size <= bodySize * 1.1 && overlaps(lines, t, Math.max(6, t.size * 2))) f.box = unionBox(f.box, t)
+      if (f.box.w * f.box.h < 4000) continue
+      for (let pass = 0; pass < 2; pass++) {
+        const lines = f.box
+        for (const t of fragments) {
+          const text = t.spans.reduce((all, sp) => all + sp.text, '').trim()
+          if (text.length <= 28 && t.size <= bodySize * 1.15 && overlaps(lines, t, Math.max(10, t.size * 2.5))) {
+            f.box = unionBox(f.box, t)
+          }
+        }
+        for (const s of rectShapes) {
+          if (s.box.w <= 18 && s.box.h <= 18 && overlaps(lines, s.box, 20)) {
+            f.box = unionBox(f.box, s.box)
+          }
+        }
       }
     }
     // Pictures drawn in strips, or overlapping, are one picture; one inside a drawing is part of it.
@@ -1275,6 +1479,37 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       return false
     })
     figures = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
+    // Merge standalone vector icons/shapes sitting side-by-side on the same horizontal band with
+    // no text between them (e.g. a row of status icons in one SVG) so Word doesn't stack them vertically.
+    let mergedRow = true
+    while (mergedRow && figures.length > 1) {
+      mergedRow = false
+      for (let i = 0; i < figures.length && !mergedRow; i++) {
+        for (let j = i + 1; j < figures.length; j++) {
+          const a = figures[i].box
+          const b = figures[j].box
+          const ovY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+          const minH = Math.min(a.h, b.h)
+          if (ovY < minH * 0.45) continue
+          const gapX = Math.max(b.x - (a.x + a.w), a.x - (b.x + b.w))
+          if (gapX < -2 || gapX > 64) continue
+          const joined = unionBox(a, b)
+          if (joined.w * joined.h > pageArea * 0.6) continue
+          // Don't merge across text fragments lying between the two shapes.
+          const between = {
+            x: Math.min(a.x + a.w, b.x + b.w),
+            y: joined.y,
+            w: Math.max(0, gapX),
+            h: joined.h,
+          }
+          if (gapX > 0 && fragments.some((t) => overlaps(between, t))) continue
+          figures[i] = { box: joined, count: figures[i].count + figures[j].count, blocks: figures[i].blocks + figures[j].blocks }
+          figures.splice(j, 1)
+          mergedRow = true
+          break
+        }
+      }
+    }
 
     const out: LayoutPicture[] = []
     if (withPictures) {
@@ -1303,7 +1538,7 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
         }
       }
     }
-    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules }
+    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes }
   } finally {
     free(rect)
     free(point)
