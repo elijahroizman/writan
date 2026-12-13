@@ -1,82 +1,17 @@
 // Exercise the packaged canvas through the same message boundary as the iPhone app.
 import { runInNewContext } from 'node:vm'
-import { createHash } from 'node:crypto'
+import { attachShell } from './shell.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { resolve, sep } from 'node:path'
+import { resolve } from 'node:path'
 import { webkit } from 'playwright'
 
 const root = resolve('dist-mobile')
 const browser = await webkit.launch()
 try {
   const page = await browser.newPage({ viewport: { width: 430, height: 770 }, hasTouch: true, isMobile: true })
-  const messages = []
-  const files = new Map([['Library Update.docx', await readFile('scripts/tour/Library Update.docx', 'base64')]])
-  files.set('Photo.png', await readFile('src-tauri/icons/128x128.png', 'base64'))
-  const writes = new Map()
-  const hash = (base64) => createHash('sha256').update(base64, 'base64').digest('hex')
-  let reads = 0
-  const errors = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  page.setDefaultTimeout(8000)
-  await page.route('**/*', (route) => {
-    const url = new URL(route.request().url())
-    if (url.protocol === 'blob:') return route.continue()
-    if (url.pathname.startsWith('/document/')) {
-      reads++
-      const data = files.get(decodeURIComponent(url.pathname.slice(10)))
-      return data ? route.fulfill({ body: Buffer.from(data, 'base64') }) : route.abort()
-    }
-    const file = resolve(root, '.' + (url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)))
-    if (url.origin !== 'http://localhost' || !file.startsWith(root + sep)) return route.abort()
-    return route.fulfill({ path: file })
-  })
-  await page.exposeFunction('sendToShell', (data) => {
-    messages.push(data)
-    switch (data.event) {
-      case 'list':
-        return Array.from(files.keys(), (name) => 'local:/' + name)
-      case 'exists':
-        return files.has(data.name) ? 'yes' : 'no'
-      case 'write':
-        assert.ok(data.data.length <= 1024 * 1024)
-        writes.set(data.transfer, (writes.get(data.transfer) ?? '') + data.data)
-        if (data.last) {
-          const updated = writes.get(data.transfer)
-          writes.delete(data.transfer)
-          if (data.expectedSha256 && data.expectedSha256 !== hash(files.get(data.name))) throw Error('__WRITAN_CONFLICT__')
-          files.set(data.name, updated)
-          return hash(updated)
-        }
-        break
-      case 'check':
-        return { words: [] }
-      case 'error':
-        errors.push(data.message)
-    }
-  })
-  await page.addInitScript(() => {
-    window.webkit = { messageHandlers: { writan: { postMessage: window.sendToShell } } }
-  })
-  const last = (event) => messages.findLast((m) => m.event === event)
-  async function send(action, value) {
-    await page.evaluate((cmd) => window.writan(cmd), { action, value, id: last('state')?.active ?? 'home' })
-  }
-  async function waitFor(predicate, name) {
-    for (let i = 0; i < 160; i++) {
-      if (errors.length) throw Error(errors.join('\n'))
-      if (predicate()) return
-      await page.waitForTimeout(50)
-    }
-    throw Error(name + ' timed out ' + JSON.stringify([last('state'), last('tools')]))
-  }
-  const tool = async (label) => {
-    const find = () =>
-      last('tools')?.id === last('state')?.active &&
-      [...last('tools').tools, ...last('tools').sheets].find((t) => t.label === label && !t.disabled)
-    await waitFor(find, label)
-    await send('tool', find().id)
-  }
+  const shell = await attachShell(page, root)
+  const { messages, files, errors, hash, last, send, waitFor, tool } = shell
   await page.goto('http://localhost/')
   await waitFor(() => last('ready'), 'Ready')
   assert.equal(await page.locator('.m-dock,.m-head').count(), 0)
@@ -113,11 +48,20 @@ try {
   await tool('Insert')
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   const original = files.get('Library Update.docx')
-  const readsBeforeSave = reads
+  const replacement = Buffer.from('a newer version in Files').toString('base64')
+  files.set('Library Update.docx', replacement)
+  await Promise.all([
+    send('save'),
+    page.getByRole('button', { name: 'Cancel', exact: true }).click(),
+  ])
+  assert.equal(files.get('Library Update.docx'), replacement)
+  assert.ok(last('state').tabs.find((t) => t.id === last('state').active).dirty)
+  files.set('Library Update.docx', original)
+  const readsBeforeSave = shell.reads
   await send('save')
   await waitFor(() => messages.some((m) => m.event === 'write'), 'Save')
   assert.equal(last('write').expectedSha256, hash(original))
-  assert.equal(reads, readsBeforeSave, 'Saving should not send the existing document back into the canvas')
+  assert.equal(shell.reads, readsBeforeSave, 'Saving should not send the existing document back into the canvas')
   await send('close', last('state').active)
   await waitFor(() => last('state').active === 'home', 'Close')
   await send('open', ['local:/Library Update.docx'])
