@@ -374,8 +374,12 @@ impl WordView {
 
     // ---- applying changes ----
 
-    pub(crate) fn record(&mut self, splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
+    pub(crate) fn record(&mut self, mut splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
         let before = (self.story, self.sel.clone());
+        if self.story == StoryId::Body {
+            // New paragraphs get their ids now, so undo and the others keep them (history.rs).
+            self.give_new_paragraphs_ids(&mut splices);
+        }
         if let Some(sel) = selection {
             self.sel = sel;
         }
@@ -762,7 +766,7 @@ impl WordView {
 
     /// Deletes `sel` in the current story. In a note its own mark can't be deleted, so the
     /// range is cut around each covered mark and the caret lands after any kept at the cut.
-    fn delete_sel(&mut self, sel: &Selection) -> Edit {
+    pub(super) fn delete_sel(&mut self, sel: &Selection) -> Edit {
         self.delete_sel_to(sel, true)
     }
 
@@ -1144,21 +1148,23 @@ impl WordView {
         }
     }
 
+    /// `""` takes the font set on the text away, so it has its style's.
     pub fn set_font(&mut self, family: &str) {
-        let f = family.to_string();
+        let f = (!family.is_empty()).then(|| family.to_string());
         // The font for complex-script text too (Hebrew, Arabic…), which Word keeps apart.
         self.format(&move |r| {
-            r.font = Some(f.clone());
-            r.font_complex = Some(f.clone());
+            r.font = f.clone();
+            r.font_complex = f.clone();
         });
     }
 
-    /// Size in half-points (Word's unit: 22 is 11 pt).
+    /// Size in half-points (Word's unit: 22 is 11 pt). 0 takes the size set on the text away,
+    /// so it has its style's.
     pub fn set_size(&mut self, half_points: u32) {
-        let hp = half_points.clamp(2, 3276);
+        let size = (half_points != 0).then(|| FontSize::from_half_points(half_points.clamp(2, 3276)));
         self.format(&move |r| {
-            r.size = Some(FontSize::from_half_points(hp));
-            r.size_complex = Some(FontSize::from_half_points(hp));
+            r.size = size;
+            r.size_complex = size;
         });
     }
 
@@ -1378,22 +1384,7 @@ impl WordView {
                 let sel = self.sel.clone();
                 // One paragraph pastes into the text; more become paragraphs of their own.
                 if let [Block::Paragraph(p)] = blocks.as_slice() {
-                    let p = p.clone();
-                    let mut e = self.delete_sel(&sel);
-                    let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
-                    let root = self.blocks_mut(self.story);
-                    let n = text::len(&p);
-                    if let Some(s) = edit::change_para(root, &at.path, |target| {
-                        let i = text::boundary(target, at.offset);
-                        for (k, inline) in p.content.into_iter().enumerate() {
-                            target.content.insert(i + k, inline);
-                        }
-                    }) {
-                        e.splices.push(s);
-                    }
-                    e.selection = Some(Selection::caret(Pos::new(at.path.clone(), at.offset + n)));
-                    self.mark_new(&mut e, &at);
-                    self.apply_edit(e, None);
+                    self.paste_inline(p.clone());
                 } else {
                     let e = self.replace_sel(&sel, |root, at| edit::insert_blocks(root, at, blocks));
                     self.apply_edit(e, None);
@@ -1404,6 +1395,26 @@ impl WordView {
                 self.insert_text(&t);
             }
         }
+    }
+
+    /// Replaces the selection with a paragraph's content, in the text: tracked with tracking on.
+    pub(super) fn paste_inline(&mut self, p: Paragraph) {
+        let sel = self.sel.clone();
+        let mut e = self.delete_sel(&sel);
+        let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
+        let root = self.blocks_mut(self.story);
+        let n = text::len(&p);
+        if let Some(s) = edit::change_para(root, &at.path, |target| {
+            let i = text::boundary(target, at.offset);
+            for (k, inline) in p.content.into_iter().enumerate() {
+                target.content.insert(i + k, inline);
+            }
+        }) {
+            e.splices.push(s);
+        }
+        e.selection = Some(Selection::caret(Pos::new(at.path.clone(), at.offset + n)));
+        self.mark_new(&mut e, &at);
+        self.apply_edit(e, None);
     }
 
     // ---- links ----

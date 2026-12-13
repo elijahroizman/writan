@@ -19,6 +19,7 @@ import {
   StickyNote,
   Trash2,
   Ungroup,
+  History,
 } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -37,6 +38,7 @@ import { shrinkPicture } from '../../lib/pictures'
 import { usePinchZoom } from '../../lib/pinch'
 import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
+import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
@@ -57,6 +59,7 @@ import type { Deck } from './types'
 import { parseVideoLink, videoPoster } from './video'
 import { VideoFrame } from './VideoFrame'
 import './pptx.css'
+import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 
 export default function PptxEditor({ tab, active }: EditorProps) {
@@ -441,6 +444,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         { label: slides[index]?.hidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: [index] }) },
         ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index - 1 }) }] : []),
         ...(index < slides.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index + 1 }) }] : []),
+        { label: 'History', icon: <History size={14} />, separatorBefore: true, onSelect: () => slides[index] && showPartHistory(tab.id, { kind: 'slide', id: slides[index].id, number: index + 1 }) },
         { label: 'Delete slide', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides([index]) },
       ],
     })
@@ -538,8 +542,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     toggleText(engine, key)
   }
 
-  // ── Speaker notes
-  const [notesOpen, setNotesOpen] = useState(true)
+  // ── Speaker notes. In a short window they give way to the slide, until they're asked for there
+  // (state/tileFit.ts). Hiding them there leaves them on for a taller window.
+  const [notesOn, setNotesOn] = useState(true)
+  const short = useTileFit((s) => s.height < SHORT_WINDOW)
+  const [notesWhenShort, setNotesWhenShort] = useState(false)
+  const notesOpen = notesOn && (!short || notesWhenShort)
+  const toggleNotes = () => {
+    if (!short) return setNotesOn((on) => !on)
+    setNotesWhenShort(!notesOpen)
+    if (!notesOpen) setNotesOn(true)
+  }
+  const toggleNotesRef = useRef(toggleNotes)
+  toggleNotesRef.current = toggleNotes
 
   // ── Find across every slide's text.
   const findQuery = useRef('')
@@ -616,7 +631,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
-          'pptx.notes': () => setNotesOpen((open) => !open),
+          'pptx.notes': () => toggleNotesRef.current(),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
           'pptx.math': () => openMathModalRef.current(),
@@ -706,13 +721,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const barCbRef = useRef({
     go,
     zoomStep,
-    toggleNotes: () => setNotesOpen((o) => !o),
+    toggleNotes,
     present: (index: number) => present(index),
   })
   barCbRef.current = {
     go,
     zoomStep,
-    toggleNotes: () => setNotesOpen((o) => !o),
+    toggleNotes,
     present: (index: number) => present(index),
   }
   const barCb = useMemo<DeckCanvasBarCallbacks>(

@@ -1,6 +1,6 @@
 import { Search, X, ChevronUp, ChevronDown, ChevronRight, Contrast, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { createContext, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
@@ -9,8 +9,13 @@ import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
 import { shortcut } from '../lib/platform'
+import { fitPanels, useTileFit } from '../state/tileFit'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
+import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
+
+// A part's history loads the first time one opens.
+const PartHistory = lazy(() => import('./PartHistory'))
 
 const WIDTH_KEY = 'workspace.sidebarWidths'
 const savedWidths = (() => {
@@ -120,13 +125,41 @@ export function Workbench({
   const rightShown = useWorkspace((s) => s.rightOpen[tab.kind])
   // The agents in a shared document and their chat take the inspector's place while they're shown.
   const agents = useAgentsShown(tab.id)
-  const leftOpen = left != null && (split ? split.left : leftShown)
-  const rightOpen = agents || (right != null && (split ? split.right : rightShown))
+  // So does the history of a paragraph, slide or range the person asked for.
+  const history = usePartHistoryShown(tab.id)
+  const wantLeft = left != null && (split ? split.left : leftShown)
+  const wantRight = history || agents || (right != null && (split ? split.right : rightShown))
+  // In a narrow window, a panel gives way to the document (state/tileFit.ts). The room is the
+  // workbench's own width, which leaves out an open folder's sidebar. A split view's panes follow
+  // their own settings.
+  const [room, setRoom] = useState(0)
+  const [bench, setBench] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!bench || split) return
+    const seen = new ResizeObserver(([entry]) => setRoom(Math.round(entry.contentRect.width)))
+    seen.observe(bench)
+    return () => seen.disconnect()
+  }, [bench, split])
+  const asked = useTileFit((s) => s.asked)
+  const askedHere = useTileFit((s) => s.width >= s.askedWidth)
+  const fit = room && !split ? fitPanels({ left: wantLeft, right: wantRight }, room, panelWidth('left'), panelWidth('right'), asked, askedHere) : null
+  const leftOpen = fit ? fit.left : wantLeft
+  const rightOpen = fit ? fit.right : wantRight
+  const hiddenLeft = wantLeft && !leftOpen
+  const hiddenRight = wantRight && !rightOpen
   const [foot, setFoot] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
     usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen } })
   }, [tab.id, left != null, right != null, leftOpen, rightOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    useTileFit.setState((s) => ({ hidden: { ...s.hidden, [tab.id]: { left: hiddenLeft, right: hiddenRight } } }))
+    return () =>
+      useTileFit.setState((s) => {
+        const { [tab.id]: _gone, ...rest } = s.hidden
+        return { hidden: rest }
+      })
+  }, [tab.id, hiddenLeft, hiddenRight])
   useEffect(
     () => () =>
       usePanels.setState((s) => {
@@ -137,7 +170,7 @@ export function Workbench({
   )
 
   return (
-    <div className="workbench">
+    <div className="workbench" ref={setBench}>
       {leftOpen && (
         <aside className="pane left" aria-label="Sidebar">
           <div className="sidebar-scroll">{left}</div>
@@ -155,9 +188,13 @@ export function Workbench({
         </footer>
       </main>
       {rightOpen && (
-        <aside className="pane right" aria-label={agents ? 'Agents' : 'Inspector'}>
+        <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
           <div className="sidebar-scroll">
-            {agents ? (
+            {history ? (
+              <Suspense fallback={null}>
+                <PartHistory tab={tab} />
+              </Suspense>
+            ) : agents ? (
               <Suspense fallback={null}>
                 <AgentsPanel tabId={tab.id} />
               </Suspense>
@@ -173,6 +210,9 @@ export function Workbench({
 }
 
 const NO_PANELS = { left: false, right: false }
+
+/** A side panel's width: the one dragged to (Resizer sets it on <html>), else the stylesheet's. */
+const panelWidth = (side: 'left' | 'right') => parseFloat(document.documentElement.style.getPropertyValue(`--${side}-w`)) || (side === 'left' ? 236 : 272)
 
 /** A split view pane's name, over its document; the focused pane's is highlighted. */
 function SplitHead({ tab }: { tab: DocTab }) {

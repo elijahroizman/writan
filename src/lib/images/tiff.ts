@@ -1,57 +1,87 @@
 // TIFF pictures (scanners and fax software save them) decode natively only in Safari's engine.
-// Elsewhere UTIF.js reads them (see tiffPixels.ts). A small TIFF decodes on the main thread: the
-// media worker's start-up and the copies to and from it cost more than the decode. A big one
-// decodes in the media worker so a multi-megapixel scan doesn't block the main thread.
+// Elsewhere our Rust/WASM decoder reads them (crates/office-images-wasm). Small TIFFs decode on
+// the main thread to avoid worker start-up and transfer cost; big ones decode in the media worker
+// so a multi-megapixel scan doesn't block input or painting.
 
 import { toTransferCopy } from '../workerRpc'
 import { callMediaWorker, yieldToMain } from './mediaClient'
-import { decodeTiffPixels, loadUtif, tiffDamaged, tiffInlineSafe, tiffSize } from './tiffPixels'
+import { decodeTiffToPngWasm, decodeTiffWasm, loadImagesWasm } from './wasmLoader'
 
 /**
- * TIFFs up to this many pixels, and this many bytes, decode on the main thread. Measured in
- * Chromium on a 4-core i5-7500: UTIF.js decodes a 640x480 LZW photo (737 KB) in 23 to 28 ms and a
- * 600x400 logo in 13 to 15 ms, while the media worker's first call (start it, import UTIF.js)
- * costs 40 to 100 ms more than a warm one. An 800x600 LZW photo (1.1 MB) took 43 to 45 ms and a
- * 1240x1754 fax page 46 to 49 ms, so both go to the worker.
+ * TIFFs up to this many pixels and bytes decode on the main thread; bigger ones use the worker
+ * so multi-megapixel scans and parallel slide/page decodes stay off the main thread.
  */
 export const MAIN_THREAD_TIFF_PIXELS = 500_000
 export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
 
 /**
- * Compressions whose UTIF.js decoder does work bounded by the picture's size: none (1) and LZW (5,
- * bounded in tiffPixels.ts). The rest go to the worker: Deflate can inflate far past the picture,
- * PackBits can expand 64 times, and CCITT fax took 453 ms on a dithered 800x600 page.
+ * Reads the first IFD's width and height without decoding pixels. Returns null for BigTIFF,
+ * damaged headers, or a directory with no dimensions (which goes to the worker).
  */
-const INLINE_COMPRESSIONS = new Set([1, 5])
+function tiffDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 8 || bytes[0] !== bytes[1]) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
+  if (le === null || view.getUint16(2, le) !== 42) return null
+  const ifd = view.getUint32(4, le)
+  if (ifd + 2 > bytes.length) return null
+  const count = view.getUint16(ifd, le)
+  if (ifd + 2 + count * 12 > bytes.length) return null
+  let width = 0
+  let height = 0
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12
+    const tag = view.getUint16(entry, le)
+    if (tag !== 256 && tag !== 257) continue
+    if (view.getUint32(entry + 4, le) !== 1) return null
+    const type = view.getUint16(entry + 2, le)
+    const val = type === 3 ? view.getUint16(entry + 8, le) : type === 4 ? view.getUint32(entry + 8, le) : 0
+    if (tag === 256) width = val
+    else height = val
+  }
+  return width > 0 && height > 0 ? { width, height } : null
+}
 
 /** Whether a TIFF is small enough to decode on the main thread. */
 export function tiffDecodesInline(bytes: Uint8Array): boolean {
   if (bytes.length > MAIN_THREAD_TIFF_BYTES) return false
-  // A TIFF whose first directory has no size could hold a page of any size after it: a fax page
-  // of a few KB can be 8 MP. It goes to the worker.
-  const size = tiffSize(bytes)
-  // Only stripped TIFFs whose decoder stops at the end of the data (see INLINE_COMPRESSIONS) decode
-  // here. Anything else goes to the worker, whose timeout ends a decode a damaged file keeps going.
-  return !!size && !size.tiled && INLINE_COMPRESSIONS.has(size.compression) && size.width * size.height <= MAIN_THREAD_TIFF_PIXELS && tiffInlineSafe(bytes)
+  const dims = tiffDimensions(bytes)
+  return !!dims && dims.width * dims.height <= MAIN_THREAD_TIFF_PIXELS
 }
 
 /**
- * The first page of a TIFF. With `maxSize`, a TIFF decoded in the media worker comes back no
- * bigger than that along its longer side, so a thumbnail doesn't carry the full-size pixels back.
+ * The first page of a TIFF. With `maxSize`, larger images are downsampled inside Rust/WASM before
+ * pixels cross back to JavaScript.
  */
 export async function decodeTiff(bytes: Uint8Array, options: { maxSize?: number; signal?: AbortSignal } = {}): Promise<ImageData> {
-  if (tiffDamaged(bytes)) throw new Error('This picture is damaged, or in a form Writan can’t read.')
   if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
-    // Loaded first, then a yield: TIFFs that waited for UTIF.js to load each decode in a task of their own.
-    await loadUtif()
+    await loadImagesWasm()
     await yieldToMain()
     options.signal?.throwIfAborted()
-    // A copy, so UTIF.js never touches the caller's bytes. It's small: this TIFF is.
-    const { data, width, height } = await decodeTiffPixels(bytes.slice().buffer)
+    const { data, width, height } = await decodeTiffWasm(bytes, options.maxSize)
     return new ImageData(data, width, height)
   }
   const copy = toTransferCopy(bytes)
   const res = await callMediaWorker({ kind: 'tiff', bytes: copy, maxSize: options.maxSize }, [copy.buffer], options.signal)
   if (res.kind !== 'tiff') throw new Error('Unexpected response from TIFF decoder.')
   return new ImageData(res.data, res.width, res.height)
+}
+
+/**
+ * Decodes the first page of a TIFF directly into PNG bytes inside Rust/WASM (inline for small
+ * TIFFs, in the media worker for larger ones), avoiding canvas allocation and main-thread PNG
+ * encoding.
+ */
+export async function tiffToPng(bytes: Uint8Array, signal?: AbortSignal): Promise<{ bytes: Uint8Array; type: 'image/png'; width: number; height: number }> {
+  if (tiffDecodesInline(bytes) || typeof Worker === 'undefined') {
+    await loadImagesWasm()
+    await yieldToMain()
+    signal?.throwIfAborted()
+    const { bytes: png, width, height } = await decodeTiffToPngWasm(bytes)
+    return { bytes: png, type: 'image/png', width, height }
+  }
+  const copy = toTransferCopy(bytes)
+  const res = await callMediaWorker({ kind: 'tiffPng', bytes: copy }, [copy.buffer], signal)
+  if (res.kind !== 'tiffPng') throw new Error('Unexpected response from TIFF decoder.')
+  return { bytes: res.bytes, type: 'image/png', width: res.width, height: res.height }
 }

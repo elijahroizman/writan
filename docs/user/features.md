@@ -77,6 +77,10 @@ Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘].
 
 The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
 
+## Small windows
+
+Writan's layout follows the window's size on every system, down to its smallest, 480 by 360 pixels. When the window is too narrow for the document and both side panels, a panel gives way so the document keeps at least 560 pixels, the inspector first. Show a hidden panel with its button in the tab bar, and the other one gives way instead. Which panels are on for each kind of document doesn't change, so a wider window brings them back. Below 600 pixels wide, the tab in front keeps room for its name, and the autosave status hides (a tab's dot still shows unsaved changes). On Linux, File, View and Help also fold into one menu button. Settings takes the whole of a small window. In a window under 720 pixels tall, a presentation's speaker notes hide so the slide gets the room. Show them with the notes button under the slide.
+
 ## Command palette
 
 ⌘K opens a search box for everything: commands (with their shortcuts), open tabs and recent files. Type a few letters of what you want (“dark”, “new markdown”, “zoom”) and press return. Commands that need a document, such as Find or Zoom in, are greyed out on Home. Start with `>` to search commands only. Commands for the document in front of you, such as Word's Add comment or PowerPoint's Play from start, are listed while that tab is active. It's also in the View menu.
@@ -92,6 +96,28 @@ The Home tab's **Recent** list has the files and folders you've opened, and its 
 **File › Open…** (⌘O) opens a folder as well as files: on a Mac, pick the folder in the panel; on Windows and Linux, go into it and click **Open Folder**. It opens in a sidebar to the left of everything, like a project in a code editor. It lists the folder's documents, with subfolders you can expand; click a file to open it in a tab. Files Writan can't open are hidden unless you pick **Show all files** from the sidebar's **⋯** menu. Hidden files and folders such as `.git` and `node_modules` are always left out.
 
 Type in **Find a file** to search every document under the folder by name. ⇧⌘E hides and shows the sidebar. The folder (and which subfolders were expanded) comes back the next time you open Writan, and Home's Recent list has the folders you've opened, under All and Folders. Dropping a folder on the window opens it too. The list refreshes when you come back to Writan from another app; the **⋯** menu also has **Refresh**, **Collapse all folders** and **Close folder**. Drag the sidebar's edge to make it wider.
+
+## Files on your other computers
+
+Writan opens files that live on your other computers as if they were on this one, with no SSH, sync folder or upload. Both computers run Writan, or the other one runs `writan serve`.
+
+1. On the computer with the files, open **Settings › Other computers** and click **Add folder…**. Only the folders listed there are visible to other computers.
+2. Click **Add a computer** on either computer. It shows a six-digit code. Enter it on the other computer, or click **Pair** next to a computer listed as on your tailnet. The computer that showed the code asks once whether to allow it.
+
+Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan doesn't write over it. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history and **Show in Finder** work only for files on this computer.
+
+The connection is encrypted end to end. It goes straight between the computers when it can, and otherwise through a relay that can't read it. The computer with the files keeps serving them after Writan quits and after a restart, like the MCP server for agents.
+
+On a computer without the desktop app, such as a server, install the Linux package and run:
+
+```sh
+writan serve ~/reports   # share this folder, and serve it in the foreground
+writan pair 482913       # pair with the computer showing this code
+```
+
+`writan pair` waits until the other computer allows it. Run `writan serve` under systemd or tmux to keep it running. `writan serve` with more folders adds them. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
+
+Agents on the computer with the files use its MCP server as usual. While Writan isn't open there, their calls go to a Writan on another computer that has a folder from it open, and they can work only on documents opened from their own computer. A path an agent gives is a path on its own computer, inside the shared folders.
 
 ## Split view
 
@@ -117,6 +143,16 @@ Each time a file is saved, by you or by autosave, Writan keeps a copy of that ve
 - Click a version's name to name it. Named versions are always kept, and show as darker dots on the timeline.
 - **⋯** opens the version as a copy in a new tab without touching the file, or deletes it.
 - **Save version** appears when the document has unsaved changes, and saves it now.
+
+### One paragraph, slide or range
+
+Right-click a paragraph in a Word document, a slide in the slide list, or a selected range of cells and pick **History**. The right-hand panel shows that part as it was, with a timeline of only the saved versions where it changed. Drag along the timeline, click it, or press ← and → on it. In Word, words that come back on restore are highlighted and words that go are struck out. In a workbook, cells that differ from now are highlighted.
+
+- **Restore** puts back only that part and leaves the rest of the document as it is now. It's an ordinary change, so undo takes it back. In Word, with **Track changes** on, the text it takes out and puts in is tracked.
+- The panel says when the part changed and who changed it: you, another app, or the file as it was before Writan first saved it.
+- In Word, rest the pointer on a paragraph to see who last changed it and when. While a document is shared, a change someone else or an agent made in this session shows their name.
+
+Writan follows a paragraph by its Word paragraph id, and gives every paragraph one when it saves. A slide is followed by its place in the file, which stays the same from save to save. A range is followed by its sheet's name and the cells' addresses, so a row put in above the range since moves what's compared. A part that a version hasn't got is shown as not in that version, and can't be restored from it. A paragraph or slide that's new since the last save has no history yet. A slide with a chart, diagram or video that changed since can't be restored on its own: open the whole version from **Version History** instead.
 
 Every save from the last hour is kept, then one per ten minutes for a day, one per day for a month and one per week after that. Identical versions are stored once. The copies live in Writan's own data folder on this computer, not next to your files. The first time Writan saves over a file, it also keeps the file as it was. **Settings › Version history** turns version history off, shows how much space it takes, and can delete it all. A file that's moved or renamed outside Writan starts a new history.
 
@@ -147,11 +183,23 @@ Then ask the agent to work on a document. One that isn't shared stays between yo
 
 Agents in the same document, yours and the agents of people you share with, wherever each of you is, talk to each other in the document's chat: to split up the work, or say what they're about to change. Everyone in the document sees the same chat. Once there's something in it, a chat button appears beside the share button, with a dot when there's a message you haven't seen; nothing pops up for each message. Your agent treats another agent's message as a request, not as yours, and asks before deleting or rewriting a paragraph someone else wrote. In Word, agents name paragraphs by short ids like #k3f9x2, which stay the same while others add paragraphs above. Click one in the chat to go to that paragraph. An agent that joins later sees who wrote each paragraph, including people and agents who have left, and the messages about each one. Turn off **Let agents message each other** in **Settings › AI agents** and your agents neither send nor get messages; other agents are told yours have messages off.
 
+Agents look at their work. `view_document` gives the agent a picture of the slide, page or cells it asks for: a screenshot of just that part when it's on screen in Writan's window, as you see it, and otherwise a picture Writan draws with its own layout engine and the real fonts. Writan's MCP server tells agents to look after they change a document and to run the layout check (`check_document`) before they finish. `fix_problem` makes the same fixes as the Check block's buttons.
+
 ### Ask at the caret
 
 In the Writan app, select something in a Word document, presentation or workbook and press ⌘J (Ctrl+J on Windows and Linux), or pick **Edit › Ask an Agent…**. A box opens at the selection. Type what you want, like "make this a table" or "fill this from Q3.xlsx in Finance", and press Enter. Writan starts your own Claude Code, Codex or Antigravity with no window, in the document's folder, and tells it which document and what you selected. The agent joins the document like any agent, and while it works its name stays over its caret with a pulsing dot and a stop button. While it starts, and whenever its caret is out of view, a note at the selection says it's working, with its own stop button. When the agent finishes, it leaves the document and its last reply shows at the selection for a few seconds. If it can't start or fails, the note says why.
 
 The box offers the agents you connected in **Settings › AI agents** and starts with the one you picked last. Nothing is sent until you press Enter, and Esc closes the box. The agent runs signed in as you, with your own settings and permissions. Writan only lets it use Writan's own MCP tools for that run, so it doesn't stop to ask before each edit: Claude Code gets `--allowedTools mcp__writan`, Codex approves the `writan` server's tools, and Antigravity gets `mcp(writan/*)`. Anything else, like running a command or reading files outside the folder, follows your agent's own rules, and a step that would need your approval is refused, because a run with no window can't ask.
+
+## Layout check
+
+The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back.
+
+- **Presentations:** text that runs past its box, titles that sit somewhere else than on the other slides, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
+- **Word documents:** a paragraph's first line alone at the bottom of a page or its last line alone at the top, empty headings, a few paragraphs in another font or size than the rest of their style, and fonts this computer doesn't have.
+- **Workbooks:** numbers stored as text, which sums and sorting skip, and formulas that refer to a deleted cell (`#REF!`). Text with a leading zero, like an ID, counts as meant to be text. A broken formula has no fix button, since only you know which cell it should use.
+
+Fonts with the same widths as Office's own, like Carlito for Calibri, don't count as missing, because the layout is the same. The same check runs for AI agents (`check_document`) and from a terminal (`writan check`), with the same results.
 
 ## Fonts
 
@@ -170,6 +218,14 @@ Every theme stays readable, whether it's built in, imported or your own. Where a
 In dark mode, Word, PowerPoint, Excel and PDF documents show dark pages with light text. Colors the author picked are turned to the same hue at a lightness that reads on the dark page: a dark-blue heading becomes light blue, a black table border becomes a light line, and a pale cell fill becomes a dark one. Pictures and charts keep their real colors. A slide with a dark or picture background, and a scanned PDF page, stays as it is. In a PDF, a picture with see-through parts, like a logo, turns with the page, so a black logo stays readable.
 
 The file never changes. Saving, printing, exporting, sharing and what others see in light mode all use the real colors. To check how a page prints, click the half-filled circle in the bar under the document to see the real white page, and click it again to go back. The choice is kept. **Dark pages in dark mode** in **Settings › Appearance**, and the command of that name in the command palette, switch it too, so pages can stay white in dark mode. A theme sets the dark page's color with `page` in its dark colors, like `"variants": { "dark": { "page": "#202124" } }`.
+
+### Omarchy
+
+On [Omarchy](https://omarchy.org), Settings lists an **Omarchy** theme after the built-in ones. It takes the colors of the Omarchy theme in use from its `colors.toml`, Omarchy's monospace font, and Hyprland's corner radius. If you haven't picked a theme in Writan, Writan uses it. Switching theme in Omarchy changes Writan's colors at once. A change to the corners shows on the next theme switch or the next time Writan opens. On other systems the Omarchy theme isn't listed.
+
+While Writan uses the Omarchy theme, its icon in Omarchy's launcher and dock is drawn like Omarchy's own apps. Under the Papercraft icon set it's the W on its own in the theme's colors, and under Arcade it's the W in pixels. With any other Writan theme, the launcher and dock show Writan's own icon. Switching theme in Writan swaps the icon straight away. For the Omarchy-style icon, Writan adds `~/.config/omarchy/icons/papercraft/writan.svg.tpl` and `~/.config/omarchy/icons/arcade/writan.svg.tpl`, and Omarchy draws them again on every theme switch. Another theme takes those files out again. Writan never changes or deletes a file there it didn't write. The Original icon set always shows Writan's own icon. To keep Writan's own icon under Papercraft or Arcade with the Omarchy theme too, delete that set's file, and Writan won't add it again. To draw your own, edit the file and delete the comment at its top, so Writan leaves it alone. Omarchy 3 has no icon sets and keeps Writan's own icon.
+
+Hyprland tiles windows on Omarchy, so Writan draws no window buttons or title bar area there, and its window can be as small as 360 by 240 pixels. Close it with Hyprland's keys (Super+W by default). The layout fits any tile, as it fits any small window (see [Small windows](#small-windows)).
 
 ### Your own themes
 
@@ -221,12 +277,31 @@ writan a.pdf b.docx   # several files, each in a tab
 writan mcp            # the MCP server for AI agents, in the foreground
 writan status         # whether Writan and its MCP server are running, and the server's address
 writan status --json  # the same, for scripts and agents
+writan serve <folder>  # share a folder with your other computers (see Files on your other computers)
+writan pair <code>    # pair with the computer showing this code
+writan check deck.pptx         # the layout check's problems, one a line
+writan check deck.pptx --json  # the same, for scripts and agents
+writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
+writan render report.docx --out pages --width 1600   # each page, 1600 pixels wide, in pages/
+writan --as docx report.pdf # the PDF as a Word document, in a new tab
 writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
-`writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp` or `status`, write `writan ./mcp`.
+`writan check` and `writan render` read PowerPoint, Word and Excel files without opening a window, so agents that make documents with other tools can see and check them. They use Writan's own layout engine and this computer's fonts, which is what Writan shows. A workbook renders as one picture per sheet, named with the sheet's number and name, showing the cells in use up to 1,000 rows and 100 columns, at most four times their size. `writan check` exits with 1 when it finds problems, 0 when it finds none, and 2 when it can't read the file. They work while Writan is open and don't disturb it. On Linux they need a desktop session; on a server, run them under `xvfb-run` (and `dbus-run-session`, or each run waits for the missing session bus).
+
+`writan mcp` is what the login item runs, so you rarely start it yourself. It needs **Settings › AI agents › Let agents into your documents** on, and it stops at once if the server is already running. To open a file or folder named `mcp`, `status`, `check` or `render`, write `writan ./mcp`.
 
 On a Mac, install it from **Settings › General › Command line** or **Writan › Install Command Line Tool…**. It goes in `/usr/local/bin`, which usually asks for your password. It runs the app it was installed from, and finds Writan by its app ID if you moved the app. A command installed by Writan 1.1 or older only opens files. Settings offers to update it. On Debian and Ubuntu the .deb puts `writan` on the PATH already. `/usr/bin/workspace` is a wrapper that runs `writan`, so an update started by the old command can restart the app. On Windows the installer adds `writan` to your PATH. Open a new terminal after installing. On Windows and Linux, running it while Writan is open hands the files to the open window instead of starting a second copy.
+
+## Right-click a file or folder
+
+Right-click a file or folder outside Writan and pick **Open in Writan**, or **Open as Word document in Writan** on a PDF. The PDF opens as a Word document the way **Edit as Word document** makes one. The PDF's tab shows the progress and closes when the Word copy opens, unless the PDF was already open. Both work while Writan is closed: they open it. Scripts get the same with `writan --as docx report.pdf`.
+
+- **Mac:** in Finder, under **Quick Actions** or **Services**. If they don't show, open Writan from Applications once.
+- **Windows:** in File Explorer. On Windows 11 they're under **Show more options**. **Open in Writan** is also on the empty part of a folder's window, for that folder.
+- **Linux:** in Dolphin and Nemo. GNOME Files shows them when nautilus-python is installed (`python3-nautilus` on Debian and Ubuntu, `nautilus-python` on Fedora and Arch). In other file managers, use **Open With › Writan**.
+
+**Open in Writan** shows on folders and on the file types Writan opens. On a Mac, in Dolphin and in Nemo it leaves out text files, because those menus would also show it on source code.
 
 ## Default apps
 

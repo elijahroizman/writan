@@ -1,0 +1,8 @@
+# Nemo's right-click menu (src-tauri/src/services.rs).
+[Nemo Action]
+Name=Open as Word document in Writan
+Comment=Convert the PDF to a Word document and open that in Writan
+Exec=writan --as docx -- %F
+Icon-Name=writan
+Selection=notnone
+Mimetypes=application/pdf;

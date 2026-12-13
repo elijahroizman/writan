@@ -20,6 +20,8 @@ export interface ThemeDef {
   custom?: boolean
   /** From the themes folder. */
   published?: boolean
+  /** Omarchy's theme in use (lib/omarchy.ts): it follows Omarchy and can't be edited or deleted. */
+  omarchy?: boolean
   /** A published theme's background image: the file's extension and revision. */
   background?: { ext: string; revision: string }
 }
@@ -27,6 +29,8 @@ export interface ThemeDef {
 export type Appearance = 'light' | 'dark'
 
 export const DEFAULT_THEME_ID = 'workspace'
+/** The Omarchy theme's (lib/omarchy.ts). Not a published theme's id, so it can't clash with one. */
+export const OMARCHY_THEME_ID = 'omarchy:live'
 
 /**
  * Writan's own, then five of its own in one hue each: the surfaces carry a faint tint of it, layered
@@ -136,6 +140,12 @@ export function hsl(h: number, s: number, l: number) {
   const a = s * Math.min(l, 1 - l)
   const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))
   return `#${[f(0), f(8), f(4)].map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** A tone for the other appearance, in the same hue, for a theme that gives only one. */
+export function otherTone(tone: string, mode: Appearance): string {
+  const [h, s] = toHsl(tone)
+  return mode === 'dark' ? hsl(h, Math.min(0.75, s + 0.15), 0.88) : hsl(h, Math.min(0.5, s * 0.6), 0.13)
 }
 
 // ── Contrast

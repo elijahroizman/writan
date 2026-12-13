@@ -115,7 +115,7 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
           case 'take_pending_opens': {
             if (opened) return []
             opened = true
-            return ['/docs/two.pdf']
+            return [{ path: '/docs/two.pdf' }]
           }
           case 'plugin:dialog|save':
             window.__fake.saveDialogs++

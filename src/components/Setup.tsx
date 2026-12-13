@@ -11,6 +11,7 @@ import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, show
 import { PRESET_THEMES } from '../lib/themeRuntime'
 import { PLUGINS } from '../plugins/catalog'
 import { useAi } from '../state/ai'
+import { useAppearance } from '../state/appearance'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSetup } from '../state/setup'
@@ -150,12 +151,14 @@ function WelcomeStep() {
 /* ───────────────────────── Look ───────────────────────── */
 
 function LookStep() {
+  // On Omarchy, its own theme comes first.
+  const omarchy = useAppearance((s) => s.omarchy)
   return (
     <>
       <Head title="Pick a look" line="You can change it any time in Settings." />
       <div className="welcome-look">
         <ModePicker />
-        <ThemeGrid themes={PRESET_THEMES} />
+        <ThemeGrid themes={omarchy ? [omarchy, ...PRESET_THEMES] : PRESET_THEMES} />
       </div>
     </>
   )

@@ -12,7 +12,8 @@ const init = () => {
   window.__fsFake = { list: () => [{ name: 'notes.md', path: '/themes-probe/notes.md', isDir: false }], isDir: (p) => p === '/themes-probe' }
   localStorage.setItem('workspace.folder', JSON.stringify({ root: '/themes-probe', visible: true }))
 }
-const { browser, page, logs } = await launch({ tauri: false, viewport: { width: 1280, height: 820 }, init })
+// Wide enough for the folder sidebar, the sidebar and the inspector beside the document.
+const { browser, page, logs } = await launch({ tauri: false, viewport: { width: 1400, height: 820 }, init })
 const vars = (...names) => page.evaluate((names) => names.map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()), names)
 /** HSL saturation of a computed rgb() color. */
 const saturation = (color) => {

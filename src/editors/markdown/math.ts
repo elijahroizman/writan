@@ -22,12 +22,15 @@ function inlineDollar(state: StateInline, silent: boolean): boolean {
   let end = start + 1
   for (;;) {
     end = src.indexOf('$', end)
-    if (end === -1) return false
+    if (end === -1 || end >= state.posMax) return false
     let slashes = 0
     for (let i = end - 1; src.charCodeAt(i) === 0x5c; i--) slashes++
     if (slashes % 2 === 0) break
     end++
   }
+  // While markdown-it scans a link label, let it see the closing bracket. When it
+  // tokenizes the label for real, posMax stops us from reading into the URL.
+  if (silent && src.slice(start, end).includes(']')) return false
   if (/\s/.test(src[end - 1]) || /\d/.test(src[end + 1] ?? '')) return false
   if (!silent) {
     const token = state.push('math_inline', 'span', 0)
@@ -44,7 +47,7 @@ function inlineParen(state: StateInline, silent: boolean): boolean {
   const start = state.pos
   if (!src.startsWith('\\(', start)) return false
   const end = src.indexOf('\\)', start + 2)
-  if (end === -1) return false
+  if (end === -1 || end + 2 > state.posMax || (silent && src.slice(start, end).includes(']'))) return false
   if (!silent) {
     const token = state.push('math_inline', 'span', 0)
     token.content = src.slice(start + 2, end)
@@ -78,7 +81,7 @@ function blockMath(state: StateBlock, startLine: number, endLine: number, silent
       const s = state.bMarks[next] + state.tShift[next]
       const e = state.eMarks[next]
       // A blank line or less indentation than the block ends it without a close.
-      if (s >= e && state.isEmpty(next)) break
+      if (state.sCount[next] < state.blkIndent || state.isEmpty(next)) break
       const text = state.src.slice(s, e).trimEnd()
       if (text.endsWith(close)) {
         lines.push(text.slice(0, -close.length))
