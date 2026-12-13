@@ -201,7 +201,8 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
                 xml.root.children.push(Node::Element(el));
             }
         }
-        let media = pkg.content_type(&part).unwrap_or("application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml").to_string();
+        let media =
+            pkg.content_type(&part).unwrap_or("application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml").to_string();
         pkg.put_xml(&part, &xml, &media);
     }
     Ok(())
