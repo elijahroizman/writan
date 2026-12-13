@@ -28,7 +28,7 @@ use tauri::Manager;
 /// A theme's icon is a 512 px PNG of a few dozen KB; anything far bigger isn't one.
 const MAX_PNG: usize = 4 * 1024 * 1024;
 /// Records what Writan wrote on disk so reverting to Default only clears Writan's own changes.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const STATE_FILE: &str = "app-icon.json";
 
 /// One disk sync at a time on Linux and Windows so rapid switches end in order.
