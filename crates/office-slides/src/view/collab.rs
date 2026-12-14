@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 
 use office_core::model::{Document, Frame, FrameContent, Paragraph, Slide};
-use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
+use office_engine::collab::{self, fingerprint, send_content, take_content, Lost, Replica, Shared};
 use office_engine::merge;
 use serde_json::{json, Value};
 
@@ -94,12 +94,14 @@ impl SlidesView {
     pub fn collab_lost(&self) -> Value {
         let Some(r) = &self.replica else { return json!([]) };
         let lost = r.lost().map(|l| {
+            let since = r.applied_since(l.seq);
+            let at = |index: usize| moved(index, &since).filter(|&i| i < self.slides().len());
             let (what, slide) = match l.steps.first() {
-                Some(SStep::Slide { index, before, .. }) => ("slide", self.slide_of(before, *index)),
-                Some(SStep::Notes { index, .. }) => ("notes", Some(*index).filter(|&i| i < self.slides().len())),
+                Some(SStep::Slide { index, before, .. }) => ("slide", at(*index).and_then(|i| self.slide_of(before, i))),
+                Some(SStep::Notes { index, .. }) => ("notes", at(*index)),
                 _ => ("slides", None),
             };
-            json!({ "id": l.id, "what": what, "slide": slide.map(|i| i + 1), "restore": self.put_back(&l.steps).is_some() })
+            json!({ "id": l.id, "what": what, "slide": slide.map(|i| i + 1), "restore": self.put_back(l).is_some() })
         });
         Value::Array(lost.collect())
     }
@@ -130,10 +132,13 @@ impl SlidesView {
     /// The steps that would put a lost change back where things are now, or `None` when what it
     /// changed is gone. Each step's merge comes out the same as the document is now, so they
     /// are worked out against it one by one.
-    fn put_back(&self, lost: &[SStep]) -> Option<Vec<SStep>> {
+    fn put_back(&self, lost: &Lost<SStep>) -> Option<Vec<SStep>> {
+        // Where its slides are now: slides added, removed or moved since move them.
+        let since = self.replica.as_ref()?.applied_since(lost.seq);
+        let at = |index: usize| moved(index, &since).filter(|&i| i < self.slides().len());
         // One step per slide: a change to a slide followed by more to it is one change.
         let mut steps: Vec<SStep> = Vec::new();
-        for step in lost {
+        for step in &lost.steps {
             if let (Some(SStep::Slide { after: last, .. }), SStep::Slide { before, after, .. }) = (steps.last_mut(), step) {
                 if **last == **before {
                     *last = after.clone();
@@ -146,15 +151,15 @@ impl SlidesView {
         for step in &steps {
             out.push(match step {
                 SStep::Slide { index, before, after } => {
-                    let at = self.slide_of(before, *index)?;
+                    let at = self.slide_of(before, at(*index)?)?;
                     let live = self.slides()[at].clone();
                     let merged = merge_slide(before, &live, after, true)?;
                     SStep::Slide { index: at, before: Box::new(live), after: Box::new(merged) }
                 }
                 SStep::Notes { index, after, .. } => {
-                    let live = crate::notes(&self.doc, *index);
-                    (*index < self.slides().len()).then_some(())?;
-                    SStep::Notes { index: *index, before: live, after: after.clone() }
+                    let index = at(*index)?;
+                    let live = crate::notes(&self.doc, index);
+                    SStep::Notes { index, before: live, after: after.clone() }
                 }
                 SStep::Deck { before, after } => {
                     let live = self.slides().to_vec();
@@ -332,11 +337,25 @@ impl SlidesView {
         let after: Vec<Slide> = if fingerprint(&before) == fp {
             take_content(&before, &step["after"])?
         } else {
-            // Someone changed the slides first: merged by part, if what it was is known.
-            let base = since?.iter().find_map(|(_, s)| match s {
-                SStep::Deck { before: b, after: a } => [b, a].into_iter().find(|x| fingerprint(*x) == fp).cloned(),
-                _ => None,
-            })?;
+            // Someone changed the slides first: merged by part, if what they were is known. That's
+            // the slides now with the others' steps taken back, last first, until they match.
+            let mut base = before.clone();
+            let mut found = false;
+            for (own, s) in since?.iter().rev() {
+                if *own {
+                    continue;
+                }
+                match s {
+                    SStep::Deck { before: b, .. } => base = b.clone(),
+                    SStep::Slide { index, before: b, .. } if *index < base.len() => base[*index] = (**b).clone(),
+                    _ => {}
+                }
+                if fingerprint(&base) == fp {
+                    found = true;
+                    break;
+                }
+            }
+            found.then_some(())?;
             let theirs: Vec<Slide> = take_content(&base, &step["after"])?;
             merge_deck(&base, &before, &theirs, false)?
         };
@@ -348,9 +367,19 @@ impl SlidesView {
         Some(SStep::Deck { before, after })
     }
 
-    fn take_notes(&mut self, step: &Value) -> Option<SStep> {
+    fn take_notes(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         let index = step["index"].as_u64()? as usize;
-        let at = self.notes_at(index, step["before"].as_str()?)?;
+        let before = step["before"].as_str()?;
+        let at = match since {
+            // Moved past the slides others added or moved, and only there: empty notes all look
+            // alike, so looking for them by fingerprint could find another slide's.
+            Some(since) => {
+                let others: Vec<&SStep> = since.iter().filter(|(own, _)| !own).map(|(_, s)| *s).collect();
+                let at = moved(index, &others).filter(|&i| i < self.slides().len())?;
+                (fingerprint(&crate::notes(&self.doc, at)) == before).then_some(at)?
+            }
+            None => self.notes_at(index, before)?,
+        };
         let live = crate::notes(&self.doc, at);
         let after: Vec<Paragraph> = take_content(&live, &step["after"])?;
         // The replica is out of the view while a change applies, so seed from the slide itself:
@@ -410,7 +439,7 @@ impl Shared for SlidesView {
         match step["k"].as_str()? {
             "slide" => self.take_slide(step, since),
             "deck" => self.take_deck(step, since),
-            "notes" => self.take_notes(step),
+            "notes" => self.take_notes(step, since),
             _ => None,
         }
     }
@@ -461,6 +490,18 @@ impl Shared for SlidesView {
     }
 }
 
+/// Where the slide at `index` is after `since`: lists of slides changed move it, to where the
+/// same slide (by part) is after; `None` when it's gone.
+fn moved(index: usize, since: &[&SStep]) -> Option<usize> {
+    let mut i = index;
+    for s in since {
+        let SStep::Deck { before, after } = s else { continue };
+        let was = before.get(i)?;
+        i = after.iter().position(|s| if was.part.is_some() { s.part == was.part } else { s == was })?;
+    }
+    Some(i)
+}
+
 /// Merges two changes to one slide. Its own settings merge as a whole and its frames by id,
 /// each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
 /// both copies added under the same id stay apart: theirs gets a new id.
@@ -482,7 +523,7 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
         .iter()
         .map(|f| {
             let mut f = f.clone();
-            if !old.contains(&f.id) && ours_new.get(&f.id).is_some_and(|o| **o != f) {
+            if !old.contains(&f.id) && ours_new.get(&f.id).is_some_and(|o| !merge::same(*o, &f)) {
                 if f.name == format!("Shape {}", f.id) {
                     f.name = format!("Shape {next}");
                 }
@@ -791,6 +832,56 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(places(&room.views[0], 0), first);
+    }
+
+    #[test]
+    fn adding_a_slide_while_someone_types_on_one_keeps_both_either_way() {
+        for first in [0, 1] {
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            type_in(&mut room.views[0], 0, 2, 3, "!");
+            room.views[1].add_slide(1, None);
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            let texts = room.agree();
+            assert_eq!(texts.len(), 3, "{texts:?}");
+            assert_eq!(texts[0], "One!");
+            assert_eq!(room.views[1].collab_lost(), json!([]));
+        }
+    }
+
+    #[test]
+    fn notes_put_back_find_their_slide_after_slides_move() {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views[0].set_notes(1, "first");
+        room.views[1].set_notes(1, "second");
+        room.sync();
+        assert_eq!(room.views[1].collab_lost()[0]["slide"], 2);
+        room.views[0].add_slide(0, None);
+        room.sync();
+        assert_eq!(room.views[1].collab_lost()[0]["slide"], 3);
+        assert!(room.views[1].collab_restore(1));
+        room.sync();
+        room.agree();
+        let notes = |v: &SlidesView, i: usize| crate::notes(&v.doc, i).iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n");
+        assert_eq!(notes(&room.views[0], 2), "second");
+        assert_eq!(notes(&room.views[0], 1), "");
+    }
+
+    #[test]
+    fn bullets_turned_on_while_someone_types_keep_both() {
+        let mut room = Room::new(&[&["Hello"]], 2);
+        type_in(&mut room.views[0], 0, 2, 5, "!");
+        type_in(&mut room.views[1], 0, 2, 0, "");
+        room.views[1].toggle_bullets("bullet");
+        room.sync();
+        assert_eq!(room.agree(), ["Hello!"]);
+        let (a, b) = (&room.views[0].slides()[0].frames[0], &room.views[1].slides()[0].frames[0]);
+        assert!(office_engine::merge::same(a, b), "the copies' markup agrees too");
+        // The bullet is kept only in the paragraph's markup; it isn't dropped.
+        let bulleted = a.paragraphs()[0].origin.get().is_some_and(|e| e.to_xml_string().contains("buChar"));
+        assert!(bulleted);
+        assert_eq!(room.views[1].collab_lost(), json!([]));
     }
 
     #[test]

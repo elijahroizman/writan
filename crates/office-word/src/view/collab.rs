@@ -155,8 +155,8 @@ impl WordView {
     /// Puts a lost change back over what's there now, as a new change of this copy's (which
     /// undo takes back). Returns whether the document changed.
     pub fn collab_restore(&mut self, id: u64) -> bool {
-        let Some(steps) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
-        let Some(paras) = self.restorable(&steps) else { return false };
+        let Some(lost) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
+        let Some(paras) = self.restorable(&lost.steps) else { return false };
         let mut changed = false;
         for (id, p) in paras {
             changed |= self.put_paragraph(&id, &p, None).unwrap_or(false);
@@ -350,6 +350,9 @@ impl WordView {
         // same blocks, or over a table they're in, means this one comes second and is dropped.
         let known = since.is_some();
         let since = since.unwrap_or(&[]);
+        // The paragraph both changes started from, when another copy changed it first.
+        let mut base: Option<Block> = None;
+        let (sent_container, sent_index) = (container.clone(), index);
         for (i, (own, s)) in since.iter().enumerate() {
             let WStep::Text(st, s) = s else { continue };
             if *own || *st != story {
@@ -362,6 +365,12 @@ impl WordView {
                     index += delta;
                 } else if n == 1 && start == index && end == index + 1 && s.inserted.len() == 1 {
                     // The same paragraph, changed first by another copy: merged below.
+                    if base.is_none() {
+                        if blocks_fingerprint(&s.removed) != before {
+                            return None;
+                        }
+                        base = s.removed.first().cloned();
+                    }
                 } else if start < index + n as i64 || (n == 0 && start < index) {
                     return None;
                 }
@@ -380,7 +389,25 @@ impl WordView {
             i.checked_add(n).is_some_and(|end| end <= list.len()) && blocks_fingerprint(&list[i..i + n]) == before
         };
         if known && n == 1 && !fits(index) {
-            return self.merge_text(story, container, index, step, since);
+            // A change of this copy's made after its own earlier change to the same paragraph,
+            // which merged with another copy's: it started from that earlier change.
+            let base = base.or_else(|| {
+                since.iter().rev().find_map(|(own, s)| match s {
+                    WStep::Text(st, e)
+                        if *own
+                            && *st == story
+                            && e.container == sent_container
+                            && i64::from(e.index) == sent_index
+                            && e.removed.len() == 1
+                            && e.inserted.len() == 1
+                            && blocks_fingerprint(&e.inserted) == before =>
+                    {
+                        e.inserted.first().cloned()
+                    }
+                    _ => None,
+                })
+            })?;
+            return self.merge_text(story, container, index, step, base);
         }
         let index = if n == 0 {
             Some(index.clamp(0, list.len() as i64)).filter(|&i| fits(i))?
@@ -408,19 +435,12 @@ impl WordView {
         Some(WStep::Text(story, s))
     }
 
-    /// Applies a step to one paragraph that another copy changed first, both changes merged: the
-    /// paragraph it replaced is among the steps it's moved past (`since`), and what's at `index`
-    /// now is that paragraph with the other change.
-    fn merge_text(&mut self, story: StoryId, container: Vec<u32>, index: i64, step: &Value, since: &[(bool, &WStep)]) -> Option<WStep> {
-        let before = step["before"].as_str()?;
+    /// Applies a step to one paragraph that another copy changed first, both changes merged:
+    /// `base` is the paragraph both started from, and what's at `index` now is that paragraph
+    /// with the other change.
+    fn merge_text(&mut self, story: StoryId, container: Vec<u32>, index: i64, step: &Value, base: Block) -> Option<WStep> {
         let index = usize::try_from(index).ok()?;
-        let base = since.iter().find_map(|(_, s)| {
-            let WStep::Text(st, s) = s else { return None };
-            if *st != story {
-                return None;
-            }
-            [&s.removed, &s.inserted].into_iter().find(|b| b.len() == 1 && blocks_fingerprint(b) == before).cloned()
-        })?;
+        let base = vec![base];
         let list = pos::blocks_at(self.blocks(story), &container)?;
         let ours = list.get(index)?.clone();
         let theirs: Vec<Block> = take_content(&base, &step["after"])?;
@@ -989,6 +1009,59 @@ mod tests {
         assert!(room.views[1].collab_restore(1));
         room.sync();
         assert_eq!(room.agree(), ["one too three"]);
+    }
+
+    #[test]
+    fn typing_on_while_the_first_letter_is_out_merges_too() {
+        let mut room = Room::new(&["Hello world"], 2);
+        // Copy 1's first letter is out with the relay; the rest wait behind it.
+        caret(&mut room.views[1], 0, 11);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.views[1].insert_text("!");
+        caret(&mut room.views[0], 0, 0);
+        room.views[0].insert_text("Oh, ");
+        room.send(0);
+        room.reorder();
+        room.sync();
+        assert_eq!(room.agree(), ["Oh, Hello world!!"]);
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
+    fn a_waiting_edit_doesnt_merge_into_the_paragraph_that_took_its_place() {
+        let mut room = Room::new(&["Hello", "Other"], 2);
+        // Copy 1 adds a paragraph above and sends it, then types in "Hello" (waiting).
+        caret(&mut room.views[1], 0, 0);
+        room.views[1].enter();
+        room.send(1);
+        caret(&mut room.views[1], 1, 5);
+        room.views[1].insert_text("!");
+        // Copy 0 deletes "Hello", and the relay puts that first.
+        room.views[0].set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 0) });
+        room.views[0].backspace(false);
+        room.send(0);
+        room.reorder();
+        room.sync();
+        let texts = room.agree();
+        assert!(texts.iter().all(|t| !t.contains("Other!")), "{texts:?}");
+    }
+
+    #[test]
+    fn making_a_list_while_someone_types_in_it_keeps_both() {
+        let mut room = Room::new(&["Hello"], 2);
+        caret(&mut room.views[0], 0, 5);
+        room.views[0].insert_text("!");
+        caret(&mut room.views[1], 0, 0);
+        room.views[1].list(Some(ListKind::Bullets));
+        room.sync();
+        assert_eq!(room.agree(), ["Hello!"]);
+        let listed = |v: &WordView| match &v.blocks(StoryId::Body)[0] {
+            Block::Paragraph(p) => crate::list_of(&v.doc, p).is_some(),
+            _ => false,
+        };
+        assert!(listed(&room.views[0]) && listed(&room.views[1]));
+        assert_eq!(room.views[1].collab_lost(), json!([]));
     }
 
     #[test]

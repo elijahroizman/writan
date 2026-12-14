@@ -5,18 +5,46 @@
 //! set: then `theirs` wins. Putting back a change that was lost uses `prefer`.
 //!
 //! Every copy runs the same merge on the same content, so they all get the same result.
+//!
+//! Content counts as the same only when its origins do too ([`same`]): a change kept only in the
+//! markup the model doesn't read, such as a Word paragraph's list or a picture's crop, is a
+//! change like any other.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use office_core::model::{Inline, Paragraph, Run};
+use office_core::model::{Inline, Origin, Paragraph, Run};
+use office_core::xml::ns;
+use serde::Serialize;
+
+/// An origin's markup, for comparing, without the Word paragraph ids each copy may give at a
+/// different time (they aren't content).
+fn origin_text(o: &Origin) -> Option<String> {
+    o.get().map(|e| {
+        let mut e = e.clone();
+        e.remove_attr(ns::W14, "paraId");
+        e.remove_attr(ns::W14, "textId");
+        e.to_xml_string()
+    })
+}
+
+/// The markup of every origin in `x`, in order.
+fn origins<T: Serialize + ?Sized>(x: &T) -> Vec<String> {
+    let (_, found) = office_core::model::wire::collect(|| serde_json::to_writer(std::io::sink(), x));
+    found.iter().map(|e| origin_text(&Origin(Some(e.clone()))).unwrap_or_default()).collect()
+}
+
+/// Whether two values are the same, origins included (the model's own equality leaves them out).
+pub fn same<T: Serialize + PartialEq + ?Sized>(a: &T, b: &T) -> bool {
+    a == b && origins(a) == origins(b)
+}
 
 /// The value both sides end up with: the side that changed it, or `None` when both did,
 /// differently.
-pub fn pick<T: PartialEq + Clone>(base: &T, ours: &T, theirs: &T, prefer: bool) -> Option<T> {
-    if theirs == base || theirs == ours {
+pub fn pick<T: Serialize + PartialEq + Clone>(base: &T, ours: &T, theirs: &T, prefer: bool) -> Option<T> {
+    if same(theirs, base) || same(theirs, ours) {
         Some(ours.clone())
-    } else if ours == base || prefer {
+    } else if same(ours, base) || prefer {
         Some(theirs.clone())
     } else {
         None
@@ -37,7 +65,7 @@ pub fn keyed<T, K>(
     prefer: bool,
 ) -> Option<Vec<T>>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Serialize,
     K: Eq + Hash + Clone,
 {
     fn index<'a, T, K: Eq + Hash>(list: &'a [T], key: &impl Fn(&T) -> K) -> Option<HashMap<K, &'a T>> {
@@ -61,10 +89,10 @@ where
         let value = match (b.get(&k), o.get(&k), t.get(&k)) {
             (Some(b), Some(o), Some(t)) => Some(item(b, o, t)?),
             // Deleted on their side: gone, unless ours changed it.
-            (Some(b), Some(o), None) if *o == *b || prefer => None,
+            (Some(b), Some(o), None) if same(*o, *b) || prefer => None,
             (Some(_), Some(_), None) => return None,
             // Deleted on our side: gone, unless they changed it.
-            (Some(b), None, Some(t)) => match (*t == *b, prefer) {
+            (Some(b), None, Some(t)) => match (same(*t, *b), prefer) {
                 (true, _) => None,
                 (false, true) => Some((*t).clone()),
                 (false, false) => return None,
@@ -73,7 +101,7 @@ where
             (None, Some(o), None) => Some((*o).clone()),
             (None, None, Some(t)) => Some((*t).clone()),
             // Added on both sides under the same key.
-            (None, Some(o), Some(t)) if *o == *t => Some((*o).clone()),
+            (None, Some(o), Some(t)) if same(*o, *t) => Some((*o).clone()),
             (None, Some(_), Some(t)) if prefer => Some((*t).clone()),
             (None, Some(_), Some(_)) => return None,
             (None, None, None) => None,
@@ -107,22 +135,26 @@ where
     Some(out.into_iter().filter_map(|k| merged.remove(&k).flatten()).collect())
 }
 
-/// One character of a paragraph's text with its run, or an inline that isn't text, for
-/// comparing paragraphs piece by piece.
+/// One character of a paragraph's text with its run and the run's origin markup, or an inline
+/// that isn't text, for comparing paragraphs piece by piece.
 #[derive(Clone, Copy)]
 enum Atom<'a> {
-    Char(char, &'a Run),
+    Char(char, &'a Run, &'a Option<String>),
     Other(&'a Inline),
 }
 
 impl PartialEq for Atom<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Atom::Char(a, r), Atom::Char(b, s)) => a == b && r.props == s.props && r.link == s.link && r.tracked == s.tracked,
-            (Atom::Other(a), Atom::Other(b)) => a == b,
+            (Atom::Char(a, r, x), Atom::Char(b, s, y)) => a == b && same_format(r, s) && x == y,
+            (Atom::Other(a), Atom::Other(b)) => same(*a, *b),
             _ => false,
         }
     }
+}
+
+fn same_format(a: &Run, b: &Run) -> bool {
+    a.props == b.props && a.link == b.link && a.tracked == b.tracked
 }
 
 /// Which side's inline an atom came from, and which inline: atoms from one inline go back into
@@ -133,12 +165,17 @@ enum Source {
     Theirs(usize),
 }
 
-fn atoms(p: &Paragraph) -> Vec<(Atom<'_>, usize)> {
+/// Each inline's origin markup, for [`atoms`].
+fn run_origins(p: &Paragraph) -> Vec<Option<String>> {
+    p.content.iter().map(|i| if let Inline::Text(r) = i { origin_text(&r.origin) } else { None }).collect()
+}
+
+fn atoms<'a>(p: &'a Paragraph, origins: &'a [Option<String>]) -> Vec<(Atom<'a>, usize)> {
     let mut out = Vec::new();
     for (i, inline) in p.content.iter().enumerate() {
         match inline {
             // An empty run has no atoms: an empty paragraph keeps its own (see `paragraph`).
-            Inline::Text(r) => out.extend(r.text.chars().map(|c| (Atom::Char(c, r), i))),
+            Inline::Text(r) => out.extend(r.text.chars().map(|c| (Atom::Char(c, r, &origins[i]), i))),
             other => out.push((Atom::Other(other), i)),
         }
     }
@@ -162,11 +199,21 @@ fn hunk(base: &[(Atom, usize)], side: &[(Atom, usize)]) -> Hunk {
 
 /// Merges two changes to one paragraph's text: typing, deleting or formatting in different
 /// places both count, and two insertions at the same place both go in, ours first. Changes
-/// that overlap don't merge. Paragraph formatting merges as a whole.
+/// that overlap don't merge. Paragraph formatting merges as a whole, its markup (a Word list,
+/// say) too.
 pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Paragraph> {
     let props = pick(&base.props, &ours.props, &theirs.props, false)?;
     let mark = pick(&base.mark, &ours.mark, &theirs.mark, false)?;
-    let (b, o, t) = (atoms(base), atoms(ours), atoms(theirs));
+    let (bo, oo, to) = (origin_text(&base.origin), origin_text(&ours.origin), origin_text(&theirs.origin));
+    let origin = if to == bo || to == oo {
+        ours.origin.clone()
+    } else if oo == bo {
+        theirs.origin.clone()
+    } else {
+        return None;
+    };
+    let (bk, ok, tk) = (run_origins(base), run_origins(ours), run_origins(theirs));
+    let (b, o, t) = (atoms(base, &bk), atoms(ours, &ok), atoms(theirs, &tk));
     let (oh, th) = (hunk(&b, &o), hunk(&b, &t));
     let theirs_changed = th.from != th.to || th.len != 0;
     let ours_changed = oh.from != oh.to || oh.len != 0;
@@ -195,7 +242,7 @@ pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Opti
     } else {
         build(&out, ours, theirs)
     };
-    Some(Paragraph { props, content, mark, origin: ours.origin.clone() })
+    Some(Paragraph { props, content, mark, origin })
 }
 
 /// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run
@@ -210,12 +257,12 @@ fn build(atoms: &[(Atom, Source)], ours: &Paragraph, theirs: &Paragraph) -> Vec<
     for &(atom, source) in atoms {
         match atom {
             Atom::Other(_) => out.push((inline(source).clone(), source)),
-            Atom::Char(c, run) => {
+            Atom::Char(c, run, _) => {
                 if let Some((Inline::Text(last), last_source)) = out.last_mut() {
                     let sides_differ =
                         matches!((*last_source, source), (Source::Ours(_), Source::Theirs(_)) | (Source::Theirs(_), Source::Ours(_)));
-                    let same_format = last.props == run.props && last.link == run.link && last.tracked == run.tracked;
-                    let joins = *last_source == source || sides_differ && same_format;
+                    let joins = *last_source == source
+                        || sides_differ && same_format(last, run) && origin_text(&last.origin) == origin_text(&run.origin);
                     if joins {
                         last.text.push(c);
                         // Two pieces of one run of ours belong together again past a run of theirs.
