@@ -305,6 +305,47 @@ impl SheetsView {
         }
     }
 
+    /// Export from the current values, without writing and reopening the workbook. Leave
+    /// unusually large expansions and formulas needing evaluation to the conversion worker.
+    pub fn export_csv(&self) -> office_core::Result<Option<Vec<u8>>> {
+        if self.kind != Kind::Sheets {
+            return Ok(None);
+        }
+        let sheets = self.sheets();
+        if self.has_formulas
+            && sheets
+                .iter()
+                .flat_map(|s| &s.rows)
+                .flat_map(|r| &r.cells)
+                .any(|c| (c.value.is_empty() || matches!(&c.value, Value::Text(t) if t.is_empty())) && crate::cell_has_formula(c))
+        {
+            return Ok(None);
+        }
+        if let Some(sheet) = sheets.iter().find(|s| !s.hidden).or(sheets.first()) {
+            // Sparse rows and repeated shared strings can each make a small file expand many times.
+            let mut fields = sheet.rows.last().map_or(0, |r| u64::from(r.index) + 1);
+            let mut text = 0usize;
+            for row in &sheet.rows {
+                fields += row.cells.last().map_or(0, |c| u64::from(c.col) + 1);
+                if fields > 500_000 {
+                    return Ok(None);
+                }
+                for c in &row.cells {
+                    match &c.value {
+                        Value::Text(s) => text = text.saturating_add(s.len()),
+                        Value::Rich(_) => return Ok(None),
+                        Value::Error(s) => text = text.saturating_add(s.len()),
+                        _ => {}
+                    }
+                    if text > 8 * 1024 * 1024 {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        office_core::formats::csv::write(&self.doc).map(Some)
+    }
+
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
         let compiler = Compiler::new().with_layer(Sheets);
         if self.kind == Kind::Csv {
